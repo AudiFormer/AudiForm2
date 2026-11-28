@@ -37,23 +37,26 @@ pub enum SynthModel {
     StringMachine,
     /// A hard-sync lead whose second oscillator sweeps on each note.
     SyncLead,
-    // Work-in-progress models matched from reference recordings. They are
-    // named after where each was heard so they are easy to tell apart
-    // while being tuned; rename them before release.
+    // Sessions saved by 2.2.0 before these models were renamed name them
+    // by their working titles; the aliases still open those.
     /// An FM chime: two carriers an octave apart on one modulator at 4x,
-    /// and a three-voice ensemble, with no echo of its own (verse and
-    /// chorus alike).
+    /// and a three-voice ensemble, with no echo of its own.
+    #[serde(alias = "GlassVerseLead")]
     GlassVerseLead,
     /// Two beating sines with a faint partial three octaves up that
     /// fades as the note decays.
+    #[serde(alias = "DuskPad")]
     DuskPad,
     /// A glassy lead: a sine plus an inharmonic partial about 5.37 times
     /// the note, slow to swell.
+    #[serde(alias = "PrairieLead")]
     PrairieLead,
     /// Soft, steady background chords with a bit-crushed edge.
+    #[serde(alias = "GritDrone")]
     GritDrone,
     /// A crystal bell lead: a bright FM attack over a sine and a glassy
     /// inharmonic partial.
+    #[serde(alias = "FrostBell")]
     FrostBell,
 }
 
@@ -84,11 +87,11 @@ impl SynthModel {
             SynthModel::FmKeys => "FM Keys",
             SynthModel::StringMachine => "String Machine",
             SynthModel::SyncLead => "Sync Lead",
-            SynthModel::GlassVerseLead => "Glass Verse Lead (WIP)",
-            SynthModel::DuskPad => "Dusk Pad (WIP)",
-            SynthModel::PrairieLead => "Prairie Lead (WIP)",
-            SynthModel::GritDrone => "Grit Drone (WIP)",
-            SynthModel::FrostBell => "Frost Bell (WIP)",
+            SynthModel::GlassVerseLead => "Glass Verse Lead",
+            SynthModel::DuskPad => "Dusk Pad",
+            SynthModel::PrairieLead => "Prairie Lead",
+            SynthModel::GritDrone => "Grit Drone",
+            SynthModel::FrostBell => "Frost Bell",
         }
     }
 
@@ -300,7 +303,7 @@ impl SynthModel {
                 x.velocity = 0.5;
             }
             SynthModel::GlassVerseLead => {
-                // Measured (B4 at 0:15, alone in the right channel): two
+                // Two
                 // FM carriers, at the note and an octave up, sharing one
                 // modulator at 4x the note. The lower carrier, lightly
                 // modulated, gives the odd harmonics 1-9 (none past); the
@@ -308,7 +311,7 @@ impl SynthModel {
                 // fourth harmonic is missing. Each harmonic is split three
                 // ways about 10 cents apart (an ensemble shimmer). Notes
                 // are short, ~50 ms to speak. The repeat heard about 0.49 s
-                // later is not part of the patch, so no echo here.
+                // later was not part of the patch, so no echo here.
                 i.wave = Wave::Sine;
                 i.detune = 0.0;
                 i.attack = 0.04;
@@ -332,7 +335,7 @@ impl SynthModel {
                 x.velocity = 0.5;
             }
             SynthModel::DuskPad => {
-                // Measured: nearly a pure sine, the 2nd harmonic 11-23 dB
+                // Nearly a pure sine, the 2nd harmonic 11-23 dB
                 // down, the 8th 21-26 dB down; the note beats about 3.4
                 // times a second (two copies some 10 cents apart); 60 ms
                 // in, ~3 s to fade; over it an airy shimmer, flat from 2
@@ -363,7 +366,7 @@ impl SynthModel {
                 x.chorus_depth = 0.65;
             }
             SynthModel::PrairieLead => {
-                // Measured: a sine with a partial at 5.37 times it (not a
+                // A sine with a partial at 5.37 times it (not a
                 // harmonic: a glassy, bell-like edge) about 9 dB down and
                 // the 2nd harmonic about 19 dB down; ~250 ms to swell.
                 // Oscillator 2 sits 2 octaves, 5 semitones and 12 cents up
@@ -391,7 +394,7 @@ impl SynthModel {
                 x.chorus_depth = 0.35;
             }
             SynthModel::GritDrone => {
-                // Measured: chords behind the song (an A major chord with
+                // Background chords (e.g. an A major chord with
                 // the 7th, spread over two octaves), each note soft (few
                 // harmonics), held steady, with a gritty crushed edge. By
                 // ear the level does not pulse or waver, so no LFO on the
@@ -740,5 +743,19 @@ mod tests {
         assert_eq!(part.ext.glide, 0.1);
         assert_eq!(part.ext.voices, MAX_VOICES);
         assert_eq!(part.cutoff, 6000.0);
+    }
+
+    #[test]
+    fn sessions_saved_with_the_working_titles_still_open() {
+        for (old, new) in [
+            ("GlassVerseLead", SynthModel::GlassVerseLead),
+            ("DuskPad", SynthModel::DuskPad),
+            ("PrairieLead", SynthModel::PrairieLead),
+            ("GritDrone", SynthModel::GritDrone),
+            ("FrostBell", SynthModel::FrostBell),
+        ] {
+            let m: SynthModel = serde_json::from_str(&format!("\"{old}\"")).unwrap();
+            assert_eq!(m, new);
+        }
     }
 }

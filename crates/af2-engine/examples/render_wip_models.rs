@@ -1,4 +1,4 @@
-//! Renders a short demo of each work-in-progress synth model to WAV
+//! Renders a short demo of each of the newer synth models to WAV
 //! (dry and with Analog at 70%): `cargo run -p af2-engine --example
 //! render_wip_models -- <out dir>`.
 use af2_core::synth_model::SynthModel;
