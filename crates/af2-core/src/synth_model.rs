@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::midi::{Instrument, Wave};
 
 /// The synth's models (presets that set every control).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 pub enum SynthModel {
     /// The original tone, unchanged.
     #[default]
@@ -37,27 +37,33 @@ pub enum SynthModel {
     StringMachine,
     /// A hard-sync lead whose second oscillator sweeps on each note.
     SyncLead,
-    // Sessions saved by 2.2.0 before these models were renamed name them
-    // by their working titles; the aliases still open those.
     /// An FM chime: two carriers an octave apart on one modulator at 4x,
     /// and a three-voice ensemble, with no echo of its own.
-    #[serde(alias = "GlassVerseLead")]
     GlassVerseLead,
     /// Two beating sines with a faint partial three octaves up that
     /// fades as the note decays.
-    #[serde(alias = "DuskPad")]
     DuskPad,
     /// A glassy lead: a sine plus an inharmonic partial about 5.37 times
     /// the note, slow to swell.
-    #[serde(alias = "PrairieLead")]
     PrairieLead,
     /// Soft, steady background chords with a bit-crushed edge.
-    #[serde(alias = "GritDrone")]
     GritDrone,
     /// A crystal bell lead: a bright FM attack over a sine and a glassy
     /// inharmonic partial.
-    #[serde(alias = "FrostBell")]
     FrostBell,
+}
+
+/// Read by name. A name this build doesn't know (a model from a newer
+/// build, or one since renamed) opens as Default; the controls are saved
+/// alongside, so the sound is kept.
+impl<'de> Deserialize<'de> for SynthModel {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(d)?;
+        Ok(SynthModel::ALL
+            .into_iter()
+            .find(|m| format!("{m:?}") == name)
+            .unwrap_or_default())
+    }
 }
 
 impl SynthModel {
@@ -746,16 +752,12 @@ mod tests {
     }
 
     #[test]
-    fn sessions_saved_with_the_working_titles_still_open() {
-        for (old, new) in [
-            ("GlassVerseLead", SynthModel::GlassVerseLead),
-            ("DuskPad", SynthModel::DuskPad),
-            ("PrairieLead", SynthModel::PrairieLead),
-            ("GritDrone", SynthModel::GritDrone),
-            ("FrostBell", SynthModel::FrostBell),
-        ] {
-            let m: SynthModel = serde_json::from_str(&format!("\"{old}\"")).unwrap();
-            assert_eq!(m, new);
+    fn a_model_name_this_build_does_not_know_opens_as_default() {
+        let m: SynthModel = serde_json::from_str("\"SomethingNewer\"").unwrap();
+        assert_eq!(m, SynthModel::Default);
+        for m in SynthModel::ALL {
+            let j = serde_json::to_string(&m).unwrap();
+            assert_eq!(serde_json::from_str::<SynthModel>(&j).unwrap(), m);
         }
     }
 }
