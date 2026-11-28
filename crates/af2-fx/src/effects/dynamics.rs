@@ -42,7 +42,7 @@ pub fn dynamics_info() -> EffectInfo {
         id: DYNAMICS,
         name: "Dynamics",
         category: "Dynamics",
-        description: "A compressor: evens out loud and quiet moments above the threshold.",
+        description: "Turns down whatever rises above the threshold, so loud and quiet passages sit closer together.",
         params: vec![
             num("threshold", "Threshold", "dB", -60.0, 0.0, -20.0, 0.1),
             num("ratio", "Ratio", ":1", 1.0, 20.0, 3.0, 0.1).log(),
@@ -61,10 +61,10 @@ pub fn limiter_info() -> EffectInfo {
         id: LIMITER,
         name: "Limiter",
         category: "Dynamics",
-        description: "A brick-wall limiter: nothing goes over the ceiling. It looks ahead so it never clips, and in True peak mode it also catches the peaks between samples that players and converters make.",
+        description: "Holds the output under a fixed ceiling, looking ahead to catch peaks. True-peak detection also catches peaks that form between samples.",
         params: vec![
             choice("detect", "Detect", &["Peak", "True peak"], 0),
-            num("ceiling", "Maximum level", "dB", -60.0, 0.0, -6.0, 0.1),
+            num("ceiling", "Ceiling", "dB", -60.0, 0.0, -6.0, 0.1),
             num("input_boost", "Input boost", "dB", -24.0, 24.0, 0.0, 0.1),
             num("lookahead", "Look-ahead", "ms", 0.0, 20.0, 5.0, 0.1),
             num("release", "Release", "ms", 10.0, 1000.0, 100.0, 1.0).log(),
@@ -79,11 +79,11 @@ pub fn deesser_info() -> EffectInfo {
         id: DEESSER,
         name: "De-Esser",
         category: "Dynamics",
-        description: "Softens harsh S and SH sounds by turning down only the highs when they flare.",
+        description: "Tames harsh 's' and 'sh' sounds by briefly lowering only the high band when it crosses the threshold.",
         params: vec![
             num("freq", "Frequency", "Hz", 2000.0, 12_000.0, 6000.0, 10.0).log(),
             num("threshold", "Threshold", "dB", -60.0, 0.0, -30.0, 0.1),
-            num("reduction", "Most reduction", "dB", 0.0, 24.0, 8.0, 0.1),
+            num("reduction", "Reduction limit", "dB", 0.0, 24.0, 8.0, 0.1),
         ],
         sidechain: false,
     }
@@ -94,7 +94,7 @@ pub fn gain_info() -> EffectInfo {
         id: GAIN,
         name: "Gain",
         category: "Amplitude",
-        description: "Turns the level up or down by a fixed amount.",
+        description: "Raises or lowers the level by a fixed amount, from −48 to +24 dB.",
         params: vec![num("gain", "Gain", "dB", -48.0, 24.0, 0.0, 0.1)],
         sidechain: false,
     }

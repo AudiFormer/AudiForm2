@@ -28,7 +28,7 @@ pub fn center_remover_info() -> EffectInfo {
         description: "Takes out the centre of a stereo mix (usually the lead vocal), keeping its bass.",
         params: vec![
             num("amount", "Amount", "%", 0.0, 100.0, 100.0, 1.0),
-            num("keep_below", "Keep bass below", "Hz", 20.0, 500.0, 150.0, 1.0).log(),
+            num("keep_below", "Bass cutoff", "Hz", 20.0, 500.0, 150.0, 1.0).log(),
         ],
     }
 }

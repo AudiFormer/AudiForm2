@@ -35,8 +35,8 @@ pub fn phase_rotate_info() -> EffectInfo {
         params: vec![
             num("angle", "Angle", "°", -180.0, 180.0, 0.0, 1.0),
             choice("channels", "Rotate", &["Both channels", "Left only", "Right only"], 0),
-            toggle("invert_left", "Flip left polarity", false).group("Polarity"),
-            toggle("invert_right", "Flip right polarity", false).group("Polarity"),
+            toggle("invert_left", "Invert left", false).group("Polarity"),
+            toggle("invert_right", "Invert right", false).group("Polarity"),
             num("delay", "Delay", "ms", 0.0, MAX_DELAY_MS, 0.0, 0.01).group("Timing"),
         ],
     }

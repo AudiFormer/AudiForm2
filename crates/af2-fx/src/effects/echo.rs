@@ -95,7 +95,7 @@ pub fn echo_info() -> EffectInfo {
             num("time", "Delay time", "ms", 1.0, MAX_SECONDS * 1000.0, 350.0, 1.0)
                 .log()
                 .group("Time"),
-            toggle("sync", "Follow tempo", false).group("Time"),
+            toggle("sync", "Sync to tempo", false).group("Time"),
             choice("note", "Note", &NOTES, 7).group("Time"),
             num("tempo", "Tempo", "BPM", 30.0, 300.0, 120.0, 0.1).group("Time"),
             num("feedback", "Feedback", "%", 0.0, 120.0, 35.0, 1.0).group("Repeats"),
@@ -120,7 +120,7 @@ pub fn echo_info() -> EffectInfo {
             toggle("l_invert", "Left invert", false).group("Simple"),
             num("r_time", "Right time", "ms", -SIMPLE_MS, SIMPLE_MS, 0.0, 0.01).group("Simple"),
             num("r_mix", "Right mix", "%", 0.0, 100.0, 100.0, 1.0).group("Simple"),
-            toggle("r_invert", "Right invert", false).group("Simple"),
+            toggle("r_invert", "Invert right echo", false).group("Simple"),
             choice("units", "Time in", &["ms", "Samples"], 0).group("Simple"),
         ],
     }

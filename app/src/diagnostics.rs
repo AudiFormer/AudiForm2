@@ -627,15 +627,15 @@ fn settings_ui(ui: &mut egui::Ui, st: &mut State, d: &mut Diagnostics) {
         }
         Kind::Clicks => {
             db_drag(ui, "Sensitivity", &mut s.sensitivity, 0.0..=100.0, " %");
-            ui.label("Longest click");
+            ui.label("Max click length");
             ui.add(egui::DragValue::new(&mut s.click_ms).range(0.1..=3.0).speed(0.01).suffix(" ms"));
             ui.end_row();
         }
         Kind::Clipping => {
-            ui.label("Clipped above");
+            ui.label("Clip threshold");
             ui.add(egui::DragValue::new(&mut s.clip_db).range(-12.0..=0.0).speed(0.01).suffix(" dB"));
             ui.end_row();
-            ui.label("Longest flat run");
+            ui.label("Max flat length");
             ui.add(egui::DragValue::new(&mut s.clip_ms).range(0.1..=10.0).speed(0.01).suffix(" ms"));
             ui.end_row();
         }

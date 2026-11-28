@@ -589,7 +589,7 @@ const PRECISION_FILTER: &[FactoryPreset] = &[
 ];
 
 const HUM_CUT: &[FactoryPreset] = &[
-    ("60 Hz (Americas)", &[("mains", 0.0)]),
+    ("60 Hz (North America)", &[("mains", 0.0)]),
     ("50 Hz (Europe, Asia, Africa)", &[("mains", 1.0)]),
     ("60 Hz Heavy Buzz", &[("mains", 0.0), ("harmonics", 8.0), ("q", 15.0)]),
     ("50 Hz Heavy Buzz", &[("mains", 1.0), ("harmonics", 8.0), ("q", 15.0)]),

@@ -8,7 +8,7 @@
 //!
 //! * **Speech Leveler** listens to the level of the voice over a short
 //!   window and slowly turns the track up or down towards a target, like
-//!   a hand riding the fader. Below "Ignore below" it is a pause: the
+//!   a hand riding the fader. Below "Pause threshold" it is a pause: the
 //!   gain holds where it was, so room tone is never pumped up.
 //! * **Breath Gate** turns the sound down to a closed level when it falls
 //!   under the threshold (between phrases), with attack, hold and release
@@ -27,11 +27,11 @@ pub fn leveler_info() -> EffectInfo {
         category: "Dynamics",
         description: "Evens out a speaker who drifts louder and softer: rides the voice towards a target level and holds still during pauses.",
         params: vec![
-            num("target", "Target level", "dB", -40.0, -6.0, -20.0, 0.1),
+            num("target", "Voice level", "dB", -40.0, -6.0, -20.0, 0.1),
             num("max_gain", "Most boost", "dB", 0.0, 30.0, 10.0, 0.1),
             num("max_cut", "Most cut", "dB", 0.0, 30.0, 10.0, 0.1),
             num("speed", "Response", "ms", 100.0, 10_000.0, 1500.0, 1.0).log(),
-            num("floor", "Ignore below", "dB", -80.0, -20.0, -50.0, 0.1),
+            num("floor", "Pause threshold", "dB", -80.0, -20.0, -50.0, 0.1),
         ],
     }
 }
@@ -48,7 +48,7 @@ pub fn gate_info() -> EffectInfo {
             num("attack", "Attack", "ms", 0.1, 100.0, 2.0, 0.1).log(),
             num("hold", "Hold", "ms", 0.0, 1000.0, 50.0, 1.0),
             num("release", "Release", "ms", 5.0, 2000.0, 200.0, 1.0).log(),
-            num("range", "Closed level", "dB", -100.0, 0.0, -60.0, 0.5),
+            num("range", "Gate depth", "dB", -100.0, 0.0, -60.0, 0.5),
         ],
     }
 }
@@ -309,7 +309,7 @@ mod tests {
         let boosted = fx.gain_db();
         assert!(boosted > 5.0, "{boosted}");
         // A long pause of faint room noise: once the level has dropped
-        // under "Ignore below" (a few tens of ms) the gain stays put.
+        // under "Pause threshold" (a few tens of ms) the gain stays put.
         let mut room = tone(4800, 0.0005);
         fx.process(&mut room);
         let held = fx.gain_db();

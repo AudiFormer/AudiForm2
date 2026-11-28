@@ -3,11 +3,9 @@
 // The Notch Filter window follows the project lead's Audiform window
 // (src/panels/voice-chain/NotchGraph.svelte, created clean in ba16c79),
 // rebuilt here in Rust/egui. The response graph over the Curve EQ,
-// Precision Filter and Hum Cut controls recreates the behaviour of
-// Audiform's ResponseGraph.svelte and graph.ts, which carry the GeekCast
-// Radio Network / Altered Audio Editor copyright line: nothing was copied
-// from those two files, only what the graph shows and does was written
-// fresh. See docs/clean-room.md.
+// Precision Filter and Hum Cut controls was written by an author who saw
+// only a description of its behaviour (see "Redone clean" in
+// docs/clean-room.md).
 
 //! The filters' faces.
 //!
@@ -116,136 +114,144 @@ fn centres(fx: &Fx) -> Vec<f64> {
 
 // ------------------------------------------------------------ response graph
 
-/// The level range shown: ±24 dB, opened out to the effect's dB controls
-/// and to the curve's deep cuts (to -60), the bottom on a 6 dB line.
-fn range(fx: &Fx, curve: &[(f64, f64)]) -> (f64, f64) {
-    let (mut top, mut bottom) = (24.0f64, -24.0f64);
-    for c in fx.ctls.iter().filter(|c| c.unit == "dB" && !c.hidden) {
-        top = top.max(c.max.min(40.0));
-        bottom = bottom.min(c.min.max(-60.0));
+/// The response graph's height, plot plus the frequency labels under it.
+const RESP_H: f32 = 170.0;
+/// Room under the plot for the frequency labels.
+const RESP_LABELS: f32 = 13.0;
+/// How many points the drawn curve is sampled at.
+const RESP_POINTS: usize = 360;
+/// The level range before anything widens it.
+const SPAN_DB: f64 = 24.0;
+/// How far the effect's own controls may open the range.
+const CEIL_DB: f64 = 40.0;
+const FLOOR_DB: f64 = -60.0;
+
+/// The level range (bottom, top) in dB for this effect and curve.
+fn level_span(fx: &Fx, curve: &[(f64, f64)]) -> (f64, f64) {
+    let mut top = SPAN_DB;
+    let mut bottom = -SPAN_DB;
+    for c in fx.ctls.iter().filter(|c| !c.hidden && c.unit == "dB") {
+        top = top.max(c.max.max(c.min).min(CEIL_DB));
+        bottom = bottom.min(c.min.min(c.max).max(FLOOR_DB));
     }
-    for (_, db) in curve {
-        bottom = bottom.min(db.max(-60.0));
-    }
-    (top, (bottom / 6.0).floor() * 6.0)
+    let deepest = curve.iter().map(|p| p.1).fold(0.0, f64::min);
+    bottom = bottom.min(deepest.max(FLOOR_DB));
+    ((bottom / 6.0).floor() * 6.0, top)
 }
 
-/// The response graph, `w` wide, with the Curve EQ's points to drag.
-fn response(ui: &mut egui::Ui, fx: &mut Fx, env: &Env, w: f32) {
+/// The response curve over the dial columns, with a handle per point on
+/// the Curve EQ.
+fn graphed(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
     let th = &env.th;
-    let h = 110.0;
-    let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
-    let curve = sampled(ui, fx, env, 160);
-    let (top, bottom) = range(fx, &curve);
-    let x = |hz: f64| rect.left() + x_of(hz) * rect.width();
-    let y = |db: f64| rect.top() + (((top - db) / (top - bottom)).clamp(0.0, 1.0) as f32) * rect.height();
-    // The Curve EQ's points: (index, Hz, dB).
-    let curve_eq = fx.id == af2_fx::effects::curve_eq::ID;
-    let dots: Vec<(usize, f64, f64)> = if curve_eq {
-        (0..FREQ_KEYS.len())
-            .map(|i| (i, fx.get(FREQ_KEYS[i]), fx.get(GAIN_KEYS[i])))
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let active_id = fx.uid.with("curve-active");
-    let mut active: Option<usize> = ui.ctx().data(|d| d.get_temp(active_id));
-    let mut hover = None;
-    for (i, f, g) in &dots {
-        let at = pos2(x(*f), y(*g));
-        let r = ui.interact(
-            Rect::from_center_size(at, vec2(12.0, 12.0)),
-            fx.uid.with(("curve-dot", *i)),
-            Sense::drag(),
-        );
-        if r.hovered() {
-            hover = Some(*i);
-        }
-        if r.drag_started() {
-            active = Some(*i);
-        }
-        if r.dragged() {
-            if let Some(p) = r.interact_pointer_pos() {
-                let hz = hz_at((p.x - rect.left()) / rect.width()).round();
-                let db = top - f64::from(((p.y - rect.top()) / rect.height()).clamp(0.0, 1.0)) * (top - bottom);
-                fx.set_live(FREQ_KEYS[*i], hz);
-                fx.set_live(GAIN_KEYS[*i], (db * 10.0).round() / 10.0);
+    let width_id = fx.uid.with("response-width");
+    let width: f32 = ui
+        .ctx()
+        .data(|d| d.get_temp(width_id))
+        .unwrap_or(layout::MIN_W)
+        .max(layout::MIN_W);
+
+    ui.vertical(|ui| {
+        let (area, _) = ui.allocate_exact_size(vec2(width, RESP_H), Sense::hover());
+        let plot_rect = Rect::from_min_max(area.min, area.max - vec2(0.0, RESP_LABELS));
+        let (bottom, top) = level_span(fx, &sampled(ui, fx, env, RESP_POINTS));
+        let px = |hz: f64| plot_rect.left() + x_of(hz) * plot_rect.width();
+        let py = |db: f64| {
+            let t = ((top - db.clamp(bottom, top)) / (top - bottom)) as f32;
+            plot_rect.top() + t * plot_rect.height()
+        };
+        let db_at = |y: f32| {
+            let t = f64::from(((y - plot_rect.top()) / plot_rect.height()).clamp(0.0, 1.0));
+            top - t * (top - bottom)
+        };
+
+        // The Curve EQ's points: drag before drawing so the curve follows.
+        let mut grabbed: Option<usize> = None;
+        let mut pointed: Option<usize> = None;
+        if fx.id == af2_fx::effects::curve_eq::ID {
+            for (n, (fk, gk)) in FREQ_KEYS.iter().zip(GAIN_KEYS.iter()).enumerate() {
+                let spot = pos2(px(fx.get(fk)), py(fx.get(gk)));
+                let r = ui.interact(
+                    Rect::from_center_size(spot, vec2(16.0, 16.0)),
+                    fx.uid.with(("curve-point", n)),
+                    Sense::drag(),
+                );
+                if r.dragged() {
+                    if let Some(p) = r.interact_pointer_pos() {
+                        let hz = hz_at((p.x - plot_rect.left()) / plot_rect.width()).round();
+                        let db = (db_at(p.y) * 10.0).round() / 10.0;
+                        fx.set_live(fk, hz);
+                        fx.set_live(gk, db);
+                    }
+                    grabbed = Some(n);
+                } else if r.hovered() && pointed.is_none() {
+                    pointed = Some(n);
+                }
+                if r.drag_stopped() {
+                    fx.released = true;
+                }
             }
         }
-        if r.drag_stopped() {
-            fx.released = true;
-            active = None;
-        }
-    }
-    ui.ctx().data_mut(|d| match active {
-        Some(a) => d.insert_temp(active_id, a),
-        None => d.remove::<usize>(active_id),
-    });
-    // Drawing, with the values as they are now.
-    let p = ui.painter_at(rect.expand(1.0));
-    crate::graph::backdrop(&p, rect, th);
-    let line = Stroke::new(1.0_f32, ca(th.grid, 90));
-    for f in [100.0, 1000.0, 10_000.0] {
-        p.line_segment([pos2(x(f), rect.top()), pos2(x(f), rect.bottom())], line);
-    }
-    let mut levels = vec![top, 12.0, 0.0, -12.0, bottom];
-    levels.dedup();
-    for d in levels {
-        if d <= top && d >= bottom {
-            let s = if d == 0.0 { Stroke::new(1.0_f32, ca(th.grid, 190)) } else { line };
-            p.line_segment([pos2(rect.left(), y(d)), pos2(rect.right(), y(d))], s);
-        }
-    }
-    let curve = sampled(ui, fx, env, 160);
-    let pts: Vec<Pos2> = curve.iter().map(|(f, d)| pos2(x(*f), y(*d))).collect();
-    if pts.len() > 1 {
-        p.add(Shape::line(pts, Stroke::new(1.5_f32, c(th.accent))));
-    }
-    let hot = active.or(hover);
-    for (i, _, _) in &dots {
-        let at = pos2(x(fx.get(FREQ_KEYS[*i])), y(fx.get(GAIN_KEYS[*i])));
-        let lit = active == Some(*i);
-        p.circle(
-            at,
-            4.0,
-            if lit { c(th.accent) } else { c(th.panel_raised) },
-            Stroke::new(1.5_f32, c(th.accent)),
-        );
-    }
-    if let Some(i) = hot {
-        let (f, g) = (fx.get(FREQ_KEYS[i]), fx.get(GAIN_KEYS[i]));
-        let text = format!("{} · {} · {g:+.1} dB", GROUPS[i], hz_text(f));
-        crate::graph::tag(&p, pos2(x(f), y(g)), &text, th, rect);
-        ui.ctx().set_cursor_icon(if active.is_some() {
-            egui::CursorIcon::Grabbing
-        } else {
-            egui::CursorIcon::Grab
-        });
-    }
-    // The scale under it.
-    let (srect, _) = ui.allocate_exact_size(vec2(w, 12.0), Sense::hover());
-    let font = FontId::proportional(10.0);
-    let dim = lerp(th.panel, th.text_dim, 0.8);
-    for (f, t, a) in [
-        (100.0, "100", Align2::CENTER_TOP),
-        (1000.0, "1k", Align2::CENTER_TOP),
-        (10_000.0, "10k", Align2::CENTER_TOP),
-    ] {
-        ui.painter()
-            .text(pos2(srect.left() + x_of(f) * w, srect.top()), a, t, font.clone(), dim);
-    }
-}
 
-/// The response graph over the dial columns, as wide as they are.
-fn graphed(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
-    let wid = fx.uid.with("graph-w");
-    let w: f32 = ui.ctx().data(|d| d.get_temp(wid)).unwrap_or(layout::MIN_W);
-    ui.vertical(|ui| {
-        response(ui, fx, env, w);
+        let p = ui.painter_at(area);
+        crate::graph::backdrop(&p, plot_rect, th);
+        let faint = Stroke::new(1.0_f32, ca(th.grid, 60));
+        let strong = Stroke::new(1.0_f32, ca(th.grid, 150));
+        let label_font = FontId::proportional(9.0);
+        for (hz, text) in [(100.0, "100"), (1000.0, "1k"), (10_000.0, "10k")] {
+            let x = px(hz);
+            p.line_segment([pos2(x, plot_rect.top()), pos2(x, plot_rect.bottom())], faint);
+            p.text(
+                pos2(x, plot_rect.bottom() + 2.0),
+                Align2::CENTER_TOP,
+                text,
+                label_font.clone(),
+                c(th.text_dim),
+            );
+        }
+        for db in [top, 12.0, 0.0, -12.0, bottom] {
+            let y = py(db);
+            p.line_segment(
+                [pos2(plot_rect.left(), y), pos2(plot_rect.right(), y)],
+                if db == 0.0 { strong } else { faint },
+            );
+        }
+
+        let curve = sampled(ui, fx, env, RESP_POINTS);
+        let line: Vec<Pos2> = curve.iter().map(|(hz, db)| pos2(px(*hz), py(*db))).collect();
+        if line.len() > 1 {
+            p.add(Shape::line(line, Stroke::new(2.0_f32, c(th.accent))));
+        }
+
+        if fx.id == af2_fx::effects::curve_eq::ID {
+            for (n, (fk, gk)) in FREQ_KEYS.iter().zip(GAIN_KEYS.iter()).enumerate() {
+                let spot = pos2(px(fx.get(fk)), py(fx.get(gk)));
+                if grabbed == Some(n) {
+                    p.circle_filled(spot, 5.5, c(th.accent));
+                    p.circle_stroke(spot, 5.5, Stroke::new(1.0_f32, Color32::from_black_alpha(170)));
+                } else {
+                    let ring = if pointed == Some(n) { c(th.accent) } else { c(th.text) };
+                    p.circle_filled(spot, 4.5, c(th.wave_background));
+                    p.circle_stroke(spot, 4.5, Stroke::new(1.5_f32, ring));
+                }
+            }
+            if let Some(n) = grabbed.or(pointed) {
+                let hz = fx.get(FREQ_KEYS[n]);
+                let db = fx.get(GAIN_KEYS[n]);
+                let text = format!("{} · {} · {db:+.1} dB", GROUPS[n], hz_text(hz));
+                crate::graph::tag(&p, pos2(px(hz), py(db)), &text, th, plot_rect);
+                ui.ctx().set_cursor_icon(if grabbed.is_some() {
+                    egui::CursorIcon::Grabbing
+                } else {
+                    egui::CursorIcon::Grab
+                });
+            }
+        }
+
         ui.add_space(layout::GAP_S);
-        let r = ui.vertical(|ui| columns(ui, fx, env)).response.rect;
-        if (r.width() - w).abs() > 0.5 {
-            ui.ctx().data_mut(|d| d.insert_temp(wid, r.width()));
+        let block = ui.vertical(|ui| columns(ui, fx, env)).response.rect.width();
+        let block = block.max(layout::MIN_W);
+        if (block - width).abs() > 0.5 {
+            ui.ctx().data_mut(|d| d.insert_temp(width_id, block));
             ui.ctx().request_repaint();
         }
     });
@@ -504,6 +510,24 @@ mod tests {
         assert_eq!(hz_text(1000.0), "1 kHz");
         assert_eq!(hz_text(1250.0), "1.25 kHz");
         assert_eq!(hz_text(12_500.0), "12.5 kHz");
+    }
+
+    #[test]
+    fn the_level_range_opens_for_deep_cuts() {
+        let fx = Fx {
+            id: "test".into(),
+            ctls: Vec::new(),
+            vals: Vec::new(),
+            data: None,
+            new_data: None,
+            new_effect: None,
+            changed: false,
+            released: false,
+            uid: egui::Id::new("t"),
+        };
+        assert_eq!(level_span(&fx, &[(100.0, -3.0)]), (-24.0, 24.0));
+        assert_eq!(level_span(&fx, &[(100.0, -31.0)]), (-36.0, 24.0));
+        assert_eq!(level_span(&fx, &[(100.0, -90.0)]), (-60.0, 24.0));
     }
 
     #[test]

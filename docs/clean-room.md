@@ -208,7 +208,44 @@ are written fresh from the feature list of professional editors.
   show and do: no code taken, but written by the filters session, which
   had read those two files (UI behaviour only: a log axis 20 Hz-20 kHz,
   lines at 100/1k/10k, a +-24 dB range opened out to the dB controls and
-  deep cuts, draggable points). If the lead wants the two-author rule
-  here too, that graph should be redone from this description. The Parametric EQ's
+  deep cuts, draggable points). Redone under the two-author rule on
+  2026-11-28: see "Redone clean" below. The Parametric EQ's
   shelf Q now starts at 1, Audiform's fixed shelf Q, so its sessions'
   shelves sound as they did. The lead should confirm this is acceptable.
+
+## Redone clean (2026-11-28)
+
+Two gaps in the record above were closed, each with two authors: one
+described the behaviour, the other wrote from that description alone.
+
+- **The response graph** over the Curve EQ, Precision Filter and Hum Cut
+  controls (`app/src/fx_windows/filters.rs`, `graphed` and `level_span`).
+  The earlier graph, written by a session that had read Audiform's
+  `ResponseGraph.svelte` and `graph.ts`, was deleted first. A new author
+  then wrote the graph from a behaviour description: log axis 20 Hz to
+  20 kHz, lines at 100 Hz, 1 kHz and 10 kHz, a ±24 dB range opened out to
+  the dB controls and deep cuts, draggable Curve EQ points. The author was
+  barred from the Audiform project, from any .svelte or .ts file and from
+  the graph's git history, and confirmed following those rules. It read
+  only current AudiForm 2 files.
+- **Effect wording.** The control lists of Dynamics, Limiter, De-Esser
+  and Gain had been read with their descriptions, and some names and pick
+  lists from AAE-headed Audiform files had matched word for word. These
+  were replaced by a separate writer who saw only what each control does,
+  never the old text, and used no files:
+  - the descriptions of Dynamics, Limiter, De-Esser and Gain;
+  - the control names Ceiling (Limiter), Reduction limit (De-Esser, Room
+    Reducer), Pause threshold, Voice level (Speech Leveler), Gate depth
+    (Breath Gate), Max click length, Clip threshold, Max flat length
+    (Click and Clip Repair, also in Diagnostics), Sync to tempo, Invert
+    right echo (Delay and Echo), Bass cutoff (Center Remover), Invert left
+    and Invert right (Phase Rotate), and Upper cutoff, Passband ripple and
+    Stopband attenuation (Precision Filter);
+  - the Hum Cut mains list and the Precision Filter design list.
+
+  "Link channels" and the slope labels ("2nd order (12 dB/oct)" and so on)
+  came back unchanged from the independent writer: they are standard terms.
+  Effect names (Notch Filter, Parametric EQ, Click Repair and so on) are
+  the industry's common names and stay. Control keys, ranges and defaults
+  stay as they are: they are the `altaudio.*` file format, needed so
+  Audiform sessions load.

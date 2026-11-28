@@ -41,7 +41,7 @@ pub fn click_info() -> EffectInfo {
         description: "Smooths over clicks, pops and lip smacks: finds tiny jumps in the waveform and redraws them from the sound around them.",
         params: vec![
             num("sensitivity", "Sensitivity", "%", 0.0, 100.0, 50.0, 1.0),
-            num("width", "Longest click", "ms", 0.1, 3.0, 1.0, 0.1),
+            num("width", "Max click length", "ms", 0.1, 3.0, 1.0, 0.1),
         ],
     }
 }
@@ -54,8 +54,8 @@ pub fn clip_info() -> EffectInfo {
         category: "Restoration",
         description: "Redraws peaks a too-hot recording flattened, then brings the level down so the rebuilt peaks fit.",
         params: vec![
-            num("level", "Clipped above", "dB", -12.0, 0.0, -0.5, 0.1),
-            num("longest", "Longest flat run", "ms", 0.1, 10.0, 3.0, 0.1),
+            num("level", "Clip threshold", "dB", -12.0, 0.0, -0.5, 0.1),
+            num("longest", "Max flat length", "ms", 0.1, 10.0, 3.0, 0.1),
             num("output", "Output level", "dB", -12.0, 0.0, -3.0, 0.1),
         ],
     }
@@ -103,7 +103,7 @@ pub fn room_info() -> EffectInfo {
         params: vec![
             num("amount", "Amount", "%", 0.0, 100.0, 50.0, 1.0),
             num("decay", "Room decay", "s", 0.1, 3.0, 0.6, 0.01).log(),
-            num("reduction", "Most reduction", "dB", 0.0, 30.0, 12.0, 0.5),
+            num("reduction", "Reduction limit", "dB", 0.0, 30.0, 12.0, 0.5),
         ],
     }
 }

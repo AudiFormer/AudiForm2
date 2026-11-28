@@ -40,12 +40,15 @@ pub const HUM: &str = "af.hum_cut";
 pub const PRECISION: &str = "af.precision_filter";
 pub const DC: &str = "af.dc_offset";
 
-pub const MAINS: &[&str] = &["60 Hz (Americas)", "50 Hz (most other places)"];
+pub const MAINS: &[&str] = &[
+    "60 Hz (North America, parts of S. America and Asia)",
+    "50 Hz (Europe, Africa, most of Asia, Australia)",
+];
 pub const DESIGNS: &[&str] = &[
-    "Butterworth (flattest)",
-    "Chebyshev (steepest, some ripple)",
-    "Bessel (gentlest, cleanest timing)",
-    "Elliptic (steepest of all, ripple in both bands)",
+    "Butterworth (flattest passband)",
+    "Chebyshev (steeper, some passband ripple)",
+    "Bessel (gentle slope, cleanest transients)",
+    "Elliptic (steepest, ripple in both bands)",
 ];
 pub const MODES: &[&str] = &["Low-pass", "High-pass", "Band-pass", "Band-stop"];
 pub const ORDERS: &[&str] = &[
@@ -122,9 +125,9 @@ pub fn precision_info() -> EffectInfo {
             choice("mode", "Type", MODES, 1),
             choice("order", "Order", ORDERS, 1),
             num("freq", "Frequency", "Hz", 10.0, 20_000.0, 100.0, 1.0).log(),
-            num("freq2", "Upper frequency (bands)", "Hz", 20.0, 20_000.0, 4000.0, 1.0).log(),
-            num("ripple", "Ripple (Chebyshev, Elliptic)", "dB", 0.1, 3.0, 0.5, 0.05),
-            num("stop", "Stopband depth (Elliptic)", "dB", 20.0, 120.0, 60.0, 1.0),
+            num("freq2", "Upper cutoff", "Hz", 20.0, 20_000.0, 4000.0, 1.0).log(),
+            num("ripple", "Passband ripple", "dB", 0.1, 3.0, 0.5, 0.05),
+            num("stop", "Stopband attenuation", "dB", 20.0, 120.0, 60.0, 1.0),
         ],
         sidechain: false,
     }
