@@ -14,7 +14,6 @@
       multitrack editor with a mixer and piano roll, VST3 plug-ins, 3D
       surround mixing and AI stem separation.
     </p>
-    <p>AudiForm 2 is an early, experimental build: keep backups of work you care about.</p>
   </description>
   <launchable type="desktop-id">io.github.audiformer.AudiForm2.desktop</launchable>
   <url type="homepage">https://github.com/AudiFormer/AudiForm2</url>

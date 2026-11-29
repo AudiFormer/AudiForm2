@@ -2,13 +2,6 @@
 
 ![AudiForm 2](assets/logo/audiform2-logo-dark.svg)
 
-> **⚠️ Highly experimental.** AudiForm 2 is an early alpha. Expect bugs,
-> missing pieces and changes between builds. Keep backups of sessions you
-> care about. **Please report any problem you hit** through
-> [GitHub Issues](https://github.com/AudiFormer/AudiForm2/issues). Say what you
-> did, what you expected and what happened, and attach the session or a
-> screenshot if you can. Every report helps.
-
 A fast, themeable audio editor written entirely in Rust. It's the sequel to
 [Audiform](https://github.com/AudiFormer/Audiform), rebuilt from scratch.
 
@@ -123,7 +116,7 @@ The UI draws with wgpu, and falls back to OpenGL where wgpu can't start.
 
 ## Reporting problems
 
-AudiForm 2 is experimental, so reports matter. Open an issue at
+Found a problem? Open an issue at
 <https://github.com/AudiFormer/AudiForm2/issues> with:
 - the build (Help > About)
 - your Windows version and audio device or driver
