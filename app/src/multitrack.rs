@@ -9,8 +9,8 @@
 //!
 //! Wheel (the full table is [`crate::zoom::wheel_action`]): over the
 //! ruler and the overview strip it zooms in time at the pointer; over the
-//! lanes it scrolls the tracks and Ctrl+wheel zooms in time exactly as the
-//! ruler does; over the track headers it makes every track taller or
+//! lanes it scrolls the tracks and Ctrl+wheel zooms in time at the pointer
+//! as the ruler does; over the track headers it makes every track taller or
 //! shorter evenly; Shift+wheel scrolls in time; Alt+wheel resizes the
 //! track under the pointer; Alt+Shift+wheel zooms the waveforms'
 //! amplitude (display only), or over the headers scales every track.
@@ -18,7 +18,9 @@
 //! The bar on the right of the lanes scrolls the tracks; dragging its
 //! ends or the wheel over it zooms the track heights (every track the
 //! same height); double-click it to fit every track in view. The overview
-//! strip above the ruler is in [`crate::overview`].
+//! strip above the ruler is in [`crate::overview`]. Drag a track header's
+//! bottom edge up or down to resize that track (double-click: the usual
+//! height).
 
 use egui::{pos2, vec2, Align2, Color32, FontId, Rect, RichText, Rounding, Sense, Stroke};
 
@@ -38,6 +40,8 @@ const VBAR_W: f32 = 12.0;
 /// Track height limits for the wheel and the zoom bar.
 const MIN_TRACK_H: f32 = crate::zoom::TRACK_MIN_H;
 const MAX_TRACK_H: f32 = crate::zoom::TRACK_MAX_H;
+/// A new track's height (double-click a header's bottom edge for it).
+const TRACK_DEFAULT_H: f32 = 84.0;
 /// Room under the last track (the Add Track row and the Master row).
 pub(crate) const TAIL_H: f32 = 40.0;
 
@@ -2474,6 +2478,45 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
             Sense::click(),
         );
         crate::track_views::header(ui, st, ti, inner);
+        // The header's bottom edge: drag it up or down to make this track
+        // shorter or taller; double-click it for the usual height. One
+        // drag is one undo step.
+        {
+            let grip = Rect::from_min_max(
+                pos2(tab.right(), head.bottom() - 5.0),
+                pos2(head.right(), head.bottom() + 1.0),
+            )
+            .intersect(headers);
+            let g = ui.interact(
+                grip,
+                ui.id().with(("track-height-grip", tr.id)),
+                Sense::click_and_drag(),
+            );
+            if g.hovered() || g.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+                head_p.line_segment(
+                    [head.left_bottom(), head.right_bottom()],
+                    Stroke::new(2.0_f32, ca(th.accent, 200)),
+                );
+            }
+            let want = if g.double_clicked() {
+                Some(TRACK_DEFAULT_H)
+            } else if g.dragged() {
+                g.interact_pointer_pos()
+                    .map(|p| (p.y - head.top()).clamp(MIN_TRACK_H, MAX_TRACK_H))
+            } else {
+                None
+            };
+            if let Some(h) = want {
+                // Kept pending while the button is down, so a pause mid-drag
+                // does not split it into two undo steps.
+                st.touch_track_heights();
+                st.session.tracks[ti].height = h;
+            }
+            if g.drag_stopped() || g.double_clicked() {
+                st.settle_track_heights(true);
+            }
+        }
         ui.set_clip_rect(clip);
         head_r.context_menu(|ui| crate::lane_menu::header_menu(ui, st, ti));
         tab_r.context_menu(|ui| crate::lane_menu::header_menu(ui, st, ti));
