@@ -19,7 +19,7 @@
   this copy came from the installer, so it updates through the next .msi
   (keeping Apps & Features' version right) instead of swapping the .exe.
 
-  The UpgradeCode below must never change: it is how one version's
+  The UpgradeCode and the components' Guids below must never change: it is how one version's
   installer finds and replaces another's.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
@@ -48,19 +48,19 @@
     <!-- A per-user install keeps each part's key in HKCU (as Windows
          Installer asks of files under the user's profile). -->
     <ComponentGroup Id="Program" Directory="INSTALLFOLDER">
-      <Component Id="MainExe">
+      <Component Id="MainExe" Guid="{EFCA7C63-0EB7-4A1C-B4F4-E4BB961E5E84}">
         <File Id="AudiForm2Exe" Source="$(Exe)" Name="AudiForm2.exe" />
         <RegistryValue Root="HKCU" Key="Software\AudiForm 2" Name="Installed"
                        Type="integer" Value="1" KeyPath="yes" />
         <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
         <RemoveFolder Id="RemoveProgramsDir" Directory="ProgramsDir" On="uninstall" />
       </Component>
-      <Component Id="Marker">
+      <Component Id="Marker" Guid="{907E9E7C-63F9-46F5-A1D1-7D8EFCFE45AF}">
         <File Id="MsiMarker" Source="packaging/windows/AudiForm2.msi-install" />
         <RegistryValue Root="HKCU" Key="Software\AudiForm 2" Name="Marker"
                        Type="integer" Value="1" KeyPath="yes" />
       </Component>
-      <Component Id="Licence">
+      <Component Id="Licence" Guid="{743A8F8C-3DCB-4CFD-899F-DD1DF24B139C}">
         <File Id="LicenceTxt" Source="LICENSE" Name="LICENSE.txt" />
         <RegistryValue Root="HKCU" Key="Software\AudiForm 2" Name="Licence"
                        Type="integer" Value="1" KeyPath="yes" />
