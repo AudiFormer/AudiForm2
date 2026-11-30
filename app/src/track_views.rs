@@ -42,6 +42,8 @@ pub const MASTER_H: f32 = 76.0;
 
 /// A small lit-arc dial with its value beside it. Drag up/down (or
 /// sideways) to turn, Shift for fine steps, double-click for `default`.
+/// Click the value to type one: Enter or clicking away sets it, Escape
+/// leaves it as it was (see [`parse_dial_text`]).
 /// Where `v` sits on a dial's turn, 0 to 1, with `default` at the top (0.5).
 pub fn dial_pos(v: f32, lo: f32, hi: f32, default: f32) -> f32 {
     let d = default.clamp(lo, hi);
@@ -86,7 +88,71 @@ pub fn dial(
     let w = d + 4.0 + galley.size().x.max(28.0);
     let (rect, mut resp) = ui.allocate_exact_size(vec2(w, 20.0), Sense::click_and_drag());
     let knob = Rect::from_center_size(pos2(rect.left() + d / 2.0, rect.center().y), vec2(d, d));
-    if resp.double_clicked() {
+    // The value beside the knob: click it to type a value.
+    let text_r = Rect::from_min_max(pos2(knob.right() + 2.0, rect.top()), rect.max);
+    let edit_id = resp.id.with("typed");
+    let mut editing: Option<String> = ui.data(|m| m.get_temp(edit_id));
+    if editing.is_none()
+        && resp.clicked()
+        && resp
+            .interact_pointer_pos()
+            .is_some_and(|p| text_r.contains(p))
+    {
+        // Opens with the value shown, all of it selected, so typing
+        // replaces it.
+        let shown = text.clone();
+        let te = resp.id.with("typed-field");
+        let mut ts = egui::text_edit::TextEditState::default();
+        ts.cursor
+            .set_char_range(Some(egui::text::CCursorRange::two(
+                egui::text::CCursor::new(0),
+                egui::text::CCursor::new(shown.chars().count()),
+            )));
+        ts.store(ui.ctx(), te);
+        ui.memory_mut(|m| m.request_focus(te));
+        editing = Some(shown);
+    }
+    if let Some(mut buf) = editing.take() {
+        let te = resp.id.with("typed-field");
+        let field = ui.put(
+            text_r,
+            egui::TextEdit::singleline(&mut buf)
+                .id(te)
+                .font(FontId::proportional(11.0))
+                .text_color(c(th.accent))
+                .margin(vec2(2.0, 1.0))
+                .desired_width(text_r.width()),
+        );
+        let (esc, enter, dbl) = ui.input(|i| {
+            (
+                i.key_pressed(egui::Key::Escape),
+                i.key_pressed(egui::Key::Enter),
+                i.pointer.button_double_clicked(egui::PointerButton::Primary)
+                    && i.pointer.interact_pos().is_some_and(|p| text_r.contains(p)),
+            )
+        });
+        if dbl {
+            // A double-click on the value still means the default.
+            *value = default;
+            resp.mark_changed();
+            ui.memory_mut(|m| m.surrender_focus(te));
+            ui.data_mut(|m| m.remove::<String>(edit_id));
+        } else if esc {
+            ui.memory_mut(|m| m.surrender_focus(te));
+            ui.data_mut(|m| m.remove::<String>(edit_id));
+        } else if enter || field.lost_focus() {
+            if let Some(v) = parse_dial_text(&buf, lo, hi) {
+                if v != *value {
+                    *value = v;
+                    resp.mark_changed();
+                }
+            }
+            ui.memory_mut(|m| m.surrender_focus(te));
+            ui.data_mut(|m| m.remove::<String>(edit_id));
+        } else {
+            ui.data_mut(|m| m.insert_temp(edit_id, buf));
+        }
+    } else if resp.double_clicked() {
         *value = default;
         resp.mark_changed();
     } else if resp.dragged() {
@@ -163,12 +229,63 @@ pub fn dial(
             Stroke::new(2.0_f32, ca(th.accent, (40.0 * th.glow) as u8)),
         );
     }
-    p.galley(
-        pos2(knob.right() + 4.0, rect.center().y - galley.size().y / 2.0),
-        galley,
-        c(th.accent),
-    );
+    if !ui.data(|m| m.get_temp::<String>(edit_id).is_some()) {
+        p.galley(
+            pos2(knob.right() + 4.0, rect.center().y - galley.size().y / 2.0),
+            galley,
+            c(th.accent),
+        );
+    }
     resp
+}
+
+/// A value typed into a dial, within `lo..=hi`: a number with or without
+/// "+" and "dB" ("-6", "+3.5 dB"), or for a pan dial "C" (centre), "L20"
+/// or "R35". None when it is not a value.
+pub fn parse_dial_text(s: &str, lo: f32, hi: f32) -> Option<f32> {
+    let t = s.trim().to_ascii_lowercase();
+    let t = t.strip_suffix("db").unwrap_or(&t).trim();
+    let v = match t {
+        "c" | "center" | "centre" => 0.0,
+        _ => {
+            if let Some(n) = t.strip_prefix('l') {
+                -n.trim().parse::<f32>().ok()?.abs()
+            } else if let Some(n) = t.strip_prefix('r') {
+                n.trim().parse::<f32>().ok()?.abs()
+            } else {
+                t.parse::<f32>().ok()?
+            }
+        }
+    };
+    v.is_finite().then(|| v.clamp(lo, hi))
+}
+
+#[cfg(test)]
+mod dial_text_tests {
+    use super::parse_dial_text as p;
+
+    #[test]
+    fn typed_dial_values() {
+        // Volume.
+        assert_eq!(p("0", -60.0, 12.0), Some(0.0));
+        assert_eq!(p("+0", -60.0, 12.0), Some(0.0));
+        assert_eq!(p(" -6 ", -60.0, 12.0), Some(-6.0));
+        assert_eq!(p("+3.5 dB", -60.0, 12.0), Some(3.5));
+        assert_eq!(p("-4dB", -60.0, 12.0), Some(-4.0));
+        // Out of range: held at the end.
+        assert_eq!(p("20", -60.0, 12.0), Some(12.0));
+        assert_eq!(p("-100", -60.0, 12.0), Some(-60.0));
+        // Pan.
+        assert_eq!(p("C", -100.0, 100.0), Some(0.0));
+        assert_eq!(p("l20", -100.0, 100.0), Some(-20.0));
+        assert_eq!(p("R 35", -100.0, 100.0), Some(35.0));
+        assert_eq!(p("-40", -100.0, 100.0), Some(-40.0));
+        assert_eq!(p("L150", -100.0, 100.0), Some(-100.0));
+        // Not a value: the dial stays as it was.
+        assert_eq!(p("", -60.0, 12.0), None);
+        assert_eq!(p("loud", -60.0, 12.0), None);
+        assert_eq!(p("nan", -60.0, 12.0), None);
+    }
 }
 
 /// A little square key with a letter (M, S, R): outlined, filled with
@@ -977,7 +1094,7 @@ pub fn header(ui: &mut egui::Ui, st: &mut State, ti: usize, rect: Rect) {
                     let tr = &mut st.session.tracks[ti];
                     head_icon(ui, HeadIcon::Volume, &th);
                     if dial(ui, &mut tr.volume_db, -60.0..=12.0, 0.0, level_text, &th)
-                        .on_hover_text("Volume (dB). Double-click for 0 dB.")
+                        .on_hover_text("Volume (dB). Click the number to type a value; double-click for 0 dB.")
                         .changed()
                     {
                         live = true;
@@ -995,7 +1112,7 @@ pub fn header(ui: &mut egui::Ui, st: &mut State, ti: usize, rect: Rect) {
                             |v| format!("{:.0}", if v.abs() < 0.5 { 0.0 } else { v }),
                             &th,
                         )
-                        .on_hover_text("Pan. Double-click for centre.")
+                        .on_hover_text("Pan. Click the number to type a value (-100 to 100, or L/R/C); double-click for centre.")
                         .changed()
                         {
                             tr.pan = pan / 100.0;
