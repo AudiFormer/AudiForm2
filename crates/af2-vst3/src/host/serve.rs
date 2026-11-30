@@ -21,7 +21,126 @@ use super::com::Edit;
 use super::editor;
 use super::module::Module;
 use super::plugin::{Audio, Plugin};
+use super::vst2::{Vst2Audio, Vst2Plugin};
 use crate::protocol::*;
+
+/// A running plug-in's main-thread half: VST3 or VST 2.
+enum AnyPlugin {
+    V3(Plugin),
+    V2(Vst2Plugin),
+}
+
+/// A running plug-in's audio half.
+enum AnyAudio {
+    V3(Audio),
+    V2(Vst2Audio),
+}
+
+impl AnyAudio {
+    fn process(
+        &mut self,
+        input: &[f32],
+        key: Option<&[f32]>,
+        changes: &[(u32, f64)],
+        events: &[Timed],
+        out: &mut [f32],
+    ) -> bool {
+        match self {
+            AnyAudio::V3(a) => a.process(input, key, changes, events, out),
+            AnyAudio::V2(a) => a.process(input, changes, events, out),
+        }
+    }
+
+    fn reset(&mut self) {
+        match self {
+            AnyAudio::V3(a) => a.reset(),
+            AnyAudio::V2(a) => a.reset(),
+        }
+    }
+
+    fn queue(&mut self, changes: &[(u32, f64)]) {
+        match self {
+            AnyAudio::V3(a) => a.queue(changes),
+            // The main thread sets a VST 2 plug-in's controls directly.
+            AnyAudio::V2(_) => {}
+        }
+    }
+}
+
+impl AnyPlugin {
+    fn window(&self) -> &Option<editor::Window> {
+        match self {
+            AnyPlugin::V3(p) => &p.window,
+            AnyPlugin::V2(p) => &p.window,
+        }
+    }
+
+    fn window_mut(&mut self) -> &mut Option<editor::Window> {
+        match self {
+            AnyPlugin::V3(p) => &mut p.window,
+            AnyPlugin::V2(p) => &mut p.window,
+        }
+    }
+
+    fn set_params(&self, changes: &[(u32, f64)]) {
+        match self {
+            AnyPlugin::V3(p) => p.set_params(changes),
+            AnyPlugin::V2(p) => p.set_params(changes),
+        }
+    }
+
+    /// Values the audio thread already gave the processor: a VST3
+    /// controller (and its window) follows them; a VST 2 plug-in has them.
+    fn follow(&self, changes: &[(u32, f64)]) {
+        if let AnyPlugin::V3(p) = self {
+            p.set_params(changes);
+        }
+    }
+
+    fn take_edits(&self) -> Vec<Edit> {
+        match self {
+            AnyPlugin::V3(p) => p.take_edits(),
+            AnyPlugin::V2(p) => p.take_edits(),
+        }
+    }
+
+    /// A control moved in the plug-in's window: a VST3 processor hears of
+    /// it with the next block (a VST 2 plug-in has moved it itself).
+    fn edited(&self, id: u32, v: f64) {
+        if let AnyPlugin::V3(p) = self {
+            if let Ok(mut q) = p.to_audio.lock() {
+                q.push((id, v));
+            }
+        }
+    }
+
+    fn latency(&self) -> u32 {
+        match self {
+            AnyPlugin::V3(p) => p.latency(),
+            AnyPlugin::V2(p) => p.latency(),
+        }
+    }
+
+    fn state(&self) -> Result<Vec<u8>, String> {
+        match self {
+            AnyPlugin::V3(p) => p.state(),
+            AnyPlugin::V2(p) => p.state(),
+        }
+    }
+
+    fn set_state(&self, b: &[u8]) -> Result<(), String> {
+        match self {
+            AnyPlugin::V3(p) => p.set_state(b),
+            AnyPlugin::V2(p) => p.set_state(b),
+        }
+    }
+
+    fn idle(&self) {
+        if let AnyPlugin::V2(p) = self {
+            p.idle();
+        }
+    }
+}
 
 type Out = Arc<Mutex<BufWriter<io::Stdout>>>;
 
@@ -41,11 +160,18 @@ fn reply(out: &Out, id: u32, rid: u32, m: &Message) {
 }
 
 enum ToMain {
-    Control { id: u32, rid: u32, req: Request },
+    Control {
+        id: u32,
+        rid: u32,
+        req: Request,
+    },
     /// Control values that went to the processor with a block
     /// (automation, the app's moves while playing): the plug-in's own
     /// window follows them.
-    Follow { id: u32, changes: Vec<(u32, f64)> },
+    Follow {
+        id: u32,
+        changes: Vec<(u32, f64)>,
+    },
     Quit,
 }
 
@@ -53,7 +179,7 @@ pub fn serve() -> i32 {
     crate::host_process_priority();
     let out: Out = Arc::new(Mutex::new(BufWriter::new(io::stdout())));
     let (to_main, from_reader) = mpsc::channel::<ToMain>();
-    let (audio_tx, audio_rx) = mpsc::channel::<(u32, Audio)>();
+    let (audio_tx, audio_rx) = mpsc::channel::<(u32, AnyAudio)>();
     let out2 = out.clone();
     let reader = std::thread::Builder::new()
         .name("plugin-audio".into())
@@ -67,10 +193,10 @@ pub fn serve() -> i32 {
     crate::exit_now(0)
 }
 
-fn audio_loop(out: Out, to_main: mpsc::Sender<ToMain>, new_audio: mpsc::Receiver<(u32, Audio)>) {
+fn audio_loop(out: Out, to_main: mpsc::Sender<ToMain>, new_audio: mpsc::Receiver<(u32, AnyAudio)>) {
     crate::audio_priority();
     let mut stdin = io::stdin().lock();
-    let mut audios: HashMap<u32, Audio> = HashMap::new();
+    let mut audios: HashMap<u32, AnyAudio> = HashMap::new();
     let mut a = AudioIn::default();
     let mut processed: Vec<f32> = Vec::new();
     let mut bytes: Vec<u8> = Vec::new();
@@ -94,7 +220,13 @@ fn audio_loop(out: Out, to_main: mpsc::Sender<ToMain>, new_audio: mpsc::Receiver
                                 changes: a.changes.clone(),
                             });
                         }
-                        au.process(&a.samples, a.key.as_deref(), &a.changes, &a.events, &mut processed)
+                        au.process(
+                            &a.samples,
+                            a.key.as_deref(),
+                            &a.changes,
+                            &a.events,
+                            &mut processed,
+                        )
                     }
                     None => {
                         processed.copy_from_slice(&a.samples);
@@ -141,7 +273,7 @@ fn audio_loop(out: Out, to_main: mpsc::Sender<ToMain>, new_audio: mpsc::Receiver
 }
 
 struct Loaded {
-    plugin: Plugin,
+    plugin: AnyPlugin,
     params: Vec<ParamInfo>,
     /// Its window was closed at this time: it is only hidden, so opening
     /// it again is instant (building a plug-in's window can take a second
@@ -152,13 +284,13 @@ struct Loaded {
 /// How long a closed plug-in window stays ready to show again.
 const KEEP_HIDDEN: Duration = Duration::from_secs(60);
 
-fn main_loop(out: Out, rx: mpsc::Receiver<ToMain>, audio_tx: mpsc::Sender<(u32, Audio)>) {
+fn main_loop(out: Out, rx: mpsc::Receiver<ToMain>, audio_tx: mpsc::Sender<(u32, AnyAudio)>) {
     let mut modules: HashMap<PathBuf, Arc<Module>> = HashMap::new();
     let mut plugins: HashMap<u32, Loaded> = HashMap::new();
     loop {
         let wait = if plugins
             .values()
-            .any(|p| p.plugin.window.is_some() && p.hidden.is_none())
+            .any(|p| p.plugin.window().is_some() && p.hidden.is_none())
         {
             10
         } else if !plugins.is_empty() {
@@ -174,7 +306,7 @@ fn main_loop(out: Out, rx: mpsc::Receiver<ToMain>, audio_tx: mpsc::Sender<(u32, 
                 }
                 Ok(ToMain::Follow { id, changes }) => {
                     if let Some(l) = plugins.get(&id) {
-                        l.plugin.set_params(&changes);
+                        l.plugin.follow(&changes);
                     }
                 }
                 Ok(ToMain::Quit) | Err(mpsc::RecvTimeoutError::Disconnected) => return,
@@ -190,9 +322,7 @@ fn main_loop(out: Out, rx: mpsc::Receiver<ToMain>, audio_tx: mpsc::Sender<(u32, 
             for e in l.plugin.take_edits() {
                 let m = match e {
                     Edit::Param(pid, v) => {
-                        if let Ok(mut q) = l.plugin.to_audio.lock() {
-                            q.push((pid, v));
-                        }
+                        l.plugin.edited(pid, v);
                         Message::ParamEdited { id: pid, value: v }
                     }
                     Edit::Begin(pid) => Message::BeginEdit { id: pid },
@@ -216,8 +346,9 @@ fn main_loop(out: Out, rx: mpsc::Receiver<ToMain>, audio_tx: mpsc::Sender<(u32, 
         for l in plugins.values_mut() {
             if l.hidden.is_some_and(|t| t.elapsed() > KEEP_HIDDEN) {
                 l.hidden = None;
-                l.plugin.window = None;
+                *l.plugin.window_mut() = None;
             }
+            l.plugin.idle();
         }
         if !plugins.is_empty() {
             editor::pump_messages();
@@ -229,7 +360,7 @@ fn handle(
     out: &Out,
     modules: &mut HashMap<PathBuf, Arc<Module>>,
     plugins: &mut HashMap<u32, Loaded>,
-    audio_tx: &mpsc::Sender<(u32, Audio)>,
+    audio_tx: &mpsc::Sender<(u32, AnyAudio)>,
     id: u32,
     rid: u32,
     req: Request,
@@ -246,6 +377,28 @@ fn handle(
             params,
         } => {
             let path = PathBuf::from(path);
+            if crate::vst2::is_vst2_path(&path) {
+                let blob = state.as_deref().and_then(base64_decode);
+                let answer = match Vst2Plugin::load(&path, rate, blob.as_deref(), &params, &|_| {})
+                {
+                    Ok((plugin, audio, info)) => {
+                        let _ = audio_tx.send((id, AnyAudio::V2(audio)));
+                        plugins.insert(
+                            id,
+                            Loaded {
+                                plugin: AnyPlugin::V2(plugin),
+                                params: info.params.clone(),
+                                hidden: None,
+                            },
+                        );
+                        Message::Loaded(info)
+                    }
+                    Err(e) => err(&e),
+                };
+                let _ = cid;
+                reply(out, id, rid, &answer);
+                return;
+            }
             let module = match modules.get(&path) {
                 Some(m) => Ok(m.clone()),
                 None => Module::open(&path).map(|m| {
@@ -262,11 +415,11 @@ fn handle(
                         Ok((plugin, audio, info)) => {
                             // The audio half first: the app may send audio as
                             // soon as it hears back.
-                            let _ = audio_tx.send((id, audio));
+                            let _ = audio_tx.send((id, AnyAudio::V3(audio)));
                             plugins.insert(
                                 id,
                                 Loaded {
-                                    plugin,
+                                    plugin: AnyPlugin::V3(plugin),
                                     params: info.params.clone(),
                                     hidden: None,
                                 },
@@ -316,7 +469,7 @@ fn handle(
         },
         Request::CloseEditor => {
             if let Some(l) = plugins.get_mut(&id) {
-                if let Some(w) = &l.plugin.window {
+                if let Some(w) = l.plugin.window() {
                     #[cfg(windows)]
                     w.hide();
                     #[cfg(not(windows))]
@@ -327,7 +480,7 @@ fn handle(
             Message::Ok
         }
         Request::ShowBypassed { bypassed } => {
-            if let Some(w) = plugins.get(&id).and_then(|l| l.plugin.window.as_ref()) {
+            if let Some(w) = plugins.get(&id).and_then(|l| l.plugin.window().as_ref()) {
                 #[cfg(windows)]
                 w.set_bypassed(bypassed);
                 #[cfg(not(windows))]
@@ -343,21 +496,27 @@ fn handle(
 
 #[cfg(windows)]
 fn open_editor(l: &mut Loaded, title: &str, owner: u64, bypassed: bool) -> Message {
-    if let Some(w) = &l.plugin.window {
+    if let Some(w) = l.plugin.window() {
         w.set_bypassed(bypassed);
         w.set_title(title);
         w.show();
         l.hidden = None;
         return Message::Ok;
     }
-    let Some(c) = l.plugin.controller.clone() else {
-        return Message::Error {
-            message: "This plug-in has no window of its own.".into(),
-        };
+    let opened = match &l.plugin {
+        AnyPlugin::V3(p) => {
+            let Some(c) = p.controller.clone() else {
+                return Message::Error {
+                    message: "This plug-in has no window of its own.".into(),
+                };
+            };
+            editor::Window::open(&c, title, owner, bypassed, p.edits.clone())
+        }
+        AnyPlugin::V2(p) => p.open_editor(title, owner, bypassed),
     };
-    match editor::Window::open(&c, title, owner, bypassed, l.plugin.edits.clone()) {
+    match opened {
         Ok(w) => {
-            l.plugin.window = Some(w);
+            *l.plugin.window_mut() = Some(w);
             Message::Ok
         }
         Err(e) => Message::Error { message: e },

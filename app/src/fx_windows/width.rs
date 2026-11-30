@@ -68,11 +68,29 @@ fn width_text(v: f64) -> String {
 
 pub fn panel(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
     ui.add_space(4.0);
-    slider(ui, fx, env, "pan", "Center Pan", ("L", "R"), &PAN, pan_text,
-        "Moves what both sides share left or right. The notch is the center.");
+    slider(
+        ui,
+        fx,
+        env,
+        "pan",
+        "Center Pan",
+        ("L", "R"),
+        &PAN,
+        pan_text,
+        "Moves what both sides share left or right. The notch is the center.",
+    );
     ui.add_space(10.0);
-    slider(ui, fx, env, "width", "Width", ("Mono", "300%"), &WIDTH, width_text,
-        "Narrower to the left (down to mono), wider to the right. The notch is 100%: unchanged.");
+    slider(
+        ui,
+        fx,
+        env,
+        "width",
+        "Width",
+        ("Mono", "300%"),
+        &WIDTH,
+        width_text,
+        "Narrower to the left (down to mono), wider to the right. The notch is 100%: unchanged.",
+    );
     ui.add_space(4.0);
 }
 
@@ -96,7 +114,16 @@ fn slider(
             // A value box: drag it, or double-click it to type a value.
             if let Some(ctl) = fx.ctl(key).cloned() {
                 let mut bv = v;
-                let b = crate::widgets::value_box(ui, fx.uid.with(("width-box", key)), &mut bv, ctl.min, ctl.max, false, 76.0, &|x| text(x));
+                let b = crate::widgets::value_box(
+                    ui,
+                    fx.uid.with(("width-box", key)),
+                    &mut bv,
+                    ctl.min,
+                    ctl.max,
+                    false,
+                    76.0,
+                    &|x| text(x),
+                );
                 if b.changed() {
                     fx.set_live(key, bv);
                 }
@@ -107,7 +134,10 @@ fn slider(
     let w = ui.available_width().max(120.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 30.0), Sense::click_and_drag());
     let resp = resp.on_hover_text(tip);
-    let track = Rect::from_min_max(pos2(rect.left() + 10.0, rect.center().y - 2.0), pos2(rect.right() - 10.0, rect.center().y + 2.0));
+    let track = Rect::from_min_max(
+        pos2(rect.left() + 10.0, rect.center().y - 2.0),
+        pos2(rect.right() - 10.0, rect.center().y + 2.0),
+    );
     let x_of = |p: f32| track.left() + p.clamp(0.0, 1.0) * track.width();
     let p = ui.painter_at(rect.expand(2.0));
     // The track, filled from the notch to the thumb.
@@ -115,18 +145,33 @@ fn slider(
     let mid = x_of(0.5);
     let at = x_of((sc.to_pos)(v));
     p.rect_filled(
-        Rect::from_min_max(pos2(mid.min(at), track.top()), pos2(mid.max(at), track.bottom())),
+        Rect::from_min_max(
+            pos2(mid.min(at), track.top()),
+            pos2(mid.max(at), track.bottom()),
+        ),
         2.0,
         ca(th.accent, 200),
     );
     // The notch: a tick above and below, dead in the middle.
     let notch = Stroke::new(2.0_f32, c(th.text));
-    p.line_segment([pos2(mid, rect.top() + 2.0), pos2(mid, track.top() - 3.0)], notch);
-    p.line_segment([pos2(mid, track.bottom() + 3.0), pos2(mid, rect.bottom() - 2.0)], notch);
+    p.line_segment(
+        [pos2(mid, rect.top() + 2.0), pos2(mid, track.top() - 3.0)],
+        notch,
+    );
+    p.line_segment(
+        [
+            pos2(mid, track.bottom() + 3.0),
+            pos2(mid, rect.bottom() - 2.0),
+        ],
+        notch,
+    );
     // Quarter ticks, fainter.
     for q in [0.0, 0.25, 0.75, 1.0] {
         let x = x_of(q);
-        p.line_segment([pos2(x, track.bottom() + 4.0), pos2(x, rect.bottom() - 6.0)], Stroke::new(1.0_f32, ca(th.text_dim, 140)));
+        p.line_segment(
+            [pos2(x, track.bottom() + 4.0), pos2(x, rect.bottom() - 6.0)],
+            Stroke::new(1.0_f32, ca(th.text_dim, 140)),
+        );
     }
     // The thumb.
     let hot = resp.hovered() || resp.dragged();
@@ -135,14 +180,29 @@ fn slider(
     p.rect_stroke(thumb, 2.0, Stroke::new(1.0_f32, c(th.background)));
     // The ends' names under the track.
     let font = FontId::proportional(9.5);
-    p.text(pos2(track.left(), rect.bottom()), Align2::LEFT_BOTTOM, ends.0, font.clone(), c(th.text_dim));
-    p.text(pos2(track.right(), rect.bottom()), Align2::RIGHT_BOTTOM, ends.1, font, c(th.text_dim));
+    p.text(
+        pos2(track.left(), rect.bottom()),
+        Align2::LEFT_BOTTOM,
+        ends.0,
+        font.clone(),
+        c(th.text_dim),
+    );
+    p.text(
+        pos2(track.right(), rect.bottom()),
+        Align2::RIGHT_BOTTOM,
+        ends.1,
+        font,
+        c(th.text_dim),
+    );
 
     if resp.double_clicked() {
         fx.set(key, sc.notch);
         return;
     }
-    if let Some(pp) = resp.interact_pointer_pos().filter(|_| resp.dragged() || resp.clicked()) {
+    if let Some(pp) = resp
+        .interact_pointer_pos()
+        .filter(|_| resp.dragged() || resp.clicked())
+    {
         let mut pos = (pp.x - track.left()) / track.width().max(1.0);
         // Fine control with Ctrl or Shift held: a tenth of the movement.
         let fine = ui.input(|i| i.modifiers.ctrl || i.modifiers.shift);
@@ -150,7 +210,11 @@ fn slider(
             pos = (sc.to_pos)(v) + resp.drag_delta().x / track.width().max(1.0) * 0.1;
         }
         let pos = pos.clamp(0.0, 1.0);
-        let pos = if !fine && (pos - 0.5).abs() < DETENT { 0.5 } else { pos };
+        let pos = if !fine && (pos - 0.5).abs() < DETENT {
+            0.5
+        } else {
+            pos
+        };
         let nv = (sc.to_val)(pos);
         if resp.clicked() {
             fx.set(key, nv);

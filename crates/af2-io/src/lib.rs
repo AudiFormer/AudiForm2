@@ -113,6 +113,15 @@ pub fn decode_file(path: &Path) -> Result<AudioBuffer, String> {
     decode_checked(path).map(|d| d.buf)
 }
 
+/// Decodes a whole file held in memory (`ext` is its extension, as a
+/// hint: "flac", "wav", "ogg", "mp3"), as [`decode_file`] does for the
+/// general formats.
+pub fn decode_bytes(bytes: &[u8], ext: &str) -> Result<AudioBuffer, String> {
+    let src: Source = Box::new(std::io::Cursor::new(bytes.to_vec()));
+    let ext = ext.to_ascii_lowercase();
+    decode_source(src, Some(&ext), Path::new("memory")).map(|d| d.buf)
+}
+
 fn decode_checked(path: &Path) -> Result<Decoded, String> {
     match decode_own(path) {
         Ok(d) => Ok(d),

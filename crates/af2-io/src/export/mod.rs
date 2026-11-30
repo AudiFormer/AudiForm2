@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) The Audiform2 contributors.
 
-//! Writing audio files: WAV (our own streaming RIFF/RF64 writer) and FLAC
-//! (`flacenc`), with channel and sample-rate conversion on the way (the
+//! Writing audio files: WAV (our own streaming RIFF/RF64 writer), FLAC
+//! (`flacenc`) and MP3 (LAME, through `mp3lame-encoder`), with channel and sample-rate conversion on the way (the
 //! length kept exact), dither for integer depths, an optional loudness
 //! target with a true-peak ceiling, markers and tags, and a read-back
 //! check of the finished file.
 
 pub mod flac;
+pub mod mp3;
+pub mod source;
 pub mod wav;
 
 use std::fs::File;
@@ -23,15 +25,17 @@ pub enum Container {
     #[default]
     Wav,
     Flac,
+    Mp3,
 }
 
 impl Container {
-    pub const ALL: [Container; 2] = [Container::Wav, Container::Flac];
+    pub const ALL: [Container; 3] = [Container::Wav, Container::Flac, Container::Mp3];
 
     pub fn label(self) -> &'static str {
         match self {
             Container::Wav => "WAV",
             Container::Flac => "FLAC",
+            Container::Mp3 => "MP3",
         }
     }
 
@@ -39,6 +43,7 @@ impl Container {
         match self {
             Container::Wav => "wav",
             Container::Flac => "flac",
+            Container::Mp3 => "mp3",
         }
     }
 
@@ -47,6 +52,7 @@ impl Container {
         match p.extension()?.to_str()?.to_ascii_lowercase().as_str() {
             "wav" | "wave" | "bwf" | "rf64" => Some(Container::Wav),
             "flac" => Some(Container::Flac),
+            "mp3" => Some(Container::Mp3),
             _ => None,
         }
     }
@@ -60,7 +66,15 @@ impl Container {
                 SampleFormat::F32,
             ],
             Container::Flac => &[SampleFormat::I16, SampleFormat::I24],
+            // Lossy: no bit depth of its own. The encoder takes the float
+            // samples; decoders give them back as 16-bit or float.
+            Container::Mp3 => &[SampleFormat::I16],
         }
+    }
+
+    /// Lossless formats keep every sample; MP3 does not.
+    pub fn is_lossy(self) -> bool {
+        self == Container::Mp3
     }
 }
 
@@ -229,6 +243,8 @@ pub struct Options {
     pub dither: bool,
     /// FLAC compression, 0 to 8.
     pub flac_level: u8,
+    /// MP3 bitrate mode and quality.
+    pub mp3: mp3::Mp3Settings,
     pub loudness: Option<LoudnessTarget>,
     /// WAV speaker mask for more than two channels (None: the usual one).
     pub channel_mask: Option<u32>,
@@ -243,6 +259,7 @@ impl Default for Options {
             format: SampleFormat::I24,
             dither: true,
             flac_level: 8,
+            mp3: mp3::Mp3Settings::default(),
             loudness: None,
             channel_mask: None,
         }
@@ -264,7 +281,27 @@ impl Options {
     /// Whether the audio must be whole in memory before writing (rate
     /// change or loudness); otherwise it can be written as it renders.
     pub fn needs_whole(&self, source_rate: u32) -> bool {
-        self.loudness.is_some() || self.rate.is_some_and(|r| r != source_rate)
+        self.loudness.is_some() || self.out_rate(source_rate) != source_rate
+    }
+
+    /// The rate written for a source at `source_rate`: the one chosen, or
+    /// the source's; for MP3 the nearest rate it holds.
+    pub fn out_rate(&self, source_rate: u32) -> u32 {
+        let r = self.rate.unwrap_or(source_rate);
+        match self.container {
+            Container::Mp3 => mp3::nearest_rate(r),
+            _ => r,
+        }
+    }
+
+    /// The channels written for a source of `source` channels (MP3 folds
+    /// more than two to stereo).
+    pub fn out_channels(&self, source: usize) -> usize {
+        let n = self.channels.count(source);
+        match self.container {
+            Container::Mp3 => n.min(mp3::MAX_CHANNELS),
+            _ => n,
+        }
     }
 }
 
@@ -412,6 +449,7 @@ impl Quantizer {
 enum Sink {
     Wav(wav::WavWriter<BufWriter<File>>),
     Flac(Box<flac::FlacWriter<BufWriter<File>>>),
+    Mp3(Box<mp3::Mp3Writer<BufWriter<File>>>),
 }
 
 /// An open file being written block by block.
@@ -421,6 +459,8 @@ pub struct Exporter {
     format: SampleFormat,
     rate: u32,
     channels: usize,
+    /// The channels in the file (MP3 folds more than two to stereo).
+    out_channels: usize,
     quant: Option<Quantizer>,
     ints: Vec<i32>,
     frames: u64,
@@ -450,6 +490,7 @@ impl Exporter {
             ));
         }
         let file = BufWriter::with_capacity(1 << 20, File::create(path).map_err(open_err)?);
+        let mut out_channels = channels;
         let sink = match container {
             Container::Wav => {
                 let cues: Vec<wav::CuePoint> = meta
@@ -486,6 +527,18 @@ impl Exporter {
                 &meta.tags,
                 &chapter_comments(&meta.markers),
             )?)),
+            Container::Mp3 => {
+                let w = mp3::Mp3Writer::new(
+                    file,
+                    rate,
+                    channels,
+                    &opts.mp3,
+                    &meta.tags,
+                    &meta.markers,
+                )?;
+                out_channels = w.channels();
+                Sink::Mp3(Box::new(w))
+            }
         };
         Ok(Exporter {
             path: path.to_path_buf(),
@@ -493,8 +546,9 @@ impl Exporter {
             format,
             rate,
             channels,
-            quant: format
-                .is_int()
+            out_channels,
+            // MP3 takes the float samples as they are.
+            quant: (format.is_int() && container != Container::Mp3)
                 .then(|| Quantizer::new(format.bits(), opts.dither)),
             ints: Vec::new(),
             frames: 0,
@@ -517,6 +571,7 @@ impl Exporter {
         self.frames += (interleaved.len() / self.channels) as u64;
         let werr = |e: std::io::Error| format!("Could not write {}: {e}", self.path.display());
         match (&mut self.quant, &mut self.sink) {
+            (_, Sink::Mp3(m)) => m.write(interleaved),
             (None, Sink::Wav(w)) => w.write_float(interleaved).map_err(werr),
             (Some(q), sink) => {
                 self.ints.clear();
@@ -524,6 +579,7 @@ impl Exporter {
                 match sink {
                     Sink::Wav(w) => w.write_int(&self.ints).map_err(werr),
                     Sink::Flac(f) => f.write(&self.ints),
+                    Sink::Mp3(m) => m.write(interleaved),
                 }
             }
             (None, Sink::Flac(_)) => Err("FLAC needs an integer depth".into()),
@@ -556,13 +612,18 @@ impl Exporter {
         let bytes = match self.sink {
             Sink::Wav(w) => w.finish().map_err(werr)?.1,
             Sink::Flac(f) => f.finish()?.1,
+            Sink::Mp3(m) => {
+                m.finish()
+                    .map_err(|e| format!("Could not write {}: {e}", self.path.display()))?
+                    .1
+            }
         };
-        let _ = self.format;
+        let _ = (self.format, self.channels);
         Ok(Report {
             path: self.path,
             frames: self.frames,
             rate: self.rate,
-            channels: self.channels,
+            channels: self.out_channels,
             bytes,
             clipped: self.clipped,
             peak_db: db(self.peak as f64),
@@ -573,8 +634,22 @@ impl Exporter {
 
 // ------------------------------------------------------- conversion
 
+/// The left and right gains of channel `ci` when more than two fold to
+/// stereo: centre and surrounds at -3 dB, no LFE.
+pub fn fold_gains(ci: usize) -> (f32, f32) {
+    let k = std::f32::consts::FRAC_1_SQRT_2;
+    match ci {
+        0 => (1.0, 0.0),
+        1 => (0.0, 1.0),
+        2 => (k, k),
+        3 => (0.0, 0.0), // LFE
+        i if i % 2 == 0 => (k, 0.0),
+        _ => (0.0, k),
+    }
+}
+
 /// Folds or widens to `n` channels. Surround folds to stereo with the
-/// usual coefficients (centre and surrounds at -3 dB, no LFE).
+/// usual coefficients (`fold_gains`).
 pub fn convert_channels(buf: &AudioBuffer, n: usize) -> AudioBuffer {
     let have = buf.num_channels();
     if have == n || have == 0 {
@@ -584,16 +659,8 @@ pub fn convert_channels(buf: &AudioBuffer, n: usize) -> AudioBuffer {
         let frames = buf.frames();
         let mut l = vec![0.0f32; frames];
         let mut r = vec![0.0f32; frames];
-        let k = std::f32::consts::FRAC_1_SQRT_2;
         for (ci, c) in buf.channels.iter().enumerate() {
-            let (gl, gr) = match ci {
-                0 => (1.0, 0.0),
-                1 => (0.0, 1.0),
-                2 => (k, k),
-                3 => (0.0, 0.0), // LFE
-                i if i % 2 == 0 => (k, 0.0),
-                _ => (0.0, k),
-            };
+            let (gl, gr) = fold_gains(ci);
             for i in 0..frames {
                 l[i] += c[i] * gl;
                 r[i] += c[i] * gr;
@@ -678,19 +745,55 @@ pub fn apply_loudness(buf: &mut AudioBuffer, target: LoudnessTarget) -> Loudness
 
 /// Converts channels and rate (the length kept exact) and applies the
 /// loudness target.
-pub fn prepare(buf: &AudioBuffer, opts: &Options) -> (AudioBuffer, Option<LoudnessResult>) {
-    let n = opts.channels.count(buf.num_channels());
-    let mut out = convert_channels(buf, n);
-    if let Some(r) = opts.rate {
-        if r != out.rate {
-            let want = (buf.frames() as f64 * r as f64 / buf.rate as f64).round() as usize;
-            out = af2_dsp::resample::resample(&out, r);
-            for c in &mut out.channels {
-                c.resize(want, 0.0);
-            }
-        }
+/// [`af2_dsp::resample::resample`] with each channel on its own thread:
+/// the same samples, in about half the time for stereo (a 3.5-minute
+/// 64 kHz mix took 16 s to convert for MP3 on one core).
+fn resample(buf: &AudioBuffer, rate: u32) -> AudioBuffer {
+    if buf.rate == rate || buf.num_channels() < 2 {
+        return af2_dsp::resample::resample(buf, rate);
     }
-    let loud = opts.loudness.map(|t| apply_loudness(&mut out, t));
+    let ratio = rate as f64 / buf.rate as f64;
+    let channels = std::thread::scope(|sc| {
+        let hs: Vec<_> = buf
+            .channels
+            .iter()
+            .map(|c| sc.spawn(move || af2_dsp::resample::resample_channel(c, ratio)))
+            .collect();
+        hs.into_iter()
+            .map(|h| h.join().expect("resampling a channel"))
+            .collect()
+    });
+    AudioBuffer { rate, channels }
+}
+
+pub fn prepare(buf: &AudioBuffer, opts: &Options) -> (AudioBuffer, Option<LoudnessResult>) {
+    let (out, loud) = prepare_cow(buf, opts);
+    (out.into_owned(), loud)
+}
+
+/// [`prepare`], borrowing `buf` when nothing about it changes (a plain
+/// WAV or FLAC export of a long file no longer copies all of it first).
+fn prepare_cow<'a>(
+    buf: &'a AudioBuffer,
+    opts: &Options,
+) -> (std::borrow::Cow<'a, AudioBuffer>, Option<LoudnessResult>) {
+    use std::borrow::Cow;
+    let n = opts.out_channels(buf.num_channels());
+    let mut out = if n == buf.num_channels() || buf.num_channels() == 0 {
+        Cow::Borrowed(buf)
+    } else {
+        Cow::Owned(convert_channels(buf, n))
+    };
+    let r = opts.out_rate(buf.rate);
+    if r != out.rate {
+        let want = (buf.frames() as f64 * r as f64 / buf.rate as f64).round() as usize;
+        let mut o = resample(&out, r);
+        for c in &mut o.channels {
+            c.resize(want, 0.0);
+        }
+        out = Cow::Owned(o);
+    }
+    let loud = opts.loudness.map(|t| apply_loudness(out.to_mut(), t));
     (out, loud)
 }
 
@@ -702,7 +805,7 @@ pub fn export_buffer(
     opts: &Options,
     meta: &Meta,
 ) -> Result<Report, String> {
-    let (out, loud) = prepare(buf, opts);
+    let (out, loud) = prepare_cow(buf, opts);
     let format = opts.effective_format();
     let mut ex = Exporter::create(
         path,
@@ -722,7 +825,9 @@ pub fn export_buffer(
 
 /// Checks a written file decodes to `frames` frames of `channels`
 /// channels, decoding packet by packet (nothing kept in memory). RF64
-/// files are checked from their headers.
+/// files are checked from their headers. MP3 is lossy and frame-based:
+/// it has to decode, to within two frames of the length (the encoder
+/// delay and padding trimmed by the LAME info tag).
 pub fn readback_check(path: &Path, frames: u64, channels: usize) -> Result<(), String> {
     use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
     use symphonia::core::errors::Error as SymError;
@@ -748,6 +853,7 @@ pub fn readback_check(path: &Path, frames: u64, channels: usize) -> Result<(), S
             }
         }
     }
+    let lossy = Container::from_path(path) == Some(Container::Mp3);
     let file = File::open(path).map_err(|e| fail(e.to_string()))?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();
@@ -758,7 +864,10 @@ pub fn readback_check(path: &Path, frames: u64, channels: usize) -> Result<(), S
         .format(
             &hint,
             mss,
-            &FormatOptions::default(),
+            &FormatOptions {
+                enable_gapless: lossy,
+                ..Default::default()
+            },
             &MetadataOptions::default(),
         )
         .map_err(|e| fail(e.to_string()))?;
@@ -790,20 +899,35 @@ pub fn readback_check(path: &Path, frames: u64, channels: usize) -> Result<(), S
     if frames > 0 && got_ch != channels {
         return Err(fail(format!("{got_ch} channels, expected {channels}")));
     }
-    if got != frames {
+    let slack = if lossy { 2 * mp3::FRAME } else { 0 };
+    if got.abs_diff(frames) > slack {
         return Err(fail(format!("decoded {got} frames, expected {frames}")));
     }
     Ok(())
 }
 
-/// About how many bytes a file will take.
+/// About how many bytes a file will take. `frames` counts at the rate
+/// written; MP3 takes that rate as the one chosen, or else 48 kHz (see
+/// `estimate_bytes_at`).
 pub fn estimate_bytes(opts: &Options, frames: u64, channels: usize) -> u64 {
+    estimate_bytes_at(opts, frames, opts.out_rate(48_000), channels)
+}
+
+/// The same for `frames` at `rate` (the rate written). MP3 goes by its
+/// bitrate.
+pub fn estimate_bytes_at(opts: &Options, frames: u64, rate: u32, channels: usize) -> u64 {
+    if opts.container == Container::Mp3 {
+        let kbps = opts.mp3.approx_kbps(rate, opts.out_channels(channels));
+        let secs = frames as f64 / rate.max(1) as f64;
+        return (secs * kbps * 1000.0 / 8.0) as u64 + 1024;
+    }
     let ch = opts.channels.count(channels) as u64;
     let pcm = frames * ch * opts.effective_format().bytes() as u64;
     match opts.container {
         Container::Wav => pcm + 100,
         // Typical music and speech land near 55-65 % of PCM.
         Container::Flac => pcm * (66 - opts.flac_level.min(8) as u64) / 100 + 8192,
+        Container::Mp3 => unreachable!("MP3 sizes go by bitrate"),
     }
 }
 
@@ -902,6 +1026,76 @@ mod tests {
     }
 
     #[test]
+    fn a_plain_export_uses_the_audio_as_it_is() {
+        use std::borrow::Cow;
+        let b = tone(48_000, 2, 0.1, 0.5);
+        let plain = Options::default();
+        assert!(matches!(prepare_cow(&b, &plain).0, Cow::Borrowed(_)));
+        let mp3 = Options { container: Container::Mp3, ..Options::default() };
+        assert!(matches!(prepare_cow(&b, &mp3).0, Cow::Borrowed(_)), "48 kHz stereo suits MP3");
+        let mono = Options { channels: ChannelChoice::Mono, ..Options::default() };
+        let (m, _) = prepare_cow(&b, &mono);
+        assert_eq!(m.num_channels(), 1);
+        assert_eq!(*m, convert_channels(&b, 1));
+        let slow = Options { rate: Some(44_100), ..Options::default() };
+        let (r, _) = prepare_cow(&b, &slow);
+        assert_eq!(r.rate, 44_100);
+        assert_eq!(prepare(&b, &slow).0, *r);
+    }
+
+    #[test]
+    fn channels_resample_in_parallel_to_the_same_samples() {
+        let mut b = AudioBuffer::new(64_000, 2, 20_000);
+        for i in 0..20_000 {
+            b.channels[0][i] = (i as f32 * 0.013).sin() * 0.8;
+            b.channels[1][i] = (i as f32 * 0.071).cos() * 0.3;
+        }
+        for r in [48_000, 44_100, 96_000] {
+            assert_eq!(resample(&b, r), af2_dsp::resample::resample(&b, r), "{r}");
+        }
+    }
+
+    #[test]
+    fn loud_noise_in_24_bit_flac_stays_no_bigger_than_the_samples() {
+        // Loud, nearly mono noise (as a distorted or cymbal-heavy mix can
+        // be): flacenc once wrote some of its frames hundreds of times
+        // bigger than the samples (a 150 s mix came out 224 MB, and the
+        // check after saving could not read two of its frames back).
+        let n = 4096 * 12;
+        let mut rng = 0x1234_5678u32;
+        let mut next = || {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            rng as f32 / u32::MAX as f32 * 2.0 - 1.0
+        };
+        let mut src = AudioBuffer::new(44_100, 2, n);
+        for (k, i) in (0..n).enumerate() {
+            let amp = [0.1, 0.3, 0.5, 0.7][k / 4096 % 4];
+            let v = next() * amp;
+            src.channels[0][i] = v;
+            src.channels[1][i] = v;
+        }
+        let p = tmp("loud-noise.flac");
+        let opts = Options {
+            container: Container::Flac,
+            format: SampleFormat::I24,
+            dither: false,
+            ..Default::default()
+        };
+        let rep = export_buffer(&p, &src, &opts, &Meta::default()).expect("reads back whole");
+        let raw = (n * 2 * 3) as u64;
+        assert!(rep.bytes <= raw + raw / 20, "{} bytes for {raw} bytes of samples", rep.bytes);
+        let back = crate::decode_file(&p).unwrap();
+        assert_eq!(back.frames(), n);
+        let mut q = Quantizer::new(24, false);
+        for i in 0..n {
+            assert_eq!(back.channels[0][i], q.quantize(src.channels[0][i]) as f32 / 8_388_608.0, "frame {i}");
+        }
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
     fn flac_round_trip_matches_samples() {
         let src = tone(44_100, 2, 1.3, 0.7);
         for (format, level) in [
@@ -940,6 +1134,124 @@ mod tests {
             assert_eq!(&bytes[..4], b"fLaC");
             assert!(bytes.windows(16).any(|w| w == b"TITLE=Round trip"));
         }
+    }
+
+    fn rms(c: &[f32]) -> f64 {
+        (c.iter().map(|&s| s as f64 * s as f64).sum::<f64>() / c.len().max(1) as f64).sqrt()
+    }
+
+    #[test]
+    fn mp3_round_trip_length_and_level() {
+        let src = tone(44_100, 2, 1.5, 0.5);
+        for (i, mp3) in [
+            mp3::Mp3Settings {
+                mode: mp3::Mp3Mode::Cbr,
+                kbps: 128,
+                ..Default::default()
+            },
+            mp3::Mp3Settings {
+                mode: mp3::Mp3Mode::Vbr,
+                vbr_quality: 2,
+                ..Default::default()
+            },
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let p = tmp(&format!("rt-{i}.mp3"));
+            let opts = Options {
+                container: Container::Mp3,
+                mp3,
+                ..Default::default()
+            };
+            let meta = Meta {
+                tags: vec![
+                    (Tag::Title, "Round trip".into()),
+                    (Tag::Artist, "Band".into()),
+                    (Tag::Date, "2026".into()),
+                ],
+                markers: vec![MarkerOut {
+                    name: "Middle".into(),
+                    time: 0.75,
+                    length: 0.0,
+                    chapter: true,
+                }],
+            };
+            let rep = export_buffer(&p, &src, &opts, &meta).unwrap();
+            assert_eq!((rep.frames, rep.channels, rep.rate), (66_150, 2, 44_100));
+            let bytes = std::fs::read(&p).unwrap();
+            assert_eq!(&bytes[..3], b"ID3");
+            assert_eq!(rep.bytes, bytes.len() as u64);
+            // The LAME info frame (Xing for VBR, Info for CBR) is there.
+            assert!(bytes.windows(4).any(|w| w == b"Xing" || w == b"Info"));
+            if mp3.mode == mp3::Mp3Mode::Cbr {
+                // 1.5 s at 128 kbps is about 24 KB.
+                assert!((20_000..30_000).contains(&bytes.len()), "{}", bytes.len());
+            }
+            let back = crate::decode_file(&p).unwrap();
+            assert_eq!((back.rate, back.num_channels()), (44_100, 2));
+            let d = back.frames() as i64 - src.frames() as i64;
+            assert!(
+                d.unsigned_abs() <= mp3::FRAME,
+                "{:?}: {d} frames off",
+                mp3.mode
+            );
+            // Lossy, but the level holds (within half a dB).
+            for c in 0..2 {
+                let a = db(rms(&src.channels[c]));
+                let b = db(rms(&back.channels[c]));
+                assert!(
+                    (a - b).abs() < 0.5,
+                    "{:?} ch {c}: {a:.2} vs {b:.2}",
+                    mp3.mode
+                );
+            }
+            let info = crate::meta::read_info(&p, 44_100);
+            assert_eq!(info.tags.title.as_deref(), Some("Round trip"));
+            assert_eq!(info.markers.len(), 1);
+            assert_eq!(info.markers[0].name, "Middle");
+            assert_eq!(info.markers[0].time, 0.75);
+            assert!((info.markers[0].length - 0.75).abs() < 0.002);
+        }
+    }
+
+    #[test]
+    fn mp3_folds_surround_and_converts_the_rate() {
+        // 5.1 at 96 kHz, kept: written as stereo at 48 kHz, as it renders
+        // and from a whole buffer alike.
+        let src = tone(96_000, 6, 0.5, 0.3);
+        let opts = Options {
+            container: Container::Mp3,
+            ..Default::default()
+        };
+        assert!(opts.needs_whole(96_000));
+        assert_eq!((opts.out_rate(96_000), opts.out_channels(6)), (48_000, 2));
+        let p = tmp("fold.mp3");
+        let rep = export_buffer(&p, &src, &opts, &Meta::default()).unwrap();
+        assert_eq!((rep.rate, rep.channels, rep.frames), (48_000, 2, 24_000));
+        let back = crate::decode_file(&p).unwrap();
+        assert_eq!((back.rate, back.num_channels()), (48_000, 2));
+        let src48 = tone(48_000, 6, 0.5, 0.3);
+        let p = tmp("fold-stream.mp3");
+        let mut w = Exporter::create(
+            &p,
+            Container::Mp3,
+            SampleFormat::I16,
+            48_000,
+            6,
+            &opts,
+            &Meta::default(),
+        )
+        .unwrap();
+        w.push_buffer(&src48).unwrap();
+        let rep = w.finish().unwrap();
+        assert_eq!(rep.channels, 2);
+        readback_check(&p, rep.frames, rep.channels).unwrap();
+        // Mono stays mono.
+        let p = tmp("mono.mp3");
+        let rep = export_buffer(&p, &tone(32_000, 1, 0.3, 0.5), &opts, &Meta::default()).unwrap();
+        assert_eq!((rep.rate, rep.channels), (32_000, 1));
+        assert_eq!(crate::decode_file(&p).unwrap().num_channels(), 1);
     }
 
     #[test]
@@ -1009,12 +1321,20 @@ mod tests {
             chapter,
         };
         let meta = Meta {
-            markers: vec![mk("Interview", 1.5, true), mk("cue", 1.0, false), mk("Intro", 0.0, true)],
+            markers: vec![
+                mk("Interview", 1.5, true),
+                mk("cue", 1.0, false),
+                mk("Intro", 0.0, true),
+            ],
             ..Default::default()
         };
         export_buffer(&p, &src, &opts, &meta).unwrap();
         let info = crate::meta::read_info(&p, 48_000);
-        let names: Vec<(&str, f64)> = info.markers.iter().map(|m| (m.name.as_str(), m.time)).collect();
+        let names: Vec<(&str, f64)> = info
+            .markers
+            .iter()
+            .map(|m| (m.name.as_str(), m.time))
+            .collect();
         assert_eq!(names, vec![("Intro", 0.0), ("Interview", 1.5)]);
         assert_eq!(
             chapter_comments(&meta.markers)[2],
@@ -1119,7 +1439,11 @@ mod tests {
             Container::from_path(Path::new("a.wav")),
             Some(Container::Wav)
         );
-        assert_eq!(Container::from_path(Path::new("a.mp3")), None);
+        assert_eq!(
+            Container::from_path(Path::new("a.MP3")),
+            Some(Container::Mp3)
+        );
+        assert_eq!(Container::from_path(Path::new("a.ogg")), None);
     }
 
     #[test]
@@ -1134,5 +1458,12 @@ mod tests {
             ..o
         };
         assert!(estimate_bytes(&f, 44_100, 2) < 176_400);
+        // MP3 goes by the bitrate: a minute at 320 kbps is 2.4 MB.
+        let m = Options {
+            container: Container::Mp3,
+            ..o
+        };
+        let b = estimate_bytes_at(&m, 60 * 44_100, 44_100, 2);
+        assert!((2_400_000..2_410_000).contains(&b), "{b}");
     }
 }

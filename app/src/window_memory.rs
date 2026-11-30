@@ -28,7 +28,8 @@ impl WindowMemory {
     }
 
     pub fn load() -> Option<WindowMemory> {
-        let m: WindowMemory = serde_json::from_str(&std::fs::read_to_string(Self::path()).ok()?).ok()?;
+        let m: WindowMemory =
+            serde_json::from_str(&std::fs::read_to_string(Self::path()).ok()?).ok()?;
         m.sane().then_some(m)
     }
 
@@ -41,7 +42,9 @@ impl WindowMemory {
 
     /// Worth restoring: a real size, and a place not wildly off any screen.
     fn sane(&self) -> bool {
-        let finite = [self.x, self.y, self.w, self.h].iter().all(|v| v.is_finite());
+        let finite = [self.x, self.y, self.w, self.h]
+            .iter()
+            .all(|v| v.is_finite());
         finite
             && self.w >= MIN[0] * 0.5
             && self.h >= MIN[1] * 0.5
@@ -77,7 +80,8 @@ impl Tracker {
         Tracker {
             restore_max: saved.is_some_and(|m| m.maximized),
             saved,
-            off: std::env::var_os("AF2_WINDOW").is_some() || std::env::var_os("AF2_SCREENSHOT").is_some(),
+            off: std::env::var_os("AF2_WINDOW").is_some()
+                || std::env::var_os("AF2_SCREENSHOT").is_some(),
             ..Tracker::default()
         }
     }
@@ -89,7 +93,13 @@ impl Tracker {
         self.frames += 1;
         let (outer, inner, maximized, minimized, monitor) = ctx.input(|i| {
             let v = i.viewport();
-            (v.outer_rect, v.inner_rect, v.maximized, v.minimized, v.monitor_size)
+            (
+                v.outer_rect,
+                v.inner_rect,
+                v.maximized,
+                v.minimized,
+                v.monitor_size,
+            )
         });
         // Brought back off every screen (a screen since unplugged): put it
         // where it can be seen.
@@ -115,7 +125,9 @@ impl Tracker {
         if minimized == Some(true) {
             return;
         }
-        let (Some(outer), Some(inner)) = (outer, inner) else { return };
+        let (Some(outer), Some(inner)) = (outer, inner) else {
+            return;
+        };
         let mut m = self.now.or(self.saved).unwrap_or(WindowMemory {
             x: outer.left(),
             y: outer.top(),
@@ -141,7 +153,10 @@ impl Tracker {
             self.changed = Some(Instant::now());
         }
         // Written once it has stayed put a second (not on every frame of a drag).
-        if self.changed.is_some_and(|t| t.elapsed() > Duration::from_secs(1)) {
+        if self
+            .changed
+            .is_some_and(|t| t.elapsed() > Duration::from_secs(1))
+        {
             self.flush();
         } else if self.changed.is_some() {
             ctx.request_repaint_after(Duration::from_millis(1100));
@@ -166,12 +181,26 @@ mod tests {
 
     #[test]
     fn only_a_sensible_window_is_restored() {
-        let ok = WindowMemory { x: 100.0, y: 50.0, w: 1400.0, h: 900.0, maximized: false };
+        let ok = WindowMemory {
+            x: 100.0,
+            y: 50.0,
+            w: 1400.0,
+            h: 900.0,
+            maximized: false,
+        };
         assert!(ok.sane());
         assert!(!WindowMemory { w: 10.0, ..ok }.sane());
         assert!(!WindowMemory { x: f32::NAN, ..ok }.sane());
         assert!(!WindowMemory { y: -90_000.0, ..ok }.sane());
         // Opened no smaller than the minimum.
-        assert_eq!(WindowMemory { w: 600.0, h: 400.0, ..ok }.size(), MIN);
+        assert_eq!(
+            WindowMemory {
+                w: 600.0,
+                h: 400.0,
+                ..ok
+            }
+            .size(),
+            MIN
+        );
     }
 }

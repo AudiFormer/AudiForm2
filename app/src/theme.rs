@@ -92,6 +92,39 @@ pub struct Theme {
     /// in a breeze, in gusts (0 = still; about 0.5 is a breeze, 1 a wind).
     #[serde(skip_serializing_if = "is_zero")]
     pub wind: f32,
+    /// A neon sign title (`title_picture`) that hums, and now and then
+    /// stutters a letter dark, as old signs do (0 = steady; 1 = an old
+    /// sign after closing; see `mall_life.rs`).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub neon_life: f32,
+    /// Pastel shapes (squiggles, triangles, rings, dots) drifting over the
+    /// editor's backdrop art (0 = none; 1 = a full scatter).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub confetti: f32,
+    /// Light from a fountain playing on the glazed tiles (0 = none).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub fountain: f32,
+    /// A theme that follows the clock: the name of the theme it turns into
+    /// after dusk (it blends over an hour and a half at dusk and dawn).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub live: String,
+    /// How far into the `live` theme's night it is now (0 = day, 1 =
+    /// night). Worked out each frame; never saved.
+    #[serde(skip)]
+    pub live_mix: f32,
+    /// This is a live theme as blended for now (not as chosen).
+    #[serde(skip)]
+    pub live_blended: bool,
+    /// Width of the `columns` down the window's edges, points (0: 26).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub column_width: f32,
+    /// Height of the band under the menu bar, points (0: 14).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub band_height: f32,
+    /// The menu, tool and status bars run the window's full width, the
+    /// `columns` only between them (off: the columns run the full height).
+    #[serde(skip_serializing_if = "is_false")]
+    pub bars_full_width: bool,
     /// Listed only while in use; opened by its phrase.
     pub hidden: bool,
     /// SHA-256 (hex) of the lowercase phrase that opens a hidden theme.
@@ -152,6 +185,13 @@ pub struct Theme {
     /// the theme's colours.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub icon: String,
+    /// The theme's start-up jingle, played with its splash or boot
+    /// sequence (see `jingles.rs`): a built-in one (`zero-point`,
+    /// `mall-day`...), or a theme file's own sound by its file name
+    /// (`"x.flac"`, `.wav`, `.ogg`, `.mp3`, in its `assets` or beside it),
+    /// or empty for none.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub jingle: String,
 }
 
 fn is_false(x: &bool) -> bool {
@@ -252,6 +292,15 @@ impl Theme {
             vignette: 1.0,
             caustics: 0.0,
             wind: 0.0,
+            neon_life: 0.0,
+            confetti: 0.0,
+            fountain: 0.0,
+            live: String::new(),
+            live_mix: 0.0,
+            live_blended: false,
+            column_width: 0.0,
+            band_height: 0.0,
+            bars_full_width: false,
             hidden: false,
             unlock: String::new(),
             columns: String::new(),
@@ -277,6 +326,7 @@ impl Theme {
             chrome: String::new(),
             font: String::new(),
             icon: String::new(),
+            jingle: "zero-point".into(),
         }
     }
 
@@ -284,6 +334,8 @@ impl Theme {
     pub fn solar_flare() -> Theme {
         Theme {
             name: "Solar Flare".into(),
+            jingle: "solar-flare".into(),
+            icon: "solar".into(),
             background: [8, 4, 2],
             panel: [16, 9, 4],
             panel_raised: [32, 18, 8],
@@ -320,6 +372,8 @@ impl Theme {
     pub fn neon_abyss() -> Theme {
         Theme {
             name: "Neon Abyss".into(),
+            jingle: "neon-abyss".into(),
+            icon: "abyss".into(),
             author: "AudiForm 2".into(),
             dark: true,
             background: [7, 8, 14],
@@ -385,6 +439,8 @@ impl Theme {
     pub fn synth_sunset() -> Theme {
         Theme {
             name: "Synth Sunset".into(),
+            jingle: "synth-sunset".into(),
+            icon: "sunset".into(),
             background: [18, 8, 28],
             panel: [28, 12, 40],
             panel_raised: [42, 18, 58],
@@ -495,7 +551,18 @@ impl Theme {
         v.code_bg_color = c(self.panel_raised);
         v.hyperlink_color = c(self.accent);
         v.selection.bg_fill = ca(self.accent, 90);
-        v.selection.stroke = Stroke::new(1.0_f32, c(self.accent));
+        // A picked button's words: the accent where it reads on the picked
+        // fill, else the theme's text.
+        let picked = {
+            let p = lerp(self.panel, self.accent, 90.0 / 255.0);
+            [p.r(), p.g(), p.b()]
+        };
+        let sel_text = if crate::mall_life::contrast(self.accent, picked) >= 3.0 {
+            self.accent
+        } else {
+            self.text
+        };
+        v.selection.stroke = Stroke::new(1.0_f32, c(sel_text));
         v.window_rounding = r;
         v.menu_rounding = r;
         v.window_stroke = Stroke::new(1.0_f32, c(self.border));
@@ -541,6 +608,9 @@ impl Theme {
         }
         if crate::backlit::on(self) {
             crate::backlit::visuals(self, &mut v);
+        }
+        if crate::marker::on(self) {
+            crate::marker::visuals(self, &mut v);
         }
         ctx.set_visuals(v);
         let mut style = (*ctx.style()).clone();
@@ -706,13 +776,16 @@ pub fn resolve(t: Theme) -> Theme {
 /// added to `.af2theme` files.
 const GROUPS: [(Option<&str>, &[&str]); 4] = [
     (None, &["Zero Point", "Studio Lite", SYSTEM_NAME]),
-    (Some("Neon"), &["Solar Flare", "Neon Abyss", "Synth Sunset", "Prism"]),
+    (
+        Some("Neon"),
+        &["Solar Flare", "Neon Abyss", "Synth Sunset", "Prism"],
+    ),
     (Some("Legacy"), &["Phosphor", "Grey Desktop '95", "Analog"]),
     (
         Some("Aesthetics"),
         &[
             "Mall Pastel '95 (モール・パステル '95)",
-            "Mall Pastel '95 Night (モール・パステル '95 ナイト)",
+            "Mall Pastel '95 Live (モール・パステル '95 ライブ)",
             "Moonlight Aero",
             "Undercurrent",
         ],
@@ -739,7 +812,12 @@ pub fn grouped(themes: &[Theme]) -> Vec<(Option<&'static str>, Vec<usize>)> {
             out.push((head, idx));
         }
     }
-    let rest: Vec<usize> = (0..themes.len()).filter(|&i| !placed[i]).collect();
+    // Mall Pastel '95 Night is the Night phase of Mall Pastel '95 (and
+    // what the Live theme turns into), not a list entry of its own.
+    let night = Theme::mall_pastel_95_night().name;
+    let rest: Vec<usize> = (0..themes.len())
+        .filter(|&i| !placed[i] && themes[i].name != night)
+        .collect();
     if !rest.is_empty() {
         out.push((Some("Your Themes"), rest));
     }
@@ -754,7 +832,9 @@ pub fn user_dir() -> std::path::PathBuf {
 /// Theme files from before 2.0.4 (`.af27theme`) renamed to `.af2theme`
 /// (left as they are when a file of the new name is already there).
 fn rename_old_themes(dir: &std::path::Path) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
     for p in rd.flatten().map(|e| e.path()) {
         if p.extension().is_some_and(|e| e == "af27theme") {
             let new = p.with_extension("af2theme");
@@ -773,7 +853,10 @@ pub fn load_all(dir: &std::path::Path) -> Vec<Theme> {
             .flatten()
             .map(|e| e.path())
             // Old files that could not be renamed still load.
-            .filter(|p| p.extension().is_some_and(|e| e == "af2theme" || e == "af27theme"))
+            .filter(|p| {
+                p.extension()
+                    .is_some_and(|e| e == "af2theme" || e == "af27theme")
+            })
             .collect();
         paths.sort();
         for p in paths {
@@ -809,16 +892,31 @@ mod tests {
             ..Theme::default()
         });
         let g = grouped(&themes);
-        let names = |k: usize| -> Vec<&str> { g[k].1.iter().map(|&i| themes[i].name.as_str()).collect() };
+        let names =
+            |k: usize| -> Vec<&str> { g[k].1.iter().map(|&i| themes[i].name.as_str()).collect() };
         assert_eq!(g[0].0, None);
         assert_eq!(names(0), ["Zero Point", "Studio Lite", SYSTEM_NAME]);
         let heads: Vec<_> = g.iter().map(|x| x.0).collect();
-        assert_eq!(heads, [None, Some("Neon"), Some("Legacy"), Some("Aesthetics"), Some("Your Themes")]);
+        assert_eq!(
+            heads,
+            [
+                None,
+                Some("Neon"),
+                Some("Legacy"),
+                Some("Aesthetics"),
+                Some("Your Themes")
+            ]
+        );
         assert_eq!(names(4), ["My Own"]);
-        // Every built-in has a group (none falls into "Your Themes").
+        // Every built-in has a group (none falls into "Your Themes"), but
+        // Mall Pastel '95 Night, which is a phase of Mall Pastel '95.
+        let night = Theme::mall_pastel_95_night().name;
         let mut all: Vec<usize> = g.iter().flat_map(|x| x.1.clone()).collect();
         all.sort_unstable();
-        assert_eq!(all, (0..themes.len()).collect::<Vec<_>>());
+        let want: Vec<usize> = (0..themes.len())
+            .filter(|&i| themes[i].name != night)
+            .collect();
+        assert_eq!(all, want);
     }
 
     #[test]
@@ -936,14 +1034,25 @@ mod system_light_dark {
         for sys in [egui::Theme::Light, egui::Theme::Dark] {
             for th in Theme::builtins() {
                 let ctx = egui::Context::default();
-                let input = egui::RawInput { system_theme: Some(sys), ..Default::default() };
+                let input = egui::RawInput {
+                    system_theme: Some(sys),
+                    ..Default::default()
+                };
                 let _ = ctx.run(input.clone(), |ctx| th.apply(ctx));
                 let _ = ctx.run(input, |_| {});
                 let v = ctx.style().visuals.clone();
                 assert_eq!(v.dark_mode, th.dark, "{} under a {sys:?} system", th.name);
-                assert_eq!(ctx.theme(), if th.dark { egui::Theme::Dark } else { egui::Theme::Light }, "{}", th.name);
+                assert_eq!(
+                    ctx.theme(),
+                    if th.dark {
+                        egui::Theme::Dark
+                    } else {
+                        egui::Theme::Light
+                    },
+                    "{}",
+                    th.name
+                );
             }
         }
     }
 }
-

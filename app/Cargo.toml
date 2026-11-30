@@ -55,6 +55,11 @@ libc = "0.2"
 
 # The System theme reads Windows' light or dark mode and accent from the
 # registry (MIT; already in the tree through embed-resource).
+[target.'cfg(target_os = "macos")'.dependencies]
+# localtime_r, for the Mall Pastel '95 Live theme's clock (already in the
+# tree).
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
 

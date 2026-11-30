@@ -100,6 +100,8 @@ struct Voice {
     rng: u32,
     /// Air: its two high-pass stages per side (last input, output).
     air: [[f32; 4]; 2],
+    /// Low cut: its high-pass per side (last input, output).
+    lc: [[f32; 2]; 2],
 }
 
 impl Voice {
@@ -131,6 +133,7 @@ impl Voice {
             drt: [0.0; 2],
             rng: 1,
             air: [[0.0; 4]; 2],
+            lc: [[0.0; 2]; 2],
         }
     }
 
@@ -206,6 +209,7 @@ impl Voice {
         self.sub = 0.0;
         self.flt = [FState::default(); 2];
         self.air = [[0.0; 4]; 2];
+        self.lc = [[0.0; 2]; 2];
     }
 }
 
@@ -290,8 +294,7 @@ impl Engine {
             wave2: x.osc2_wave.unwrap_or(inst.wave),
             ..Derived::default()
         };
-        d.osc2_same =
-            (d.r2 - d.r1).abs() < 1e-7 && d.wave2 == inst.wave && !x.sync && x.fm2 <= 0.0;
+        d.osc2_same = (d.r2 - d.r1).abs() < 1e-7 && d.wave2 == inst.wave && !x.sync && x.fm2 <= 0.0;
         for u in 0..MAXU {
             let f = if n > 1 {
                 u as f32 / (n - 1) as f32 - 0.5
@@ -599,6 +602,9 @@ impl Engine {
         // Air's high-pass (two one-pole stages near 5 kHz) and level.
         let air_a = 1.0 / (1.0 + TAU * 5000.0 * dtf);
         let air_g = x.air.clamp(0.0, 1.0);
+        // Low cut's one-pole high-pass (off at 0).
+        let lc_on = x.low_cut > 0.0;
+        let lc_a = 1.0 / (1.0 + TAU * x.low_cut.clamp(1.0, 0.4 / dtf) * dtf);
         for i in 0..l.len() {
             let tl = (t - v.start + dt * i as f64) as f32;
             let env = if x.env_curve > 0.0 {
@@ -687,6 +693,22 @@ impl Engine {
                     sl += s;
                 }
             }
+            if lc_on {
+                let h = &mut v.lc;
+                h[0][1] = lc_a * (h[0][1] + sl - h[0][0]);
+                h[0][0] = sl;
+                sl = h[0][1];
+                if d.stereo {
+                    h[1][1] = lc_a * (h[1][1] + sr - h[1][0]);
+                    h[1][0] = sr;
+                    sr = h[1][1];
+                }
+                for y in h.iter_mut().flatten() {
+                    if y.abs() < 1e-20 {
+                        *y = 0.0;
+                    }
+                }
+            }
             let mut g = env * gain * d.uni_gain * v.again;
             if x.lfo_amp > 0.0 {
                 g *= 1.0 - x.lfo_amp.min(1.0) * 0.5 * (1.0 - lfo[i]);
@@ -761,6 +783,39 @@ mod curve_tests {
         // Released early: also falls on the curve, from where it was.
         let rel = curved_envelope(&inst, 0.67, 0.75, 0.5);
         assert!(rel > 0.0 && rel < envelope(&inst, 0.75, 0.5));
+    }
+
+    #[test]
+    fn low_cut_thins_the_fundamental_and_keeps_the_top() {
+        use crate::synth::{note, Synth};
+        // A held saw at 110 Hz, its level at harmonic `h`.
+        let level = |low_cut: f32, h: f32| {
+            let mut inst = Instrument {
+                cutoff: 18_000.0,
+                resonance: 0.0,
+                sustain: 1.0,
+                ..Instrument::default()
+            };
+            inst.ext.osc2_level = 0.0;
+            inst.ext.low_cut = low_cut;
+            let rate = 48_000;
+            let mut s = Synth::new(inst, vec![note(0.0, 1.0, 45, 100, 0.0)], rate);
+            let n = 24_000;
+            let (mut l, mut r) = (vec![0.0f32; n], vec![0.0f32; n]);
+            s.render(0.0, 1.0 / rate as f64, &mut l, &mut r);
+            let x = &l[12_000..];
+            let w = std::f32::consts::TAU * 110.0 * h / rate as f32;
+            let (c, sn) = x.iter().enumerate().fold((0.0, 0.0), |(c, s), (k, v)| {
+                (c + v * (w * k as f32).cos(), s + v * (w * k as f32).sin())
+            });
+            (c * c + sn * sn).sqrt()
+        };
+        // Off by default, so older sessions sound as before.
+        assert_eq!(af2_core::synth_model::SynthControls::default().low_cut, 0.0);
+        // At 2 kHz: the fundamental falls by some 25 dB, the 30th
+        // harmonic (3.3 kHz) by under 3 dB.
+        assert!(level(2000.0, 1.0) < level(0.0, 1.0) * 0.08);
+        assert!(level(2000.0, 30.0) > level(0.0, 30.0) * 0.7);
     }
 }
 
@@ -1118,6 +1173,406 @@ impl Engine {
             if n.end + rel > t0 {
                 self.note_on(t0, n.start, k as u32, *n);
             }
+        }
+    }
+}
+
+/// Property and fuzz tests over the built-in synth: every model, chords
+/// at several velocities, rates and voice counts, live keys, and every
+/// control pushed to its ends and to random values. No NaN, no stuck
+/// note after release, levels within a sane range, tails to true zero.
+/// Every random choice comes from a fixed seed.
+#[cfg(test)]
+mod synth_fuzz_tests {
+    use super::*;
+    use crate::synth::{note, Synth};
+    use af2_core::synth_model::SynthModel;
+
+    /// Whether the processor did arithmetic on a denormal number since the
+    /// flags were last cleared (x86's sticky MXCSR "denormal operand" flag,
+    /// for f32 and f64 alike): sees a memory stuck in denormals even when
+    /// the sound that comes out is not. Elsewhere it reports nothing.
+    mod denormal_watch {
+        #[cfg(target_arch = "x86_64")]
+        #[allow(deprecated)]
+        pub fn clear() {
+            use std::arch::x86_64::{_mm_getcsr, _mm_setcsr};
+            // SAFETY: only the sticky exception flags (bits 0-5) are cleared.
+            unsafe { _mm_setcsr(_mm_getcsr() & !0x3f) }
+        }
+
+        #[cfg(target_arch = "x86_64")]
+        #[allow(deprecated)]
+        pub fn touched() -> bool {
+            use std::arch::x86_64::_mm_getcsr;
+            // SAFETY: reads the control and status register.
+            unsafe { _mm_getcsr() & 0x2 != 0 }
+        }
+
+        #[cfg(not(target_arch = "x86_64"))]
+        pub fn clear() {}
+
+        #[cfg(not(target_arch = "x86_64"))]
+        pub fn touched() -> bool {
+            false
+        }
+    }
+
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        }
+        fn unit(&mut self) -> f32 {
+            (self.next() >> 40) as f32 / (1u64 << 24) as f32
+        }
+        fn pick<T: Copy>(&mut self, v: &[T]) -> T {
+            v[(self.next() % v.len() as u64) as usize]
+        }
+    }
+
+    const RATES: [u32; 6] = [22_050, 44_100, 48_000, 64_000, 96_000, 192_000];
+
+    /// Renders `secs` from `t0` in blocks of changing size; the peak.
+    fn play(s: &mut Synth, rate: u32, t0: f64, secs: f64, sizes: &[usize]) -> (f32, bool, usize) {
+        let dt = 1.0 / rate as f64;
+        let total = (secs * rate as f64) as usize;
+        let (mut l, mut r) = (vec![0.0f32; 4096], vec![0.0f32; 4096]);
+        let (mut done, mut k, mut peak, mut finite, mut sub) = (0, 0, 0.0f32, true, 0);
+        while done < total {
+            let n = sizes[k % sizes.len()].min(total - done).max(1);
+            k += 1;
+            l[..n].fill(0.0);
+            r[..n].fill(0.0);
+            s.render(t0 + done as f64 * dt, dt, &mut l[..n], &mut r[..n]);
+            for v in l[..n].iter().chain(&r[..n]) {
+                finite &= v.is_finite();
+                peak = peak.max(v.abs());
+                sub += v.is_subnormal() as usize;
+            }
+            done += n;
+        }
+        (peak, finite, sub)
+    }
+
+    /// A four-note chord at `vel`, held half a second from 0.1 s.
+    fn chord(vel: u8) -> Vec<crate::synth::Note> {
+        [48u8, 55, 60, 64]
+            .iter()
+            .enumerate()
+            .map(|(k, p)| note(0.1, 0.6, *p, vel, k as f32 * 0.5 - 0.75))
+            .collect()
+    }
+
+    /// The longest the instrument may sound after its keys come up: the
+    /// release, the effects' tails, a little slack.
+    fn tail(inst: &Instrument) -> f64 {
+        let x = inst.ext;
+        let mut t = inst.release.max(0.001) as f64 + 0.1;
+        if x.echo > 0.0 {
+            // Repeats falling by the feedback each time, from full scale
+            // to under -100 dB, the loop's low-pass helping.
+            let fb = x.echo_feedback.clamp(0.0, 0.9).max(0.05) as f64;
+            let repeats = (-100.0 / (20.0 * fb.log10())).ceil();
+            t += repeats * x.echo_time.clamp(0.02, ECHO_MAX) as f64;
+        }
+        if x.chorus > 0.0 {
+            t += CHORUS_MAX as f64;
+        }
+        t
+    }
+
+    #[test]
+    fn every_synth_model_plays_chords_cleanly_and_stops() {
+        let mut problems = Vec::new();
+        for model in SynthModel::ALL {
+            for (ri, &rate) in RATES.iter().enumerate() {
+                for voices in [1u8, 4, 16] {
+                    for vel in [1u8, 64, 127] {
+                        let mut inst = model.preset();
+                        inst.ext.voices = voices;
+                        let mut s = Synth::new(inst, chord(vel), rate);
+                        let sizes = [[1usize, 32, 480, 4096][ri % 4], 77];
+                        let (peak, finite, _) = play(&mut s, rate, 0.0, 0.7, &sizes);
+                        let what = format!("{model:?} {rate} Hz {voices} voices vel {vel}");
+                        if !finite {
+                            problems.push(format!("{what}: NaN"));
+                        }
+                        // A chord of four at full velocity: well under +12
+                        // dBFS; even the softest note is heard.
+                        if peak > 4.0 {
+                            problems.push(format!("{what}: peak {peak}"));
+                        }
+                        // Velocity 1 plays some 90 dB down, by design.
+                        if peak < if vel == 1 { 1e-6 } else { 1e-4 } {
+                            problems.push(format!("{what}: silent ({peak})"));
+                        }
+                        // After the keys come up and the tail has gone: silence.
+                        let after = tail(&inst);
+                        let _ = play(&mut s, rate, 0.7, after, &sizes);
+                        denormal_watch::clear();
+                        let (rest, _, sub) = play(&mut s, rate, 0.7 + after, 0.3, &sizes);
+                        if denormal_watch::touched() && !inst.is_classic() {
+                            problems
+                                .push(format!("{what}: computing with denormals after release"));
+                        }
+                        if rest > 1e-4 {
+                            problems
+                                .push(format!("{what}: still {rest} {after:.1} s after release"));
+                        }
+                        // The untouched instrument plays through the original
+                        // engine (synth.rs), whose output filter keeps no
+                        // guard against denormals: left to that engine.
+                        if sub > 0 && !inst.is_classic() {
+                            problems.push(format!("{what}: {sub} denormals after release"));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            problems.is_empty(),
+            "{} problems\n{}",
+            problems.len(),
+            problems.join("\n")
+        );
+    }
+
+    #[test]
+    fn keys_played_by_hand_all_stop() {
+        let mut problems = Vec::new();
+        for model in SynthModel::ALL {
+            for &rate in &[22_050u32, 48_000, 192_000] {
+                let inst = model.preset();
+                let mut s = Synth::live(inst, rate);
+                let dt = 1.0 / rate as f64;
+                let (mut l, mut r) = (vec![0.0f32; 480], vec![0.0f32; 480]);
+                let mut t = 0.0;
+                // More keys than voices, pressed and let go in a tangle;
+                // some let go twice, one never let go until all-off.
+                let key = |k: u32| (36 + (k * 7) % 48) as u8;
+                for k in 0..40u32 {
+                    s.key_on(t, key(k), (1 + (k * 37) % 127) as u8, 0.0);
+                    s.render(t, dt, &mut l, &mut r);
+                    t += 480.0 * dt;
+                    if k % 3 == 0 {
+                        s.key_off(t, key(k));
+                        s.key_off(t, key(k));
+                    }
+                }
+                for k in 0..40u32 {
+                    s.key_off(t, key(k));
+                }
+                s.keys_off(t);
+                let after = tail(&inst);
+                let (_, finite, _) = play(&mut s, rate, t, after, &[480]);
+                let (rest, _, _) = play(&mut s, rate, t + after, 0.3, &[480]);
+                if !finite || rest > 1e-4 {
+                    problems.push(format!(
+                        "{model:?} {rate}: finite {finite}, still {rest} after all keys up"
+                    ));
+                }
+            }
+        }
+        assert!(
+            problems.is_empty(),
+            "{} problems\n{}",
+            problems.len(),
+            problems.join("\n")
+        );
+    }
+
+    fn random_controls(rng: &mut Rng, extreme: bool) -> Instrument {
+        let u = |rng: &mut Rng, lo: f32, hi: f32| {
+            if extreme {
+                if rng.next() % 2 == 0 {
+                    lo
+                } else {
+                    hi
+                }
+            } else {
+                lo + (hi - lo) * rng.unit()
+            }
+        };
+        let mut i = Instrument {
+            wave: rng.pick(&[
+                Wave::Sine,
+                Wave::Triangle,
+                Wave::Saw,
+                Wave::Square,
+                Wave::Pulse,
+            ]),
+            detune: u(rng, -100.0, 100.0),
+            attack: u(rng, 0.0, 2.0),
+            decay: u(rng, 0.0, 4.0),
+            sustain: u(rng, 0.0, 1.0),
+            release: u(rng, 0.0, 3.0),
+            cutoff: u(rng, 20.0, 20_000.0),
+            resonance: u(rng, 0.0, 1.0),
+            gain_db: u(rng, -24.0, 6.0),
+            ..Instrument::default()
+        };
+        let x = &mut i.ext;
+        x.osc1_octave = rng.pick(&[-3, 0, 3]);
+        x.osc1_semi = rng.pick(&[-12, 0, 12]);
+        x.osc1_fine = u(rng, -100.0, 100.0);
+        x.osc1_level = u(rng, 0.0, 1.0);
+        x.osc2_wave = rng.pick(&[None, Some(Wave::Sine), Some(Wave::Pulse), Some(Wave::Saw)]);
+        x.osc2_octave = rng.pick(&[-3, 0, 3]);
+        x.osc2_semi = rng.pick(&[-12, 0, 7]);
+        x.osc2_level = u(rng, 0.0, 1.0);
+        x.osc2_env = u(rng, -48.0, 48.0);
+        x.sync = rng.next() % 2 == 0;
+        x.pw = u(rng, 0.05, 0.95);
+        x.sub = u(rng, 0.0, 1.0);
+        x.noise = u(rng, 0.0, 1.0);
+        x.air = u(rng, 0.0, 1.0);
+        x.fm = u(rng, 0.0, 10.0);
+        x.fm_ratio = u(rng, 0.25, 16.0);
+        x.fm2 = u(rng, 0.0, 10.0);
+        x.fm_decay = u(rng, 0.0, 10.0);
+        x.filter_type = rng.pick(&[
+            FilterType::LowPass,
+            FilterType::HighPass,
+            FilterType::BandPass,
+        ]);
+        x.filter_kind = rng.pick(&[FilterKind::Classic, FilterKind::Ladder]);
+        x.drive = u(rng, 0.0, 1.0);
+        x.key_track = u(rng, 0.0, 2.0);
+        x.filter_env = u(rng, -6.0, 6.0);
+        x.vel_filter = u(rng, 0.0, 4.0);
+        x.f_attack = u(rng, 0.0, 2.0);
+        x.f_decay = u(rng, 0.0, 4.0);
+        x.f_sustain = u(rng, 0.0, 1.0);
+        x.f_release = u(rng, 0.0, 4.0);
+        x.lfo_shape = rng.pick(&[
+            LfoShape::Sine,
+            LfoShape::Triangle,
+            LfoShape::Square,
+            LfoShape::Saw,
+            LfoShape::SampleHold,
+        ]);
+        x.lfo_rate = u(rng, 0.01, 50.0);
+        x.lfo_depth = u(rng, 0.0, 1.0);
+        x.lfo_pitch = u(rng, 0.0, 24.0);
+        x.lfo_filter = u(rng, 0.0, 6.0);
+        x.lfo_pwm = u(rng, 0.0, 0.45);
+        x.lfo_amp = u(rng, 0.0, 1.0);
+        x.glide = u(rng, 0.0, 2.0);
+        x.mode = rng.pick(&[VoiceMode::Poly, VoiceMode::Mono, VoiceMode::Legato]);
+        x.voices = rng.pick(&[1, 2, 8, 16]);
+        x.unison = rng.pick(&[1, 3, 5]);
+        x.spread = u(rng, 0.0, 100.0);
+        x.width = u(rng, 0.0, 1.0);
+        x.velocity = u(rng, 0.0, 1.0);
+        x.env_curve = u(rng, 0.0, 1.0);
+        x.accent = u(rng, 0.0, 1.0);
+        x.chorus = u(rng, 0.0, 1.0);
+        x.chorus_rate = u(rng, 0.01, 10.0);
+        x.chorus_depth = u(rng, 0.0, 1.0);
+        x.analog = u(rng, 0.0, 1.0);
+        x.crush_bits = rng.pick(&[0.0, 1.0, 8.0, 16.0]);
+        x.crush_down = u(rng, 1.0, 32.0);
+        x.echo = u(rng, 0.0, 1.0);
+        x.echo_time = u(rng, 0.02, 2.0);
+        x.echo_feedback = u(rng, 0.0, 0.9);
+        i
+    }
+
+    #[test]
+    fn any_synth_settings_stay_finite_bounded_and_stop() {
+        let mut rng = Rng(0x5eed_1234_abcd_ef01);
+        let mut problems = Vec::new();
+        for round in 0..120 {
+            let inst = random_controls(&mut rng, round % 3 == 0);
+            let rate = RATES[round % RATES.len()];
+            // Accents, the loop and stacks can add up; still bounded.
+            let mut s = Synth::new(inst, chord((1 + (round * 41) % 127) as u8), rate);
+            let held = 0.7 + inst.attack.max(0.0) as f64 + inst.decay.max(0.0) as f64 * 0.2;
+            let (peak, finite, _) = play(&mut s, rate, 0.0, held.min(3.0), &[480, 1, 4096, 33]);
+            let what = format!("round {round} {rate} Hz {inst:?}");
+            if !finite || peak > 16.0 {
+                problems.push(format!("{what}: finite {finite} peak {peak}"));
+                continue;
+            }
+            let t = held.min(3.0);
+            let after =
+                tail(&inst).max(0.0) + inst.attack.max(0.0) as f64 + inst.decay.max(0.0) as f64;
+            let _ = play(&mut s, rate, t, after, &[4096]);
+            denormal_watch::clear();
+            let (rest, finite, sub) = play(&mut s, rate, t + after, 0.3, &[4096]);
+            if denormal_watch::touched() && !inst.is_classic() {
+                problems.push(format!("{what}: computing with denormals after release"));
+            }
+            if !finite || rest > 1e-4 || (sub > 0 && !inst.is_classic()) {
+                problems.push(format!(
+                    "{what}: after release finite {finite}, still {rest}, {sub} denormals"
+                ));
+            }
+        }
+        assert!(
+            problems.is_empty(),
+            "{} problems\n{}",
+            problems.len(),
+            problems.join("\n")
+        );
+    }
+
+    #[test]
+    fn a_synth_reset_mid_chord_falls_silent() {
+        for model in SynthModel::ALL {
+            let inst = model.preset();
+            let mut s = Synth::new(inst, chord(100), 48_000);
+            let _ = play(&mut s, 48_000, 0.0, 0.3, &[480]);
+            s.reset();
+            // Played on from past the chord: nothing left sounding.
+            let (rest, finite, _) = play(&mut s, 48_000, 5.0 + tail(&inst), 0.2, &[480]);
+            assert!(finite && rest < 1e-4, "{model:?}: {rest}");
+        }
+    }
+}
+
+/// Timing of the synth's models (run by hand, release):
+/// `cargo test --release -p af2-engine synth_bench -- --ignored --nocapture`.
+#[cfg(test)]
+mod synth_bench {
+    use crate::synth::{note, Synth};
+    use af2_core::synth_model::SynthModel;
+
+    #[test]
+    #[ignore]
+    fn synth_bench_models() {
+        let rate = 48_000u32;
+        let dt = 1.0 / rate as f64;
+        for model in SynthModel::ALL {
+            let notes: Vec<_> = (0..40)
+                .flat_map(|k| {
+                    let t = k as f64 * 0.25;
+                    [48u8, 55, 60, 64].map(|p| note(t, t + 0.5, p, 100, 0.0))
+                })
+                .collect();
+            let mut best = f64::MAX;
+            for _ in 0..3 {
+                let mut s = Synth::new(model.preset(), notes.clone(), rate);
+                let (mut l, mut r) = (vec![0.0f32; 512], vec![0.0f32; 512]);
+                let t0 = std::time::Instant::now();
+                for b in 0..(rate as usize * 10 / 512) {
+                    l.fill(0.0);
+                    r.fill(0.0);
+                    s.render(b as f64 * 512.0 * dt, dt, &mut l, &mut r);
+                    std::hint::black_box(&l);
+                }
+                best = best.min(t0.elapsed().as_secs_f64());
+            }
+            eprintln!(
+                "{:<14} {:7.1} ms per 10 s",
+                format!("{model:?}"),
+                best * 1000.0
+            );
         }
     }
 }

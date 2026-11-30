@@ -90,7 +90,10 @@ fn leveler() -> EffectSlot {
 /// and clicks out, the level ridden, esses softened, peaks held.
 pub fn spoken_voice() -> Vec<EffectSlot> {
     vec![
-        s("af.precision_filter", &[("mode", 1.0), ("freq", 80.0), ("order", 1.0)]),
+        s(
+            "af.precision_filter",
+            &[("mode", 1.0), ("freq", 80.0), ("order", 1.0)],
+        ),
         s("af.noise_reducer", &[("reduction", 12.0)]),
         s("af.click_repair", &[]),
         s("af.speech_leveler", &[("target", -20.0)]),
@@ -454,7 +457,10 @@ pub fn all() -> Vec<Builtin> {
             REPAIR,
             "Hiss Tamer",
             vec![
-                s("af.precision_filter", &[("mode", 0.0), ("freq", 10000.0), ("order", 1.0)]),
+                s(
+                    "af.precision_filter",
+                    &[("mode", 0.0), ("freq", 10000.0), ("order", 1.0)],
+                ),
                 gate(-55.0, -12.0),
             ],
         ),
@@ -475,7 +481,11 @@ pub fn all() -> Vec<Builtin> {
         b(REPAIR, "DC Offset Fix", vec![s("af.dc_offset", &[])]),
         b(REPAIR, "Remove Clicks", vec![s("af.click_repair", &[])]),
         b(REPAIR, "Repair Clipping", vec![s("af.clip_repair", &[])]),
-        b(REPAIR, "Reduce Background Noise", vec![s("af.noise_reducer", &[])]),
+        b(
+            REPAIR,
+            "Reduce Background Noise",
+            vec![s("af.noise_reducer", &[])],
+        ),
         b(REPAIR, "Reduce Hiss", vec![s("af.hiss_reducer", &[])]),
         b(REPAIR, "Reduce Room Echo", vec![s("af.room_reducer", &[])]),
         b(SPOKEN, "Voice Clean-Up", spoken_voice()),
@@ -483,11 +493,20 @@ pub fn all() -> Vec<Builtin> {
             SPOKEN,
             "Remote Guest Clean-Up",
             vec![
-                s("af.precision_filter", &[("mode", 1.0), ("freq", 100.0), ("order", 1.0)]),
-                s("af.noise_reducer", &[("reduction", 18.0), ("strength", 2.5)]),
+                s(
+                    "af.precision_filter",
+                    &[("mode", 1.0), ("freq", 100.0), ("order", 1.0)],
+                ),
+                s(
+                    "af.noise_reducer",
+                    &[("reduction", 18.0), ("strength", 2.5)],
+                ),
                 s("af.room_reducer", &[("amount", 50.0)]),
                 s("af.click_repair", &[]),
-                s("af.speech_leveler", &[("target", -20.0), ("max_gain", 12.0)]),
+                s(
+                    "af.speech_leveler",
+                    &[("target", -20.0), ("max_gain", 12.0)],
+                ),
                 deess(6500.0, -30.0, 6.0),
                 limit(-3.0),
             ],
@@ -496,15 +515,30 @@ pub fn all() -> Vec<Builtin> {
             SPOKEN,
             "Audiobook Narration",
             vec![
-                s("af.precision_filter", &[("mode", 1.0), ("freq", 70.0), ("order", 1.0)]),
+                s(
+                    "af.precision_filter",
+                    &[("mode", 1.0), ("freq", 70.0), ("order", 1.0)],
+                ),
                 s("af.noise_reducer", &[("reduction", 10.0)]),
                 s("af.click_repair", &[("sensitivity", 60.0)]),
-                s("af.speech_leveler", &[("target", -22.0), ("max_gain", 6.0), ("max_cut", 6.0), ("speed", 3000.0)]),
+                s(
+                    "af.speech_leveler",
+                    &[
+                        ("target", -22.0),
+                        ("max_gain", 6.0),
+                        ("max_cut", 6.0),
+                        ("speed", 3000.0),
+                    ],
+                ),
                 deess(6800.0, -32.0, 5.0),
                 limit(-3.0),
             ],
         ),
-        b(SPOKEN, "Breath Gate", vec![s("af.breath_gate", &[("threshold", -40.0)])]),
+        b(
+            SPOKEN,
+            "Breath Gate",
+            vec![s("af.breath_gate", &[("threshold", -40.0)])],
+        ),
         b(SPOKEN, "Speech Leveler", vec![s("af.speech_leveler", &[])]),
         b(
             EQ,
@@ -525,12 +559,18 @@ pub fn all() -> Vec<Builtin> {
         b(
             EQ,
             "Low Rumble Filter",
-            vec![s("af.precision_filter", &[("mode", 1.0), ("freq", 75.0), ("order", 2.0)])],
+            vec![s(
+                "af.precision_filter",
+                &[("mode", 1.0), ("freq", 75.0), ("order", 2.0)],
+            )],
         ),
         b(
             EQ,
             "Infrasonic Filter",
-            vec![s("af.precision_filter", &[("mode", 1.0), ("freq", 28.0), ("order", 3.0)])],
+            vec![s(
+                "af.precision_filter",
+                &[("mode", 1.0), ("freq", 28.0), ("order", 3.0)],
+            )],
         ),
         b(
             EQ,
@@ -655,7 +695,10 @@ mod tests {
         check("af.noise_reducer", &["reduction", "strength"]);
         check("af.room_reducer", &["amount"]);
         check("af.click_repair", &["sensitivity"]);
-        check("af.speech_leveler", &["target", "max_gain", "max_cut", "speed"]);
+        check(
+            "af.speech_leveler",
+            &["target", "max_gain", "max_cut", "speed"],
+        );
         check("af.breath_gate", &["threshold"]);
         check(
             "af.parametric_eq",

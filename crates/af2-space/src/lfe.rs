@@ -40,6 +40,12 @@ impl Section {
         let y = self.b[0] * x + self.z[0];
         self.z[0] = self.b[1] * x - self.a[0] * y + self.z[1];
         self.z[1] = self.b[2] * x - self.a[1] * y;
+        // A memory that has died away is zero (both together, so the
+        // section is not handed a step), not a long fall through the
+        // denormal numbers.
+        if self.z[0].abs() < 1e-30 && self.z[1].abs() < 1e-30 {
+            self.z = [0.0; 2];
+        }
         y
     }
 }

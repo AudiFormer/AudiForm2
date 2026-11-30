@@ -15,6 +15,7 @@ pub mod module;
 pub mod plugin;
 pub mod scan;
 pub mod serve;
+pub mod vst2;
 
 /// Sets up COM (and OLE, for drag and drop in plug-in windows) on the
 /// calling thread.

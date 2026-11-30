@@ -465,7 +465,10 @@ impl Spectral {
             for b in 0..bins {
                 let pw = self.spec[b].norm_sqr();
                 total += pw;
-                ch.pow[b] = pw + (ch.pow[b] - pw) * 0.6;
+                // A band gone silent is zero, not a denormal: x 0.6 rounds
+                // the smallest one back to itself, so it stuck there and
+                // every frame after worked on a thousand denormals.
+                ch.pow[b] = super::flush(pw + (ch.pow[b] - pw) * 0.6);
             }
             match self.mode {
                 Mode::Noise {

@@ -383,3 +383,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// When set, the device gets silence: the engine still runs every block
+/// the same way, but nothing reaches the speakers. The app's tests set
+/// it, so they never play notes, jingles or playback out loud on the
+/// machine running them.
+pub static SILENT_OUTPUT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);

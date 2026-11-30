@@ -124,6 +124,39 @@ pub fn integrated_loudness(buf: &AudioBuffer) -> Option<f64> {
     Some(lufs(kept.iter().sum::<f64>() / kept.len() as f64))
 }
 
+/// The loudness to match a clip by: its integrated loudness, or for a
+/// clip shorter than one 400 ms measuring block (a sound effect, a
+/// word), its whole length taken as the one block (still gated at -70
+/// LUFS). BS.1770 itself gives no reading for so short a clip, which
+/// left Match Loudness doing nothing to one.
+pub fn clip_loudness(buf: &AudioBuffer) -> Option<f64> {
+    let fs = buf.rate as f64;
+    let frames = buf.frames();
+    if frames >= (0.4 * fs) as usize || frames == 0 {
+        return integrated_loudness(buf);
+    }
+    let n = buf.channels.len();
+    let z: f64 = buf
+        .channels
+        .iter()
+        .enumerate()
+        .map(|(ch, c)| {
+            let mut f = k_weighting(fs);
+            let sum: f64 = c
+                .iter()
+                .map(|&s| {
+                    let a = f[0].process(s as f64);
+                    let y = f[1].process(a);
+                    y * y
+                })
+                .sum();
+            channel_weight(n, ch) * sum / frames as f64
+        })
+        .sum();
+    let l = -0.691 + 10.0 * z.max(1e-20).log10();
+    (l > -70.0).then_some(l)
+}
+
 fn db(x: f64) -> f64 {
     20.0 * x.max(1e-10).log10()
 }
@@ -446,5 +479,23 @@ mod tests {
         }
         let r = m.range().unwrap();
         assert!((r - 20.0).abs() < 2.5, "{r}");
+    }
+
+    #[test]
+    fn a_clip_shorter_than_a_block_still_has_a_loudness() {
+        let rate = 48_000;
+        let sine = |secs: f64, amp: f32| AudioBuffer {
+            rate,
+            channels: vec![(0..(secs * rate as f64) as usize)
+                .map(|i| (std::f32::consts::TAU * 1000.0 * i as f32 / rate as f32).sin() * amp)
+                .collect()],
+        };
+        // The standard gives a short clip none; it is measured whole.
+        assert_eq!(integrated_loudness(&sine(0.2, 0.5)), None);
+        let short = clip_loudness(&sine(0.2, 0.5)).unwrap();
+        let long = clip_loudness(&sine(2.0, 0.5)).unwrap();
+        assert!((short - long).abs() < 0.3, "{short} vs {long}");
+        assert_eq!(clip_loudness(&sine(0.2, 0.0)), None);
+        assert_eq!(clip_loudness(&sine(0.0, 0.5)), None);
     }
 }

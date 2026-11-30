@@ -347,3 +347,107 @@ fn clip_and_track_rack_lanes_play_input_output_mix_and_power() {
     assert!(near(at(&out, 0.25).0, 0.5), "{:?}", at(&out, 0.25));
     assert!(near(at(&out, 0.75).0, 0.25), "{:?}", at(&out, 0.75));
 }
+
+#[test]
+fn a_lane_from_one_point_to_the_next_ramps_evenly_on_clips_and_tracks() {
+    // Two linear points, nothing between them: the value moves in a
+    // straight line from the first to the second (never holding the first
+    // and jumping at the second), on a clip's effect lane and a track's.
+    let want = |secs: f64| 0.5 * 10f32.powf((-12.0412 * secs.min(1.0)) as f32 / 20.0);
+    let close = |a: f32, b: f32| (a - b).abs() < 0.012;
+    let ramp_lane = || {
+        lane(
+            LaneTarget::Effect {
+                slot: "amp".into(),
+                param: 0,
+                key: None,
+            },
+            vec![pt(0.0, 0.0), pt(1.0, -12.0412)],
+        )
+    };
+    let mut f = Fx::steady(0.5, 1.2, 0.0);
+    let mut s = slot("amplify", vec![0.0]);
+    s.ext_id = Some("amp".into());
+    f.clip().props.chain = vec![s.clone()];
+    f.clip().props.lanes = vec![ramp_lane()];
+    let out = f.render(1.2);
+    // Effect values move every FX_STEP frames: look where a step starts.
+    for t in [0.256, 0.512, 0.768] {
+        assert!(
+            close(at(&out, t).0, want(t)),
+            "clip at {t}: {:?}",
+            at(&out, t)
+        );
+    }
+
+    let mut f = Fx::steady(0.5, 1.2, 0.0);
+    f.s.tracks[0].chain = vec![s];
+    f.s.tracks[0].lanes = vec![ramp_lane()];
+    let out = f.render(1.2);
+    // Effect values move every FX_STEP frames: look where a step starts.
+    for t in [0.256, 0.512, 0.768] {
+        assert!(
+            close(at(&out, t).0, want(t)),
+            "track at {t}: {:?}",
+            at(&out, t)
+        );
+    }
+}
+
+/// One test at a time sets [`mix::CLIP_TAILS`].
+static TAILS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// A short clip with an echo in its own rack, rendered well past its end.
+fn echo_clip() -> Fx {
+    let n = RATE as usize / 4;
+    let mut v = vec![0.0; n];
+    v[10] = 0.8;
+    let mut f = Fx::new(v.clone(), v, 0.5);
+    f.clip().props.chain = vec![slot("echo", vec![120.0, 0.6, 0.5, 6000.0])];
+    f
+}
+
+fn energy(b: &AudioBuffer, from: f64, to: f64) -> f32 {
+    let (a, z) = ((from * RATE as f64) as usize, (to * RATE as f64) as usize);
+    b.channels[0][a..z.min(b.channels[0].len())]
+        .iter()
+        .map(|x| x * x)
+        .sum()
+}
+
+#[test]
+fn a_clip_echo_rings_on_past_the_clip_and_dies_away() {
+    let _g = TAILS.lock().unwrap_or_else(|e| e.into_inner());
+    mix::CLIP_TAILS.store(true, std::sync::atomic::Ordering::Relaxed);
+    let out = echo_clip().render(6.0);
+    // The clip ends at 0.75 s; echoes go on after it.
+    assert!(energy(&out, 0.76, 1.5) > 1e-4, "the tail rings past the clip");
+    // ...and stop: nothing left in the last second.
+    assert!(energy(&out, 5.0, 6.0) < 1e-9);
+}
+
+#[test]
+fn with_clip_tails_off_the_echo_stops_at_the_clip_end() {
+    let _g = TAILS.lock().unwrap_or_else(|e| e.into_inner());
+    mix::CLIP_TAILS.store(false, std::sync::atomic::Ordering::Relaxed);
+    let out = echo_clip().render(3.0);
+    mix::CLIP_TAILS.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(energy(&out, 0.5, 0.75) > 1e-4, "it echoes inside the clip");
+    let end = ((0.75 * RATE as f64).ceil()) as usize;
+    assert!(out.channels[0][end..].iter().all(|x| *x == 0.0));
+}
+
+#[test]
+fn starting_playback_inside_where_a_tail_would_be_plays_nothing() {
+    let _g = TAILS.lock().unwrap_or_else(|e| e.into_inner());
+    mix::CLIP_TAILS.store(true, std::sync::atomic::Ordering::Relaxed);
+    let f = echo_clip();
+    let bufs = f.bufs.clone();
+    let out = render(
+        mix_program(&f.s, &move |m| bufs.get(&m).cloned(), RATE),
+        RATE,
+        1.0,
+        2.0,
+    );
+    assert!(out.channels[0].iter().all(|x| *x == 0.0));
+}

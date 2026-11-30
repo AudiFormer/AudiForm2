@@ -134,6 +134,7 @@ mod tests {
             velocity: 100,
             channel: 0,
             pan: 0.0,
+            cents: 0.0,
         }
     }
 

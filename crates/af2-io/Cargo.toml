@@ -16,6 +16,9 @@ af2-dsp.workspace = true
 serde.workspace = true
 # Apache-2.0, pure Rust FLAC encoder.
 flacenc = { version = "0.5.1", default-features = false }
+# LGPL-3.0 bindings to LAME (LGPL-2.0-or-later), built from the bundled
+# source by mp3lame-sys: the MP3 encoder.
+mp3lame-encoder = "0.3.0"
 ogg = "0.9"
 lofty = "0.25"
 id3 = "1.17"

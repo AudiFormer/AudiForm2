@@ -53,7 +53,10 @@ impl Item {
             return Effect::from_id(id).map(Item::Builtin);
         }
         if let Some(k) = key.strip_prefix("diag:") {
-            return crate::diagnostics::Kind::ALL.into_iter().find(|x| x.name() == k).map(Item::Diagnose);
+            return crate::diagnostics::Kind::ALL
+                .into_iter()
+                .find(|x| x.name() == k)
+                .map(Item::Diagnose);
         }
         if key.starts_with(af2_vst3::PREFIX) {
             return Some(Item::Plugin(key.to_string(), name.to_string()));
@@ -209,9 +212,17 @@ mod tests {
     fn every_item_comes_back_from_its_key() {
         let mut all: Vec<Item> = categories().into_iter().flat_map(|(_, v)| v).collect();
         all.extend(TOP_LEVEL.map(Item::Builtin));
-        all.push(Item::Plugin(format!("{}0123", af2_vst3::PREFIX), "Some Plug-In".into()));
+        all.push(Item::Plugin(
+            format!("{}0123", af2_vst3::PREFIX),
+            "Some Plug-In".into(),
+        ));
         for item in all {
-            assert_eq!(Item::from_key(&item.key(), &item.name()), Some(item.clone()), "{}", item.name());
+            assert_eq!(
+                Item::from_key(&item.key(), &item.name()),
+                Some(item.clone()),
+                "{}",
+                item.name()
+            );
         }
         assert_eq!(Item::from_key("af.no_such_effect", "Gone"), None);
     }
@@ -255,13 +266,19 @@ mod tests {
     #[test]
     fn the_rack_offers_the_menus_categories() {
         let groups: Vec<String> = crate::fx::catalog().into_iter().map(|(g, _)| g).collect();
-        assert!(groups.iter().all(|g| CATEGORIES.contains(&g.as_str())), "{groups:?}");
+        assert!(
+            groups.iter().all(|g| CATEGORIES.contains(&g.as_str())),
+            "{groups:?}"
+        );
         assert!(groups.iter().all(|g| !g.contains("(Audiform)")));
         let amp = crate::fx::catalog()
             .into_iter()
             .find(|(g, _)| g == "Amplitude and Compression")
             .unwrap()
             .1;
-        assert!(amp.iter().any(|(id, _)| id.starts_with("af.")), "Audiform effects sit with the built-in ones");
+        assert!(
+            amp.iter().any(|(id, _)| id.starts_with("af.")),
+            "Audiform effects sit with the built-in ones"
+        );
     }
 }

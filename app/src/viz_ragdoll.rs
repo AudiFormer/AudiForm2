@@ -277,7 +277,13 @@ impl Ragdoll {
             return;
         }
         let x = 0.12 + self.rand() * (self.aspect - 0.24).max(0.01);
-        self.food.push(Food { x, y: 0.02, vy: 0.0, landed: false, eaten: 0.0 });
+        self.food.push(Food {
+            x,
+            y: 0.02,
+            vy: 0.0,
+            landed: false,
+            eaten: 0.0,
+        });
     }
 
     /// Shows a bubble, unless one just went up.
@@ -398,20 +404,29 @@ impl Ragdoll {
                     // His head, hands and feet first; failing those, any
                     // point of him a little closer.
                     let reach = REACH * 1.6 * (1.0 - 0.6 * self.fear());
-                    let dist = |i: usize| ((self.p[i].0 - x).powi(2) + (self.p[i].1 - y).powi(2)).sqrt();
+                    let dist =
+                        |i: usize| ((self.p[i].0 - x).powi(2) + (self.p[i].1 - y).powi(2)).sqrt();
                     let nearest = |list: &[usize]| {
-                        list.iter().map(|&i| (i, dist(i))).min_by(|a, b| a.1.total_cmp(&b.1))
+                        list.iter()
+                            .map(|&i| (i, dist(i)))
+                            .min_by(|a, b| a.1.total_cmp(&b.1))
                     };
                     let all: Vec<usize> = (0..POINTS).collect();
                     let pick = match nearest(&ENDS) {
                         Some((i, d)) if d < reach => Some(i),
-                        _ => nearest(&all).filter(|&(_, d)| d < reach * 0.75).map(|(i, _)| i),
+                        _ => nearest(&all)
+                            .filter(|&(_, d)| d < reach * 0.75)
+                            .map(|(i, _)| i),
                     };
                     if let Some(i) = pick {
                         self.grabbed = Some(i);
                         self.lower_mood(0.015 + 0.02 * self.rough);
                         self.rough += 0.25;
-                        self.say(if self.fear() > 0.4 { Feeling::Nervous } else { Feeling::Alert });
+                        self.say(if self.fear() > 0.4 {
+                            Feeling::Nervous
+                        } else {
+                            Feeling::Alert
+                        });
                     }
                 }
             }
@@ -462,12 +477,17 @@ impl Ragdoll {
             // walls that the whole pose fits in the room, so a foot caught in
             // a corner is drawn back in; the feet are pulled under him a
             // little harder.
-            let mid = ((self.p[FOOT_L].0 + self.p[FOOT_R].0) / 2.0).clamp(0.11, (w - 0.11).max(0.11));
+            let mid =
+                ((self.p[FOOT_L].0 + self.p[FOOT_R].0) / 2.0).clamp(0.11, (w - 0.11).max(0.11));
             for i in 0..POINTS {
                 let (sx, sy) = self.pose(i);
                 let (tx, ty) = (mid + sx, fy + sy);
                 let (x, y) = self.p[i];
-                let k = if i == FOOT_L || i == FOOT_R { (k * 2.5).min(1.0) } else { k };
+                let k = if i == FOOT_L || i == FOOT_R {
+                    (k * 2.5).min(1.0)
+                } else {
+                    k
+                };
                 self.p[i] = (x + (tx - x) * k, y + (ty - y) * k);
             }
         } else {
@@ -594,7 +614,11 @@ impl Ragdoll {
             self.lower_mood(by);
             if weight == 1.0 {
                 self.rough += 0.3;
-                self.say(if self.fear() > 0.4 { Feeling::Nervous } else { Feeling::Alert });
+                self.say(if self.fear() > 0.4 {
+                    Feeling::Nervous
+                } else {
+                    Feeling::Alert
+                });
             }
             self.slam_cool = 0.3;
         }
@@ -730,7 +754,11 @@ impl Visual for Ragdoll {
         for _ in 0..SUBSTEPS {
             self.step(sub, pointer);
         }
-        if self.grabbed.is_none() && self.fear() > 0.35 && self.wish(pointer) != 0.0 && self.food.iter().all(|f| !f.landed) {
+        if self.grabbed.is_none()
+            && self.fear() > 0.35
+            && self.wish(pointer) != 0.0
+            && self.food.iter().all(|f| !f.landed)
+        {
             if self.bubble.is_none() {
                 self.say(Feeling::Nervous);
             }
@@ -745,7 +773,18 @@ impl Visual for Ragdoll {
         cv.fill_rect(0.0, 0.0, wpx, hpx, wall, 1.0);
         let fy = self.floor_y() * s + oy;
         let floor_col = pal.css(0.08);
-        cv.fill_rect(0.0, fy, wpx, hpx - fy, [floor_col[0] * 0.18 + 20.0, floor_col[1] * 0.18 + 20.0, floor_col[2] * 0.18 + 26.0], 1.0);
+        cv.fill_rect(
+            0.0,
+            fy,
+            wpx,
+            hpx - fy,
+            [
+                floor_col[0] * 0.18 + 20.0,
+                floor_col[1] * 0.18 + 20.0,
+                floor_col[2] * 0.18 + 26.0,
+            ],
+            1.0,
+        );
         cv.fill_rect(0.0, fy, wpx, 2.0, floor_col, 0.5 + self.shake * 0.5);
 
         // The waves.
@@ -757,7 +796,14 @@ impl Visual for Ragdoll {
             let col = pal.css(wv.hue);
             let width = (0.004 + wv.strength * 0.006) * s;
             cv.ring(wv.x * s, wv.y * s + oy, wv.r * s, width, col, 0.55 * fade);
-            cv.ring(wv.x * s, wv.y * s + oy, (wv.r * 0.85).max(0.0) * s, width * 0.5, col, 0.2 * fade);
+            cv.ring(
+                wv.x * s,
+                wv.y * s + oy,
+                (wv.r * 0.85).max(0.0) * s,
+                width * 0.5,
+                col,
+                0.2 * fade,
+            );
         }
 
         // The food.
@@ -772,13 +818,23 @@ impl Visual for Ragdoll {
         let sh = (1.0 - lift * 1.2).clamp(0.15, 1.0);
         for k in 0..5 {
             let off = (k as f32 - 2.0) * 0.018 * s * sh;
-            cv.disc(hx + off, fy + 0.006 * s, 0.022 * s * sh, [0.0, 0.0, 0.0], 0.12 * sh);
+            cv.disc(
+                hx + off,
+                fy + 0.006 * s,
+                0.022 * s * sh,
+                [0.0, 0.0, 0.0],
+                0.12 * sh,
+            );
         }
 
         // Him: a stick figure, trembling when afraid. One even line, round
         // joints, a thin dark edge so he reads over the waves.
         let fear = self.fear();
-        let shiver = if self.grabbed.is_none() { fear * 0.0028 * s } else { 0.0 };
+        let shiver = if self.grabbed.is_none() {
+            fear * 0.0028 * s
+        } else {
+            0.0
+        };
         let t = self.time;
         let at = |i: usize| {
             let j = (t * 47.0 + i as f32 * 1.7).sin() * shiver;
@@ -786,7 +842,11 @@ impl Visual for Ragdoll {
         };
         let col = {
             let c = pal.css(0.22);
-            [c[0] * 0.35 + 165.0, c[1] * 0.35 + 165.0, c[2] * 0.35 + 165.0]
+            [
+                c[0] * 0.35 + 165.0,
+                c[1] * 0.35 + 165.0,
+                c[2] * 0.35 + 165.0,
+            ]
         };
         let edge = [10.0, 10.0, 16.0];
         let line = 0.017 * s;
@@ -831,22 +891,57 @@ impl Visual for Ragdoll {
         cv.disc(hx, hy, head_r, col, 1.0);
 
         if let Some((f, age)) = self.bubble {
-            let fade = (age / 0.15).min(1.0).min((BUBBLE - age) / 0.3).clamp(0.0, 1.0);
+            let fade = (age / 0.15)
+                .min(1.0)
+                .min((BUBBLE - age) / 0.3)
+                .clamp(0.0, 1.0);
             bubble(cv, (hx, hy), head_r, s, wpx, f, col, fade);
         }
 
         // The food button, and a small mood meter beside it.
         let (l, top, r, b) = self.button();
-        let hover = a.pointer.is_some_and(|(x, y, _)| self.on_the_button(x / s, y / s));
+        let hover = a
+            .pointer
+            .is_some_and(|(x, y, _)| self.on_the_button(x / s, y / s));
         let full = self.food.len() >= MAX_FOOD;
-        let glass = if full { 0.04 } else if hover { 0.16 } else { 0.09 };
-        cv.fill_rect(l * s, top * s, (r - l) * s, (b - top) * s, [255.0, 255.0, 255.0], glass);
-        apple(cv, (l + r) * 0.5 * s, (top + b) * 0.5 * s + 0.004 * s, 0.019 * s, if full { 0.35 } else { 0.9 });
+        let glass = if full {
+            0.04
+        } else if hover {
+            0.16
+        } else {
+            0.09
+        };
+        cv.fill_rect(
+            l * s,
+            top * s,
+            (r - l) * s,
+            (b - top) * s,
+            [255.0, 255.0, 255.0],
+            glass,
+        );
+        apple(
+            cv,
+            (l + r) * 0.5 * s,
+            (top + b) * 0.5 * s + 0.004 * s,
+            0.019 * s,
+            if full { 0.35 } else { 0.9 },
+        );
         let (mx0, mx1, my) = ((l - 0.012 - 0.09) * s, (l - 0.012) * s, (top + b) * 0.5 * s);
         let mh = 0.008 * s;
-        cv.fill_rect(mx0, my - mh / 2.0, mx1 - mx0, mh, [255.0, 255.0, 255.0], 0.08);
+        cv.fill_rect(
+            mx0,
+            my - mh / 2.0,
+            mx1 - mx0,
+            mh,
+            [255.0, 255.0, 255.0],
+            0.08,
+        );
         let m = self.mood;
-        let mcol = [230.0 + (90.0 - 230.0) * m, 80.0 + (210.0 - 80.0) * m, 80.0 + (120.0 - 80.0) * m];
+        let mcol = [
+            230.0 + (90.0 - 230.0) * m,
+            80.0 + (210.0 - 80.0) * m,
+            80.0 + (120.0 - 80.0) * m,
+        ];
         cv.fill_rect(mx0, my - mh / 2.0, (mx1 - mx0) * m, mh, mcol, 0.7);
         heart(cv, mx0 - 0.016 * s, my, 0.006 * s, mcol, 0.7);
     }
@@ -859,33 +954,74 @@ fn apple(cv: &mut Canvas, x: f32, y: f32, r: f32, a: f32) {
     }
     cv.disc(x - r * 0.3, y, r * 0.8, [205.0, 45.0, 50.0], a);
     cv.disc(x + r * 0.3, y, r * 0.8, [205.0, 45.0, 50.0], a);
-    cv.disc(x - r * 0.35, y - r * 0.3, r * 0.25, [255.0, 170.0, 160.0], a * 0.6);
-    cv.segment((x, y - r * 0.6), (x + r * 0.15, y - r * 1.15), r * 0.18, true, [110.0, 70.0, 40.0], a);
+    cv.disc(
+        x - r * 0.35,
+        y - r * 0.3,
+        r * 0.25,
+        [255.0, 170.0, 160.0],
+        a * 0.6,
+    );
+    cv.segment(
+        (x, y - r * 0.6),
+        (x + r * 0.15, y - r * 1.15),
+        r * 0.18,
+        true,
+        [110.0, 70.0, 40.0],
+        a,
+    );
     cv.disc(x + r * 0.45, y - r * 1.0, r * 0.28, [80.0, 170.0, 80.0], a);
 }
 
 /// A speech bubble up and to the side of his head (whichever side has
 /// room), with its tail pointing at him and a line-drawn sign in it.
 #[allow(clippy::too_many_arguments)]
-fn bubble(cv: &mut Canvas, head: (f32, f32), head_r: f32, s: f32, wpx: f32, f: Feeling, col: [f32; 3], a: f32) {
+fn bubble(
+    cv: &mut Canvas,
+    head: (f32, f32),
+    head_r: f32,
+    s: f32,
+    wpx: f32,
+    f: Feeling,
+    col: [f32; 3],
+    a: f32,
+) {
     if a <= 0.0 {
         return;
     }
     let (bw, bh) = (0.17 * s, 0.12 * s);
     let right = head.0 + head_r + bw + 0.02 * s < wpx;
-    let cx = if right { head.0 + head_r + bw * 0.5 + 0.01 * s } else { head.0 - head_r - bw * 0.5 - 0.01 * s };
+    let cx = if right {
+        head.0 + head_r + bw * 0.5 + 0.01 * s
+    } else {
+        head.0 - head_r - bw * 0.5 - 0.01 * s
+    };
     let cy = (head.1 - head_r - bh * 0.6).max(bh * 0.5 + 2.0);
     let cx = cx.clamp(bw * 0.5 + 2.0, (wpx - bw * 0.5 - 2.0).max(bw * 0.5 + 2.0));
     let (l, t) = (cx - bw / 2.0, cy - bh / 2.0);
     let r = bh * 0.35;
-    let fill = [col[0] * 0.25 + 24.0, col[1] * 0.25 + 26.0, col[2] * 0.25 + 36.0];
+    let fill = [
+        col[0] * 0.25 + 24.0,
+        col[1] * 0.25 + 26.0,
+        col[2] * 0.25 + 36.0,
+    ];
     // The tail, then the rounded body over it.
-    let tail_from = (cx + if right { -bw * 0.25 } else { bw * 0.25 }, cy + bh * 0.35);
-    let tail_to = (head.0 + if right { head_r * 0.7 } else { -head_r * 0.7 }, head.1 - head_r * 0.7);
+    let tail_from = (
+        cx + if right { -bw * 0.25 } else { bw * 0.25 },
+        cy + bh * 0.35,
+    );
+    let tail_to = (
+        head.0 + if right { head_r * 0.7 } else { -head_r * 0.7 },
+        head.1 - head_r * 0.7,
+    );
     cv.segment(tail_from, tail_to, 0.012 * s, true, fill, a * 0.95);
     cv.fill_rect(l + r, t, bw - 2.0 * r, bh, fill, a * 0.95);
     cv.fill_rect(l, t + r, bw, bh - 2.0 * r, fill, a * 0.95);
-    for (x, y) in [(l + r, t + r), (l + bw - r, t + r), (l + r, t + bh - r), (l + bw - r, t + bh - r)] {
+    for (x, y) in [
+        (l + r, t + r),
+        (l + bw - r, t + r),
+        (l + r, t + bh - r),
+        (l + bw - r, t + bh - r),
+    ] {
         cv.disc(x, y, r, fill, a * 0.95);
     }
     // The sign.
@@ -900,7 +1036,14 @@ fn bubble(cv: &mut Canvas, head: (f32, f32), head_r: f32, s: f32, wpx: f32, f: F
             arc(cv, (cx, cy - u * 0.15), u * 0.75, 0.08, 0.42, w, ink, a);
         }
         Feeling::Alert => {
-            cv.segment((cx, cy - u * 0.95), (cx, cy + u * 0.3), w * 1.3, true, ink, a);
+            cv.segment(
+                (cx, cy - u * 0.95),
+                (cx, cy + u * 0.3),
+                w * 1.3,
+                true,
+                ink,
+                a,
+            );
             cv.disc(cx, cy + u * 0.85, w * 0.9, ink, a);
         }
         Feeling::Nervous => {
@@ -922,7 +1065,14 @@ fn bubble(cv: &mut Canvas, head: (f32, f32), head_r: f32, s: f32, wpx: f32, f: F
             // A bead of sweat.
             let (dx, dy) = (cx + u * 1.05, cy - u * 0.55);
             cv.disc(dx, dy + u * 0.12, u * 0.17, [120.0, 190.0, 255.0], a);
-            cv.segment((dx, dy - u * 0.15), (dx, dy + u * 0.05), u * 0.16, true, [120.0, 190.0, 255.0], a);
+            cv.segment(
+                (dx, dy - u * 0.15),
+                (dx, dy + u * 0.05),
+                u * 0.16,
+                true,
+                [120.0, 190.0, 255.0],
+                a,
+            );
         }
     }
 }
@@ -963,8 +1113,8 @@ impl Ragdoll {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::{Analyser, Scheme, BANDS};
+    use super::*;
 
     fn run(r: &mut Ragdoll, cv: &mut Canvas, a: &Analysis, n: usize) {
         let pal = Palette::new(Scheme::Theme, None, None);
@@ -998,7 +1148,10 @@ mod tests {
         let mut r = Ragdoll::default();
         run(&mut r, &mut cv, &quiet(), 200);
         let fy = r.floor_y();
-        assert!(r.p[FOOT_L].1 > fy - 0.03 && r.p[FOOT_R].1 > fy - 0.03, "feet on the floor");
+        assert!(
+            r.p[FOOT_L].1 > fy - 0.03 && r.p[FOOT_R].1 > fy - 0.03,
+            "feet on the floor"
+        );
         assert!(r.p[HEAD].1 < r.p[HIPS].1 - 0.1, "head over hips");
         assert!(r.waves.is_empty());
         assert!(r.fear() == 0.0, "content");
@@ -1017,7 +1170,12 @@ mod tests {
         loud[..10].fill(-3.0);
         let mut highest = 1.0f32;
         for k in 0..600 {
-            let a = an.feed(if k % 15 < 3 { &loud } else { &quiet }, 1.0, 1.0 / 30.0, 1.0);
+            let a = an.feed(
+                if k % 15 < 3 { &loud } else { &quiet },
+                1.0,
+                1.0 / 30.0,
+                1.0,
+            );
             r.draw(&mut cv, &a, &pal);
             highest = highest.min(r.p[HIPS].1);
             for &(x, y) in &r.p {
@@ -1026,9 +1184,16 @@ mod tests {
                 assert!((-0.01..=1.0).contains(&y), "y {y}");
             }
         }
-        assert!(highest < r.floor_y() - 0.3, "the waves threw him up ({highest})");
+        assert!(
+            highest < r.floor_y() - 0.3,
+            "the waves threw him up ({highest})"
+        );
         // Dancing to the music is not being bullied.
-        assert!(r.mood > mood - 0.25, "the music frightened him: {} from {mood}", r.mood);
+        assert!(
+            r.mood > mood - 0.25,
+            "the music frightened him: {} from {mood}",
+            r.mood
+        );
     }
 
     #[test]
@@ -1090,7 +1255,11 @@ mod tests {
         let pace = (feet(&r) - feet_before).abs() / 1.5;
         assert!(pace < 0.3, "walked at {pace} a second");
         // Afraid, he is harder to catch: a press just out of easy reach misses.
-        let edge = r.p.iter().copied().max_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+        let edge =
+            r.p.iter()
+                .copied()
+                .max_by(|a, b| a.0.total_cmp(&b.0))
+                .unwrap();
         q.pointer = Some(((edge.0 + REACH * 1.3) * 200.0, edge.1 * 200.0, true));
         run(&mut r, &mut cv, &q, 1);
         assert_eq!(r.grabbed, None);
@@ -1137,7 +1306,11 @@ mod tests {
         run(&mut r, &mut cv, &q, 30);
         let mut q = q;
         let (h, e) = (r.p[HAND_L], r.p[ELBOW_L]);
-        q.pointer = Some(((h.0 * 0.55 + e.0 * 0.45) * 200.0, (h.1 * 0.55 + e.1 * 0.45) * 200.0, true));
+        q.pointer = Some((
+            (h.0 * 0.55 + e.0 * 0.45) * 200.0,
+            (h.1 * 0.55 + e.1 * 0.45) * 200.0,
+            true,
+        ));
         run(&mut r, &mut cv, &q, 1);
         assert_eq!(r.grabbed, Some(HAND_L));
     }
@@ -1200,7 +1373,11 @@ mod tests {
         run(&mut r, &mut cv, &q, 1);
         for _ in 0..900 {
             // The mouse lingers a little above him.
-            q.pointer = Some((r.p[HEAD].0 * 200.0 + 30.0, (r.p[HEAD].1 - 0.15).max(0.02) * 200.0, false));
+            q.pointer = Some((
+                r.p[HEAD].0 * 200.0 + 30.0,
+                (r.p[HEAD].1 - 0.15).max(0.02) * 200.0,
+                false,
+            ));
             run(&mut r, &mut cv, &q, 1);
             if r.food.is_empty() {
                 break;
@@ -1234,7 +1411,9 @@ mod tests {
 #[ignore]
 fn ragdoll_shot() {
     use super::{Analyser, Scheme, BANDS};
-    let Ok(path) = std::env::var("AF2_RAGDOLL_SHOT") else { return };
+    let Ok(path) = std::env::var("AF2_RAGDOLL_SHOT") else {
+        return;
+    };
     let mut cv = Canvas::default();
     cv.resize(640, 360);
     let pal = Palette::new(Scheme::Fire, None, None);
@@ -1243,7 +1422,10 @@ fn ragdoll_shot() {
     let quiet = [-60.0f32; BANDS];
     let mut loud = [-20.0f32; BANDS];
     loud[..10].fill(-2.0);
-    let frames: usize = std::env::var("AF2_RAGDOLL_FRAMES").ok().and_then(|v| v.parse().ok()).unwrap_or(262);
+    let frames: usize = std::env::var("AF2_RAGDOLL_FRAMES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(262);
     let scene = std::env::var("AF2_RAGDOLL_SCENE").unwrap_or_default();
     if let Some(f) = match scene.as_str() {
         "happy" => Some(Feeling::Happy),
@@ -1286,7 +1468,12 @@ fn ragdoll_shot() {
         let mut ceil = 0;
         let mut air = 0;
         for k in 0..frames {
-            let a = an.feed(if k % 14 < 3 { &loud } else { &quiet }, 1.0, 1.0 / 30.0, 1.0);
+            let a = an.feed(
+                if k % 14 < 3 { &loud } else { &quiet },
+                1.0,
+                1.0 / 30.0,
+                1.0,
+            );
             r.draw(&mut cv, &a, &pal);
             if r.p[HIPS].1 < 0.2 {
                 ceil += 1;

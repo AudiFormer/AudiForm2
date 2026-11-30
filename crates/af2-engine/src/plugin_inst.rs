@@ -50,6 +50,11 @@ pub struct PlugTrack {
     /// The last value sent for each controller per channel (NaN: none).
     cc: Vec<f32>,
     events: Vec<Timed>,
+    /// Notes and pedals still on in the instrument when it was reset
+    /// (a start, a jump): let go of first thing in the next block, since
+    /// many plug-ins keep their notes through a reset.
+    lift: Vec<(u8, u8)>,
+    lift_pedal: [bool; 16],
 }
 
 fn order(e: &NoteEvent) -> u8 {
@@ -62,7 +67,17 @@ fn order(e: &NoteEvent) -> u8 {
 
 impl PlugTrack {
     /// `inst` playing `clips` through `tempo`.
-    pub fn new(inst: Box<dyn Instrument>, clips: &[af2_core::midi::MidiClip], tempo: &Tempo) -> PlugTrack {
+    pub fn new(
+        inst: Box<dyn Instrument>,
+        clips: &[af2_core::midi::MidiClip],
+        tempo: &Tempo,
+    ) -> PlugTrack {
+        // Per-note tuning (a note's cents and the clip's fractional pitch
+        // shift): the key is the nearest semitone and the rest, within
+        // half a semitone, goes as the VST3 note-on's `tuning` (cents).
+        // That is VST3's own per-note tuning, but a plug-in may ignore it:
+        // it then plays the nearest semitone. Note Expression tuning
+        // (kTuningTypeID) is not sent, since notes go without note ids.
         let (notes, controls) = plan_events(clips, tempo);
         let mut ev: Vec<Ev> = Vec::with_capacity(notes.len() * 2 + controls.len());
         for n in &notes {
@@ -112,17 +127,48 @@ impl PlugTrack {
             held: Vec::with_capacity(MAX_SOUNDING),
             cc: vec![f32::NAN; 16 * CONTROLLERS],
             events: Vec::with_capacity(MAX_EVENTS),
+            lift: Vec::with_capacity(MAX_SOUNDING),
+            lift_pedal: [false; 16],
         }
+    }
+
+    /// The keys of the track's first notes (a few, each once), for an
+    /// instrument to warm up with.
+    pub fn first_pitches(&self) -> Vec<u8> {
+        let mut v: Vec<u8> = Vec::new();
+        for n in &self.notes {
+            if !v.contains(&n.pitch) {
+                v.push(n.pitch);
+                if v.len() == 4 {
+                    break;
+                }
+            }
+        }
+        v
     }
 
     pub fn latency(&self) -> usize {
         self.inst.latency()
     }
 
-    /// Stops every note (a start or a jump): the instrument is cleared
-    /// and the next block catches up from scratch.
+    /// Stops every note (a start or a jump): the instrument is cleared,
+    /// the notes it was playing are let go of at the start of the next
+    /// block (a plug-in may keep them through the reset), and the next
+    /// block catches up from scratch. No allocation.
     pub fn reset(&mut self) {
         self.inst.reset();
+        for &k in &self.sounding {
+            if !self.lift.contains(&k) && self.lift.len() < self.lift.capacity() {
+                self.lift.push(k);
+            }
+        }
+        if !self.pedal_here() {
+            for ch in 0..16 {
+                if self.cc[ch * CONTROLLERS + SUSTAIN as usize] >= 0.5 {
+                    self.lift_pedal[ch] = true;
+                }
+            }
+        }
         self.sounding.clear();
         self.held.clear();
         self.pedal = [false; 16];
@@ -135,10 +181,32 @@ impl PlugTrack {
     /// ones that still sound.
     pub fn adopt(&mut self, old: &mut PlugTrack) {
         std::mem::swap(&mut self.sounding, &mut old.sounding);
+        std::mem::swap(&mut self.lift, &mut old.lift);
+        self.lift_pedal = old.lift_pedal;
         std::mem::swap(&mut self.held, &mut old.held);
         std::mem::swap(&mut self.cc, &mut old.cc);
         self.pedal = old.pedal;
         self.next_t = None;
+    }
+
+    /// Takes over what `old`'s instrument was left playing when a mix is
+    /// rebuilt without carrying the notes on (stopped, or a different
+    /// delay): it is let go of at the start of the next block. No
+    /// allocation.
+    pub fn inherit(&mut self, old: &mut PlugTrack) {
+        let pedal_there = !old.pedal_here();
+        for k in old.sounding.drain(..).chain(old.lift.drain(..)) {
+            if !self.lift.contains(&k) && self.lift.len() < self.lift.capacity() {
+                self.lift.push(k);
+            }
+        }
+        for ch in 0..16 {
+            let down = pedal_there && old.cc[ch * CONTROLLERS + SUSTAIN as usize] >= 0.5;
+            if down || std::mem::take(&mut old.lift_pedal[ch]) {
+                self.lift_pedal[ch] = true;
+            }
+        }
+        old.held.clear();
     }
 
     fn push(&mut self, offset: u32, event: NoteEvent) {
@@ -180,7 +248,8 @@ impl PlugTrack {
                 value,
                 channel,
             } => {
-                let i = (channel as usize & 15) * CONTROLLERS + (controller as usize).min(CONTROLLERS - 1);
+                let i = (channel as usize & 15) * CONTROLLERS
+                    + (controller as usize).min(CONTROLLERS - 1);
                 self.cc[i] = value;
                 if controller == SUSTAIN && self.pedal_here() {
                     let down = value >= 0.5;
@@ -193,7 +262,13 @@ impl PlugTrack {
                                 if let Some(s) = self.sounding.iter().position(|x| *x == (p, ch)) {
                                     self.sounding.swap_remove(s);
                                 }
-                                self.push(offset, NoteEvent::Off { pitch: p, channel: ch });
+                                self.push(
+                                    offset,
+                                    NoteEvent::Off {
+                                        pitch: p,
+                                        channel: ch,
+                                    },
+                                );
                             } else {
                                 k += 1;
                             }
@@ -223,7 +298,13 @@ impl PlugTrack {
             } else {
                 self.sounding.swap_remove(k);
                 self.held.retain(|x| *x != (p, ch));
-                self.push(0, NoteEvent::Off { pitch: p, channel: ch });
+                self.push(
+                    0,
+                    NoteEvent::Off {
+                        pitch: p,
+                        channel: ch,
+                    },
+                );
             }
         }
         // Controllers first (a pedal down holds the notes that follow).
@@ -271,6 +352,25 @@ impl PlugTrack {
     pub fn render(&mut self, ts: f64, dt: f64, l: &mut [f32], r: &mut [f32]) {
         let n = l.len().min(r.len());
         self.events.clear();
+        // What a reset left on goes first (a repeat of it at this very
+        // frame starts again after: the sort below keeps the order).
+        for ch in 0..16u8 {
+            if std::mem::take(&mut self.lift_pedal[ch as usize]) {
+                self.push(
+                    0,
+                    NoteEvent::Control {
+                        controller: SUSTAIN,
+                        value: 0.0,
+                        channel: ch,
+                    },
+                );
+            }
+        }
+        for k in 0..self.lift.len() {
+            let (pitch, channel) = self.lift[k];
+            self.push(0, NoteEvent::Off { pitch, channel });
+        }
+        self.lift.clear();
         if self.next_t.is_none_or(|e| (e - ts).abs() > dt * 0.5) {
             self.catch_up(ts);
         }
@@ -301,6 +401,10 @@ pub struct KeysPlayer {
     /// Left and right gain (fader and pan).
     pub gain: [f32; 2],
     queued: Vec<Timed>,
+    /// Notes on in the instrument and channels with the pedal down, as
+    /// handed to it: let go of by [`KeysPlayer::all_off`].
+    held: Vec<(u8, u8)>,
+    pedal: [bool; 16],
     l: Vec<f32>,
     r: Vec<f32>,
 }
@@ -312,6 +416,8 @@ impl KeysPlayer {
             chain,
             gain,
             queued: Vec::with_capacity(MAX_EVENTS),
+            held: Vec::with_capacity(MAX_SOUNDING),
+            pedal: [false; 16],
             l: vec![0.0; crate::BLOCK],
             r: vec![0.0; crate::BLOCK],
         }
@@ -320,13 +426,62 @@ impl KeysPlayer {
     /// An event for the start of the next block. No allocation.
     pub fn queue(&mut self, e: NoteEvent) {
         if self.queued.len() < self.queued.capacity() {
-            self.queued.push(Timed { offset: 0, event: e });
+            self.queued.push(Timed {
+                offset: 0,
+                event: e,
+            });
         }
     }
 
-    /// Every note stops.
+    /// Keeps the books of what the queued events turn on and off.
+    fn note_queued(&mut self) {
+        for e in &self.queued {
+            match e.event {
+                NoteEvent::On { pitch, channel, .. } => {
+                    if !self.held.contains(&(pitch, channel))
+                        && self.held.len() < self.held.capacity()
+                    {
+                        self.held.push((pitch, channel));
+                    }
+                }
+                NoteEvent::Off { pitch, channel } => {
+                    self.held.retain(|k| *k != (pitch, channel))
+                }
+                NoteEvent::Control {
+                    controller: SUSTAIN,
+                    value,
+                    channel,
+                } => self.pedal[channel as usize & 15] = value >= 0.5,
+                NoteEvent::Control { .. } => {}
+            }
+        }
+    }
+
+    /// Every note stops: the instrument is reset, and every note and
+    /// pedal it was given and still has on is let go of with the next
+    /// block (a plug-in may keep its notes through a reset, and a release
+    /// still waiting in the queue would be lost with it). No allocation.
     pub fn all_off(&mut self) {
         self.queued.clear();
+        for ch in 0..16u8 {
+            if std::mem::take(&mut self.pedal[ch as usize]) {
+                self.queued.push(Timed {
+                    offset: 0,
+                    event: NoteEvent::Control {
+                        controller: SUSTAIN,
+                        value: 0.0,
+                        channel: ch,
+                    },
+                });
+            }
+        }
+        for &(pitch, channel) in &self.held {
+            self.queued.push(Timed {
+                offset: 0,
+                event: NoteEvent::Off { pitch, channel },
+            });
+        }
+        self.held.clear();
         self.inst.reset();
     }
 
@@ -338,6 +493,7 @@ impl KeysPlayer {
         let mut done = 0;
         while done < frames {
             let n = (frames - done).min(self.l.len());
+            self.note_queued();
             let (l, r) = (&mut self.l[..n], &mut self.r[..n]);
             self.inst.render(&self.queued, l, r);
             self.queued.clear();
@@ -373,7 +529,10 @@ mod tests {
     impl Instrument for Spy {
         fn render(&mut self, events: &[Timed], l: &mut [f32], r: &mut [f32]) {
             for e in events {
-                self.log.lock().unwrap().push((self.frame + e.offset as u64, e.event));
+                self.log
+                    .lock()
+                    .unwrap()
+                    .push((self.frame + e.offset as u64, e.event));
             }
             self.frame += l.len() as u64;
             l.fill(0.0);
@@ -397,6 +556,7 @@ mod tests {
                 velocity: 100,
                 channel: 0,
                 pan: 0.0,
+                cents: 0.0,
             });
         }
         for &(at, controller, value) in controls {
@@ -442,6 +602,30 @@ mod tests {
     }
 
     #[test]
+    fn a_tuned_note_goes_at_its_nearest_key_with_the_rest_as_tuning() {
+        let mut c = clip(&[(60, 0.0, 1.0), (62, 1.0, 1.0)], &[]);
+        c.notes[0].cents = 33.5;
+        c.notes[1].cents = -170.0;
+        let (mut p, log) = player(c, true);
+        run(&mut p, 0.0, 20, 16);
+        let ons: Vec<(u8, f32)> = log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|(_, e)| match e {
+                NoteEvent::On { pitch, tuning, .. } => Some((*pitch, *tuning)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ons.len(), 2, "{ons:?}");
+        assert_eq!(ons[0].0, 60);
+        assert!((ons[0].1 - 33.5).abs() < 1e-3, "{ons:?}");
+        // -170 cents: two semitones down, 30 cents sharp of that.
+        assert_eq!(ons[1].0, 60);
+        assert!((ons[1].1 - 30.0).abs() < 1e-3, "{ons:?}");
+    }
+
+    #[test]
     fn notes_land_on_their_frames_and_a_repeat_ends_before_it_starts() {
         // C4 at beat 1 for a beat, then again at beat 2.
         let (mut p, log) = player(clip(&[(60, 1.0, 1.0), (60, 2.0, 1.0)], &[]), true);
@@ -452,15 +636,24 @@ mod tests {
         };
         assert_eq!(at(&on(60)), vec![50, 100]);
         assert_eq!(at(&off(60)), vec![100, 150]);
-        let k_off = log.iter().position(|(t, e)| *t == 100 && off(60)(e)).unwrap();
-        let k_on = log.iter().position(|(t, e)| *t == 100 && on(60)(e)).unwrap();
+        let k_off = log
+            .iter()
+            .position(|(t, e)| *t == 100 && off(60)(e))
+            .unwrap();
+        let k_on = log
+            .iter()
+            .position(|(t, e)| *t == 100 && on(60)(e))
+            .unwrap();
         assert!(k_off < k_on, "{log:?}");
     }
 
     #[test]
     fn a_start_inside_a_note_plays_it_and_chases_the_pedal() {
         let (mut p, log) = player(
-            clip(&[(64, 0.0, 4.0)], &[(0.5, SUSTAIN, 1.0), (1.0, 1, 0.25), (1.5, 1, 0.75)]),
+            clip(
+                &[(64, 0.0, 4.0)],
+                &[(0.5, SUSTAIN, 1.0), (1.0, 1, 0.25), (1.5, 1, 0.75)],
+            ),
             true,
         );
         // Start at 1 s (beat 2): the note is under way, the pedal down and
@@ -473,7 +666,11 @@ mod tests {
         let mods: Vec<f32> = log
             .iter()
             .filter_map(|(_, e)| match e {
-                NoteEvent::Control { controller: 1, value, .. } => Some(*value),
+                NoteEvent::Control {
+                    controller: 1,
+                    value,
+                    ..
+                } => Some(*value),
                 _ => None,
             })
             .collect();
@@ -485,25 +682,43 @@ mod tests {
         // The note ends at beat 1 with the pedal down from beat 0.5 until
         // beat 2.
         let (mut p, log) = player(
-            clip(&[(60, 0.0, 1.0)], &[(0.5, SUSTAIN, 1.0), (2.0, SUSTAIN, 0.0)]),
+            clip(
+                &[(60, 0.0, 1.0)],
+                &[(0.5, SUSTAIN, 1.0), (2.0, SUSTAIN, 0.0)],
+            ),
             false,
         );
         run(&mut p, 0.0, 10, 16);
         let log = log.lock().unwrap().clone();
-        assert!(!log.iter().any(|(_, e)| matches!(e, NoteEvent::Control { .. })));
-        let offs: Vec<u64> = log.iter().filter(|(_, e)| off(60)(e)).map(|x| x.0).collect();
+        assert!(!log
+            .iter()
+            .any(|(_, e)| matches!(e, NoteEvent::Control { .. })));
+        let offs: Vec<u64> = log
+            .iter()
+            .filter(|(_, e)| off(60)(e))
+            .map(|x| x.0)
+            .collect();
         assert_eq!(offs, vec![100], "held until the pedal comes up");
         // An instrument that takes it hears the pedal and the note ends.
         let (mut p, log) = player(
-            clip(&[(60, 0.0, 1.0)], &[(0.5, SUSTAIN, 1.0), (2.0, SUSTAIN, 0.0)]),
+            clip(
+                &[(60, 0.0, 1.0)],
+                &[(0.5, SUSTAIN, 1.0), (2.0, SUSTAIN, 0.0)],
+            ),
             true,
         );
         run(&mut p, 0.0, 10, 16);
         let log = log.lock().unwrap().clone();
-        let offs: Vec<u64> = log.iter().filter(|(_, e)| off(60)(e)).map(|x| x.0).collect();
+        let offs: Vec<u64> = log
+            .iter()
+            .filter(|(_, e)| off(60)(e))
+            .map(|x| x.0)
+            .collect();
         assert_eq!(offs, vec![50]);
         assert_eq!(
-            log.iter().filter(|(_, e)| matches!(e, NoteEvent::Control { .. })).count(),
+            log.iter()
+                .filter(|(_, e)| matches!(e, NoteEvent::Control { .. }))
+                .count(),
             2
         );
     }
@@ -523,6 +738,10 @@ mod tests {
         let (mut q, log2) = player(clip(&[(60, 0.0, 8.0)], &[]), true);
         q.adopt(&mut p);
         run(&mut q, 0.36, 1, 16);
-        assert!(log2.lock().unwrap().is_empty(), "{:?}", log2.lock().unwrap());
+        assert!(
+            log2.lock().unwrap().is_empty(),
+            "{:?}",
+            log2.lock().unwrap()
+        );
     }
 }

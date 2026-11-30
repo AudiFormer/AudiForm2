@@ -127,9 +127,15 @@ impl DiskStream {
     /// A reader for one mix clip.
     pub fn reader(self: &Arc<Self>) -> StreamReader {
         let want = Arc::new(Want(AtomicUsize::new(NONE)));
-        self.wants.lock().unwrap_or_else(|e| e.into_inner()).push(want.clone());
+        self.wants
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(want.clone());
         let (tx, rx) = rtrb::RingBuffer::new(64);
-        self.returns.lock().unwrap_or_else(|e| e.into_inner()).push(rx);
+        self.returns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(rx);
         StreamReader {
             s: self.clone(),
             want,
@@ -150,7 +156,11 @@ impl DiskStream {
         let chunks: usize = self
             .map
             .lock()
-            .map(|m| m.values().map(|c| c.0.iter().map(Vec::len).sum::<usize>()).sum())
+            .map(|m| {
+                m.values()
+                    .map(|c| c.0.iter().map(Vec::len).sum::<usize>())
+                    .sum()
+            })
             .unwrap_or(0);
         (self.head_frames * self.channels + chunks) * 4
     }
@@ -252,7 +262,11 @@ impl StreamReader {
     /// Chunk `k`, from this reader's own few or the stream's (taken if
     /// the reader thread is not holding them right now).
     fn chunk(&mut self, k: usize) -> Option<usize> {
-        if let Some(i) = self.local.iter().position(|e| e.as_ref().is_some_and(|e| e.0 == k)) {
+        if let Some(i) = self
+            .local
+            .iter()
+            .position(|e| e.as_ref().is_some_and(|e| e.0 == k))
+        {
             return Some(i);
         }
         let got = match self.s.map.try_lock() {
@@ -261,7 +275,11 @@ impl StreamReader {
         }?;
         // The slot whose chunk is farthest from this one.
         let i = (0..LOCAL)
-            .max_by_key(|&i| self.local[i].as_ref().map_or(usize::MAX, |e| e.0.abs_diff(k)))
+            .max_by_key(|&i| {
+                self.local[i]
+                    .as_ref()
+                    .map_or(usize::MAX, |e| e.0.abs_diff(k))
+            })
             .unwrap_or(0);
         if let Some(old) = self.local[i].replace((k, got)) {
             if let Err(rtrb::PushError::Full(old)) = self.ret.push(old.1) {

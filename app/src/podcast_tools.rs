@@ -206,7 +206,11 @@ fn curve_at(pts: &[(f64, f64)], t: f64) -> f64 {
         Some(0) => pts[0].1,
         Some(i) => {
             let (a, b) = (pts[i - 1], pts[i]);
-            let k = if b.0 > a.0 { (t - a.0) / (b.0 - a.0) } else { 1.0 };
+            let k = if b.0 > a.0 {
+                (t - a.0) / (b.0 - a.0)
+            } else {
+                1.0
+            };
             a.1 + (b.1 - a.1) * k
         }
     }
@@ -218,7 +222,11 @@ pub fn write_duck(track: &mut Track, dip: &[(f64, f64)], from: f64, to: f64) {
     if dip.is_empty() {
         return;
     }
-    let idx = match track.lanes.iter().position(|l| l.target == LaneTarget::Volume) {
+    let idx = match track
+        .lanes
+        .iter()
+        .position(|l| l.target == LaneTarget::Volume)
+    {
         Some(i) => i,
         None => {
             track.lanes.push(Lane::new(LaneTarget::Volume));
@@ -229,7 +237,11 @@ pub fn write_duck(track: &mut Track, dip: &[(f64, f64)], from: f64, to: f64) {
     let had: Vec<LanePoint> = lane.points.clone();
     let base = |t: f64| af2_core::automation::value_at(&had, t).unwrap_or(0.0);
     let mut times: Vec<f64> = dip.iter().map(|p| p.0).collect();
-    times.extend(had.iter().map(|p| p.time).filter(|t| (from..=to).contains(t)));
+    times.extend(
+        had.iter()
+            .map(|p| p.time)
+            .filter(|t| (from..=to).contains(t)),
+    );
     times.push(from);
     times.push(to);
     times.sort_by(f64::total_cmp);
@@ -263,9 +275,12 @@ pub fn balance(loud: &[(TrackId, f64)], target: Option<f64>) -> Vec<(TrackId, f3
 /// what gets ducked; the rest are voices.
 pub fn sounds_like_music(name: &str) -> bool {
     let n = name.to_lowercase();
-    ["music", "bed", "theme", "intro", "outro", "jingle", "sfx", "effect", "ambien", "song", "stinger"]
-        .iter()
-        .any(|w| n.contains(w))
+    [
+        "music", "bed", "theme", "intro", "outro", "jingle", "sfx", "effect", "ambien", "song",
+        "stinger",
+    ]
+    .iter()
+    .any(|w| n.contains(w))
 }
 
 /// Strip Silence settings.
@@ -375,9 +390,21 @@ impl Dialogs {
             return;
         }
         self.seeded_for = version + 1;
-        let audio: Vec<&Track> = s.tracks.iter().filter(|t| t.kind == TrackKind::Audio && !t.clips.is_empty()).collect();
-        self.voices = audio.iter().filter(|t| !sounds_like_music(&t.name)).map(|t| t.id).collect();
-        self.ducked = audio.iter().filter(|t| sounds_like_music(&t.name)).map(|t| t.id).collect();
+        let audio: Vec<&Track> = s
+            .tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Audio && !t.clips.is_empty())
+            .collect();
+        self.voices = audio
+            .iter()
+            .filter(|t| !sounds_like_music(&t.name))
+            .map(|t| t.id)
+            .collect();
+        self.ducked = audio
+            .iter()
+            .filter(|t| sounds_like_music(&t.name))
+            .map(|t| t.id)
+            .collect();
         self.balance_tracks = self.voices.clone();
     }
 }
@@ -389,19 +416,32 @@ fn span(st: &State) -> (f64, f64) {
     }
 }
 
-fn track_ticks(ui: &mut egui::Ui, id: &str, s: &Session, list: &mut Vec<TrackId>, skip: &[TrackId]) {
-    egui::ScrollArea::vertical().id_salt(id).max_height(140.0).show(ui, |ui| {
-        for t in s.tracks.iter().filter(|t| t.kind == TrackKind::Audio && !skip.contains(&t.id)) {
-            let mut on = list.contains(&t.id);
-            if ui.checkbox(&mut on, &t.name).changed() {
-                if on {
-                    list.push(t.id);
-                } else {
-                    list.retain(|x| *x != t.id);
+fn track_ticks(
+    ui: &mut egui::Ui,
+    id: &str,
+    s: &Session,
+    list: &mut Vec<TrackId>,
+    skip: &[TrackId],
+) {
+    egui::ScrollArea::vertical()
+        .id_salt(id)
+        .max_height(140.0)
+        .show(ui, |ui| {
+            for t in s
+                .tracks
+                .iter()
+                .filter(|t| t.kind == TrackKind::Audio && !skip.contains(&t.id))
+            {
+                let mut on = list.contains(&t.id);
+                if ui.checkbox(&mut on, &t.name).changed() {
+                    if on {
+                        list.push(t.id);
+                    } else {
+                        list.retain(|x| *x != t.id);
+                    }
                 }
             }
-        }
-    });
+        });
 }
 
 pub fn show(ctx: &egui::Context, st: &mut State) {
@@ -415,42 +455,100 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
     if d.duck_open {
         let mut open = true;
         let mut run = false;
-        egui::Window::new("Auto Duck").open(&mut open).resizable(false).show(ctx, |ui| {
-            ui.label(RichText::new("Writes volume automation that dips the beds under the talking.").size(11.0).color(c(th.text_dim)));
-            ui.columns(2, |col| {
-                col[0].label(RichText::new("Voices").strong());
-                track_ticks(&mut col[0], "duck-v", &st.session, &mut d.voices, &d.ducked.clone());
-                col[1].label(RichText::new("Duck these").strong());
-                track_ticks(&mut col[1], "duck-m", &st.session, &mut d.ducked, &d.voices.clone());
+        egui::Window::new("Auto Duck")
+            .open(&mut open)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new("Writes volume automation that dips the beds under the talking.")
+                        .size(11.0)
+                        .color(c(th.text_dim)),
+                );
+                ui.columns(2, |col| {
+                    col[0].label(RichText::new("Voices").strong());
+                    track_ticks(
+                        &mut col[0],
+                        "duck-v",
+                        &st.session,
+                        &mut d.voices,
+                        &d.ducked.clone(),
+                    );
+                    col[1].label(RichText::new("Duck these").strong());
+                    track_ticks(
+                        &mut col[1],
+                        "duck-m",
+                        &st.session,
+                        &mut d.ducked,
+                        &d.voices.clone(),
+                    );
+                });
+                egui::Grid::new("duck-set").num_columns(2).show(ui, |ui| {
+                    let s = &mut d.duck;
+                    ui.label("Talking above");
+                    ui.add(
+                        egui::DragValue::new(&mut s.threshold_db)
+                            .range(-80.0..=-10.0)
+                            .speed(0.2)
+                            .suffix(" dB"),
+                    );
+                    ui.end_row();
+                    ui.label("Turn down by");
+                    ui.add(
+                        egui::DragValue::new(&mut s.reduce_db)
+                            .range(-40.0..=-1.0)
+                            .speed(0.2)
+                            .suffix(" dB"),
+                    );
+                    ui.end_row();
+                    ui.label("Fade down");
+                    ui.add(
+                        egui::DragValue::new(&mut s.fade_down)
+                            .range(0.0..=5.0)
+                            .speed(0.01)
+                            .suffix(" s"),
+                    );
+                    ui.end_row();
+                    ui.label("Fade up");
+                    ui.add(
+                        egui::DragValue::new(&mut s.fade_up)
+                            .range(0.0..=10.0)
+                            .speed(0.01)
+                            .suffix(" s"),
+                    );
+                    ui.end_row();
+                    ui.label("Stay down through gaps under");
+                    ui.add(
+                        egui::DragValue::new(&mut s.bridge)
+                            .range(0.0..=10.0)
+                            .speed(0.01)
+                            .suffix(" s"),
+                    );
+                    ui.end_row();
+                });
+                let (a, b) = span(st);
+                ui.label(
+                    RichText::new(format!(
+                        "Over {} ({}).",
+                        if st.session_sel.is_some_and(|(x, y)| y - x > 1e-3) {
+                            "the time selection"
+                        } else {
+                            "the whole session"
+                        },
+                        af2_core::time::format_time(b - a)
+                    ))
+                    .size(10.0)
+                    .color(c(th.text_dim)),
+                );
+                if ui
+                    .add_enabled(
+                        !d.voices.is_empty() && !d.ducked.is_empty(),
+                        egui::Button::new("Duck"),
+                    )
+                    .clicked()
+                {
+                    run = true;
+                }
             });
-            egui::Grid::new("duck-set").num_columns(2).show(ui, |ui| {
-                let s = &mut d.duck;
-                ui.label("Talking above");
-                ui.add(egui::DragValue::new(&mut s.threshold_db).range(-80.0..=-10.0).speed(0.2).suffix(" dB"));
-                ui.end_row();
-                ui.label("Turn down by");
-                ui.add(egui::DragValue::new(&mut s.reduce_db).range(-40.0..=-1.0).speed(0.2).suffix(" dB"));
-                ui.end_row();
-                ui.label("Fade down");
-                ui.add(egui::DragValue::new(&mut s.fade_down).range(0.0..=5.0).speed(0.01).suffix(" s"));
-                ui.end_row();
-                ui.label("Fade up");
-                ui.add(egui::DragValue::new(&mut s.fade_up).range(0.0..=10.0).speed(0.01).suffix(" s"));
-                ui.end_row();
-                ui.label("Stay down through gaps under");
-                ui.add(egui::DragValue::new(&mut s.bridge).range(0.0..=10.0).speed(0.01).suffix(" s"));
-                ui.end_row();
-            });
-            let (a, b) = span(st);
-            ui.label(RichText::new(format!(
-                "Over {} ({}).",
-                if st.session_sel.is_some_and(|(x, y)| y - x > 1e-3) { "the time selection" } else { "the whole session" },
-                af2_core::time::format_time(b - a)
-            )).size(10.0).color(c(th.text_dim)));
-            if ui.add_enabled(!d.voices.is_empty() && !d.ducked.is_empty(), egui::Button::new("Duck")).clicked() {
-                run = true;
-            }
-        });
         if run {
             run_duck(st, &d);
             open = false;
@@ -539,7 +637,12 @@ fn run_duck(st: &mut State, d: &Dialogs) {
     let media = |m: MediaId| st.media_buffer(m);
     // The loudest voice at each moment.
     let mut levels: Vec<f32> = Vec::new();
-    for t in st.session.tracks.iter().filter(|t| d.voices.contains(&t.id)) {
+    for t in st
+        .session
+        .tracks
+        .iter()
+        .filter(|t| d.voices.contains(&t.id))
+    {
         let lv = dry_levels(t, &media, rate, from, to);
         if levels.len() < lv.len() {
             levels.resize(lv.len(), -200.0);
@@ -555,7 +658,12 @@ fn run_duck(st: &mut State, d: &Dialogs) {
     }
     let dip = duck_curve(&runs, &d.duck, from, to);
     let before = st.session.clone();
-    for t in st.session.tracks.iter_mut().filter(|t| d.ducked.contains(&t.id)) {
+    for t in st
+        .session
+        .tracks
+        .iter_mut()
+        .filter(|t| d.ducked.contains(&t.id))
+    {
         write_duck(t, &dip, from, to);
     }
     st.commit_session("Auto Duck", before);
@@ -595,7 +703,12 @@ fn run_balance(st: &mut State, d: &Dialogs) {
 /// Duck picks them up. One undo step.
 pub fn add_podcast_tracks(st: &mut State) {
     let before = st.session.clone();
-    for (name, voice) in [("Host", true), ("Guest", true), ("Music Bed", false), ("Sound Effects", false)] {
+    for (name, voice) in [
+        ("Host", true),
+        ("Guest", true),
+        ("Music Bed", false),
+        ("Sound Effects", false),
+    ] {
         let id = st.session.add_track_of(TrackKind::Audio);
         if let Some(t) = st.session.track_mut(id) {
             t.name = name.to_string();
@@ -630,7 +743,10 @@ mod tests {
     fn the_dip_fades_down_before_and_up_after() {
         let s = DuckSettings::default();
         let pts = duck_curve(&[(2.0, 4.0)], &s, 0.0, 10.0);
-        assert_eq!(pts, vec![(1.7, 0.0), (2.0, -15.0), (4.0, -15.0), (4.8, 0.0)]);
+        assert_eq!(
+            pts,
+            vec![(1.7, 0.0), (2.0, -15.0), (4.0, -15.0), (4.8, 0.0)]
+        );
         assert_eq!(curve_at(&pts, 3.0), -15.0);
         assert_eq!(curve_at(&pts, 0.5), 0.0);
         assert!((curve_at(&pts, 4.4) + 7.5).abs() < 1e-9);
@@ -644,8 +760,16 @@ mod tests {
         let mut t = Session::new("t", 48_000, 1).tracks[0].clone();
         let mut lane = Lane::new(LaneTarget::Volume);
         lane.points = vec![
-            LanePoint { time: 0.0, value: -3.0, curve: Default::default() },
-            LanePoint { time: 10.0, value: -3.0, curve: Default::default() },
+            LanePoint {
+                time: 0.0,
+                value: -3.0,
+                curve: Default::default(),
+            },
+            LanePoint {
+                time: 10.0,
+                value: -3.0,
+                curve: Default::default(),
+            },
         ];
         t.lanes.push(lane);
         let dip = duck_curve(&[(2.0, 4.0)], &DuckSettings::default(), 0.0, 10.0);
@@ -706,7 +830,11 @@ mod tests {
         let names: Vec<&str> = t.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(names, ["Host", "Guest", "Music Bed", "Sound Effects"]);
         assert!(t[0].chain.iter().any(|s| s.effect == "af.speech_leveler"));
-        assert!(t[2].chain.is_empty() && sounds_like_music(&t[2].name) && !sounds_like_music(&t[1].name));
+        assert!(
+            t[2].chain.is_empty()
+                && sounds_like_music(&t[2].name)
+                && !sounds_like_music(&t[1].name)
+        );
         st.undo();
         assert_eq!(st.session.tracks.len(), had);
     }
@@ -717,7 +845,10 @@ mod tests {
         let mut v = vec![0.3f32; 48_000];
         v.extend(vec![0.0005; 96_000]);
         v.extend(vec![0.3; 48_000]);
-        let buf = Arc::new(AudioBuffer { rate: 48_000, channels: vec![v] });
+        let buf = Arc::new(AudioBuffer {
+            rate: 48_000,
+            channels: vec![v],
+        });
         let tid = s.tracks[0].id;
         s.tracks[0].clips.push(af2_core::Clip {
             props: Default::default(),

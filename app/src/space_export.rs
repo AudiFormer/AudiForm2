@@ -78,6 +78,12 @@ impl BedOptions {
     /// Why this export cannot be written in `container`, if it cannot.
     pub fn refuse(&self, session: Option<SpaceLayout>, container: Container) -> Option<String> {
         let l = self.layout(session)?;
+        if container == Container::Mp3 && af2_space::pan::speakers(l).len() > 2 {
+            return Some(format!(
+                "MP3 holds two channels; write {} as WAV or FLAC, or choose Headphones.",
+                l.label()
+            ));
+        }
         (container == Container::Flac && !af2_space::pan::flac_ok(l)).then(|| {
             format!(
                 "FLAC knows the channel order of 2.0, 5.1 and 7.1 only; write {} as WAV.",
@@ -169,6 +175,7 @@ mod tests {
         assert_eq!(s.space, Some(SpaceLayout::Surround714));
         assert!(o.refuse(s.space, Container::Flac).is_some());
         assert!(o.refuse(s.space, Container::Wav).is_none());
+        assert!(o.refuse(s.space, Container::Mp3).is_some());
 
         let o = BedOptions {
             target: BedTarget::Binaural,

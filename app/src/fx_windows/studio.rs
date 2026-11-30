@@ -24,19 +24,99 @@ struct Row {
 }
 
 const CHARACTER: [Row; 8] = [
-    Row { key: "size", name: "Room Size", log: false, lo: 0.0, hi: 100.0, marks: &[0.0, 20.0, 40.0, 60.0, 80.0, 100.0], unit: "" },
-    Row { key: "decay", name: "Decay", log: true, lo: 200.0, hi: 10_000.0, marks: &[200.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0], unit: "ms" },
-    Row { key: "early", name: "Early Reflections", log: false, lo: 0.0, hi: 100.0, marks: &[0.0, 20.0, 40.0, 60.0, 80.0, 100.0], unit: "%" },
-    Row { key: "width", name: "Width", log: false, lo: 0.0, hi: 100.0, marks: &[0.0, 20.0, 40.0, 60.0, 80.0, 100.0], unit: "" },
-    Row { key: "high_cut", name: "High Frequency Cut", log: true, lo: 20.0, hi: 20_000.0, marks: &[20.0, 80.0, 200.0, 800.0, 2000.0, 6000.0, 16_000.0], unit: "Hz" },
-    Row { key: "low_cut", name: "Low Frequency Cut", log: true, lo: 20.0, hi: 4_000.0, marks: &[20.0, 60.0, 200.0, 600.0, 2000.0, 4000.0], unit: "Hz" },
-    Row { key: "damping", name: "Damping", log: false, lo: 0.0, hi: 100.0, marks: &[0.0, 20.0, 40.0, 60.0, 80.0, 100.0], unit: "%" },
-    Row { key: "diffusion", name: "Diffusion", log: false, lo: 0.0, hi: 100.0, marks: &[0.0, 20.0, 40.0, 60.0, 80.0, 100.0], unit: "%" },
+    Row {
+        key: "size",
+        name: "Room Size",
+        log: false,
+        lo: 0.0,
+        hi: 100.0,
+        marks: &[0.0, 20.0, 40.0, 60.0, 80.0, 100.0],
+        unit: "",
+    },
+    Row {
+        key: "decay",
+        name: "Decay",
+        log: true,
+        lo: 200.0,
+        hi: 10_000.0,
+        marks: &[200.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0],
+        unit: "ms",
+    },
+    Row {
+        key: "early",
+        name: "Early Reflections",
+        log: false,
+        lo: 0.0,
+        hi: 100.0,
+        marks: &[0.0, 20.0, 40.0, 60.0, 80.0, 100.0],
+        unit: "%",
+    },
+    Row {
+        key: "width",
+        name: "Width",
+        log: false,
+        lo: 0.0,
+        hi: 100.0,
+        marks: &[0.0, 20.0, 40.0, 60.0, 80.0, 100.0],
+        unit: "",
+    },
+    Row {
+        key: "high_cut",
+        name: "High Frequency Cut",
+        log: true,
+        lo: 20.0,
+        hi: 20_000.0,
+        marks: &[20.0, 80.0, 200.0, 800.0, 2000.0, 6000.0, 16_000.0],
+        unit: "Hz",
+    },
+    Row {
+        key: "low_cut",
+        name: "Low Frequency Cut",
+        log: true,
+        lo: 20.0,
+        hi: 4_000.0,
+        marks: &[20.0, 60.0, 200.0, 600.0, 2000.0, 4000.0],
+        unit: "Hz",
+    },
+    Row {
+        key: "damping",
+        name: "Damping",
+        log: false,
+        lo: 0.0,
+        hi: 100.0,
+        marks: &[0.0, 20.0, 40.0, 60.0, 80.0, 100.0],
+        unit: "%",
+    },
+    Row {
+        key: "diffusion",
+        name: "Diffusion",
+        log: false,
+        lo: 0.0,
+        hi: 100.0,
+        marks: &[0.0, 20.0, 40.0, 60.0, 80.0, 100.0],
+        unit: "%",
+    },
 ];
 
 const OUTPUT: [Row; 2] = [
-    Row { key: "dry", name: "Dry", log: false, lo: 0.0, hi: 100.0, marks: &[0.0, 20.0, 40.0, 60.0, 80.0, 100.0], unit: "%" },
-    Row { key: "wet", name: "Wet", log: false, lo: 0.0, hi: 100.0, marks: &[0.0, 20.0, 40.0, 60.0, 80.0, 100.0], unit: "%" },
+    Row {
+        key: "dry",
+        name: "Dry",
+        log: false,
+        lo: 0.0,
+        hi: 100.0,
+        marks: &[0.0, 20.0, 40.0, 60.0, 80.0, 100.0],
+        unit: "%",
+    },
+    Row {
+        key: "wet",
+        name: "Wet",
+        log: false,
+        lo: 0.0,
+        hi: 100.0,
+        marks: &[0.0, 20.0, 40.0, 60.0, 80.0, 100.0],
+        unit: "%",
+    },
 ];
 
 impl Row {
@@ -89,9 +169,16 @@ fn group(ui: &mut egui::Ui, fx: &mut Fx, env: &Env, w: f32, title: &str, rows: &
     let p = ui.painter_at(frame);
     // A recessed card with a thin lit edge along its top.
     p.rect_filled(frame, Rounding::same(6.0), ca(th.background, 150));
-    p.rect_stroke(frame, Rounding::same(6.0), Stroke::new(1.0_f32, ca(th.border, 200)));
+    p.rect_stroke(
+        frame,
+        Rounding::same(6.0),
+        Stroke::new(1.0_f32, ca(th.border, 200)),
+    );
     p.line_segment(
-        [pos2(frame.left() + 8.0, frame.top() + 0.5), pos2(frame.right() - 8.0, frame.top() + 0.5)],
+        [
+            pos2(frame.left() + 8.0, frame.top() + 0.5),
+            pos2(frame.right() - 8.0, frame.top() + 0.5),
+        ],
         Stroke::new(1.0_f32, ca(th.accent, 90)),
     );
     p.text(
@@ -130,14 +217,26 @@ fn slider_row(ui: &mut egui::Ui, fx: &mut Fx, env: &Env, r: Rect, row: &Row) {
     let small = FontId::proportional(9.0);
     for &m in row.marks {
         let x = x_of(row.pos(m));
-        p.line_segment([pos2(x, track.top() - 5.0), pos2(x, track.top() - 1.0)], Stroke::new(1.0_f32, ca(th.text_dim, 170)));
-        p.text(pos2(x, track.top() - 6.0), Align2::CENTER_BOTTOM, mark_text(m), small.clone(), ca(th.text_dim, 200));
+        p.line_segment(
+            [pos2(x, track.top() - 5.0), pos2(x, track.top() - 1.0)],
+            Stroke::new(1.0_f32, ca(th.text_dim, 170)),
+        );
+        p.text(
+            pos2(x, track.top() - 6.0),
+            Align2::CENTER_BOTTOM,
+            mark_text(m),
+            small.clone(),
+            ca(th.text_dim, 200),
+        );
     }
     // Finer ticks between, on the linear scales.
     if !row.log {
         for k in 0..=20 {
             let x = x_of(k as f32 / 20.0);
-            p.line_segment([pos2(x, track.top() - 3.0), pos2(x, track.top() - 1.0)], Stroke::new(1.0_f32, ca(th.text_dim, 90)));
+            p.line_segment(
+                [pos2(x, track.top() - 3.0), pos2(x, track.top() - 1.0)],
+                Stroke::new(1.0_f32, ca(th.text_dim, 90)),
+            );
         }
     }
     let at = row.pos(v);
@@ -148,29 +247,63 @@ fn slider_row(ui: &mut egui::Ui, fx: &mut Fx, env: &Env, r: Rect, row: &Row) {
         ca(th.accent, 210),
     );
     // The hit area: the track's row, generous in height.
-    let hit = Rect::from_min_max(pos2(track.left() - 8.0, r.top() + 4.0), pos2(track.right() + 8.0, r.bottom()));
+    let hit = Rect::from_min_max(
+        pos2(track.left() - 8.0, r.top() + 4.0),
+        pos2(track.right() + 8.0, r.bottom()),
+    );
     let resp = ui
-        .interact(hit, fx.uid.with(("studio", row.key)), Sense::click_and_drag())
-        .on_hover_text(format!("{}: drag or click; Ctrl or Shift for fine steps; double-click for the default", row.name));
+        .interact(
+            hit,
+            fx.uid.with(("studio", row.key)),
+            Sense::click_and_drag(),
+        )
+        .on_hover_text(format!(
+            "{}: drag or click; Ctrl or Shift for fine steps; double-click for the default",
+            row.name
+        ));
     let hot = resp.hovered() || resp.dragged();
     let knob = pos2(x_of(at), track.center().y);
     p.circle_filled(knob, if hot { 7.5 } else { 6.5 }, c(th.panel_raised));
-    p.circle_stroke(knob, if hot { 7.5 } else { 6.5 }, Stroke::new(2.0_f32, if hot { c(th.accent) } else { c(th.text) }));
-    p.circle_filled(knob, 2.0, if hot { c(th.accent) } else { Color32::TRANSPARENT });
+    p.circle_stroke(
+        knob,
+        if hot { 7.5 } else { 6.5 },
+        Stroke::new(2.0_f32, if hot { c(th.accent) } else { c(th.text) }),
+    );
+    p.circle_filled(
+        knob,
+        2.0,
+        if hot {
+            c(th.accent)
+        } else {
+            Color32::TRANSPARENT
+        },
+    );
     // The value, in a small well at the end.
-    let well = Rect::from_min_size(pos2(r.right() - VALUE_W - 6.0, r.center().y - 4.0), vec2(VALUE_W, 18.0));
+    let well = Rect::from_min_size(
+        pos2(r.right() - VALUE_W - 6.0, r.center().y - 4.0),
+        vec2(VALUE_W, 18.0),
+    );
     // A value box: drag it, or double-click it to type a value.
     if let Some(ctl) = fx.ctl(row.key).cloned() {
         let mut bv = v;
         let unit = row.unit.to_string();
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(well));
-        let b = crate::widgets::value_box(&mut child, fx.uid.with(("studio-box", row.key)), &mut bv, ctl.min, ctl.max, ctl.log, VALUE_W, &|x| {
-            if unit.is_empty() {
-                format!("{}", x.round())
-            } else {
-                format!("{} {}", x.round(), unit)
-            }
-        });
+        let b = crate::widgets::value_box(
+            &mut child,
+            fx.uid.with(("studio-box", row.key)),
+            &mut bv,
+            ctl.min,
+            ctl.max,
+            ctl.log,
+            VALUE_W,
+            &|x| {
+                if unit.is_empty() {
+                    format!("{}", x.round())
+                } else {
+                    format!("{} {}", x.round(), unit)
+                }
+            },
+        );
         if b.changed() {
             fx.set_live(row.key, bv);
         }
@@ -183,7 +316,10 @@ fn slider_row(ui: &mut egui::Ui, fx: &mut Fx, env: &Env, r: Rect, row: &Row) {
         }
         return;
     }
-    if let Some(pp) = resp.interact_pointer_pos().filter(|_| resp.dragged() || resp.clicked()) {
+    if let Some(pp) = resp
+        .interact_pointer_pos()
+        .filter(|_| resp.dragged() || resp.clicked())
+    {
         let fine = ui.input(|i| i.modifiers.ctrl || i.modifiers.shift);
         let t = if fine && resp.dragged() {
             at + resp.drag_delta().x / track.width().max(1.0) * 0.1
@@ -200,7 +336,6 @@ fn slider_row(ui: &mut egui::Ui, fx: &mut Fx, env: &Env, r: Rect, row: &Row) {
     if resp.drag_stopped() {
         fx.released = true;
     }
-
 }
 
 #[cfg(test)]
@@ -211,11 +346,19 @@ mod tests {
     fn scales_round_trip_and_follow_the_controls() {
         for row in CHARACTER.iter().chain(OUTPUT.iter()) {
             let info = af2_fx::effects::studio::studio_info();
-            let p = info.params.iter().find(|p| p.key == row.key).expect(row.key);
+            let p = info
+                .params
+                .iter()
+                .find(|p| p.key == row.key)
+                .expect(row.key);
             assert_eq!((p.min, p.max), (row.lo, row.hi), "{}", row.key);
             for &m in row.marks {
                 let back = row.val(row.pos(m));
-                assert!((back - m).abs() <= (m * 0.01).max(1.0), "{} {m} -> {back}", row.key);
+                assert!(
+                    (back - m).abs() <= (m * 0.01).max(1.0),
+                    "{} {m} -> {back}",
+                    row.key
+                );
             }
         }
         assert_eq!(mark_text(16_000.0), "16k");

@@ -14,15 +14,16 @@
 
 mod asio;
 pub mod capture;
+pub mod chime;
 pub mod denormal;
 pub mod devices;
+pub mod disk;
 pub mod health;
 mod meter;
 pub mod mix;
 pub mod monitor;
 pub mod plugin_inst;
 pub mod pool;
-pub mod disk;
 mod record;
 pub use record::LIVE_BIN as RECORD_LIVE_BIN;
 pub mod routing;
@@ -30,12 +31,16 @@ pub mod scope;
 pub mod soundfont;
 mod stream;
 pub mod stretch;
+pub mod drum_kits;
+pub mod drums;
 pub mod synth;
 mod synth_voice;
 pub mod transport;
 
 #[cfg(test)]
 mod tests_clipfx;
+#[cfg(test)]
+mod tests_idle;
 #[cfg(test)]
 mod tests_keys;
 #[cfg(test)]
@@ -172,7 +177,8 @@ impl HeadRender {
         }
         let layout = file_layout(n, mask);
         let names = names(n, mask);
-        let map: Vec<af2_space::Gains> = targets(layout, &names).iter().map(Target::gains).collect();
+        let map: Vec<af2_space::Gains> =
+            targets(layout, &names).iter().map(Target::gains).collect();
         let bin = af2_space::Binaural::new(layout, rate);
         let speakers = bin.channels();
         let mut h = HeadRender {
@@ -304,7 +310,11 @@ pub fn file_layout(n: usize, mask: Option<u32>) -> af2_space::SpaceLayout {
     af2_space::SpaceLayout::ALL
         .into_iter()
         .filter(|l| *l != af2_space::SpaceLayout::Stereo20)
-        .find(|l| targets(*l, &names).iter().all(|t| matches!(t, Target::Speaker(_))))
+        .find(|l| {
+            targets(*l, &names)
+                .iter()
+                .all(|t| matches!(t, Target::Speaker(_)))
+        })
         .unwrap_or(af2_space::SpaceLayout::Surround714)
 }
 
@@ -432,6 +442,11 @@ enum Cmd {
     /// Inputs heard live through their tracks (None: none). Handled by
     /// the callback.
     Monitor(Option<Box<monitor::Feed>>),
+    /// A one-shot sound outside the transport (a theme's jingle). Handled
+    /// by the callback.
+    Chime(Box<chime::Chime>),
+    /// The chime playing fades out over this many seconds.
+    ChimeFade(f32),
 }
 
 /// What the audio thread hands back to be freed on the UI thread.
@@ -441,6 +456,7 @@ enum Garbage {
     Audition(Box<soundfont::Audition>),
     Keys(Box<plugin_inst::KeysPlayer>),
     Monitor(Box<monitor::Feed>),
+    Chime(Box<chime::Chime>),
 }
 
 struct Shared {
@@ -521,8 +537,17 @@ impl Voice {
                         _ => false,
                     };
                     if !kept {
+                        if let Some(Program::Mix(old)) = self.program.as_deref_mut() {
+                            m.inherit_notes(old);
+                        }
                         m.prime(self.t);
                     }
+                } else if let (Program::Mix(m), Some(Program::Mix(old))) =
+                    (p.as_mut(), self.program.as_deref_mut())
+                {
+                    // Stopped: notes a plug-in was left playing when the
+                    // transport stopped are let go of when it next plays.
+                    m.inherit_notes(old);
                 }
                 if let Some(old) = self.program.replace(p) {
                     if let Err(rtrb::PushError::Full(old)) = trash.push(Garbage::Program(old)) {
@@ -728,7 +753,9 @@ impl Voice {
             | Cmd::KeysGain(_)
             | Cmd::KeysEvent(_)
             | Cmd::KeysAllOff
-            | Cmd::Monitor(_) => {}
+            | Cmd::Monitor(_)
+            | Cmd::Chime(_)
+            | Cmd::ChimeFade(_) => {}
         }
     }
 
@@ -813,7 +840,9 @@ impl Voice {
             }
             let p = match program {
                 // Straight to the speaker outputs: the bed itself.
-                Program::Buffer { buf, head: Some(h), .. } if bed_out && h.is_direct() => {
+                Program::Buffer {
+                    buf, head: Some(h), ..
+                } if bed_out && h.is_direct() => {
                     h.render_bed(buf, self.t, dt, n, &mut block[..n * width]);
                     let mut pk = (0.0f32, 0.0f32);
                     for i in 0..n {
@@ -823,7 +852,11 @@ impl Voice {
                     pk
                 }
                 // Direct with a device that cannot take it: the plain fold.
-                Program::Buffer { buf, channel_mask, head: Some(h) } if h.is_direct() => {
+                Program::Buffer {
+                    buf,
+                    channel_mask,
+                    head: Some(h),
+                } if h.is_direct() => {
                     let mut pk = (0.0f32, 0.0f32);
                     for i in 0..n {
                         let x = (self.t + dt * i as f64) * buf.rate as f64;
@@ -836,7 +869,11 @@ impl Voice {
                     }
                     pk
                 }
-                Program::Buffer { buf, channel_mask, head: Some(h) } => {
+                Program::Buffer {
+                    buf,
+                    channel_mask,
+                    head: Some(h),
+                } => {
                     h.render(buf, self.t, dt, n, &mut block[..n * 2]);
                     let mut pk = (0.0f32, 0.0f32);
                     for i in 0..n {
@@ -846,11 +883,18 @@ impl Voice {
                         if *channel_mask & 2 == 0 {
                             block[i * 2 + 1] = 0.0;
                         }
-                        pk = (pk.0.max(block[i * 2].abs()), pk.1.max(block[i * 2 + 1].abs()));
+                        pk = (
+                            pk.0.max(block[i * 2].abs()),
+                            pk.1.max(block[i * 2 + 1].abs()),
+                        );
                     }
                     pk
                 }
-                Program::Buffer { buf, channel_mask, head: None } => {
+                Program::Buffer {
+                    buf,
+                    channel_mask,
+                    head: None,
+                } => {
                     let mut pk = (0.0f32, 0.0f32);
                     for i in 0..n {
                         let x = (self.t + dt * i as f64) * buf.rate as f64;
@@ -941,7 +985,15 @@ fn monitor_stopped(
     while done < frames {
         let n = (frames - done).min(BLOCK);
         f.pull(n);
-        let p = m.render_live(t, dt, n, &mut block[..n * width], bed_out, Some(&f.block), false);
+        let p = m.render_live(
+            t,
+            dt,
+            n,
+            &mut block[..n * width],
+            bed_out,
+            Some(&f.block),
+            false,
+        );
         peaks = (peaks.0.max(p.0), peaks.1.max(p.1));
         for i in 0..n {
             let o = &mut out[(done + i) * channels..(done + i + 1) * channels];
@@ -1115,18 +1167,28 @@ pub struct Engine {
     /// Events for a plug-in instrument played live (MIDI input), until a
     /// sender is taken.
     keys: Option<rtrb::Producer<af2_dsp::instrument::NoteEvent>>,
+    /// The plan last handed to the audio thread, so a moved program end
+    /// can be followed without rebuilding it.
+    plan: Plan,
 }
 
 /// A note played live, straight to the audition instrument from another
 /// thread (the MIDI input), without waiting for the UI.
 #[derive(Debug, Clone, Copy)]
 pub enum LiveNote {
-    On { pitch: u8, velocity: u8, pan: f32 },
+    On {
+        pitch: u8,
+        velocity: u8,
+        pan: f32,
+    },
     Off(u8),
     AllOff,
     /// A controller (64 sustain, 66 sostenuto, 1 mod wheel, 129 pitch
     /// bend...), value 0..1.
-    Control { controller: u8, value: f32 },
+    Control {
+        controller: u8,
+        value: f32,
+    },
 }
 
 impl Drop for Engine {
@@ -1259,6 +1321,7 @@ impl Engine {
     /// Plays from `from` (or from the end of a skipped range it is in),
     /// following `plan`. Effect tails start clean.
     pub fn play_plan(&mut self, from: f64, plan: Plan) {
+        self.plan = plan;
         self.send(Cmd::Play { from, plan });
         self.shared.playing.store(true, Ordering::Relaxed);
         self.shared
@@ -1269,6 +1332,7 @@ impl Engine {
     /// While playing: new bounds, and a new position when `to` is Some,
     /// without a gap or a reset (effect tails continue).
     pub fn retarget(&mut self, to: Option<f64>, plan: Plan) {
+        self.plan = plan;
         self.send(Cmd::Retarget { to, plan });
         if let Some(t) = to {
             self.shared
@@ -1279,6 +1343,22 @@ impl Engine {
 
     pub fn stop(&mut self) {
         self.send(Cmd::Stop);
+    }
+
+    /// While playing: the program's end moved from `old` to `new` (a clip
+    /// trimmed, moved or deleted, a file grown or shortened). A stop point
+    /// or a whole-program loop (`whole_loop`) at the old end moves with
+    /// it, as a plan change only: no rebuild, no gap. Returns whether the
+    /// plan changed.
+    pub fn follow_end(&mut self, old: f64, new: f64, whole_loop: bool) -> bool {
+        let pos = self.position();
+        match self.plan.follow_end(old, new, pos, whole_loop) {
+            Some((jump, plan)) => {
+                self.retarget(jump, plan);
+                true
+            }
+            None => false,
+        }
     }
 
     /// A strip's fader (linear) and pan (-1..1), ramped in over a block.
@@ -1444,6 +1524,24 @@ impl Engine {
         self.send(Cmd::KeysAllOff);
     }
 
+    /// Plays `buf` once, straight to the output at `gain` (linear),
+    /// whatever the transport is doing (a theme's start-up jingle). It is
+    /// made ready for the device here, on this thread; it fades out by
+    /// itself if playback starts. Replaces a chime still playing.
+    pub fn play_chime(&mut self, buf: &AudioBuffer, gain: f32) {
+        if self.stream.is_none() {
+            return;
+        }
+        self.send(Cmd::Chime(Box::new(chime::Chime::new(
+            buf, self.rate, gain,
+        ))));
+    }
+
+    /// Fades the chime playing (if any) out over `secs`.
+    pub fn fade_chime(&mut self, secs: f32) {
+        self.send(Cmd::ChimeFade(secs));
+    }
+
     /// Sets what hand-played notes go through (built on this thread).
     pub fn set_audition(&mut self, a: soundfont::Audition) {
         self.send(Cmd::Audition(Box::new(a)));
@@ -1587,9 +1685,9 @@ impl Engine {
             .filter(|r| r.tap.is_some())
             .map(|r| r.device_name.clone())
             .collect();
-        self.monitor.streams.retain(|s| {
-            names.iter().any(|(n, _)| *n == s.name) && !recording.contains(&s.name)
-        });
+        self.monitor
+            .streams
+            .retain(|s| names.iter().any(|(n, _)| *n == s.name) && !recording.contains(&s.name));
         // Let go of every old ring first.
         let taps = self
             .recorders
@@ -1800,7 +1898,12 @@ pub fn buffer_program(buf: Arc<AudioBuffer>) -> Program {
 
 /// Program for a buffer whose surround channels (more than two, named
 /// from its WAV `mask`) are heard as `mode` says, played out at `rate`.
-pub fn buffer_program_for(buf: Arc<AudioBuffer>, mask: Option<u32>, mode: SurroundPlay, rate: u32) -> Program {
+pub fn buffer_program_for(
+    buf: Arc<AudioBuffer>,
+    mask: Option<u32>,
+    mode: SurroundPlay,
+    rate: u32,
+) -> Program {
     let head = HeadRender::new(buf.num_channels(), mask, rate, mode).map(Box::new);
     Program::Buffer {
         buf,
@@ -1859,17 +1962,87 @@ pub fn render_each(
     from: f64,
     to: f64,
     bed_out: bool,
+    each: impl FnMut(&[f32]) -> bool,
+) -> usize {
+    render_each_tail(program, rate, from, to, bed_out, None, each)
+}
+
+/// How a mixdown lets reverbs, echoes and instrument releases ring on
+/// past the end of the last clip. The effects report no tail length, so
+/// the master output is listened to instead.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tail {
+    /// Every channel's level under this (linear) counts as silent.
+    pub floor: f32,
+    /// Silent this long (seconds) and the tail is over. Longer than the
+    /// longest echo time, so the gap between two repeats is not taken
+    /// for the end.
+    pub hold: f64,
+    /// At most this much tail (seconds): endless feedback stops here.
+    pub max: f64,
+    /// The fade over the tail's last moment (seconds).
+    pub fade: f64,
+    /// The fade when the tail was still sounding at `max`.
+    pub cut_fade: f64,
+}
+
+impl Tail {
+    /// About -90 dBFS for 4 s (the Echo's longest delay), at most 30 s of
+    /// tail, ending with a 5 ms fade (half a second when cut off at 30 s).
+    pub const MIXDOWN: Tail = Tail {
+        floor: 3.162_278e-5,
+        hold: 4.0,
+        max: 30.0,
+        fade: 0.005,
+        cut_fade: 0.5,
+    };
+
+    /// Of `held` tail frames (interleaved, `channels` wide) rendered
+    /// until the tail went quiet or reached its cap: how many to keep
+    /// (up to the last one above the floor), faded at the end.
+    pub fn trim(&self, held: &mut Vec<f32>, channels: usize, rate: u32) {
+        let ch = channels.max(1);
+        let frames = held.len() / ch;
+        let keep = held
+            .chunks(ch)
+            .rposition(|f| f.iter().any(|x| x.abs() > self.floor))
+            .map_or(0, |i| i + 1);
+        let quiet_after = frames - keep;
+        let cut = quiet_after < (self.hold * rate as f64).round() as usize;
+        held.truncate(keep * ch);
+        let fade = if cut { self.cut_fade } else { self.fade };
+        let n = ((fade * rate as f64).round() as usize).min(keep);
+        for i in 0..n {
+            let g = (n - i - 1) as f32 / n as f32;
+            for x in &mut held[(keep - n + i) * ch..(keep - n + i + 1) * ch] {
+                *x *= g;
+            }
+        }
+    }
+}
+
+/// [`render_each`] that, given a [`Tail`], carries on past `to` until the
+/// output has stayed silent for the tail's hold time (or its cap), then
+/// hands out the tail trimmed to where it really ends, with a short fade.
+pub fn render_each_tail(
+    program: Program,
+    rate: u32,
+    from: f64,
+    to: f64,
+    bed_out: bool,
+    tail: Option<Tail>,
     mut each: impl FnMut(&[f32]) -> bool,
 ) -> usize {
     let channels = match (&program, bed_out) {
         (Program::Mix(m), true) => m.channels_out(),
         _ => 2,
     };
+    let stop = tail.map_or(to, |t| to + t.max + 1.0);
     let mut v = Voice {
         program: Some(Box::new(program)),
         playing: true,
         t: from,
-        plan: Plan::new(to, Region::None),
+        plan: Plan::new(stop, Region::None),
         audition: None,
         metro: Default::default(),
         recording: false,
@@ -1890,9 +2063,36 @@ pub fn render_each(
         chunk.fill(0.0);
         v.render(chunk, channels, rate as f64, bed_out);
         if !each(chunk) {
-            break;
+            return channels;
         }
         left -= n;
+    }
+    let Some(tail) = tail else {
+        return channels;
+    };
+    // The tail, held back until it is known where it ends.
+    let hold = (tail.hold * rate as f64).round() as usize;
+    let max = (tail.max * rate as f64).round() as usize;
+    let mut held: Vec<f32> = Vec::new();
+    let (mut frames, mut loud_end) = (0usize, 0usize);
+    while frames < max && frames - loud_end < hold {
+        let n = (max - frames).min(BLOCK);
+        let chunk = &mut block[..n * channels];
+        chunk.fill(0.0);
+        v.render(chunk, channels, rate as f64, bed_out);
+        for (i, f) in chunk.chunks(channels).enumerate() {
+            if f.iter().any(|x| x.abs() > tail.floor) {
+                loud_end = frames + i + 1;
+            }
+        }
+        held.extend_from_slice(chunk);
+        frames += n;
+    }
+    tail.trim(&mut held, channels, rate);
+    for c in held.chunks(BLOCK * channels) {
+        if !each(c) {
+            break;
+        }
     }
     channels
 }
@@ -1991,9 +2191,14 @@ mod tests {
         let frames = 20_000usize;
         let src: Vec<Vec<f32>> = vec![
             (0..frames).map(|i| ((i as f32) * 0.037).sin()).collect(),
-            (0..frames).map(|i| ((i as f32) * 0.011).cos() * 0.5).collect(),
+            (0..frames)
+                .map(|i| ((i as f32) * 0.011).cos() * 0.5)
+                .collect(),
         ];
-        let mem = Arc::new(AudioBuffer { rate: 100, channels: src.clone() });
+        let mem = Arc::new(AudioBuffer {
+            rate: 100,
+            channels: src.clone(),
+        });
         s.media[0].duration = 200.0;
         s.media[0].channels = 2;
         let c = &mut s.tracks[0].clips[0];
@@ -2017,9 +2222,19 @@ mod tests {
         .unwrap();
         let stand_in = disk::stand_in(&stream);
         let m2 = mem.clone();
-        let want = render(mix_program(&s, &move |_| Some(m2.clone()), 100), 100, 0.0, 160.0);
+        let want = render(
+            mix_program(&s, &move |_| Some(m2.clone()), 100),
+            100,
+            0.0,
+            160.0,
+        );
         let si = stand_in.clone();
-        let got = render(mix_program(&s, &move |_| Some(si.clone()), 100), 100, 0.0, 160.0);
+        let got = render(
+            mix_program(&s, &move |_| Some(si.clone()), 100),
+            100,
+            0.0,
+            160.0,
+        );
         assert_eq!(want.channels, got.channels, "offline");
         // Live: a mix reading without waiting, the chunks already there.
         let si = stand_in.clone();
@@ -2045,7 +2260,10 @@ mod tests {
     fn a_clip_on_top_covers_the_one_under_it() {
         let (mut s, buf) = session_with_tone();
         s.media[0].duration = 10.0;
-        let ones = Arc::new(AudioBuffer { rate: 100, channels: vec![vec![1.0; 1000]] });
+        let ones = Arc::new(AudioBuffer {
+            rate: 100,
+            channels: vec![vec![1.0; 1000]],
+        });
         let base = s.tracks[0].clips[0].clone();
         let mut under = base.clone();
         under.id = 1;
@@ -2061,7 +2279,12 @@ mod tests {
         s.tracks[0].clips = vec![under.clone(), top.clone()];
         s.tracks[0].pan = 0.0;
         let b = ones.clone();
-        let out = render(mix_program(&s, &move |_| Some(b.clone()), 100), 100, 0.0, 8.0);
+        let out = render(
+            mix_program(&s, &move |_| Some(b.clone()), 100),
+            100,
+            0.0,
+            8.0,
+        );
         let l = &out.channels[0];
         let alone = l[100];
         assert!(alone > 0.1);
@@ -2074,7 +2297,12 @@ mod tests {
         // The other way round, the lower one would be on top: no doubling.
         s.tracks[0].clips = vec![top.clone(), under.clone()];
         let b = ones.clone();
-        let out = render(mix_program(&s, &move |_| Some(b.clone()), 100), 100, 0.0, 8.0);
+        let out = render(
+            mix_program(&s, &move |_| Some(b.clone()), 100),
+            100,
+            0.0,
+            8.0,
+        );
         assert!((out.channels[0][450] - alone).abs() < 1e-4);
         // A crossfade: the lower clip fades out over the top one's fade in,
         // and both follow their own fades.
@@ -2083,8 +2311,17 @@ mod tests {
         a.fade_out = 1.0;
         s.tracks[0].clips = vec![a, top];
         let b = ones.clone();
-        let out = render(mix_program(&s, &move |_| Some(b.clone()), 100), 100, 0.0, 8.0);
-        assert!((out.channels[0][250] - alone).abs() < 1e-3, "{}", out.channels[0][250]);
+        let out = render(
+            mix_program(&s, &move |_| Some(b.clone()), 100),
+            100,
+            0.0,
+            8.0,
+        );
+        assert!(
+            (out.channels[0][250] - alone).abs() < 1e-3,
+            "{}",
+            out.channels[0][250]
+        );
         drop(buf);
     }
 
@@ -2390,24 +2627,42 @@ mod tests {
         };
         let (mut trash, _rx) = rtrb::RingBuffer::<Garbage>::new(4);
         let plan = || Plan::new(f64::INFINITY, Region::None);
-        v.apply(Cmd::Play { from: 1.0, plan: plan() }, &mut trash);
+        v.apply(
+            Cmd::Play {
+                from: 1.0,
+                plan: plan(),
+            },
+            &mut trash,
+        );
         let mut out = vec![0.0f32; 2 * 4800];
         v.render(&mut out, 2, rate, false);
         // Backward by half a second, as reverse scrubbing does, at an odd
         // spot in the wave.
-        v.apply(Cmd::Retarget { to: Some(0.6123), plan: plan() }, &mut trash);
+        v.apply(
+            Cmd::Retarget {
+                to: Some(0.6123),
+                plan: plan(),
+            },
+            &mut trash,
+        );
         let mut out = vec![0.0f32; 2 * 4800];
         v.render(&mut out, 2, rate, false);
         let left: Vec<f32> = out.iter().step_by(2).copied().collect();
         // A 440 Hz sine moves at most 2 pi 440 / 48000 (0.058) a sample;
         // a hard jump could step by up to 2.
-        let worst = left.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+        let worst = left
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0, f32::max);
         assert!(worst < 0.07, "step of {worst}");
         // The dip lasts the fade out and back in, about 4 ms each.
         let fade = (DECLICK_SECS * rate) as usize;
         let quiet = left.iter().position(|x| x.abs() < 1e-6 && true).unwrap();
         assert!(quiet.abs_diff(fade) <= 2, "silent at {quiet}");
-        let loud_after = left[quiet + fade + 2..].iter().take(200).fold(0.0f32, |a, x| a.max(x.abs()));
+        let loud_after = left[quiet + fade + 2..]
+            .iter()
+            .take(200)
+            .fold(0.0f32, |a, x| a.max(x.abs()));
         assert!(loud_after > 0.95, "back to full level: {loud_after}");
         // It went where it was sent (plus what has played since).
         let since = (4800 - quiet) as f64 / rate;
@@ -2485,6 +2740,38 @@ mod tests {
     }
 
     #[test]
+    fn a_whole_loop_wraps_at_a_moved_end() {
+        let mut v = ramp_voice();
+        let (mut trash, _rx) = rtrb::RingBuffer::<Garbage>::new(4);
+        let old = Plan::new(
+            0.1,
+            Region::Loop {
+                start: 0.0,
+                end: 0.1,
+            },
+        );
+        v.apply(
+            Cmd::Play {
+                from: 0.05,
+                plan: old,
+            },
+            &mut trash,
+        );
+        let mut out = vec![0.0f32; 2 * 10];
+        v.render(&mut out, 2, 1000.0, false);
+        // The program grew to 0.2 s while playing at frame 60.
+        let (jump, plan) = old.follow_end(0.1, 0.2, v.t, true).unwrap();
+        v.apply(Cmd::Retarget { to: jump, plan }, &mut trash);
+        let mut out = vec![0.0f32; 2 * 80];
+        v.render(&mut out, 2, 1000.0, false);
+        // Past the old end (100) without wrapping, round at the new one.
+        assert!(near(v.t * 1000.0, 140.0), "{}", v.t * 1000.0);
+        let mut out = vec![0.0f32; 2 * 70];
+        v.render(&mut out, 2, 1000.0, false);
+        assert!(near(v.t * 1000.0, 10.0), "{}", v.t * 1000.0);
+    }
+
+    #[test]
     fn midi_tracks_sound() {
         let mut s = Session::new("m", 48_000, 0);
         let t = s.add_track_of(TrackKind::Midi);
@@ -2501,6 +2788,7 @@ mod tests {
                 velocity: 100,
                 channel: 0,
                 pan: 0.0,
+                cents: 0.0,
             }],
             timing: Default::default(),
             stretch: 1.0,
@@ -2533,6 +2821,7 @@ mod tests {
             velocity: 127,
             channel: 0,
             pan: 0.0,
+            cents: 0.0,
         });
         c.stretch = 2.0;
         c.pitch = 12.0;
@@ -2554,6 +2843,191 @@ mod tests {
         let hz = crossings / 2.0 / 0.3;
         assert!((hz - 440.0).abs() < 15.0, "{hz} Hz");
         assert!((s.duration() - 4.0).abs() < 1e-9);
+    }
+
+    /// Upward zero crossings per second of `x` at `rate`, interpolated
+    /// between samples (a pitch estimate for a pure tone).
+    fn tone_hz(x: &[f32], rate: u32) -> f64 {
+        let ups: Vec<f64> = x
+            .windows(2)
+            .enumerate()
+            .filter(|(_, w)| w[0] < 0.0 && w[1] >= 0.0)
+            .map(|(i, w)| i as f64 + (-w[0] / (w[1] - w[0])) as f64)
+            .collect();
+        let (a, b) = (ups[0], ups[ups.len() - 1]);
+        (ups.len() - 1) as f64 / ((b - a) / rate as f64)
+    }
+
+    #[test]
+    fn a_note_tuned_fifty_cents_sounds_a_quarter_tone_sharp() {
+        use af2_core::midi::{MidiClip, MidiNote, Wave};
+        let rate = 48_000;
+        let hz_of = |cents: f32, clip_pitch: f32| {
+            let mut s = Session::new("m", rate, 0);
+            let t = s.add_track_of(TrackKind::Midi);
+            let ti = s.track_index(t).unwrap();
+            let i = &mut s.tracks[ti].instrument;
+            i.wave = Wave::Sine;
+            i.detune = 0.0;
+            i.attack = 0.001;
+            i.release = 0.01;
+            let mut c = MidiClip::new(1, "c", 0.0, 4.0);
+            c.pitch = clip_pitch;
+            c.notes.push(MidiNote {
+                pitch: 69,
+                start: 0.0,
+                length: 2.0,
+                velocity: 127,
+                channel: 0,
+                pan: 0.0,
+                cents,
+            });
+            s.tracks[ti].midi.push(c);
+            let out = render(mix_program(&s, &|_| None, rate), rate, 0.0, 1.0);
+            let ch = &out.channels[0];
+            tone_hz(&ch[(0.1 * rate as f64) as usize..(0.9 * rate as f64) as usize], rate)
+        };
+        let want = |cents: f64| 440.0 * 2f64.powf(cents / 1200.0);
+        let plain = hz_of(0.0, 0.0);
+        assert!((plain - 440.0).abs() < 0.5, "{plain} Hz");
+        let sharp = hz_of(50.0, 0.0);
+        assert!((sharp - want(50.0)).abs() < 0.5, "{sharp} Hz, want {}", want(50.0));
+        // Fine steps: a third of a cent is heard (about 0.08 Hz).
+        let fine = hz_of(-33.5, 0.0);
+        assert!((fine - want(-33.5)).abs() < 0.3, "{fine} Hz");
+        // Past a semitone, and on top of the clip's own shift.
+        let both = hz_of(150.0, 2.25);
+        assert!((both - want(375.0)).abs() < 0.7, "{both} Hz, want {}", want(375.0));
+        let low = hz_of(-1200.0, 0.0);
+        assert!((low - 220.0).abs() < 0.5, "{low} Hz");
+    }
+
+    /// A tiny SoundFont: one preset of one looped 440 Hz sine (key 69).
+    fn sine_sf2() -> Vec<u8> {
+        fn chunk(id: &[u8], body: &[u8]) -> Vec<u8> {
+            let mut v = id.to_vec();
+            v.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            v.extend_from_slice(body);
+            if body.len() % 2 == 1 {
+                v.push(0);
+            }
+            v
+        }
+        fn list(kind: &[u8], parts: &[Vec<u8>]) -> Vec<u8> {
+            let mut body = kind.to_vec();
+            for p in parts {
+                body.extend_from_slice(p);
+            }
+            chunk(b"LIST", &body)
+        }
+        fn name(n: &str) -> [u8; 20] {
+            let mut b = [0u8; 20];
+            b[..n.len()].copy_from_slice(n.as_bytes());
+            b
+        }
+        let u16s = |v: &[u16]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
+        // 100 samples a cycle at 44 kHz: 440 Hz, looped over whole cycles.
+        let len = 4400u32;
+        let mut smpl: Vec<u8> = (0..len)
+            .flat_map(|i| {
+                let v = (i as f64 / 100.0 * std::f64::consts::TAU).sin() * 16000.0;
+                (v as i16).to_le_bytes()
+            })
+            .collect();
+        smpl.extend(std::iter::repeat_n(0u8, 46 * 2));
+        let mut phdr = Vec::new();
+        for (n, bag) in [("sine", 0u16), ("EOP", 1)] {
+            phdr.extend_from_slice(&name(n));
+            phdr.extend_from_slice(&u16s(&[0, 0, bag]));
+            phdr.extend_from_slice(&[0u8; 12]);
+        }
+        let mut inst = Vec::new();
+        for (n, bag) in [("sine", 0u16), ("EOI", 1)] {
+            inst.extend_from_slice(&name(n));
+            inst.extend_from_slice(&u16s(&[bag]));
+        }
+        let mut shdr = Vec::new();
+        shdr.extend_from_slice(&name("sine"));
+        for v in [0, len, 1000, 4000, 44_000] {
+            shdr.extend_from_slice(&v.to_le_bytes());
+        }
+        shdr.extend_from_slice(&[69, 0]);
+        shdr.extend_from_slice(&u16s(&[0, 1]));
+        shdr.extend_from_slice(&name("EOS"));
+        shdr.extend_from_slice(&[0u8; 26]);
+        let body = [
+            b"sfbk".to_vec(),
+            list(
+                b"INFO",
+                &[
+                    chunk(b"ifil", &u16s(&[2, 1])),
+                    chunk(b"isng", b"EMU8000 "),
+                    chunk(b"INAM", b"t "),
+                ],
+            ),
+            list(b"sdta", &[chunk(b"smpl", &smpl)]),
+            list(
+                b"pdta",
+                &[
+                    chunk(b"phdr", &phdr),
+                    chunk(b"pbag", &u16s(&[0, 0, 1, 0])),
+                    chunk(b"pmod", &[0u8; 10]),
+                    // Instrument 0, then the terminal.
+                    chunk(b"pgen", &u16s(&[41, 0, 0, 0])),
+                    chunk(b"inst", &inst),
+                    chunk(b"ibag", &u16s(&[0, 0, 2, 0])),
+                    chunk(b"imod", &[0u8; 10]),
+                    // Looping, sample 0, then the terminal.
+                    chunk(b"igen", &u16s(&[54, 1, 53, 0, 0, 0])),
+                    chunk(b"shdr", &shdr),
+                ],
+            ),
+        ]
+        .concat();
+        chunk(b"RIFF", &body)
+    }
+
+    #[test]
+    fn a_soundfont_plays_a_tuned_note_off_its_key() {
+        use af2_core::midi::{MidiClip, MidiNote, SoundFontRef};
+        let path = std::env::temp_dir().join(format!("af2-sine-{}.sf2", std::process::id()));
+        std::fs::write(&path, sine_sf2()).unwrap();
+        let rate = 48_000;
+        let hz_of = |cents: f32| {
+            let mut s = Session::new("m", rate, 0);
+            let t = s.add_track_of(TrackKind::Midi);
+            let ti = s.track_index(t).unwrap();
+            s.tracks[ti].soundfont = Some(SoundFontRef {
+                path: path.clone(),
+                bank: 0,
+                program: 0,
+                preset_name: String::new(),
+                gain_db: 0.0,
+            });
+            let mut c = MidiClip::new(1, "c", 0.0, 4.0);
+            c.notes.push(MidiNote {
+                pitch: 69,
+                start: 0.0,
+                length: 2.0,
+                velocity: 127,
+                channel: 0,
+                pan: 0.0,
+                cents,
+            });
+            s.tracks[ti].midi.push(c);
+            let out = render(mix_program(&s, &|_| None, rate), rate, 0.0, 1.0);
+            let ch = &out.channels[0];
+            assert!(out.peak() > 0.01, "the font sounds");
+            tone_hz(&ch[(0.2 * rate as f64) as usize..(0.9 * rate as f64) as usize], rate)
+        };
+        let want = |cents: f64| 440.0 * 2f64.powf(cents / 1200.0);
+        let plain = hz_of(0.0);
+        let sharp = hz_of(50.0);
+        let up = hz_of(730.0);
+        let _ = std::fs::remove_file(&path);
+        assert!((plain - 440.0).abs() < 1.0, "{plain} Hz");
+        assert!((sharp - want(50.0)).abs() < 1.0, "{sharp} Hz, want {}", want(50.0));
+        assert!((up - want(730.0)).abs() < 1.5, "{up} Hz, want {}", want(730.0));
     }
 
     #[test]
@@ -2578,6 +3052,7 @@ mod tests {
                 velocity: 127,
                 channel: 0,
                 pan: 0.0,
+                cents: 0.0,
             }],
             timing: Default::default(),
             stretch: 1.0,
@@ -2731,16 +3206,38 @@ mod headphone_tests {
     }
 
     fn heard_in(live: usize, mode: SurroundPlay) -> (f32, f32, Vec<f32>) {
-        let out = render(buffer_program_for(tone_file(live), None, mode, 48_000), 48_000, 0.0, 0.5);
+        let out = render(
+            buffer_program_for(tone_file(live), None, mode, 48_000),
+            48_000,
+            0.0,
+            0.5,
+        );
         let e = |c: &[f32]| c[4_800..].iter().map(|v| v * v).sum::<f32>();
-        (e(&out.channels[0]), e(&out.channels[1]), out.channels[0].clone())
+        (
+            e(&out.channels[0]),
+            e(&out.channels[1]),
+            out.channels[0].clone(),
+        )
     }
 
     fn heard(live: usize, headphones: bool) -> (f32, f32, Vec<f32>) {
-        let mode = if headphones { SurroundPlay::Headphones } else { SurroundPlay::Fold };
-        let out = render(buffer_program_for(tone_file(live), None, mode, 48_000), 48_000, 0.0, 0.5);
+        let mode = if headphones {
+            SurroundPlay::Headphones
+        } else {
+            SurroundPlay::Fold
+        };
+        let out = render(
+            buffer_program_for(tone_file(live), None, mode, 48_000),
+            48_000,
+            0.0,
+            0.5,
+        );
         let e = |c: &[f32]| c[4_800..].iter().map(|v| v * v).sum::<f32>();
-        (e(&out.channels[0]), e(&out.channels[1]), out.channels[0].clone())
+        (
+            e(&out.channels[0]),
+            e(&out.channels[1]),
+            out.channels[0].clone(),
+        )
     }
 
     #[test]
@@ -2750,9 +3247,15 @@ mod headphone_tests {
         let (l, r, _) = heard(4, true);
         assert!(l > 1.5 * r && l > 1.0, "left surround on the left: {l} {r}");
         let (l, r, _) = heard(5, true);
-        assert!(r > 1.5 * l && r > 1.0, "right surround on the right: {l} {r}");
+        assert!(
+            r > 1.5 * l && r > 1.0,
+            "right surround on the right: {l} {r}"
+        );
         let (l, r, _) = heard(2, true);
-        assert!((l / r - 1.0).abs() < 0.05 && l > 1.0, "centre in the middle: {l} {r}");
+        assert!(
+            (l / r - 1.0).abs() < 0.05 && l > 1.0,
+            "centre in the middle: {l} {r}"
+        );
         // The surround is not just the front again: its ear signal differs.
         let (_, _, front) = heard(0, true);
         let (_, _, back) = heard(4, true);
@@ -2766,7 +3269,10 @@ mod headphone_tests {
         assert!(HeadRender::new(1, None, 48_000, SurroundPlay::Headphones).is_none());
         assert!(HeadRender::new(6, None, 48_000, SurroundPlay::Fold).is_none());
         let (l, r, _) = heard(4, false);
-        assert!(l > 1.0 && r == 0.0, "speakers: left surround folded to the left: {l} {r}");
+        assert!(
+            l > 1.0 && r == 0.0,
+            "speakers: left surround folded to the left: {l} {r}"
+        );
     }
 
     #[test]
@@ -2774,7 +3280,11 @@ mod headphone_tests {
         for n in [6usize, 8, 10, 12] {
             let h = HeadRender::new(n, None, 48_000, SurroundPlay::Headphones).unwrap();
             assert_eq!(h.map.len(), n);
-            assert!(h.speakers >= n.min(12) - 0, "{n} channels on {} speakers", h.speakers);
+            assert!(
+                h.speakers >= n.min(12) - 0,
+                "{n} channels on {} speakers",
+                h.speakers
+            );
         }
     }
 
@@ -2788,7 +3298,12 @@ mod headphone_tests {
         // Front left still on the left; the far speaker carries the
         // anti-phase cancelling signal, but nothing runs away.
         assert!(sl > sr && sl > 1.0, "front left on the left: {sl} {sr}");
-        assert!(sl + sr < 4.0 * (hl + hr), "bounded: {} vs {}", sl + sr, hl + hr);
+        assert!(
+            sl + sr < 4.0 * (hl + hr),
+            "bounded: {} vs {}",
+            sl + sr,
+            hl + hr
+        );
     }
 
     #[test]
@@ -2798,9 +3313,16 @@ mod headphone_tests {
         assert_eq!(render_channels(&p, false), 2);
         let bed = render_bed(p, 48_000, 0.0, 0.25);
         assert_eq!(bed.num_channels(), 6);
-        let e: Vec<f32> = bed.channels.iter().map(|c| c.iter().map(|v| v * v).sum()).collect();
+        let e: Vec<f32> = bed
+            .channels
+            .iter()
+            .map(|c| c.iter().map(|v| v * v).sum())
+            .collect();
         let loud = e.iter().cloned().fold(0.0, f32::max);
-        assert!(loud > 1.0 && e.iter().filter(|v| **v > 0.01).count() == 1, "one speaker: {e:?}");
+        assert!(
+            loud > 1.0 && e.iter().filter(|v| **v > 0.01).count() == 1,
+            "one speaker: {e:?}"
+        );
         // Without speaker outputs: the plain fold (left surround on the left).
         let (l, r, _) = heard_in(4, SurroundPlay::Direct);
         assert!(l > 1.0 && r == 0.0, "folded: {l} {r}");
@@ -2823,14 +3345,23 @@ mod surround_level_tests {
         let mut x: u32 = 12345;
         for c in b.channels.iter_mut() {
             for s in c.iter_mut() {
-                x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
                 *s = (x as f32 / u32::MAX as f32 - 0.5) * 0.4;
             }
         }
         let b = Arc::new(b);
-        let rms = |c: &[f32]| (c[9_600..].iter().map(|v| v * v).sum::<f32>() / (c.len() - 9_600) as f32).sqrt();
+        let rms = |c: &[f32]| {
+            (c[9_600..].iter().map(|v| v * v).sum::<f32>() / (c.len() - 9_600) as f32).sqrt()
+        };
         let level = |mode| {
-            let out = render(buffer_program_for(b.clone(), None, mode, 48_000), 48_000, 0.0, 2.0);
+            let out = render(
+                buffer_program_for(b.clone(), None, mode, 48_000),
+                48_000,
+                0.0,
+                2.0,
+            );
             (rms(&out.channels[0]) + rms(&out.channels[1])) / 2.0
         };
         let fold = level(SurroundPlay::Fold);

@@ -262,6 +262,7 @@ fn session(cid: &str, notes: &[(u8, f64, f64)], controls: &[(f64, u8, f32)]) -> 
             velocity: 127,
             channel: 0,
             pan: 0.0,
+            cents: 0.0,
         });
     }
     for &(at, controller, value) in controls {

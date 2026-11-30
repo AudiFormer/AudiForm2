@@ -8,7 +8,13 @@ tube is the unlit glass on its backing (a dark offset shadow), a wide soft
 bloom, a coloured inner glow, the saturated glass and a white-hot core.
 
     python -I scripts/make-mall-neon.py
+    python -I scripts/make-mall-neon.py --letters   (only the letter map)
+
+The letter map, `mall-neon-letters.png`, gives each pixel of the menu-bar
+signs the letter whose glow it belongs to (1 = A ... 7 = m, 0 = the
+swooshes), so the app can flicker one letter at a time.
 """
+import sys
 import os
 
 import numpy as np
@@ -151,6 +157,36 @@ NIGHT = (((255, 120, 190), (90, 240, 220)), (0.8, 1.0))
 # Day: hot pink script, electric violet swooshes, on pale marble.
 # Night: pink script, mint-cyan swooshes, glowing hard in the dark.
 # The menu bar's at 4x, the splash's (shown about 6x larger) at 16x.
-for big, scale in (("", SCALE), ("-big", 16)):
-    render(*DAY, f"mall-day-neon{big}.png", ((70, 40, 110), 0.45), scale)
-    render(*NIGHT, f"mall-night-neon{big}.png", ((5, 3, 12), 0.6), scale)
+# The letter each SCRIPT entry belongs to (0 = the swooshes).
+LETTER = [1, 1, 2, 3, 4, 5, 6, 7, 4, 4, 0, 0]
+
+
+def letters(name="mall-neon-letters.png", SCALE=SCALE):
+    """Which letter's glow is strongest at each pixel, on the same grid as
+    the menu-bar signs."""
+    xs = [x + y * SLANT for pts, _ in SCRIPT for x, y in pts]
+    ys = [y for pts, _ in SCRIPT for _, y in pts]
+    u = XH * SCALE
+    pad = PAD * SCALE
+    W = int((max(xs) - min(xs)) * u + 2 * pad)
+    H = int((max(ys) - min(ys)) * u + 2 * pad)
+    ox, oy = pad - min(xs) * u, pad + max(ys) * u
+    groups = {}
+    for (pts, _), g in zip(SCRIPT, LETTER):
+        curve = [(ox + (x + y * SLANT) * u, oy - y * u) for x, y in spline(pts)]
+        img = groups.setdefault(g, Image.new("L", (W, H), 0))
+        ImageDraw.Draw(img).line(curve, fill=255, width=int(round(0.25 * u)), joint="curve")
+    ids = sorted(groups)
+    glow = np.stack([np.array(groups[g].filter(ImageFilter.GaussianBlur(2.5 * SCALE)), float) for g in ids])
+    out = np.array(ids, np.uint8)[np.argmax(glow, 0)]
+    Image.fromarray(out, "L").save(os.path.join(OUT, name), optimize=True)
+    print(name, (W, H))
+
+
+if "--letters" in sys.argv:
+    letters()
+else:
+    for big, scale in (("", SCALE), ("-big", 16)):
+        render(*DAY, f"mall-day-neon{big}.png", ((70, 40, 110), 0.45), scale)
+        render(*NIGHT, f"mall-night-neon{big}.png", ((5, 3, 12), 0.6), scale)
+    letters()

@@ -231,7 +231,13 @@ mod vzoom_tests {
     }
 
     /// Presses at `from`, drags in steps to `to` and lets go.
-    fn drag(ctx: &egui::Context, st: &mut State, caches: &mut Caches, from: egui::Pos2, to: egui::Pos2) {
+    fn drag(
+        ctx: &egui::Context,
+        st: &mut State,
+        caches: &mut Caches,
+        from: egui::Pos2,
+        to: egui::Pos2,
+    ) {
         use egui::{Event, PointerButton};
         let press = |pos, pressed| Event::PointerButton {
             pos,
@@ -251,9 +257,21 @@ mod vzoom_tests {
 
     /// The lanes' left, width and top for a 1600 x 900 editor.
     fn lanes_geom(st: &State) -> (f32, f32, f32) {
-        let metro = if st.session.tempo.metronome { crate::track_views::METRO_H } else { 0.0 };
-        let video = if crate::video::row_shown(st) { crate::video::ROW_H } else { 0.0 };
-        (st.prefs.header_w, 1600.0 - st.prefs.header_w - VBAR_W, crate::overview::STRIP_H + 22.0 + metro + video)
+        let metro = if st.session.tempo.metronome {
+            crate::track_views::METRO_H
+        } else {
+            0.0
+        };
+        let video = if crate::video::row_shown(st) {
+            crate::video::ROW_H
+        } else {
+            0.0
+        };
+        (
+            st.prefs.header_w,
+            1600.0 - st.prefs.header_w - VBAR_W,
+            crate::overview::STRIP_H + 22.0 + metro + video,
+        )
     }
 
     #[test]
@@ -261,7 +279,11 @@ mod vzoom_tests {
         let mut st = State::new();
         st.mode = crate::state::Mode::Multitrack;
         st.prefs.snap_ruler = false;
-        let doc = st.add_doc("t.wav".into(), None, af2_core::AudioBuffer::new(48_000, 1, 48_000 * 20));
+        let doc = st.add_doc(
+            "t.wav".into(),
+            None,
+            af2_core::AudioBuffer::new(48_000, 1, 48_000 * 20),
+        );
         let m = st.media_for_doc(doc).unwrap();
         let tid = st.session.tracks[0].id;
         let id = st.session.add_clip(tid, m, 2.0).unwrap();
@@ -271,7 +293,10 @@ mod vzoom_tests {
             st.session.tracks[ti].clips[ci].fade_in = 0.0;
             st.session.tracks[ti].clips[ci].fade_out = 0.0;
         }
-        st.session_view = View { start: 0.0, len: 10.0 };
+        st.session_view = View {
+            start: 0.0,
+            len: 10.0,
+        };
         let ctx = egui::Context::default();
         let mut caches = Caches::default();
         frame(&ctx, &mut st, &mut caches, vec![]);
@@ -280,13 +305,25 @@ mod vzoom_tests {
         let x_of = |t: f64| left + width * (t / 10.0) as f32;
         let y = top + st.session.tracks[0].height * 0.7;
         // Grab 3 px inside the right edge (6 s) and pull out to 7.5 s.
-        drag(&ctx, &mut st, &mut caches, pos2(x_of(6.0) - 3.0, y), pos2(x_of(7.5), y));
+        drag(
+            &ctx,
+            &mut st,
+            &mut caches,
+            pos2(x_of(6.0) - 3.0, y),
+            pos2(x_of(7.5), y),
+        );
         let (ti, ci) = st.session.find_clip(id).unwrap();
         let c = &st.session.tracks[ti].clips[ci];
         assert!((c.start - 2.0).abs() < 1e-6, "start stays: {}", c.start);
         assert!((c.end() - 7.5).abs() < 0.05, "end follows: {}", c.end());
         // And the left edge in.
-        drag(&ctx, &mut st, &mut caches, pos2(x_of(2.0) + 3.0, y), pos2(x_of(3.0), y));
+        drag(
+            &ctx,
+            &mut st,
+            &mut caches,
+            pos2(x_of(2.0) + 3.0, y),
+            pos2(x_of(3.0), y),
+        );
         let c = &st.session.tracks[ti].clips[ci];
         assert!((c.start - 3.0).abs() < 0.05, "left edge in: {}", c.start);
         assert!((c.end() - 7.5).abs() < 0.05);
@@ -299,9 +336,20 @@ mod vzoom_tests {
         let t = st.add_track_kind(af2_core::TrackKind::Midi);
         let ti = st.session.tracks.iter().position(|x| x.id == t).unwrap();
         let mut clip = af2_core::midi::MidiClip::new(77, "m", 4.0, 8.0);
-        clip.notes.push(af2_core::midi::MidiNote { pitch: 60, start: 2.0, length: 1.0, velocity: 100, channel: 0, pan: 0.0 });
+        clip.notes.push(af2_core::midi::MidiNote {
+            pitch: 60,
+            start: 2.0,
+            length: 1.0,
+            velocity: 100,
+            channel: 0,
+            pan: 0.0,
+            cents: 0.0,
+        });
         st.session.tracks[ti].midi.push(clip);
-        st.session_view = View { start: 0.0, len: 20.0 };
+        st.session_view = View {
+            start: 0.0,
+            len: 20.0,
+        };
         let ctx = egui::Context::default();
         let mut caches = Caches::default();
         frame(&ctx, &mut st, &mut caches, vec![]);
@@ -309,15 +357,35 @@ mod vzoom_tests {
         let tempo = st.session.tempo.clone();
         let (left, width, top) = lanes_geom(&st);
         let x_of = |secs: f64| left + width * (secs / 20.0) as f32;
-        let row_top = top + st.session.tracks[..ti].iter().map(|t| t.height).sum::<f32>();
+        let row_top = top
+            + st.session.tracks[..ti]
+                .iter()
+                .map(|t| t.height)
+                .sum::<f32>();
         let y = row_top + st.session.tracks[ti].height * 0.7;
         let end = tempo.secs(12.0);
-        drag(&ctx, &mut st, &mut caches, pos2(x_of(end) - 3.0, y), pos2(x_of(tempo.secs(16.0)), y));
+        drag(
+            &ctx,
+            &mut st,
+            &mut caches,
+            pos2(x_of(end) - 3.0, y),
+            pos2(x_of(tempo.secs(16.0)), y),
+        );
         let c = &st.session.tracks[ti].midi[0];
-        assert!((c.end_beats(&tempo) - 16.0).abs() < 1e-6, "end {}", c.end_beats(&tempo));
+        assert!(
+            (c.end_beats(&tempo) - 16.0).abs() < 1e-6,
+            "end {}",
+            c.end_beats(&tempo)
+        );
         // Left edge in by two beats: the note stays where it sounds.
         let note_at = c.start + c.notes[0].start;
-        drag(&ctx, &mut st, &mut caches, pos2(x_of(tempo.secs(4.0)) + 3.0, y), pos2(x_of(tempo.secs(6.0)), y));
+        drag(
+            &ctx,
+            &mut st,
+            &mut caches,
+            pos2(x_of(tempo.secs(4.0)) + 3.0, y),
+            pos2(x_of(tempo.secs(6.0)), y),
+        );
         let c = &st.session.tracks[ti].midi[0];
         assert!((c.start - 6.0).abs() < 1e-6, "start {}", c.start);
         assert!((c.start + c.notes[0].start - note_at).abs() < 1e-9);
@@ -380,19 +448,34 @@ mod vzoom_tests {
         st.mode = crate::state::Mode::Multitrack;
         st.prefs.snap_ruler = false;
         st.session.tracks.truncate(1);
-        let doc = st.add_doc("t.wav".into(), None, af2_core::AudioBuffer::new(48_000, 1, 48_000 * 2));
+        let doc = st.add_doc(
+            "t.wav".into(),
+            None,
+            af2_core::AudioBuffer::new(48_000, 1, 48_000 * 2),
+        );
         let m = st.media_for_doc(doc).unwrap();
         let tid = st.session.tracks[0].id;
         let a = st.session.add_clip(tid, m, 2.0).unwrap();
         let t = st.add_track_kind(af2_core::TrackKind::Midi);
         let ti = st.session.tracks.iter().position(|x| x.id == t).unwrap();
         let mut clip = af2_core::midi::MidiClip::new(9001, "m", 4.0, 4.0);
-        clip.notes.push(af2_core::midi::MidiNote { pitch: 60, start: 0.0, length: 1.0, velocity: 100, channel: 0, pan: 0.0 });
+        clip.notes.push(af2_core::midi::MidiNote {
+            pitch: 60,
+            start: 0.0,
+            length: 1.0,
+            velocity: 100,
+            channel: 0,
+            pan: 0.0,
+            cents: 0.0,
+        });
         st.session.tracks[ti].midi.push(clip);
         for t in &mut st.session.tracks {
             t.height = 100.0;
         }
-        st.session_view = View { start: 0.0, len: 20.0 };
+        st.session_view = View {
+            start: 0.0,
+            len: 20.0,
+        };
         (st, a, 9001)
     }
 
@@ -410,15 +493,40 @@ mod vzoom_tests {
         let audio_y = top + 50.0;
         let midi_y = top + 150.0;
         let none = egui::Modifiers::default();
-        let ctrl = egui::Modifiers { ctrl: true, command: true, ..Default::default() };
-        gesture(&ctx, &mut st, &mut caches, pos2(x_of(3.0), audio_y), pos2(x_of(3.0), audio_y), none);
+        let ctrl = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        };
+        gesture(
+            &ctx,
+            &mut st,
+            &mut caches,
+            pos2(x_of(3.0), audio_y),
+            pos2(x_of(3.0), audio_y),
+            none,
+        );
         assert_eq!(crate::clip_ops::selected(&st), vec![a]);
-        gesture(&ctx, &mut st, &mut caches, pos2(mid_x, midi_y), pos2(mid_x, midi_y), ctrl);
+        gesture(
+            &ctx,
+            &mut st,
+            &mut caches,
+            pos2(mid_x, midi_y),
+            pos2(mid_x, midi_y),
+            ctrl,
+        );
         let sel = crate::clip_ops::selected(&st);
         assert!(sel.contains(&a) && sel.contains(&mid), "{sel:?}");
         // Drag the audio clip two tracks down (past the last track) and
         // 2 s later: both go, each onto a new track of its kind.
-        gesture(&ctx, &mut st, &mut caches, pos2(x_of(3.0), audio_y), pos2(x_of(5.0), audio_y + 200.0), none);
+        gesture(
+            &ctx,
+            &mut st,
+            &mut caches,
+            pos2(x_of(3.0), audio_y),
+            pos2(x_of(5.0), audio_y + 200.0),
+            none,
+        );
         assert_eq!(st.session.tracks.len(), 4, "two new tracks");
         let (ati, aci) = st.session.find_clip(a).unwrap();
         assert_eq!(ati, 2);
@@ -426,7 +534,10 @@ mod vzoom_tests {
         let (mti, mci) = st.session.find_midi(mid).unwrap();
         assert_eq!(mti, 3);
         assert_eq!(st.session.tracks[mti].kind, af2_core::TrackKind::Midi);
-        assert_eq!(st.session.tracks[mti].midi[mci].start, tempo.beats(tempo.secs(4.0) + 2.0).round());
+        assert_eq!(
+            st.session.tracks[mti].midi[mci].start,
+            tempo.beats(tempo.secs(4.0) + 2.0).round()
+        );
         // One undo puts everything back.
         st.undo();
         assert_eq!(st.session.tracks.len(), 2);
@@ -444,9 +555,19 @@ mod vzoom_tests {
         let x_of = |t: f64| left + width * (t / 20.0) as f32;
         let tempo = st.session.tempo.clone();
         let y = top + 150.0;
-        let alt = egui::Modifiers { alt: true, ..Default::default() };
+        let alt = egui::Modifiers {
+            alt: true,
+            ..Default::default()
+        };
         let from = x_of(tempo.secs(5.0));
-        gesture(&ctx, &mut st, &mut caches, pos2(from, y), pos2(from + (x_of(4.0) - x_of(0.0)), y), alt);
+        gesture(
+            &ctx,
+            &mut st,
+            &mut caches,
+            pos2(from, y),
+            pos2(from + (x_of(4.0) - x_of(0.0)), y),
+            alt,
+        );
         let m = &st.session.tracks[1].midi;
         assert_eq!(m.len(), 2, "the original stays and a copy is made");
         assert_eq!(m[0].id, mid);
@@ -464,8 +585,18 @@ mod vzoom_tests {
         frame(&ctx, &mut st, &mut caches, vec![]);
         let (left, width, top) = lanes_geom(&st);
         let x_of = |t: f64| left + width * (t / 20.0) as f32;
-        let alt = egui::Modifiers { alt: true, ..Default::default() };
-        gesture(&ctx, &mut st, &mut caches, pos2(x_of(3.0), top + 50.0), pos2(x_of(9.0), top + 50.0), alt);
+        let alt = egui::Modifiers {
+            alt: true,
+            ..Default::default()
+        };
+        gesture(
+            &ctx,
+            &mut st,
+            &mut caches,
+            pos2(x_of(3.0), top + 50.0),
+            pos2(x_of(9.0), top + 50.0),
+            alt,
+        );
         let c = &st.session.tracks[0].clips;
         assert_eq!(c.len(), 2);
         assert_eq!(c[0].id, a);
@@ -503,11 +634,16 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
     let th = st.theme.clone();
     let full = ui.available_rect_before_wrap();
     #[allow(non_snake_case)]
-    let HEADER_W = st.prefs.header_w.clamp(HEADER_MIN, HEADER_MAX.min(full.width() * 0.6).max(HEADER_MIN));
+    let HEADER_W = st.prefs.header_w.clamp(
+        HEADER_MIN,
+        HEADER_MAX.min(full.width() * 0.6).max(HEADER_MIN),
+    );
     let (rect, resp) = ui.allocate_exact_size(full.size(), Sense::click_and_drag());
     st.sessions.mt_area = Some(rect);
     let p = ui.painter_at(rect);
     p.rect_filled(rect, Rounding::ZERO, c(th.wave_background));
+    // The theme's art behind the lanes and clips.
+    crate::skin::editor_art(&p, rect, &th, false);
     // The overview strip, then the ruler, over the lanes.
     let overview = Rect::from_min_size(
         pos2(rect.left() + HEADER_W, rect.top()),
@@ -534,7 +670,11 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
     );
     // The video row, when the session has a video: under the metronome,
     // over the tracks (it is not a track either).
-    let video_h = if crate::video::row_shown(st) { crate::video::ROW_H } else { 0.0 };
+    let video_h = if crate::video::row_shown(st) {
+        crate::video::ROW_H
+    } else {
+        0.0
+    };
     let video_row = Rect::from_min_max(
         pos2(rect.left(), metro.bottom()),
         pos2(ruler.right(), metro.bottom() + video_h),
@@ -565,11 +705,18 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
             pos2(headers.right() - 3.0, headers.top()),
             pos2(headers.right() + 3.0, headers.bottom()),
         );
-        let g = ui.interact(grip, ui.id().with("af2-header-grip"), Sense::click_and_drag());
+        let g = ui.interact(
+            grip,
+            ui.id().with("af2-header-grip"),
+            Sense::click_and_drag(),
+        );
         if g.hovered() || g.dragged() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
             p.line_segment(
-                [pos2(headers.right(), headers.top()), pos2(headers.right(), headers.bottom())],
+                [
+                    pos2(headers.right(), headers.top()),
+                    pos2(headers.right(), headers.bottom()),
+                ],
                 Stroke::new(2.0_f32, ca(th.accent, 200)),
             );
         }
@@ -585,11 +732,7 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
     }
     let vresp = ui.interact(vbar, ui.id().with("af2-vzoom"), Sense::click_and_drag());
     // The ruler is its own widget on top: it moves the playhead.
-    let rresp = ui.interact(
-        ruler,
-        ui.id().with("af2-mt-ruler"),
-        Sense::click_and_drag(),
-    );
+    let rresp = ui.interact(ruler, ui.id().with("af2-mt-ruler"), Sense::click_and_drag());
     let drag = &mut caches.drag;
 
     // Wheel. The pointer is read directly so the header widgets on top
@@ -858,7 +1001,10 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
             .then(|| hit(st, pp))
             .flatten()
             {
-                let media = st.session.find_clip(id).map(|(ti, ci)| st.session.tracks[ti].clips[ci].media);
+                let media = st
+                    .session
+                    .find_clip(id)
+                    .map(|(ti, ci)| st.session.tracks[ti].clips[ci].media);
                 match media.filter(|m| st.session.linked.contains_key(m)) {
                     Some(m) => crate::linked::open(st, m),
                     None => open_clip_source(st, id),
@@ -1069,7 +1215,9 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                         let a = snap_time(st, new_start, &edges, tol, &v, lanes);
                         let b = snap_time(st, new_start + len, &edges, tol, &v, lanes);
                         match (a, b) {
-                            (Some(x), Some(y)) if (x - new_start).abs() <= (y - new_start - len).abs() => {
+                            (Some(x), Some(y))
+                                if (x - new_start).abs() <= (y - new_start - len).abs() =>
+                            {
                                 new_start = x;
                                 drag.snap_line = Some(x);
                             }
@@ -1513,8 +1661,13 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
     }
     if video_h > 0.0 {
         let vhead = Rect::from_min_max(video_row.min, pos2(lanes.left(), video_row.bottom()));
-        let vlane = Rect::from_min_max(pos2(lanes.left(), video_row.top()), pos2(lanes.right(), video_row.bottom()));
-        crate::video::row(ui, st, vhead, vlane, &|t| time_to_x(&v, lanes, t), &|x| x_to_time(&v, lanes, x));
+        let vlane = Rect::from_min_max(
+            pos2(lanes.left(), video_row.top()),
+            pos2(lanes.right(), video_row.bottom()),
+        );
+        crate::video::row(ui, st, vhead, vlane, &|t| time_to_x(&v, lanes, t), &|x| {
+            x_to_time(&v, lanes, x)
+        });
     }
     let lane_p = ui.painter_at(lanes);
     let head_p = ui.painter_at(headers);
@@ -1541,15 +1694,11 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
             continue;
         }
         let selected = st.selected_track == Some(tr.id);
-        lane_p.rect_filled(
-            row,
-            Rounding::ZERO,
-            if selected {
-                ca(tr.color, 10)
-            } else {
-                c(th.wave_background)
-            },
-        );
+        // The ground (and the theme's art on it) is already drawn under
+        // every row; a picked track only tints its row.
+        if selected {
+            lane_p.rect_filled(row, Rounding::ZERO, ca(tr.color, 10));
+        }
         lane_p.line_segment(
             [row.left_bottom(), row.right_bottom()],
             Stroke::new(1.0_f32, c(th.grid)),
@@ -1611,7 +1760,10 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                 // Lines on a fixed grid, so they don't crawl while scrolling.
                 x = x - (x - lanes.left()).rem_euclid(9.0);
                 while x < body.right() {
-                    hp.line_segment([pos2(x, cr.bottom()), pos2(x + rise, cr.top())], egui::Stroke::new(1.0_f32, col));
+                    hp.line_segment(
+                        [pos2(x, cr.bottom()), pos2(x + rise, cr.top())],
+                        egui::Stroke::new(1.0_f32, col),
+                    );
                     x += 9.0;
                 }
             }
@@ -1688,7 +1840,11 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                     pos2(text_x, y - tag.size().y / 2.0 - 1.0),
                     tag.size() + vec2(8.0, 2.0),
                 );
-                tp.rect_filled(pill, Rounding::same(3.0), Color32::from_black_alpha((alpha as f32 * 0.78) as u8));
+                tp.rect_filled(
+                    pill,
+                    Rounding::same(3.0),
+                    Color32::from_black_alpha((alpha as f32 * 0.78) as u8),
+                );
                 tp.galley(pill.min + vec2(4.0, 1.0), tag, white);
                 text_x = pill.right() + 5.0;
             }
@@ -1703,8 +1859,14 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                 // A black and white dashed frame (like a marquee), clear on
                 // any clip colour and theme: a whole session stands here.
                 let r = cr.shrink(1.0);
-                let dark = egui::Stroke::new(2.0_f32, Color32::from_black_alpha((alpha as f32 * 0.85) as u8));
-                let light = egui::Stroke::new(2.0_f32, Color32::WHITE.gamma_multiply(alpha as f32 / 255.0 * 0.9));
+                let dark = egui::Stroke::new(
+                    2.0_f32,
+                    Color32::from_black_alpha((alpha as f32 * 0.85) as u8),
+                );
+                let light = egui::Stroke::new(
+                    2.0_f32,
+                    Color32::WHITE.gamma_multiply(alpha as f32 / 255.0 * 0.9),
+                );
                 let sides = [
                     (r.left_top(), r.right_top()),
                     (r.right_top(), r.right_bottom()),
@@ -1799,7 +1961,11 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                                     egui::Stroke::new(1.0_f32, Color32::from_black_alpha(70)),
                                 );
                             }
-                            let label = if on { format!("{}", ch + 1) } else { format!("{} (silent)", ch + 1) };
+                            let label = if on {
+                                format!("{}", ch + 1)
+                            } else {
+                                format!("{} (silent)", ch + 1)
+                            };
                             lane_p.text(
                                 pos2(x0.max(lanes.left()) + 4.0, lane.top() + 1.0),
                                 Align2::LEFT_TOP,
@@ -2144,16 +2310,16 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
             // The lines leave the pointer to the clip's handles and edges,
             // to other tools and to drags already under way.
             let hp = ui.input(|i| i.pointer.hover_pos());
+            // Points within reach win even over handles and edges.
+            let idle = st.tool == Tool::Move && caches.drag.kind.is_none() && on_edge.is_none();
             for clip in &tr.clips {
-                let free = st.tool == Tool::Move
-                    && caches.drag.kind.is_none()
-                    && on_edge.is_none()
+                let free = idle
                     && hp.is_some_and(|hp| {
                         handle_at(st, hp).is_none()
                             && !hit(st, hp).is_some_and(|h| h.1 == clip.id && (h.2 || h.3))
                             && hidden_at(st, hp).is_none()
                     });
-                crate::clip_lanes::overlay(ui, st, clip.id, row, &v, lanes, free);
+                crate::clip_lanes::overlay(ui, st, clip.id, row, &v, lanes, idle, free);
             }
             // The lines menu at the right of each clip's title bar (on
             // rows tall enough to show lines).
@@ -2248,6 +2414,11 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
         if tab_r.clicked() {
             st.selected_track = Some(tr.id);
         }
+        // Double-click: the track's colour menu (theme swatches, custom).
+        if tab_r.double_clicked() {
+            let at = tab_r.interact_pointer_pos().unwrap_or(tab.center());
+            crate::track_views::open_colour_menu(ui, tr.id, at + vec2(6.0, 0.0));
+        }
         // Pre-render: a dot on the colour tab (green ready, amber
         // rendering, hollow waiting).
         if let Some(ps) = st.prerender_status(tr.id) {
@@ -2266,6 +2437,10 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                 head_p.circle_stroke(at, 2.5, Stroke::new(1.0_f32, r));
             }
             tab_r.clone().on_hover_text(ps.words());
+        } else {
+            tab_r
+                .clone()
+                .on_hover_text("Drag to move the track. Double-click for its colour.");
         }
         if tab_r.drag_started() {
             caches.drag.track_move = Some(tr.id);
@@ -2279,8 +2454,8 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
             pos2(head.right() - 11.0, head.top() + 4.0),
             pos2(head.right() - 4.0, head.bottom() - 4.0),
         );
-        let lvl = st.track_levels.get(ti).map_or(0.0, |l| l.1)
-            * af2_core::time::db_to_gain(tr.volume_db);
+        let lvl =
+            st.track_levels.get(ti).map_or(0.0, |l| l.1) * af2_core::time::db_to_gain(tr.volume_db);
         crate::track_views::header_meter(&head_p, meter_r, lvl, &th);
         let inner = Rect::from_min_max(
             pos2(head.left() + 12.0, head.top() + 4.0),
@@ -2290,8 +2465,19 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
         // header toolbar does not draw (or take clicks) over it.
         let clip = ui.clip_rect();
         ui.set_clip_rect(clip.intersect(headers));
+        // Under the header's controls (they keep their own clicks): a
+        // right-click anywhere else on the header opens the track's menu,
+        // Swap Stereo and the rest. Clicks only, so drags pass through.
+        let head_r = ui.interact(
+            Rect::from_min_max(pos2(tab.right(), head.top()), head.max).intersect(headers),
+            ui.id().with(("track-head", tr.id)),
+            Sense::click(),
+        );
         crate::track_views::header(ui, st, ti, inner);
         ui.set_clip_rect(clip);
+        head_r.context_menu(|ui| crate::lane_menu::header_menu(ui, st, ti));
+        tab_r.context_menu(|ui| crate::lane_menu::header_menu(ui, st, ti));
+        crate::track_views::colour_menu(ui, st, ti);
         // A click anywhere on the header (its controls included) selects
         // the track.
         let pressed = ui.input(|i| i.pointer.primary_pressed() || i.pointer.secondary_pressed());
@@ -2325,7 +2511,8 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                     // A bright run sweeping left to right, about a second a pass.
                     let w = (top.width() * 0.18).clamp(40.0, 220.0);
                     let x = top.left() - w + (t * 0.9).fract() * (top.width() + w);
-                    let run = Rect::from_min_size(pos2(x, top.top()), vec2(w, top.height())).intersect(top);
+                    let run = Rect::from_min_size(pos2(x, top.top()), vec2(w, top.height()))
+                        .intersect(top);
                     if run.width() > 0.0 {
                         lane_p.rect_filled(run, Rounding::ZERO, col);
                     }
@@ -2359,7 +2546,8 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
             lane_p.galley(pos2(dot.x + 6.0, chip.top() + pad.y), galley, col);
         }
         if animating {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(33));
         }
     }
     // A track moved by its colour tab: a line where it would land.
@@ -2491,7 +2679,7 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
             c(th.text_dim),
         );
     }
-    file_drop(ui, st, &resp, &p, lanes, scroll, &v, &snap_marks);
+    file_drop(ui, st, &p, lanes, scroll, &v, &snap_marks);
 }
 
 /// Double-click on a clip: its file in the Waveform editor, with the part
@@ -2525,13 +2713,7 @@ pub(crate) fn open_clip_source(st: &mut State, id: ClipId) {
 
 /// While recording onto tracks: each take so far, drawn as a clip that
 /// grows behind the playhead on every track it goes to.
-fn live_takes(
-    p: &egui::Painter,
-    st: &State,
-    lanes: Rect,
-    scroll: f32,
-    x_of: &dyn Fn(f64) -> f32,
-) {
+fn live_takes(p: &egui::Painter, st: &State, lanes: Rect, scroll: f32, x_of: &dyn Fn(f64) -> f32) {
     let Some(crate::state::RecordTarget::Track(_, at)) = st.recording_target else {
         return;
     };
@@ -2556,7 +2738,9 @@ fn live_takes(
         let x0 = x_of(at);
         let x1 = x_of(at + len);
         for tid in st.rec_inputs.tracks_of_take(i) {
-            let Some(&(top, h)) = tops.get(tid) else { continue };
+            let Some(&(top, h)) = tops.get(tid) else {
+                continue;
+            };
             let r = clip_rect(top, h, x0, x1.max(x0 + 1.0));
             if !r.intersects(lanes) {
                 continue;
@@ -2580,7 +2764,9 @@ fn live_takes(
                 if a >= peaks.len() {
                     break;
                 }
-                let b = (((t0 + px_secs) / bin).ceil() as usize).max(a + 1).min(peaks.len());
+                let b = (((t0 + px_secs) / bin).ceil() as usize)
+                    .max(a + 1)
+                    .min(peaks.len());
                 let (mut lo, mut hi) = (0.0f32, 0.0f32);
                 for pk in &peaks[a..b] {
                     lo = lo.min(pk[0]);
@@ -2588,7 +2774,10 @@ fn live_takes(
                 }
                 let (y0, y1) = (mid - hi.min(1.0) * half, mid - lo.max(-1.0) * half);
                 p.line_segment(
-                    [pos2(px as f32 + 0.5, y0), pos2(px as f32 + 0.5, y1.max(y0 + 1.0))],
+                    [
+                        pos2(px as f32 + 0.5, y0),
+                        pos2(px as f32 + 0.5, y1.max(y0 + 1.0)),
+                    ],
                     Stroke::new(1.0_f32, wave),
                 );
             }
@@ -2611,9 +2800,10 @@ fn no_session(ui: &mut egui::Ui, st: &mut State) {
     let resp = ui.allocate_rect(rect, Sense::hover());
     ui.painter()
         .rect_filled(rect, Rounding::ZERO, c(th.wave_background));
+    crate::skin::editor_art(&ui.painter_at(rect), rect, &th, true);
     // Dropped here: a new session takes them, one track each.
     let alt = ui.input(|i| i.modifiers.alt);
-    if let Some(files) = resp.dnd_release_payload::<crate::files_panel::DragFiles>() {
+    if let Some((files, _)) = released_on::<crate::files_panel::DragFiles>(ui, rect) {
         st.new_session(None);
         st.import_docs(
             files.0.clone(),
@@ -2684,6 +2874,39 @@ fn no_session(ui: &mut egui::Ui, st: &mut State) {
     });
 }
 
+/// A drag-and-drop payload let go of over `area` this frame, with where.
+///
+/// Read from the pointer's own place, not from what egui says is hovered:
+/// the hover goes to the topmost layer with a widget under the pointer,
+/// which need not be this one (the row's picture following the pointer,
+/// a theme's moving decorations, anything drawn over the lanes), and then
+/// a drop would be lost. Only a window lying over the spot (a dialog, a
+/// floating panel) keeps it.
+fn released_on<P: std::any::Any + Send + Sync>(
+    ui: &egui::Ui,
+    area: Rect,
+) -> Option<(std::sync::Arc<P>, egui::Pos2)> {
+    let (released, pos) = ui.input(|i| {
+        (
+            i.pointer.any_released(),
+            i.pointer.interact_pos().or(i.pointer.latest_pos()),
+        )
+    });
+    let pos = pos?;
+    if !released || !area.contains(pos) || !ui.clip_rect().contains(pos) {
+        return None;
+    }
+    egui::DragAndDrop::payload::<P>(ui.ctx())?;
+    let covered = ui
+        .ctx()
+        .layer_id_at(pos)
+        .is_some_and(|l| l != ui.layer_id() && l.order == egui::Order::Middle);
+    if covered {
+        return None;
+    }
+    egui::DragAndDrop::take_payload::<P>(ui.ctx()).map(|p| (p, pos))
+}
+
 /// Files dragged onto the lanes, from the Files panel or the file manager.
 /// Several go one per track from the drop time (the track under the
 /// pointer, then the audio tracks below it, then new tracks); with Alt
@@ -2693,7 +2916,6 @@ fn no_session(ui: &mut egui::Ui, st: &mut State) {
 fn file_drop(
     ui: &egui::Ui,
     st: &mut State,
-    resp: &egui::Response,
     p: &egui::Painter,
     lanes: Rect,
     scroll: f32,
@@ -2712,26 +2934,22 @@ fn file_drop(
     };
 
     // A set-aside session from the Files panel.
-    if let Some(s) = resp.dnd_release_payload::<crate::files_panel::DragSession>() {
-        if let Some(pos) = ui
-            .input(|i| i.pointer.interact_pos())
-            .filter(|pp| lanes.contains(*pp))
-        {
-            let (track, at) = land(st, pos);
-            crate::linked::insert_parked(st, s.0, track, at);
-        }
+    if let Some((s, pos)) = released_on::<crate::files_panel::DragSession>(ui, lanes) {
+        let (track, at) = land(st, pos);
+        crate::linked::insert_parked(st, s.0, track, at);
         return;
     }
     // Let go of Files panel rows.
-    if let Some(files) = resp.dnd_release_payload::<DragFiles>() {
-        if let Some(pos) = ui
-            .input(|i| i.pointer.interact_pos())
-            .filter(|pp| lanes.contains(*pp))
-        {
-            let alt = ui.input(|i| i.modifiers.alt);
-            let (track, at) = land(st, pos);
-            st.import_docs(files.0.clone(), Layout::Drop { track, at, alt });
-        }
+    if let Some((files, pos)) = released_on::<DragFiles>(ui, lanes) {
+        let alt = ui.input(|i| i.modifiers.alt);
+        let (track, at) = land(st, pos);
+        st.import_docs(files.0.clone(), Layout::Drop { track, at, alt });
+        return;
+    }
+    // MIDI clips from the Files panel: copies where they are let go.
+    if let Some((m, pos)) = released_on::<crate::files_panel::DragMidi>(ui, lanes) {
+        let (track, at) = land(st, pos);
+        crate::files_panel::drop_midi(st, &m.0, track, at);
         return;
     }
     // Dropped from the file manager this frame.
@@ -2774,10 +2992,12 @@ fn file_drop(
             .parked
             .get(d.0)
             .map(|p| (p.session.name.clone(), Some(p.session.duration().max(0.1))));
-        (item.into_iter().collect(), ui.input(|i| i.pointer.hover_pos()), false)
-    } else if let Some(f) =
-        egui::DragAndDrop::payload::<DragFiles>(ui.ctx())
-    {
+        (
+            item.into_iter().collect(),
+            ui.input(|i| i.pointer.hover_pos()),
+            false,
+        )
+    } else if let Some(f) = egui::DragAndDrop::payload::<DragFiles>(ui.ctx()) {
         let items =
             f.0.iter()
                 .filter_map(|d| st.doc_by_id(*d))
@@ -2799,7 +3019,10 @@ fn file_drop(
         let loose: Vec<std::path::PathBuf> = hovered.into_iter().filter(|p| !p.is_dir()).collect();
         let (audio, _) = crate::sessions::expand_paths(&loose);
         // Session files go in as session clips: shown landing too.
-        let sessions = loose.iter().filter(|p| crate::linked::is_session_file(p)).cloned();
+        let sessions = loose
+            .iter()
+            .filter(|p| crate::linked::is_session_file(p))
+            .cloned();
         let items = sessions
             .chain(audio)
             .collect::<Vec<_>>()
@@ -3662,7 +3885,12 @@ fn snap_time(st: &State, t: f64, edges: &[f64], tol: f64, v: &View, lanes: Rect)
 /// Moves a MIDI clip's `left` or right edge to beat `b`. Its notes and
 /// controller moves stay where they sound; notes outside the clip are
 /// kept (they come back if the edge goes back) but do not play.
-pub(crate) fn trim_midi(c: &mut af2_core::midi::MidiClip, left: bool, b: f64, tempo: &af2_core::midi::Tempo) {
+pub(crate) fn trim_midi(
+    c: &mut af2_core::midi::MidiClip,
+    left: bool,
+    b: f64,
+    tempo: &af2_core::midi::Tempo,
+) {
     let end = c.end_beats(tempo);
     if left {
         let new_start = b.min(end - 0.25).max(0.0);
@@ -3697,3 +3925,7 @@ pub(crate) fn trim_midi(c: &mut af2_core::midi::MidiClip, left: bool, b: f64, te
         c.length = hi.max(0.0625);
     }
 }
+
+#[cfg(test)]
+#[path = "mt_gesture_tests.rs"]
+mod gesture_tests;

@@ -16,10 +16,10 @@ use crate::theme::c;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Item {
     Doc(DocId),
-    /// The session in front.
-    Front,
-    /// A session set aside, by its key.
-    Parked(u64),
+    /// A session, in front or set aside, by its key. (The key follows a
+    /// session when it comes to the front to be saved, so it still names
+    /// the same session afterwards.)
+    Session(u64),
 }
 
 /// The close in progress.
@@ -39,19 +39,44 @@ pub enum Outcome {
 }
 
 fn unsaved(st: &State) -> Vec<Item> {
-    let mut v: Vec<Item> = st.docs.iter().filter(|d| d.dirty).map(|d| Item::Doc(d.id)).collect();
+    let mut v: Vec<Item> = st
+        .docs
+        .iter()
+        .filter(|d| d.dirty)
+        .map(|d| Item::Doc(d.id))
+        .collect();
     if st.session_dirty && !st.front_is_blank() {
-        v.push(Item::Front);
+        v.push(Item::Session(st.sessions.key));
     }
-    v.extend(st.sessions.parked.iter().filter(|p| p.dirty).map(|p| Item::Parked(p.key)));
+    v.extend(
+        st.sessions
+            .parked
+            .iter()
+            .filter(|p| p.dirty)
+            .map(|p| Item::Session(p.key)),
+    );
     v
+}
+
+/// Session `k` is the one in front.
+fn in_front(st: &State, k: u64) -> bool {
+    st.sessions.key == k
 }
 
 fn name(st: &State, it: Item) -> String {
     match it {
-        Item::Doc(id) => st.docs.iter().find(|d| d.id == id).map_or("an audio file".into(), |d| d.name.clone()),
-        Item::Front => st.session.name.clone(),
-        Item::Parked(k) => st.sessions.parked.iter().find(|p| p.key == k).map_or("a session".into(), |p| p.session.name.clone()),
+        Item::Doc(id) => st
+            .docs
+            .iter()
+            .find(|d| d.id == id)
+            .map_or("an audio file".into(), |d| d.name.clone()),
+        Item::Session(k) if in_front(st, k) => st.session.name.clone(),
+        Item::Session(k) => st
+            .sessions
+            .parked
+            .iter()
+            .find(|p| p.key == k)
+            .map_or("a session".into(), |p| p.session.name.clone()),
     }
 }
 
@@ -59,8 +84,8 @@ fn name(st: &State, it: Item) -> String {
 fn still_unsaved(st: &State, it: Item) -> bool {
     match it {
         Item::Doc(id) => st.docs.iter().any(|d| d.id == id && d.dirty),
-        Item::Front => st.session_dirty,
-        Item::Parked(k) => st.sessions.parked.iter().any(|p| p.key == k && p.dirty),
+        Item::Session(k) if in_front(st, k) => st.session_dirty,
+        Item::Session(k) => st.sessions.parked.iter().any(|p| p.key == k && p.dirty),
     }
 }
 
@@ -73,14 +98,12 @@ fn save(st: &mut State, it: Item) -> bool {
             crate::export::save_in_place(st);
             false
         }
-        Item::Front => {
-            st.mode = Mode::Multitrack;
-            st.save_front(false)
-        }
-        Item::Parked(k) => {
-            // To the front, then as the front one.
-            if let Some(i) = st.sessions.parked.iter().position(|p| p.key == k) {
-                st.switch_session(i);
+        Item::Session(k) => {
+            // A set-aside one comes to the front, then saves as the front one.
+            if !in_front(st, k) {
+                if let Some(i) = st.sessions.parked.iter().position(|p| p.key == k) {
+                    st.switch_session(i);
+                }
             }
             st.mode = Mode::Multitrack;
             st.save_front(false)
@@ -88,22 +111,37 @@ fn save(st: &mut State, it: Item) -> bool {
     }
 }
 
-/// A save under way: a Save As open, or a save job running.
+/// A save under way: a Save As open, or a save job running (an audio
+/// file's save is written in the background as the export job).
 fn busy(st: &State) -> bool {
-    st.export.open || st.session_save.is_some() || !st.jobs.is_empty()
+    st.export.open || st.export.job.is_some() || st.session_save.is_some() || !st.jobs.is_empty()
 }
 
 impl QuitFlow {
     /// None when nothing is unsaved.
     pub fn start(st: &State) -> Option<QuitFlow> {
         let queue = unsaved(st);
-        (!queue.is_empty()).then_some(QuitFlow { queue, waiting: None, yes_all: false })
+        (!queue.is_empty()).then_some(QuitFlow {
+            queue,
+            waiting: None,
+            yes_all: false,
+        })
     }
 }
 
 /// Runs the close each frame: asks about the next unsaved item, or waits
 /// for the save of the last one.
 pub fn run(ctx: &egui::Context, st: &mut State, flow: &mut QuitFlow) -> Outcome {
+    step(st, flow, |st, it, more| ask(ctx, st, it, more))
+}
+
+/// One frame of the close, with `ask` putting the question (None while
+/// it is still unanswered).
+fn step(
+    st: &mut State,
+    flow: &mut QuitFlow,
+    ask: impl FnOnce(&State, Item, bool) -> Option<Answer>,
+) -> Outcome {
     if let Some(it) = flow.waiting {
         if busy(st) {
             return Outcome::Asking;
@@ -121,7 +159,11 @@ pub fn run(ctx: &egui::Context, st: &mut State, flow: &mut QuitFlow) -> Outcome 
     let Some(&it) = flow.queue.first() else {
         return Outcome::Done;
     };
-    let answer = if flow.yes_all { Some(Answer::Yes) } else { ask(ctx, st, it, flow.queue.len() > 1) };
+    let answer = if flow.yes_all {
+        Some(Answer::Yes)
+    } else {
+        ask(st, it, flow.queue.len() > 1)
+    };
     match answer {
         None => Outcome::Asking,
         Some(Answer::Cancel) => Outcome::Cancelled,
@@ -150,13 +192,17 @@ pub fn run(ctx: &egui::Context, st: &mut State, flow: &mut QuitFlow) -> Outcome 
 pub fn main_button(th: &crate::theme::Theme, text: &str) -> egui::Button<'static> {
     let [r, g, b] = th.accent;
     let light = 0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32 > 140.0;
-    let ink = if light { egui::Color32::from_gray(20) } else { egui::Color32::WHITE };
+    let ink = if light {
+        egui::Color32::from_gray(20)
+    } else {
+        egui::Color32::WHITE
+    };
     egui::Button::new(RichText::new(text.to_string()).color(ink).strong())
         .fill(c(th.accent))
         .min_size(egui::vec2(86.0, 26.0))
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Answer {
     Yes,
     YesAll,
@@ -174,7 +220,8 @@ fn ask(ctx: &egui::Context, st: &State, it: Item, more: bool) -> Option<Answer> 
         .fixed_pos(egui::Pos2::ZERO)
         .show(ctx, |ui| {
             let r = ctx.screen_rect();
-            ui.painter().rect_filled(r, 0.0, egui::Color32::from_black_alpha(110));
+            ui.painter()
+                .rect_filled(r, 0.0, egui::Color32::from_black_alpha(110));
             ui.allocate_rect(r, egui::Sense::click());
         });
     egui::Window::new("AudiForm 2")
@@ -188,7 +235,10 @@ fn ask(ctx: &egui::Context, st: &State, it: Item, more: bool) -> Option<Answer> 
             ui.horizontal(|ui| {
                 ui.label(RichText::new("⚠").size(26.0).color(c(th.meter_mid)));
                 ui.add_space(8.0);
-                ui.label(format!("Save changes to '{}' before closing?", name(st, it)));
+                ui.label(format!(
+                    "Save changes to '{}' before closing?",
+                    name(st, it)
+                ));
             });
             ui.add_space(12.0);
             ui.horizontal(|ui| {
@@ -196,7 +246,8 @@ fn ask(ctx: &egui::Context, st: &State, it: Item, more: bool) -> Option<Answer> 
                     if main {
                         ui.add(main_button(&th, t)).clicked()
                     } else {
-                        ui.add(egui::Button::new(t).min_size(egui::vec2(84.0, 26.0))).clicked()
+                        ui.add(egui::Button::new(t).min_size(egui::vec2(84.0, 26.0)))
+                            .clicked()
                     }
                 };
                 if b(ui, "Yes", true) {
@@ -236,12 +287,245 @@ mod tests {
     #[test]
     fn only_unsaved_work_is_asked_about() {
         let mut st = State::new();
-        assert!(QuitFlow::start(&st).is_none(), "nothing open: closes straight away");
-        let id = st.add_doc("take.wav".into(), None, af2_core::AudioBuffer::new(48_000, 1, 48_000));
-        assert!(QuitFlow::start(&st).is_none(), "an unchanged file is not asked about");
+        assert!(
+            QuitFlow::start(&st).is_none(),
+            "nothing open: closes straight away"
+        );
+        let id = st.add_doc(
+            "take.wav".into(),
+            None,
+            af2_core::AudioBuffer::new(48_000, 1, 48_000),
+        );
+        assert!(
+            QuitFlow::start(&st).is_none(),
+            "an unchanged file is not asked about"
+        );
         st.docs.iter_mut().find(|d| d.id == id).unwrap().dirty = true;
         let flow = QuitFlow::start(&st).expect("an edited file is asked about");
         assert_eq!(flow.queue, vec![Item::Doc(id)]);
         assert_eq!(name(&st, Item::Doc(id)), "take.wav");
+    }
+
+    use af2_core::AudioBuffer;
+
+    /// A folder of its own for one test's files (under the temp folder).
+    fn folder(test: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join("af2-quit-tests").join(test);
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn marker(name: &str, time: f64) -> af2_core::session::Marker {
+        af2_core::session::Marker {
+            name: name.into(),
+            time,
+            length: 0.0,
+            kind: Default::default(),
+            ext_id: None,
+        }
+    }
+
+    fn wav(path: &std::path::Path, buf: &AudioBuffer) {
+        let opts = af2_io::export::Options {
+            container: af2_io::export::Container::Wav,
+            format: af2_io::export::SampleFormat::I16,
+            dither: false,
+            ..Default::default()
+        };
+        af2_io::export::export_buffer(path, buf, &opts, &Default::default()).unwrap();
+    }
+
+    /// A state with `n` edited, never saved files, a front session and a
+    /// set-aside one, both with unsaved changes.
+    fn busy_state(n: usize) -> (State, Vec<DocId>, u64, u64) {
+        let mut st = State::new();
+        st.prefs.ask_before_save = false;
+        let mut docs = Vec::new();
+        for i in 0..n {
+            let id = st.add_doc(format!("f{i}.wav"), None, AudioBuffer::new(8_000, 1, 800));
+            st.docs.iter_mut().find(|d| d.id == id).unwrap().dirty = true;
+            docs.push(id);
+        }
+        st.session.name = "Parked".into();
+        st.session.markers.push(marker("a", 1.0));
+        st.session_dirty = true;
+        let parked = st.sessions.key;
+        st.park_front();
+        st.session.name = "Front".into();
+        st.session.markers.push(marker("b", 1.0));
+        st.session_dirty = true;
+        let front = st.sessions.key;
+        (st, docs, front, parked)
+    }
+
+    /// Runs frames, giving the scripted answers in turn whenever asked,
+    /// until the close finishes or `frames` run out.
+    fn drive(
+        st: &mut State,
+        flow: &mut QuitFlow,
+        answers: &[Answer],
+        frames: usize,
+    ) -> (Outcome, Vec<Item>) {
+        let mut asked = Vec::new();
+        let ctx = egui::Context::default();
+        for _ in 0..frames {
+            crate::export::poll(st, &ctx);
+            let out = step(st, flow, |_, it, _| {
+                let a = answers.get(asked.len()).copied();
+                asked.push(it);
+                a
+            });
+            match out {
+                Outcome::Asking => std::thread::sleep(std::time::Duration::from_millis(5)),
+                o => return (o, asked),
+            }
+        }
+        (Outcome::Asking, asked)
+    }
+
+    #[test]
+    fn every_unsaved_file_and_session_is_asked_about_in_turn() {
+        let (st, docs, front, parked) = busy_state(2);
+        let flow = QuitFlow::start(&st).unwrap();
+        assert_eq!(
+            flow.queue,
+            vec![
+                Item::Doc(docs[0]),
+                Item::Doc(docs[1]),
+                Item::Session(front),
+                Item::Session(parked)
+            ]
+        );
+        assert_eq!(name(&st, Item::Session(front)), "Front");
+        assert_eq!(name(&st, Item::Session(parked)), "Parked");
+    }
+
+    #[test]
+    fn no_answers_each_and_no_to_all_closes_at_once() {
+        let (mut st, _, _, _) = busy_state(2);
+        let mut flow = QuitFlow::start(&st).unwrap();
+        let (out, asked) = drive(&mut st, &mut flow, &[Answer::No; 4], 20);
+        assert!(matches!(out, Outcome::Done));
+        assert_eq!(asked.len(), 4, "one question each");
+        assert!(st.docs.iter().all(|d| d.dirty), "nothing was saved");
+
+        let (mut st, _, _, _) = busy_state(2);
+        let mut flow = QuitFlow::start(&st).unwrap();
+        let (out, asked) = drive(&mut st, &mut flow, &[Answer::No, Answer::NoAll], 20);
+        assert!(matches!(out, Outcome::Done));
+        assert_eq!(asked.len(), 2);
+    }
+
+    #[test]
+    fn cancel_stops_the_close_anywhere_in_the_list() {
+        let (mut st, _, _, _) = busy_state(2);
+        let mut flow = QuitFlow::start(&st).unwrap();
+        let (out, asked) = drive(&mut st, &mut flow, &[Answer::No, Answer::Cancel], 20);
+        assert!(matches!(out, Outcome::Cancelled));
+        assert_eq!(asked.len(), 2);
+    }
+
+    #[test]
+    fn unanswered_keeps_asking() {
+        let (mut st, _, _, _) = busy_state(1);
+        let mut flow = QuitFlow::start(&st).unwrap();
+        let (out, asked) = drive(&mut st, &mut flow, &[], 5);
+        assert!(matches!(out, Outcome::Asking));
+        assert_eq!(asked.len(), 5, "the question stays up");
+    }
+
+    #[test]
+    fn yes_on_a_file_waits_for_its_save_then_carries_on() {
+        let dir = folder("yes-file");
+        let path = dir.join("take.wav");
+        let buf = AudioBuffer::new(48_000, 2, 48_000 * 20);
+        wav(&path, &buf);
+        let mut st = State::new();
+        st.prefs.ask_before_save = false;
+        let id = st.add_doc("take.wav".into(), Some(path.clone()), buf);
+        st.docs.iter_mut().find(|d| d.id == id).unwrap().dirty = true;
+        let mut flow = QuitFlow::start(&st).unwrap();
+        // The save runs in the background: the close waits for it (it used
+        // to give up at once, the file still unsaved while being written).
+        let out = step(&mut st, &mut flow, |_, _, _| Some(Answer::Yes));
+        assert!(matches!(out, Outcome::Asking));
+        assert!(st.export.job.is_some(), "the save is writing");
+        let out = step(&mut st, &mut flow, |_, _, _| {
+            panic!("asked again while saving")
+        });
+        assert!(matches!(out, Outcome::Asking), "waits for the save");
+        let (out, asked) = drive(&mut st, &mut flow, &[], 4000);
+        assert!(asked.is_empty());
+        assert!(
+            matches!(out, Outcome::Done),
+            "closes once the file is saved"
+        );
+        assert!(!st.docs.iter().find(|d| d.id == id).unwrap().dirty);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn yes_on_a_never_saved_file_opens_save_as_and_cancelling_it_stays_open() {
+        let (mut st, _, _, _) = busy_state(1);
+        let mut flow = QuitFlow::start(&st).unwrap();
+        let (out, _) = drive(&mut st, &mut flow, &[Answer::Yes], 3);
+        assert!(matches!(out, Outcome::Asking));
+        assert!(st.export.open, "Save As asks for a name and format");
+        // Save As cancelled: the app stays open.
+        st.export.open = false;
+        let (out, _) = drive(&mut st, &mut flow, &[], 3);
+        assert!(matches!(out, Outcome::Cancelled));
+    }
+
+    #[test]
+    fn a_set_aside_session_whose_save_as_is_cancelled_keeps_the_app_open() {
+        let (mut st, _, front, parked) = busy_state(0);
+        let mut flow = QuitFlow::start(&st).unwrap();
+        // No for the session in front, Yes for the one set aside: it comes
+        // to the front and its Save As opens.
+        let (out, asked) = drive(&mut st, &mut flow, &[Answer::No, Answer::Yes], 3);
+        assert!(matches!(out, Outcome::Asking));
+        assert_eq!(asked, vec![Item::Session(front), Item::Session(parked)]);
+        assert_eq!(st.sessions.key, parked);
+        assert!(st.session_save.is_some());
+        // Cancelled: still unsaved, so the close stops (it used to close,
+        // taking the session for saved once it had left the set-aside list).
+        st.session_save = None;
+        let (out, _) = drive(&mut st, &mut flow, &[], 3);
+        assert!(matches!(out, Outcome::Cancelled));
+        assert!(st.session_dirty);
+    }
+
+    #[test]
+    fn yes_to_all_saves_every_one_without_asking_again() {
+        let dir = folder("yes-all");
+        let mut st = State::new();
+        st.prefs.ask_before_save = false;
+        st.prefs.backups = false;
+        for i in 0..3 {
+            let path = dir.join(format!("t{i}.wav"));
+            let buf = AudioBuffer::new(8_000, 1, 4_000);
+            wav(&path, &buf);
+            let id = st.add_doc(format!("t{i}.wav"), Some(path), buf);
+            st.docs.iter_mut().find(|d| d.id == id).unwrap().dirty = true;
+        }
+        // A saved session in front, edited since.
+        let spath = dir.join("s.af2");
+        st.session.markers.push(marker("m", 0.5));
+        st.save_session_to(spath.clone());
+        assert!(!st.session_dirty);
+        st.session.markers[0].time = 0.75;
+        st.session_dirty = true;
+        let mut flow = QuitFlow::start(&st).unwrap();
+        let (out, asked) = drive(&mut st, &mut flow, &[Answer::YesAll], 4000);
+        assert!(matches!(out, Outcome::Done));
+        assert_eq!(asked.len(), 1, "asked once");
+        assert!(st.docs.iter().all(|d| !d.dirty));
+        assert!(!st.session_dirty);
+        let saved =
+            af2_core::Session::from_json(&std::fs::read_to_string(&spath).unwrap()).unwrap();
+        assert_eq!(saved.markers[0].time, 0.75);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -310,7 +310,7 @@ impl Effect {
                 }
             }
             Effect::MatchLoudness => {
-                if let Some(l) = crate::loudness::integrated_loudness(&out) {
+                if let Some(l) = crate::loudness::clip_loudness(&out) {
                     gain_all(&mut out, db_to_gain((val(0) as f64 - l) as f32));
                     let ceiling = db_to_gain(val(1));
                     if out.peak() > ceiling {

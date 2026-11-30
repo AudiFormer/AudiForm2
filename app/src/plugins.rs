@@ -3,7 +3,8 @@
 
 //! VST3 plug-ins in the app: the VST3 menus, plug-in slots' windows (the
 //! plug-in's own window and generic controls), bringing what plug-ins
-//! report into the session, and the Audio Plug-In Manager.
+//! report into the session; the Audio Plug-In Manager is
+//! `plugin_manager.rs`.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -18,7 +19,6 @@ use af2_core::plugin::{is_plugin, new_inst, PluginData};
 use af2_core::{EffectSlot, Session};
 use af2_engine::MASTER;
 use af2_vst3::live::{Instance, Notice, Status};
-use af2_vst3::registry::ScanProgress;
 use af2_vst3::{manager, Found};
 
 use crate::state::{data_dir, State};
@@ -30,14 +30,11 @@ static OWNER: AtomicU64 = AtomicU64::new(0);
 /// Interface state that lives only on the UI thread.
 #[derive(Default)]
 struct Ui {
-    manager_open: bool,
-    scan: Option<Arc<ScanProgress>>,
     /// Edits from plug-in windows since the last undo step, and the
     /// session before them.
     pending: Option<(Session, Instant)>,
     synced_version: u64,
     filter: HashMap<String, String>,
-    new_folder: String,
     /// `.vstpreset` files per plug-in, read when its window first shows.
     presets: HashMap<String, Vec<PathBuf>>,
 }
@@ -93,7 +90,10 @@ pub fn name(effect: &str) -> String {
 /// not installed here.
 pub fn slot_name(s: &EffectSlot) -> String {
     match found(&s.effect) {
-        Some(f) => f.info.name,
+        Some(f) => {
+            let status = manager().get(&s.plugin_data().inst).map(|i| i.status());
+            crash_label(&f.info.name, status.as_ref())
+        }
         None => {
             let d = s.plugin_data();
             if d.name.is_empty() {
@@ -103,6 +103,48 @@ pub fn slot_name(s: &EffectSlot) -> String {
             }
         }
     }
+}
+
+/// Whether a plug-in in this state has crashed, so a click on it should
+/// start it again with its saved settings.
+pub fn needs_reload(status: Option<&Status>) -> bool {
+    matches!(status, Some(Status::Stopped(_)))
+}
+
+/// A plug-in's name as its rack slot, track header or strip shows it:
+/// a crashed one says so up front (still readable when cut short), and
+/// what a click does.
+pub fn crash_label(name: &str, status: Option<&Status>) -> String {
+    if needs_reload(status) {
+        format!("Crashed (click to reload): {name}")
+    } else {
+        name.to_string()
+    }
+}
+
+/// Whether slot `i` of `target`'s chain holds a plug-in that crashed.
+pub fn slot_crashed(st: &State, target: u16, i: usize) -> bool {
+    slot_at(st, target, i)
+        .filter(|s| is_plugin(&s.effect))
+        .is_some_and(|s| needs_reload(manager().get(&s.plugin_data().inst).map(|i| i.status()).as_ref()))
+}
+
+/// Starts a crashed plug-in slot again: its process is forgotten and the
+/// next build of the mix (made here) starts a fresh one with the slot's
+/// saved settings. True when it had crashed. Clicking the slot, its
+/// window button or the Reload button all come here.
+pub fn reload_slot(st: &mut State, target: u16, i: usize) -> bool {
+    if !slot_crashed(st, target, i) {
+        return false;
+    }
+    let Some(slot) = slot_at(st, target, i) else {
+        return false;
+    };
+    manager().restart(&slot.plugin_data().inst);
+    st.session_version += 1;
+    st.rebuild_program();
+    st.toast(format!("Reloading {} with its settings.", slot_name(&slot)));
+    true
 }
 
 pub fn takes_key(effect: &str) -> bool {
@@ -148,7 +190,15 @@ pub fn menu_group(raw: &str) -> &'static str {
     let has = |w: &[&str]| w.iter().any(|x| s.contains(x));
     if has(&["dynamic", "drum", "compress", "limit", "gate", "transient"]) {
         "Dynamics"
-    } else if has(&["spatial", "stereo", "sound field", "surround", "panner", "imag", "ambison"]) {
+    } else if has(&[
+        "spatial",
+        "stereo",
+        "sound field",
+        "surround",
+        "panner",
+        "imag",
+        "ambison",
+    ]) {
         "Spatial and Stereo"
     } else if has(&["channel strip", "effect"]) {
         "Effects"
@@ -197,17 +247,20 @@ pub fn picker_items(ui: &mut egui::Ui) -> Option<String> {
     let mut picked = None;
     let tree: BTreeMap<&'static str, BTreeMap<String, Vec<(String, String)>>> = {
         let reg = manager().registry();
+        // A VST2 also installed as VST3 is offered once, as VST3.
+        let hidden = crate::plugin_view::hidden_in_menus(&reg.plugins);
         let mut t: BTreeMap<&'static str, BTreeMap<String, Vec<(String, String)>>> =
             BTreeMap::new();
-        for f in reg.effects() {
+        for f in reg
+            .effects()
+            .into_iter()
+            .filter(|f| !hidden.contains(&f.info.cid.to_ascii_uppercase()))
+        {
             t.entry(menu_group(&f.category()))
                 .or_default()
                 .entry(f.maker())
                 .or_default()
-                .push((
-                    format!("{}{}", af2_vst3::PREFIX, f.info.cid),
-                    f.info.name.clone(),
-                ));
+                .push((format!("{}{}", af2_vst3::PREFIX, f.info.cid), f.label()));
         }
         for makers in t.values_mut() {
             for list in makers.values_mut() {
@@ -248,7 +301,7 @@ pub fn picker_items(ui: &mut egui::Ui) -> Option<String> {
 }
 
 pub fn open_manager() {
-    UI.with(|u| u.borrow_mut().manager_open = true);
+    crate::plugin_manager::open();
 }
 
 // ------------------------------------------------------------ slots
@@ -275,8 +328,10 @@ fn slot_at(st: &State, target: u16, i: usize) -> Option<EffectSlot> {
     chain.get(i).cloned()
 }
 
-/// Opens a plug-in slot's own window (when it has one).
-pub fn open_editor(st: &State, target: u16, i: usize) {
+/// Opens a plug-in slot's own window (when it has one). A crashed one is
+/// reloaded with its settings first.
+pub fn open_editor(st: &mut State, target: u16, i: usize) {
+    reload_slot(st, target, i);
     let Some(slot) = slot_at(st, target, i) else {
         return;
     };
@@ -342,13 +397,11 @@ pub fn slot_controls(ui: &mut egui::Ui, st: &mut State, target: u16, i: usize, t
     if let Some(Status::Stopped(why)) = &status {
         ui.label(RichText::new(why).color(c(th.text_dim)));
         if ui
-            .button("Restart")
-            .on_hover_text("The plug-in starts again with the next playback")
+            .button(RichText::new("Crashed: Click to Reload").strong())
+            .on_hover_text("Starts the plug-in again with its saved settings (and opens its window, if it has one)")
             .clicked()
         {
-            manager().restart(&slot.plugin_data().inst);
-            st.session_version += 1;
-            st.rebuild_program();
+            open_editor(st, target, i);
         }
     }
     ui.horizontal(|ui| {
@@ -356,11 +409,13 @@ pub fn slot_controls(ui: &mut egui::Ui, st: &mut State, target: u16, i: usize, t
             .as_ref()
             .is_some_and(|i| i.editor_open.load(Ordering::Relaxed));
         if f.info.has_editor {
+            let crashed = needs_reload(status.as_ref());
             if ui
-                .add_enabled(
-                    !matches!(status, Some(Status::Stopped(_))),
-                    egui::Button::new("Show plug-in editor"),
-                )
+                .button(if crashed {
+                    "Reload and show plug-in editor"
+                } else {
+                    "Show plug-in editor"
+                })
                 .clicked()
             {
                 open_editor(st, target, i);
@@ -547,8 +602,7 @@ fn preset_list(f: &Found) -> Vec<PathBuf> {
 
 /// Asks for a `.vstpreset` to load, starting in the plug-in's folder.
 fn pick_preset(f: &Found) -> Option<PathBuf> {
-    let mut dlg =
-        crate::file_dialog::FileDialog::new().add_filter("VST3 preset", &["vstpreset"]);
+    let mut dlg = crate::file_dialog::FileDialog::new().add_filter("VST3 preset", &["vstpreset"]);
     if let Some(d) = af2_vst3::presets::user_folder(&f.maker(), &f.info.name) {
         dlg = dlg.set_directory(d);
     }
@@ -594,23 +648,39 @@ fn presets_row(
     let list = preset_list(f);
     let mut load: Option<PathBuf> = None;
     ui.horizontal(|ui| {
-        egui::ComboBox::from_id_salt(("vst-preset", target, i))
-            .selected_text("Presets")
-            .width(150.0)
-            .show_ui(ui, |ui| {
-                if list.is_empty() {
-                    ui.label("No presets found.");
-                }
-                for p in &list {
-                    let name = p
-                        .file_stem()
-                        .map(|s| s.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    if ui.selectable_label(false, name).clicked() {
-                        load = Some(p.clone());
-                    }
-                }
-            });
+        // Listed under the folder each one sits in (the plug-in's own
+        // banks, the user's presets).
+        let entries: Vec<crate::preset_picker::Entry> = list
+            .iter()
+            .map(|p| {
+                let name = p
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let group = p
+                    .parent()
+                    .and_then(|d| d.file_name())
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                crate::preset_picker::Entry::new(name, group).hover(p.display().to_string())
+            })
+            .collect();
+        let th = st.theme.clone();
+        let label = if list.is_empty() {
+            "No presets found"
+        } else {
+            "Presets"
+        };
+        if let Some(crate::preset_picker::Picked::Pick(k)) = crate::preset_picker::show(
+            ui,
+            ("vst-preset", target, i),
+            egui::RichText::new(label),
+            150.0,
+            &entries,
+            &th,
+        ) {
+            load = Some(list[k].clone());
+        }
         if ui.small_button("Load...").clicked() {
             load = pick_preset(f);
         }
@@ -628,8 +698,8 @@ fn presets_row(
 }
 
 /// True when opening this slot opens the plug-in's own window and nothing
-/// else: it has a window and is not stopped. Otherwise the slot opens
-/// Audiform's window for it (generic controls, or why it is stopped).
+/// else: it has a window (a crashed one is reloaded first). Otherwise the
+/// slot opens Audiform's window for it (generic controls).
 pub fn opens_own_window(st: &State, target: u16, i: usize) -> bool {
     let Some(slot) = slot_at(st, target, i).filter(|s| is_plugin(&s.effect)) else {
         return false;
@@ -637,7 +707,8 @@ pub fn opens_own_window(st: &State, target: u16, i: usize) -> bool {
     if !found(&slot.effect).is_some_and(|f| f.info.has_editor) {
         return false;
     }
-    instance(st, &slot).is_some_and(|inst| !matches!(inst.status(), Status::Stopped(_)))
+    // A crashed one too: open_editor reloads it and opens its window.
+    instance(st, &slot).is_some()
 }
 
 /// A plug-in slot's own items for its right-click and arrow menus:
@@ -845,7 +916,9 @@ fn take_notices(st: &mut State) {
                         begin_pending(st);
                     }
                     edit_slot(st, t, i, |d| d.set_param(id, value));
-                } else if let Some(ti) = instrument.filter(|_| !inst.ends_with(af2_vst3::live::KEYS)) {
+                } else if let Some(ti) =
+                    instrument.filter(|_| !inst.ends_with(af2_vst3::live::KEYS))
+                {
                     if by_user {
                         begin_pending(st);
                     }
@@ -859,7 +932,9 @@ fn take_notices(st: &mut State) {
                         commit = true;
                     }
                     edit_slot(st, t, i, |d| d.state = Some(s.clone()));
-                } else if let Some(ti) = instrument.filter(|_| !inst.ends_with(af2_vst3::live::KEYS)) {
+                } else if let Some(ti) =
+                    instrument.filter(|_| !inst.ends_with(af2_vst3::live::KEYS))
+                {
                     if by_user {
                         begin_pending(st);
                         commit = true;
@@ -883,12 +958,12 @@ fn take_notices(st: &mut State) {
             Notice::Stopped(why) => {
                 if place.is_some() {
                     st.toast(format!(
-                        "A plug-in stopped: {why} Restart it from its effect window."
+                        "A plug-in crashed: {why} Click it in the rack to reload it."
                     ));
                 } else if let Some(ti) = instrument {
                     let track = st.session.tracks[ti].name.clone();
                     st.toast(format!(
-                        "The instrument on \"{track}\" stopped: {why} The track is silent; restart it from its instrument menu."
+                        "The instrument on \"{track}\" crashed: {why} The track is silent; click its name in the track header to reload it."
                     ));
                 }
             }
@@ -970,224 +1045,46 @@ pub fn capture_all(st: &mut State) {
     crate::instruments::capture(st);
 }
 
-// ------------------------------------------------------------ manager
+// ------------------------------------------------------------ windows
 
-/// Plug-in windows of the app (the Plug-In Manager).
-pub fn windows(ctx: &egui::Context, st: &mut State) {
-    let open = UI.with(|u| u.borrow().manager_open);
-    if !open {
+thread_local! {
+    static SHOT_DONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Once, for screenshots: `AF2_OPEN=plugin-manager[:page]` opens the
+/// manager (on page `problems`, `folders` or `processes`);
+/// `AF2_OPEN=af2-drums` opens AF2 Drums' window on a new drum track.
+fn shots(st: &mut State) {
+    if SHOT_DONE.with(|d| d.replace(true)) {
         return;
     }
-    let th = st.theme.clone();
-    let mut keep = true;
-    crate::ui::popup(
-        ctx,
-        egui::Id::new(("af2-popup", "plugins.rs", 0)),
-        RichText::new("Audio Plug-In Manager").strong(),
-    )
-    .id(egui::Id::new("plugin-manager"))
-    .open(&mut keep)
-    .default_width(560.0)
-    .default_height(520.0)
-    .resizable(true)
-    .show(ctx, |ui| manager_ui(ui, st, &th));
-    if !keep {
-        UI.with(|u| u.borrow_mut().manager_open = false);
+    let Ok(v) = std::env::var("AF2_OPEN") else {
+        return;
+    };
+    if let Some(rest) = v.strip_prefix("plugin-manager") {
+        crate::plugin_manager::shot(rest.trim_start_matches(':'));
+    } else if v == "af2-drums" {
+        st.mode = crate::state::Mode::Multitrack;
+        let id = st.add_track_kind(af2_core::TrackKind::Midi);
+        if let Some(ti) = st.session.track_index(id) {
+            st.session.tracks[ti].instrument.kit = Some(af2_core::drums::DrumKit::BedroomPop);
+            st.session.tracks[ti].instrument.kit_mix.parts[3].source =
+                Some(af2_core::drums::DrumKit::LofiPop);
+            st.session.tracks[ti].instrument.kit_mix.parts[0].level_db = 2.5;
+        }
+        crate::drums_ui::open(id);
+        st.session_dirty = false;
     }
 }
 
-fn start_scan(all: bool) {
-    let progress = Arc::new(ScanProgress::default());
-    UI.with(|u| u.borrow_mut().scan = Some(progress.clone()));
-    let m = manager();
-    let bundles = {
-        let mut reg = m.registry();
-        reg.forget_missing();
-        reg.due(all)
-    };
-    let exe = m.host_exe();
-    std::thread::spawn(move || {
-        af2_vst3::registry::scan_into(m.registry_mutex(), &exe, bundles, &progress);
-        let _ = m.save_registry();
-    });
-}
-
-fn manager_ui(ui: &mut egui::Ui, st: &mut State, th: &Theme) {
-    let scan = UI.with(|u| u.borrow().scan.clone());
-    let running = scan
-        .as_ref()
-        .is_some_and(|s| !s.finished.load(Ordering::SeqCst));
-    ui.horizontal(|ui| {
-        if ui
-            .add_enabled(!running, egui::Button::new("Scan for Plug-Ins"))
-            .on_hover_text("Reads new and changed plug-ins")
-            .clicked()
-        {
-            start_scan(false);
-        }
-        if ui
-            .add_enabled(!running, egui::Button::new("Rescan All"))
-            .clicked()
-        {
-            start_scan(true);
-        }
-        if running && ui.button("Stop").clicked() {
-            if let Some(s) = &scan {
-                s.stop.store(true, Ordering::SeqCst);
-            }
-        }
-    });
-    if let Some(s) = &scan {
-        let done = s.done.load(Ordering::SeqCst);
-        let total = s.total.load(Ordering::SeqCst).max(1);
-        if running {
-            ui.add(
-                egui::ProgressBar::new(done as f32 / total as f32)
-                    .text(format!("{done} of {total}: {}", s.current.lock().unwrap())),
-            );
-            ui.ctx().request_repaint_after(Duration::from_millis(150));
-        } else {
-            ui.label(RichText::new(format!("Scanned {done} bundles.")).color(c(th.text_dim)));
-        }
-    }
-    if manager().registry().stale && !running {
-        ui.label(
-            RichText::new("The plug-in list is from an older version: scan again.")
-                .color(c(th.accent_alt)),
-        );
-    }
-    ui.separator();
-    ui.label(RichText::new("Folders").strong());
-    let mut reg_changed = false;
-    {
-        let mut reg = manager().registry();
-        for f in af2_vst3::registry::standard_folders() {
-            let mut on = !reg.skipped.contains(&f);
-            if ui.checkbox(&mut on, f.display().to_string()).changed() {
-                reg.skipped.retain(|x| *x != f);
-                if !on {
-                    reg.skipped.push(f.clone());
-                }
-                reg_changed = true;
-            }
-        }
-        let mut remove = None;
-        for (k, f) in reg.folders.iter().enumerate() {
-            ui.horizontal(|ui| {
-                ui.label(f.display().to_string());
-                if ui.small_button("Remove").clicked() {
-                    remove = Some(k);
-                }
-            });
-        }
-        if let Some(k) = remove {
-            reg.folders.remove(k);
-            reg_changed = true;
-        }
-    }
-    ui.horizontal(|ui| {
-        if ui.button("Add Folder...").clicked() {
-            if let Some(p) = crate::file_dialog::FileDialog::new().pick_folder() {
-                let mut reg = manager().registry();
-                if !reg.folders.contains(&p) {
-                    reg.folders.push(p);
-                    reg_changed = true;
-                }
-            }
-        }
-        let mut typed = UI.with(|u| u.borrow().new_folder.clone());
-        ui.add(
-            egui::TextEdit::singleline(&mut typed)
-                .hint_text("or type a folder")
-                .desired_width(220.0),
-        );
-        if ui.small_button("Add").clicked() && !typed.trim().is_empty() {
-            let p = PathBuf::from(typed.trim());
-            let mut reg = manager().registry();
-            if !reg.folders.contains(&p) {
-                reg.folders.push(p);
-                reg_changed = true;
-            }
-            typed.clear();
-        }
-        UI.with(|u| u.borrow_mut().new_folder = typed);
-    });
-    ui.separator();
-    // The list, by maker.
-    let (by_maker, failed, total) = {
-        let reg = manager().registry();
-        let mut m: BTreeMap<String, Vec<Found>> = BTreeMap::new();
-        for f in &reg.plugins {
-            m.entry(f.maker()).or_default().push(f.clone());
-        }
-        (m, reg.failed.clone(), reg.plugins.len())
-    };
-    ui.label(RichText::new(format!("{total} plug-ins")).strong());
-    egui::ScrollArea::vertical()
-        .id_salt("plugin-list")
-        .max_height(ui.available_height() - 8.0)
-        .show(ui, |ui| {
-            for (maker, list) in &by_maker {
-                let header = egui::CollapsingHeader::new(format!("{maker} ({})", list.len()))
-                    .id_salt(("maker", maker));
-                header.show(ui, |ui| {
-                    let mut reg = manager().registry();
-                    let mut together = !reg.runs_separately(maker);
-                    if ui
-                        .checkbox(&mut together, "Run together")
-                        .on_hover_text(
-                            "This maker's plug-ins share one process (less memory). Untick to give each its own, so one that crashes stops only itself.",
-                        )
-                        .changed()
-                    {
-                        reg.set_separate(maker, !together);
-                        drop(reg);
-                        // Running ones start again the new way.
-                        crate::plugins::capture_all(st);
-                        manager().drop_maker(maker);
-                        st.session_version += 1;
-                        reg_changed = true;
-                        reg = manager().registry();
-                    }
-                    for f in list {
-                        ui.horizontal(|ui| {
-                            let mut on = !reg.is_disabled(&f.info.cid);
-                            if ui.checkbox(&mut on, &f.info.name).changed() {
-                                reg.set_disabled(&f.info.cid, !on);
-                                reg_changed = true;
-                            }
-                            let kind = if f.info.instrument {
-                                "instrument"
-                            } else {
-                                "effect"
-                            };
-                            ui.label(
-                                RichText::new(format!("{} · {kind}", f.category()))
-                                    .size(10.5)
-                                    .color(c(th.text_dim)),
-                            );
-                        });
-                        if let Some(n) = &f.info.note {
-                            ui.label(RichText::new(n).size(10.5).color(c(th.accent_alt)));
-                        }
-                    }
-                });
-            }
-            if !failed.is_empty() {
-                ui.separator();
-                ui.label(RichText::new("Could not be read").strong());
-                for f in &failed {
-                    ui.label(
-                        RichText::new(format!("{}: {}", f.bundle.display(), f.error))
-                            .size(10.5)
-                            .color(c(th.text_dim)),
-                    );
-                }
-            }
-        });
-    if reg_changed {
-        let _ = manager().save_registry();
-    }
+/// Plug-in and instrument windows of the app: the Plug-In Manager
+/// (`plugin_manager.rs`), AF2 Drums (`drums_ui.rs`) and the instrument
+/// category question (`instrument_picker.rs`).
+pub fn windows(ctx: &egui::Context, st: &mut State) {
+    shots(st);
+    crate::plugin_manager::window(ctx, st);
+    crate::drums_ui::window(ctx, st);
+    crate::instrument_picker::windows(ctx, st);
 }
 
 #[cfg(test)]
@@ -1195,11 +1092,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_crashed_plugin_says_so_and_reloads_on_click() {
+        let crashed = Status::Stopped("The plug-in's process ended.".into());
+        assert!(needs_reload(Some(&crashed)));
+        assert!(!needs_reload(Some(&Status::Running)));
+        assert!(!needs_reload(Some(&Status::Starting)));
+        assert!(!needs_reload(None));
+        let label = crash_label("Big Verb", Some(&crashed));
+        assert!(label.starts_with("Crashed"), "{label}");
+        assert!(label.contains("click to reload") && label.ends_with("Big Verb"), "{label}");
+        assert_eq!(crash_label("Big Verb", Some(&Status::Running)), "Big Verb");
+        // A slot that is no plug-in (or no slot at all) has nothing to reload.
+        let mut st = State::new();
+        assert!(!slot_crashed(&st, MASTER, 0));
+        assert!(!reload_slot(&mut st, MASTER, 0));
+        let slot = |e: &str| EffectSlot {
+            effect: e.into(),
+            values: Vec::new(),
+            bypass: false,
+            position: None,
+            sidechain: None,
+            data: None,
+            ext_id: None,
+        };
+        st.session.master_chain.push(slot("gain"));
+        assert!(!slot_crashed(&st, MASTER, 0));
+        assert!(!reload_slot(&mut st, MASTER, 0));
+        // A plug-in that never started (none running for it) has not crashed.
+        st.session.master_chain.push(slot("vst3:00000000000000000000000000000000"));
+        assert!(!slot_crashed(&st, MASTER, 1));
+        assert!(!reload_slot(&mut st, MASTER, 1));
+    }
+
+    #[test]
     fn near_duplicate_categories_share_a_menu_group() {
         for c in ["Dynamics", "Dynamics - Multiband", "Drums"] {
             assert_eq!(menu_group(c), "Dynamics", "{c}");
         }
-        for c in ["Spatial", "Spatial + Panner", "Stereo", "Sound Field", "Surround"] {
+        for c in [
+            "Spatial",
+            "Spatial + Panner",
+            "Stereo",
+            "Sound Field",
+            "Surround",
+        ] {
             assert_eq!(menu_group(c), "Spatial and Stereo", "{c}");
         }
         assert_eq!(menu_group("Channel Strip"), "Effects");
@@ -1213,11 +1149,35 @@ mod tests {
         assert_eq!(menu_group("Reverb"), "Reverb");
         // The user's 29 categories fit in far fewer groups.
         let raw = [
-            "Analyzer", "Bass", "Channel Strip", "Delay", "Distortion", "Drums", "Dynamics",
-            "Dynamics - Multiband", "EQ", "Effects", "Filter", "Generator", "Guitar",
-            "Mastering", "Modulation", "OnlyARA", "Other", "Pitch Shift", "Restoration",
-            "Reverb", "Sound Field", "Spatial", "Spatial + Panner", "Stereo",
-            "StudioRack Local-DSPBased", "Surround", "Time", "Tools", "Vocals",
+            "Analyzer",
+            "Bass",
+            "Channel Strip",
+            "Delay",
+            "Distortion",
+            "Drums",
+            "Dynamics",
+            "Dynamics - Multiband",
+            "EQ",
+            "Effects",
+            "Filter",
+            "Generator",
+            "Guitar",
+            "Mastering",
+            "Modulation",
+            "OnlyARA",
+            "Other",
+            "Pitch Shift",
+            "Restoration",
+            "Reverb",
+            "Sound Field",
+            "Spatial",
+            "Spatial + Panner",
+            "Stereo",
+            "StudioRack Local-DSPBased",
+            "Surround",
+            "Time",
+            "Tools",
+            "Vocals",
         ];
         let groups: HashSet<&str> = raw.iter().map(|c| menu_group(c)).collect();
         assert!(groups.len() <= 14, "{groups:?}");

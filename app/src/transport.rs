@@ -131,6 +131,9 @@ pub struct Settle {
     applied: Option<(f64, f64)>,
     /// A different one, and when it last changed.
     pending: Option<(Option<(f64, f64)>, f64)>,
+    /// The program's length the playing plan was made for (None: not yet
+    /// seen since playback started).
+    end: Option<f64>,
 }
 
 impl Settle {
@@ -138,6 +141,20 @@ impl Settle {
     pub fn start(&mut self, sel: Option<(f64, f64)>) {
         self.applied = sel;
         self.pending = None;
+        self.end = None;
+    }
+
+    /// The program is `len` long now. Returns the length it had before
+    /// when that changed while playing (a clip trimmed, moved, added or
+    /// deleted, a file grown or shortened), so the plan can follow.
+    pub fn end_moved(&mut self, len: f64) -> Option<f64> {
+        let old = self.end.replace(len)?;
+        ((old - len).abs() > 1e-9).then_some(old)
+    }
+
+    /// Whether what loops is the whole program (no selection).
+    pub fn whole(&self) -> bool {
+        self.applied.is_none()
     }
 
     /// The selection is `sel` at `now` (seconds). Returns the new loop once
@@ -559,6 +576,51 @@ mod tests {
         assert_eq!(takeover(2.5, 3.0, 5.0), Some(3.0));
         assert_eq!(takeover(5.0, 3.0, 5.0), Some(3.0));
         assert_eq!(takeover(4.0, 3.0, 5.0), None);
+    }
+
+    #[test]
+    fn a_whole_session_loop_follows_a_moved_end() {
+        // Loop with no selection over a 10 s session.
+        let (_, plan) = plan_for(PlayMode::Loop, None, 4.0, 10.0, false);
+        let mut s = Settle::default();
+        s.start(None);
+        assert!(s.whole());
+        assert_eq!(s.end_moved(10.0), None);
+        assert_eq!(s.end_moved(10.0), None);
+        // A clip at the end is extended to 14 s while playing.
+        let old = s.end_moved(14.0).unwrap();
+        assert_eq!(old, 10.0);
+        let (jump, plan) = plan.follow_end(old, 14.0, 9.0, s.whole()).unwrap();
+        assert_eq!(jump, None);
+        assert_eq!(
+            plan.region,
+            Region::Loop {
+                start: 0.0,
+                end: 14.0
+            }
+        );
+        // The loop now plays past 10 s and wraps at 14 s.
+        assert_eq!(plan.advance(9.0, 2.0), Some(11.0));
+        assert_eq!(plan.advance(13.0, 2.0), Some(1.0));
+        // Normal playback's stop at the end moves too.
+        let (_, plain) = plan_for(PlayMode::Normal, None, 4.0, 10.0, false);
+        assert_eq!(
+            plain.follow_end(10.0, 14.0, 9.0, false).unwrap().1.stop,
+            14.0
+        );
+        // A loop of a selection keeps its bounds.
+        let mut s = Settle::default();
+        s.start(Some((1.0, 3.0)));
+        assert!(!s.whole());
+        let (_, lp) = plan_for(PlayMode::Loop, Some((1.0, 3.0)), 1.5, 10.0, false);
+        let r = lp.follow_end(10.0, 14.0, 2.0, s.whole()).unwrap().1;
+        assert_eq!(
+            r.region,
+            Region::Loop {
+                start: 1.0,
+                end: 3.0
+            }
+        );
     }
 
     #[test]

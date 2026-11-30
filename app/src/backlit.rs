@@ -38,7 +38,14 @@ fn gradient(p: &Painter, r: Rect, top: Color32, bottom: Color32) {
 /// One button cap in `rect`. `lit` is the colour it glows (None: off);
 /// `hover` 0 to 1 warms an unlit cap; `down` sinks it. Returns where its
 /// legend (icon or text) goes and the legend's colour.
-pub fn cap(p: &Painter, rect: Rect, lit: Option<Rgb>, hover: f32, down: bool, tint: Rgb) -> (Pos2, Color32) {
+pub fn cap(
+    p: &Painter,
+    rect: Rect,
+    lit: Option<Rgb>,
+    hover: f32,
+    down: bool,
+    tint: Rgb,
+) -> (Pos2, Color32) {
     let push = if down { vec2(0.0, 1.0) } else { vec2(0.0, 0.0) };
     // The light it throws around itself.
     if let Some(col) = lit {
@@ -54,7 +61,11 @@ pub fn cap(p: &Painter, rect: Rect, lit: Option<Rgb>, hover: f32, down: bool, ti
             // Lit from behind: bright in the middle, deeper at the rim.
             gradient(p, capr, shade(col, 1.08), shade(col, 0.78));
             let core = capr.shrink2(vec2(capr.width() * 0.18, capr.height() * 0.22));
-            p.rect_filled(core, 3.0, Color32::from_rgba_unmultiplied(255, 246, 220, 70));
+            p.rect_filled(
+                core,
+                3.0,
+                Color32::from_rgba_unmultiplied(255, 246, 220, 70),
+            );
         }
         None => {
             // Smoky plastic, the lamp behind it off (or barely warm).
@@ -63,9 +74,21 @@ pub fn cap(p: &Painter, rect: Rect, lit: Option<Rgb>, hover: f32, down: bool, ti
         }
     }
     // The gloss across the top of the plastic, and its moulded edge.
-    let gloss = Rect::from_min_max(capr.min + vec2(1.0, 1.0), pos2(capr.max.x - 1.0, capr.top() + capr.height() * 0.42));
-    gradient(p, gloss, Color32::from_white_alpha(if lit.is_some() { 70 } else { 34 }), Color32::from_white_alpha(4));
-    p.rect_stroke(capr, 2.0, Stroke::new(1.0_f32, Color32::from_black_alpha(140)));
+    let gloss = Rect::from_min_max(
+        capr.min + vec2(1.0, 1.0),
+        pos2(capr.max.x - 1.0, capr.top() + capr.height() * 0.42),
+    );
+    gradient(
+        p,
+        gloss,
+        Color32::from_white_alpha(if lit.is_some() { 70 } else { 34 }),
+        Color32::from_white_alpha(4),
+    );
+    p.rect_stroke(
+        capr,
+        2.0,
+        Stroke::new(1.0_f32, Color32::from_black_alpha(140)),
+    );
     let legend = match lit {
         // The legend lit through: darker than the glowing cap.
         Some(col) => shade(col, 0.32),

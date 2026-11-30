@@ -107,10 +107,18 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State) {
             .selected_text(format!("{name}: {target} LUFS"))
             .show_ui(ui, |ui| {
                 for (i, t) in TARGETS.iter().enumerate() {
-                    ui.selectable_value(&mut m.target, i, format!("{}: {} LUFS, {} dBTP", t.0, t.1, t.2));
+                    ui.selectable_value(
+                        &mut m.target,
+                        i,
+                        format!("{}: {} LUFS, {} dBTP", t.0, t.1, t.2),
+                    );
                 }
             });
-        if ui.button("Reset").on_hover_text("Start the integrated reading, range and peak again").clicked() {
+        if ui
+            .button("Reset")
+            .on_hover_text("Start the integrated reading, range and peak again")
+            .clicked()
+        {
             m.reset();
         }
     });
@@ -128,7 +136,12 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State) {
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
             ui.label(RichText::new("INTEGRATED").size(10.0).color(c(th.text_dim)));
-            ui.label(RichText::new(show(int)).size(30.0).monospace().color(colour(int)));
+            ui.label(
+                RichText::new(show(int))
+                    .size(30.0)
+                    .monospace()
+                    .color(colour(int)),
+            );
             ui.label(RichText::new("LUFS").size(10.0).color(c(th.text_dim)));
         });
         ui.add_space(12.0);
@@ -142,13 +155,25 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State) {
             row("Short-term", format!("{} LUFS", show(sh)), colour(sh));
             row("Range", format!("{} LU", show(live.range())), c(th.text));
             let tp = live.true_peak_db();
-            let tp_col = if tp > ceiling { c(th.meter_high) } else { c(th.text) };
+            let tp_col = if tp > ceiling {
+                c(th.meter_high)
+            } else {
+                c(th.text)
+            };
             row(
                 "True peak",
-                if live.max_true_peak > 0.0 { format!("{tp:.1} dBTP") } else { "—".into() },
+                if live.max_true_peak > 0.0 {
+                    format!("{tp:.1} dBTP")
+                } else {
+                    "—".into()
+                },
                 tp_col,
             );
-            row("Measured", af2_core::time::format_time(live.measured_secs()), c(th.text_dim));
+            row(
+                "Measured",
+                af2_core::time::format_time(live.measured_secs()),
+                c(th.text_dim),
+            );
         });
     });
 
@@ -159,10 +184,16 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State) {
     p.rect_filled(rect, 2.0, c(th.panel_raised));
     let (lo, hi) = (-50.0f32, -5.0f32);
     let y = |v: f32| rect.bottom() - (v.clamp(lo, hi) - lo) / (hi - lo) * rect.height();
-    let band = egui::Rect::from_x_y_ranges(rect.x_range(), y(target as f32 + 1.0)..=y(target as f32 - 1.0));
+    let band = egui::Rect::from_x_y_ranges(
+        rect.x_range(),
+        y(target as f32 + 1.0)..=y(target as f32 - 1.0),
+    );
     p.rect_filled(band, 0.0, c(th.meter_low).gamma_multiply(0.18));
     p.line_segment(
-        [pos2(rect.left(), y(target as f32)), pos2(rect.right(), y(target as f32))],
+        [
+            pos2(rect.left(), y(target as f32)),
+            pos2(rect.right(), y(target as f32)),
+        ],
         Stroke::new(1.0_f32, c(th.meter_low).gamma_multiply(0.6)),
     );
     if m.history.len() >= 2 {

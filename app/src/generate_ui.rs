@@ -372,31 +372,37 @@ fn presets_row<T: Serialize + DeserializeOwned + Clone + PartialEq>(
             .find(|(_, v)| v == cur)
             .map_or("(custom)".to_string(), |(n, _)| n.to_string());
         let saved = saved_presets(kind);
-        egui::ComboBox::from_id_salt(("gen-presets", kind))
-            .selected_text(shown)
-            .width(190.0)
-            .show_ui(ui, |ui| {
-                for (n, v) in builtin {
-                    if ui.selectable_label(v == cur, *n).clicked() {
-                        *cur = v.clone();
-                    }
+        let mut entries: Vec<crate::preset_picker::Entry> = builtin
+            .iter()
+            .map(|(n, v)| crate::preset_picker::Entry::new(*n, "").on(v == cur))
+            .collect();
+        entries.extend(
+            saved
+                .iter()
+                .map(|n| crate::preset_picker::Entry::new(n.clone(), "Yours")),
+        );
+        if let Some(crate::preset_picker::Picked::Pick(k)) = crate::preset_picker::show(
+            ui,
+            ("gen-presets", kind),
+            RichText::new(shown),
+            190.0,
+            &entries,
+            th,
+        ) {
+            if k < builtin.len() {
+                *cur = builtin[k].1.clone();
+            } else {
+                let n = &saved[k - builtin.len()];
+                let p = presets_dir(kind).join(format!("{n}.json"));
+                if let Some(v) = std::fs::read_to_string(p)
+                    .ok()
+                    .and_then(|t| serde_json::from_str(&t).ok())
+                {
+                    *cur = v;
+                    *name = n.clone();
                 }
-                if !saved.is_empty() {
-                    ui.separator();
-                }
-                for n in &saved {
-                    if ui.selectable_label(false, n).clicked() {
-                        let p = presets_dir(kind).join(format!("{n}.json"));
-                        if let Some(v) = std::fs::read_to_string(p)
-                            .ok()
-                            .and_then(|t| serde_json::from_str(&t).ok())
-                        {
-                            *cur = v;
-                            *name = n.clone();
-                        }
-                    }
-                }
-            });
+            }
+        }
         ui.add(
             egui::TextEdit::singleline(name)
                 .hint_text("Name")

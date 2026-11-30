@@ -488,6 +488,7 @@ fn midi_clip_level_scales_velocity_and_notes_follow_the_tempo() {
         velocity,
         channel: 0,
         pan: 0.0,
+        cents: 0.0,
     };
     let mut c = MidiClip {
         id: 1,
@@ -587,5 +588,63 @@ fn a_rebuilt_mix_keeps_its_effects_running() {
     assert!(
         want.iter().skip(4 * n * 2).any(|v| v.abs() > 1e-3),
         "the tail rings"
+    );
+}
+
+/// A whole-session mixdown lets a long reverb ring out past the last
+/// clip, then ends once the tail is silent (not at the 30 s cap).
+#[test]
+fn a_mixdown_tail_rings_past_the_clip_and_ends_when_silent() {
+    let mut f = Fx::new();
+    // A tenth of a second of noise-like signal into a big reverb.
+    let n = RATE as usize / 10;
+    let sig: Vec<f32> = (0..n)
+        .map(|i| ((i as f32 * 12.9898).sin() * 43758.547).fract() - 0.5)
+        .collect();
+    let t = f.track_lr(sig.clone(), sig);
+    f.t(t).chain.push(EffectSlot {
+        position: None,
+        sidechain: None,
+        effect: "reverb".into(),
+        values: vec![0.9, 0.3, 0.6, 1.0, 10.0],
+        bypass: false,
+        data: None,
+        ext_id: None,
+    });
+    let end = f.s.duration();
+    assert!((end - 0.1).abs() < 1e-9);
+    let render = |tail: Option<crate::Tail>| {
+        let bufs = f.bufs.clone();
+        let p = mix_program(&f.s, &move |m| bufs.get(&m).cloned(), RATE);
+        let mut out = Vec::new();
+        crate::render_each_tail(p, RATE, 0.0, end, false, tail, |b| {
+            out.extend_from_slice(b);
+            true
+        });
+        out
+    };
+    let plain = render(None);
+    assert_eq!(plain.len() / 2, n, "without a tail: the clip's end");
+    let tail = crate::Tail::MIXDOWN;
+    let out = render(Some(tail));
+    let frames = out.len() / 2;
+    let secs = frames as f64 / RATE as f64;
+    assert!(
+        secs > end + 0.5,
+        "the reverb rings on past the clip: {secs} s"
+    );
+    assert!(
+        secs < end + tail.max - 1.0,
+        "it ends when silent, not at the cap: {secs} s"
+    );
+    // The main part is the same as without a tail.
+    assert_eq!(&out[..plain.len()], &plain[..]);
+    // It ends on silence, faded.
+    assert!(out[out.len() - 2..].iter().all(|x| x.abs() <= tail.floor));
+    // And it is still sounding some way into the tail.
+    let late = &out[(n + RATE as usize / 2) * 2..(n + RATE as usize) * 2];
+    assert!(
+        late.iter().any(|x| x.abs() > 1e-3),
+        "audible half a second on"
     );
 }

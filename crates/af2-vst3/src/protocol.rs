@@ -141,6 +141,9 @@ pub struct ClassInfo {
     /// Set when the plug-in was named but not read in full.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// "VST2" for a VST 2 plug-in (see [`crate::vst2`]); empty for VST3.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub format: String,
 }
 
 /// What a host reports once a plug-in is running.

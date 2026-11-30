@@ -9,7 +9,7 @@
 //! they were when the gesture began, so limits never pile up while
 //! dragging.
 
-use crate::midi::MidiNote;
+use crate::midi::{MidiNote, NOTE_CENTS_MAX};
 
 /// The shortest a note can be, in quarter notes.
 pub const MIN_NOTE: f64 = 1.0 / 64.0;
@@ -62,7 +62,7 @@ pub fn resize_start_from(notes: &mut [MidiNote], orig: &[MidiNote], idx: &[usize
     for &i in idx {
         if let (Some(n), Some(o)) = (notes.get_mut(i), orig.get(i)) {
             let end = o.start + o.length;
-            let start = (o.start + beats).clamp(0.0, end - MIN_NOTE);
+            let start = (o.start + beats).clamp(0.0, (end - MIN_NOTE).max(0.0));
             n.start = start;
             n.length = end - start;
         }
@@ -150,6 +150,39 @@ pub fn randomize_pan(notes: &mut [MidiNote], idx: &[usize], range: f32, rng: &mu
     }
 }
 
+/// Cents kept to a tenth (the finest step the Piano Roll edits in), within
+/// [`NOTE_CENTS_MAX`]; junk is none.
+pub fn clean_cents(cents: f32) -> f32 {
+    if !cents.is_finite() {
+        return 0.0;
+    }
+    let c = ((cents * 10.0).round() / 10.0).clamp(-NOTE_CENTS_MAX, NOTE_CENTS_MAX);
+    if c == 0.0 {
+        0.0 // never -0.0, which would be saved
+    } else {
+        c
+    }
+}
+
+/// Tunes each note `cents` off its key.
+pub fn set_cents(notes: &mut [MidiNote], idx: &[usize], cents: f32) {
+    let c = clean_cents(cents);
+    for &i in idx {
+        if let Some(n) = notes.get_mut(i) {
+            n.cents = c;
+        }
+    }
+}
+
+/// Moves each note's tuning by a random amount up to `range` cents either way.
+pub fn randomize_cents(notes: &mut [MidiNote], idx: &[usize], range: f32, rng: &mut Rng) {
+    for &i in idx {
+        if let Some(n) = notes.get_mut(i) {
+            n.cents = clean_cents(n.cents + rng.signed() as f32 * range);
+        }
+    }
+}
+
 pub fn set_channel(notes: &mut [MidiNote], idx: &[usize], ch: u8) {
     for &i in idx {
         if let Some(n) = notes.get_mut(i) {
@@ -226,6 +259,7 @@ mod tests {
             velocity: 100,
             channel: 0,
             pan: 0.0,
+            cents: 0.0,
         }
     }
 
@@ -270,5 +304,40 @@ mod tests {
         humanize(&mut notes, &[0], 0.1, &mut rng);
         assert!((notes[0].start - 1.5).abs() <= 0.1);
         assert_eq!(in_box(&notes, 0.0, 2.0, 60, 63), vec![0]);
+    }
+
+    #[test]
+    fn a_notes_tuning_travels_with_it_and_is_kept_clean() {
+        let mut notes = vec![n(60, 1.0, 1.0), n(62, 2.0, 1.0)];
+        set_cents(&mut notes, &[0], 33.456);
+        assert_eq!(notes[0].cents, 33.5, "kept to a tenth of a cent");
+        set_cents(&mut notes, &[1], -5000.0);
+        assert_eq!(notes[1].cents, -NOTE_CENTS_MAX);
+        set_cents(&mut notes, &[1], f32::NAN);
+        assert_eq!(notes[1].cents, 0.0);
+        set_cents(&mut notes, &[1], -0.01);
+        assert!(notes[1].cents == 0.0 && notes[1].cents.is_sign_positive());
+        // Copy, paste, move, resize and transpose keep it.
+        let c = copy(&notes, &[0]);
+        let new = paste(&mut notes, &c, 8.0);
+        assert_eq!(notes[new[0]].cents, 33.5);
+        let orig = notes.clone();
+        move_from(&mut notes, &orig, &[0], 1.0, 5);
+        resize_end_from(&mut notes, &orig, &[0], 0.5);
+        assert_eq!((notes[0].pitch, notes[0].cents), (65, 33.5));
+        let mut q = notes.clone();
+        crate::quantize::Quantize::default().notes(&mut q, 0.0, |_| true);
+        assert!(q.iter().zip(&notes).all(|(a, b)| a.cents == b.cents));
+        let mut rng = Rng::new(3);
+        randomize_cents(&mut notes, &[1], 20.0, &mut rng);
+        assert!(notes[1].cents.abs() <= 20.0);
+    }
+
+    #[test]
+    fn dragging_the_start_of_a_note_shorter_than_the_minimum_never_panics() {
+        let o = n(60, 0.0, MIN_NOTE * 0.25);
+        let mut notes = vec![o.clone()];
+        resize_start_from(&mut notes, &[o], &[0], 0.5);
+        assert!(notes[0].start >= 0.0 && notes[0].start.is_finite());
     }
 }

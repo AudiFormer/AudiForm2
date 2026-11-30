@@ -18,7 +18,7 @@ use crate::theme::{c, ca};
 /// The strip's height.
 pub const STRIP_H: f32 = 16.0;
 /// How close to a window end a press grabs the end.
-const EDGE_PX: f32 = 5.0;
+const EDGE_PX: f32 = 10.0;
 
 /// What a drag on the strip holds.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -46,6 +46,15 @@ pub fn time_at(st: &State, r: Rect, x: f32) -> f64 {
 /// Where the strip's view of `t` sits in screen x.
 fn x_of(r: Rect, total: f64, t: f64) -> f32 {
     r.left() + (t / total) as f32 * r.width()
+}
+
+/// The time under `x` while a drag on the strip `r` goes on: on the span
+/// the strip had when the drag began (`span0`), never the span the drag
+/// itself widens (that fed back and zoomed out faster and faster), and
+/// held to the strip's ends: past either end the time stops at the
+/// session's bounds. Linear in `x`.
+pub fn drag_time(r: Rect, span0: f64, x: f32) -> f64 {
+    ((x - r.left()) / r.width().max(1.0)).clamp(0.0, 1.0) as f64 * span0
 }
 
 /// A drag that moves one end of the window, the other held: the view
@@ -78,6 +87,9 @@ pub fn input(ui: &egui::Ui, st: &mut State, r: Rect, button: Rect) {
     let total = span(st);
     let v = st.session_view;
     let (x0, x1) = (x_of(r, total, v.start), x_of(r, total, v.start + v.len));
+    // The window's ends as drawn (clamped to the strip, so a window that
+    // fills it still has ends to grab).
+    let (x0, x1) = (x0.max(r.left()), x1.min(r.right()));
     let near = |x: f32| -> Option<Grab> {
         if (x - x0).abs() <= EDGE_PX && (x - x0).abs() <= (x - x1).abs() {
             Some(Grab::Left)
@@ -105,7 +117,13 @@ pub fn input(ui: &egui::Ui, st: &mut State, r: Rect, button: Rect) {
         return;
     }
     if resp.drag_started_by(egui::PointerButton::Primary) || resp.clicked() {
-        if let Some(pp) = resp.interact_pointer_pos() {
+        // Where the press began, not where the pointer is once the drag is
+        // recognised (a few pixels on, often past an end's grab zone).
+        let origin = ui.input(|i| i.pointer.press_origin());
+        if let Some(pp) = origin
+            .filter(|o| r.contains(*o))
+            .or_else(|| resp.interact_pointer_pos())
+        {
             let t = time_at(st, r, pp.x);
             let grab = match near(pp.x) {
                 Some(Grab::Body(_)) => Grab::Body(t - v.start),
@@ -118,15 +136,14 @@ pub fn input(ui: &egui::Ui, st: &mut State, r: Rect, button: Rect) {
                     Grab::Body(t - st.session_view.start)
                 }
             };
-            ui.data_mut(|d| d.insert_temp(grab_id, grab));
+            // The span the strip had when the drag began goes with it.
+            ui.data_mut(|d| d.insert_temp(grab_id, (grab, total)));
         }
     }
     if resp.dragged_by(egui::PointerButton::Primary) {
-        let grab: Option<Grab> = ui.data(|d| d.get_temp(grab_id));
-        if let (Some(g), Some(pp)) = (grab, resp.interact_pointer_pos()) {
-            // While dragging, the strip keeps the span it had at the start
-            // so the window does not run away under the pointer.
-            let t = ((pp.x - r.left()) / r.width().max(1.0)) as f64 * total;
+        let grab: Option<(Grab, f64)> = ui.data(|d| d.get_temp(grab_id));
+        if let (Some((g, span0)), Some(pp)) = (grab, resp.interact_pointer_pos()) {
+            let t = drag_time(r, span0, pp.x);
             let nv = match g {
                 Grab::Body(off) => {
                     let mut n = View {
@@ -146,7 +163,7 @@ pub fn input(ui: &egui::Ui, st: &mut State, r: Rect, button: Rect) {
         }
     }
     if resp.drag_stopped() {
-        ui.data_mut(|d| d.remove::<Grab>(grab_id));
+        ui.data_mut(|d| d.remove::<(Grab, f64)>(grab_id));
     }
     let b = ui
         .interact(button, id.with("full"), Sense::click())
@@ -199,6 +216,14 @@ pub fn draw(p: &egui::Painter, st: &State, r: Rect, button: Rect, th: &crate::th
     );
     p.rect_filled(win, Rounding::same(2.0), ca(th.accent, 40));
     p.rect_stroke(win, Rounding::same(2.0), Stroke::new(1.0_f32, c(th.accent)));
+    // Grips at both ends: drag them to zoom.
+    for x in [win.left() + 3.0, win.right() - 3.0] {
+        let g = Rect::from_center_size(
+            pos2(x, win.center().y),
+            vec2(3.0, (win.height() - 6.0).max(4.0)),
+        );
+        p.rect_filled(g, Rounding::same(1.0), c(th.accent));
+    }
     let x = x_of(r, total, st.position());
     if x >= r.left() && x <= r.right() {
         p.line_segment(
@@ -241,5 +266,100 @@ mod tests {
         // Never before zero.
         let l = drag_end(&v, true, -5.0, &lim);
         assert_eq!(l.start, 0.0);
+    }
+
+    #[test]
+    fn dragging_an_end_from_a_press_on_it_zooms() {
+        use crate::feature_tests::Ui;
+        use egui::{pos2, Event};
+        let mut st = State::new();
+        // The whole session (about 60 s) in view: the window fills the strip.
+        st.session_view = View {
+            start: 0.0,
+            len: 60.0,
+        };
+        let r = Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, STRIP_H));
+        let btn = Rect::from_min_size(pos2(600.0, 0.0), vec2(16.0, STRIP_H));
+        let mut ui = Ui::new(640.0, 100.0);
+        let total = span(&st);
+        let right_end = x_of(r, total, 60.0).min(r.right()) - 2.0;
+        let y = STRIP_H / 2.0;
+        // Press on the right end, then drag well left (past the grab zone
+        // before the drag is even recognised).
+        // A first frame lays the strip out (egui hit-tests last frame's widgets).
+        let mut events = vec![
+            vec![Event::PointerMoved(pos2(right_end, y))],
+            vec![
+                Event::PointerMoved(pos2(right_end, y)),
+                Ui::press(pos2(right_end, y), true),
+            ],
+        ];
+        for k in 1..=10 {
+            events.push(vec![Event::PointerMoved(pos2(
+                right_end - 30.0 * k as f32,
+                y,
+            ))]);
+        }
+        events.push(vec![Ui::press(pos2(right_end - 300.0, y), false)]);
+        for ev in events {
+            ui.panel(ev, |u| input(u, &mut st, r, btn));
+        }
+        let v = st.session_view;
+        assert!(v.start.abs() < 1e-6, "the left end stays: {v:?}");
+        assert!(v.len < 40.0, "zoomed in by dragging the right end: {v:?}");
+    }
+
+    #[test]
+    fn dragging_an_end_past_the_strip_zooms_out_linearly_and_stops_at_the_session() {
+        use crate::feature_tests::Ui;
+        use egui::{pos2, Event};
+        let mut st = State::new();
+        st.session_view = View {
+            start: 10.0,
+            len: 20.0,
+        };
+        let r = Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, STRIP_H));
+        let btn = Rect::from_min_size(pos2(600.0, 0.0), vec2(16.0, STRIP_H));
+        let total = span(&st);
+        let right_end = x_of(r, total, 30.0);
+        let y = STRIP_H / 2.0;
+        let mut ui = Ui::new(640.0, 100.0);
+        let frame = |ui: &mut Ui, st: &mut State, ev: Vec<Event>| {
+            ui.panel(ev, |u| input(u, st, r, btn));
+        };
+        frame(
+            &mut ui,
+            &mut st,
+            vec![Event::PointerMoved(pos2(right_end, y))],
+        );
+        frame(&mut ui, &mut st, vec![Ui::press(pos2(right_end, y), true)]);
+        // Halfway to the strip's end: the right end follows the pointer.
+        let mut ends = Vec::new();
+        for k in 1..=10 {
+            let x = right_end + (r.right() - right_end) * k as f32 / 10.0;
+            frame(&mut ui, &mut st, vec![Event::PointerMoved(pos2(x, y))]);
+            ends.push(st.session_view.start + st.session_view.len);
+        }
+        // Even steps (linear), the last at the strip's end of the span.
+        let steps: Vec<f64> = ends.windows(2).map(|w| w[1] - w[0]).collect();
+        for d in &steps {
+            assert!((d - steps[0]).abs() < 1e-3 * total, "linear: {steps:?}");
+        }
+        assert!((ends[9] - total).abs() < 1e-3 * total, "{ends:?} {total}");
+        // Held far past the strip for many frames: it stays put.
+        for _ in 0..30 {
+            frame(
+                &mut ui,
+                &mut st,
+                vec![Event::PointerMoved(pos2(5_000.0, y))],
+            );
+        }
+        let v = st.session_view;
+        assert!((v.start - 10.0).abs() < 1e-9, "{v:?}");
+        assert!(
+            (v.start + v.len - total).abs() < 1e-3 * total,
+            "{v:?} {total}"
+        );
+        frame(&mut ui, &mut st, vec![Ui::press(pos2(5_000.0, y), false)]);
     }
 }

@@ -212,8 +212,7 @@ fn real_session_bench() {
     st.session = imported.session;
     if std::env::var_os("AF2_BENCH_PLUGINS").is_none() {
         for tr in &mut st.session.tracks {
-            tr.chain
-                .retain(|s| !af2_core::plugin::is_plugin(&s.effect));
+            tr.chain.retain(|s| !af2_core::plugin::is_plugin(&s.effect));
             for c in &mut tr.clips {
                 c.props
                     .chain
@@ -304,7 +303,10 @@ fn real_session_bench() {
         ms.push(frame(&ctx, &mut st, &mut caches));
     }
     report("draw: idle", ms);
-    eprintln!("after drawing: private {:.0} MB", crate::memstat::private_mb());
+    eprintln!(
+        "after drawing: private {:.0} MB",
+        crate::memstat::private_mb()
+    );
 
     // The audio engine: one block at a time from a third of the way in,
     // as the audio thread runs it.
@@ -327,7 +329,10 @@ fn real_session_bench() {
     for _ in 0..5 {
         frame(&ctx, &mut st, &mut caches);
     }
-    eprintln!("drawn with stretched clips: private {:.0} MB", crate::memstat::private_mb());
+    eprintln!(
+        "drawn with stretched clips: private {:.0} MB",
+        crate::memstat::private_mb()
+    );
     let af2_engine::Program::Mix(mut mix) = program else {
         panic!("not a mix")
     };
@@ -360,5 +365,8 @@ fn real_session_bench() {
         ms,
     );
     eprintln!("audio: {over} of {blocks} blocks over budget");
-    eprintln!("after playing 20 s: private {:.0} MB", crate::memstat::private_mb());
+    eprintln!(
+        "after playing 20 s: private {:.0} MB",
+        crate::memstat::private_mb()
+    );
 }

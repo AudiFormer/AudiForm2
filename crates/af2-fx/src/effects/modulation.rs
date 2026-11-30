@@ -119,7 +119,9 @@ impl Line {
         }
     }
     fn push(&mut self, x: f32) {
-        self.buf[self.at] = x;
+        // Repeats that have died away are zero, not denormals going round
+        // the feedback for ever.
+        self.buf[self.at] = super::flush(x);
         self.at += 1;
         if self.at == self.buf.len() {
             self.at = 0;
@@ -175,6 +177,8 @@ impl Stage {
 /// Smooth random movement for Double Track: a slow random walk, low-passed.
 struct Wander {
     seed: u32,
+    /// The seed it starts from (again after a reset).
+    seed0: u32,
     target: f64,
     value: f64,
     smooth: f64,
@@ -186,6 +190,7 @@ impl Wander {
     fn new(seed: u32, rate: f64, sr: f64) -> Self {
         let mut w = Self {
             seed: seed.max(1),
+            seed0: seed.max(1),
             target: 0.0,
             value: 0.0,
             smooth: 0.0,
@@ -199,6 +204,13 @@ impl Wander {
         // A new aim a few times per cycle; glide toward it.
         self.every = ((sr / (rate.max(0.02) * 4.0)) as usize).max(1);
         self.smooth = 1.0 - (-std::f64::consts::TAU * rate.max(0.02) * 2.0 / sr).exp();
+    }
+    /// Back to where it started.
+    fn restart(&mut self) {
+        self.seed = self.seed0;
+        self.target = 0.0;
+        self.value = 0.0;
+        self.left = 0;
     }
     fn next(&mut self) -> f64 {
         if self.left == 0 {
@@ -221,6 +233,8 @@ pub struct Modulation {
     stages: Vec<[Stage; 12]>,
     n_stages: usize,
     phase: f64,
+    /// Where the sweep starts (again after a reset; see `vary`).
+    phase0: f64,
     step: f64,
     depth: f64,
     feedback: f32,
@@ -354,6 +368,7 @@ impl Modulation {
             stages: vec![[Stage::default(); 12]; n],
             n_stages: 6,
             phase: 0.0,
+            phase0: 0.0,
             step: 0.0,
             depth: 0.0,
             feedback: 0.0,
@@ -493,7 +508,7 @@ impl Modulation {
                 for s in self.stages[c].iter_mut().take(self.n_stages) {
                     y = s.run(y, a);
                 }
-                self.fb[c] = y;
+                self.fb[c] = super::flush(y);
                 y
             }
             // Double Track: a second take, late by a wandering amount.
@@ -585,6 +600,14 @@ impl Processor for Modulation {
         }
         self.stages.fill([Stage::default(); 12]);
         self.fb.fill(0.0);
+        // The sweep and the wander start again where a new copy's do, so
+        // playing from a point sounds the same every time.
+        self.phase = self.phase0;
+        self.adt_phase = 0.0;
+        for w in &mut self.walk {
+            w.restart();
+        }
+        self.adt_walk.restart();
     }
 
     fn update(&mut self, p: &Params) -> bool {
@@ -601,6 +624,7 @@ impl Processor for Modulation {
     fn vary(&mut self, k: usize) {
         // An odd fraction of a turn, so no two copies line up.
         self.phase = (k as f64 * 0.382).fract() * std::f64::consts::TAU;
+        self.phase0 = self.phase;
         let sr = self.sr;
         let rate = self.step * sr / std::f64::consts::TAU;
         let n = self.walk.len();

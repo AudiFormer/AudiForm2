@@ -139,9 +139,21 @@ impl VelocityMap {
     /// (at least those two).
     pub fn tidy(&mut self) {
         for p in &mut self.points {
-            p.x = if p.x.is_finite() { p.x.clamp(0.0, 1.0) } else { 0.5 };
-            p.y = if p.y.is_finite() { p.y.clamp(0.0, 1.0) } else { 0.5 };
-            p.tension = if p.tension.is_finite() { p.tension.clamp(-1.0, 1.0) } else { 0.0 };
+            p.x = if p.x.is_finite() {
+                p.x.clamp(0.0, 1.0)
+            } else {
+                0.5
+            };
+            p.y = if p.y.is_finite() {
+                p.y.clamp(0.0, 1.0)
+            } else {
+                0.5
+            };
+            p.tension = if p.tension.is_finite() {
+                p.tension.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            };
         }
         self.points.sort_by(|a, b| a.x.total_cmp(&b.x));
         if self.points.len() < 2 {
@@ -155,7 +167,11 @@ impl VelocityMap {
 
     /// What touch `v` (0..1) plays (0..1).
     pub fn apply(&self, v: f32) -> f32 {
-        let v = if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
+        let v = if v.is_finite() {
+            v.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         let pts = &self.points;
         if pts.len() < 2 {
             return v;
@@ -166,7 +182,11 @@ impl VelocityMap {
             .unwrap_or(pts.len() - 2);
         let (a, b) = (pts[k], pts[k + 1]);
         let span = b.x - a.x;
-        let t = if span > 1e-6 { ((v - a.x) / span).clamp(0.0, 1.0) } else { 1.0 };
+        let t = if span > 1e-6 {
+            ((v - a.x) / span).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
         (a.y + (b.y - a.y) * velocity_curve(t, a.tension)).clamp(0.0, 1.0)
     }
 
@@ -182,7 +202,11 @@ impl VelocityMap {
 /// key-down never drops to silence).
 pub fn curve_event(e: KeyEvent, map: &VelocityMap) -> KeyEvent {
     match e {
-        KeyEvent::On { pitch, velocity, channel } => KeyEvent::On {
+        KeyEvent::On {
+            pitch,
+            velocity,
+            channel,
+        } => KeyEvent::On {
             pitch,
             velocity: map.apply(velocity).max(1.0 / 127.0),
             channel,
@@ -388,6 +412,7 @@ impl Take {
                     velocity: (v * 127.0).round().clamp(1.0, 127.0) as u8,
                     channel,
                     pan: 0.0,
+                    cents: 0.0,
                 }
             })
             .collect();
@@ -457,10 +482,17 @@ mod curve_tests {
             assert!(velocity_curve(0.0, c).abs() < 1e-6);
         }
         assert!((velocity_curve(0.5, 0.0) - 0.5).abs() < 1e-6);
-        assert!(velocity_curve(0.5, 1.0) > 0.7, "soft plays light touches louder");
+        assert!(
+            velocity_curve(0.5, 1.0) > 0.7,
+            "soft plays light touches louder"
+        );
         assert!(velocity_curve(0.5, -1.0) < 0.3, "hard needs a firmer touch");
         let e = curve_event(
-            KeyEvent::On { pitch: 60, velocity: 0.001, channel: 0 },
+            KeyEvent::On {
+                pitch: 60,
+                velocity: 0.001,
+                channel: 0,
+            },
             &VelocityMap::from_curve(-1.0),
         );
         assert!(matches!(e, KeyEvent::On { velocity, .. } if velocity >= 1.0 / 127.0));
@@ -470,8 +502,19 @@ mod curve_tests {
     fn fixed_velocity_ignores_the_touch_and_keeps_the_channel() {
         let fixed = VelocityMap::fixed(96);
         for v in [0.05, 0.5, 1.0] {
-            match curve_event(KeyEvent::On { pitch: 60, velocity: v, channel: 9 }, &fixed) {
-                KeyEvent::On { pitch, velocity, channel } => {
+            match curve_event(
+                KeyEvent::On {
+                    pitch: 60,
+                    velocity: v,
+                    channel: 9,
+                },
+                &fixed,
+            ) {
+                KeyEvent::On {
+                    pitch,
+                    velocity,
+                    channel,
+                } => {
                     assert_eq!((pitch, channel), (60, 9));
                     assert!((velocity - 96.0 / 127.0).abs() < 1e-6);
                 }
@@ -481,7 +524,10 @@ mod curve_tests {
         assert_eq!(fixed.fixed_velocity(), Some(96));
         assert_eq!(fixed.preset_name(), Some("Fixed"));
         // Off events pass through untouched.
-        let off = KeyEvent::Off { pitch: 60, channel: 3 };
+        let off = KeyEvent::Off {
+            pitch: 60,
+            channel: 3,
+        };
         assert_eq!(curve_event(off, &fixed), off);
     }
 
@@ -522,7 +568,10 @@ mod curve_tests {
         t.tidy();
         let xs: Vec<f32> = t.points.iter().map(|p| p.x).collect();
         assert_eq!(xs, vec![0.0, 0.4, 1.0]);
-        assert_eq!((t.points[2].y, t.points[2].tension, t.points[1].y), (1.0, 1.0, 0.5));
+        assert_eq!(
+            (t.points[2].y, t.points[2].tension, t.points[1].y),
+            (1.0, 1.0, 0.5)
+        );
         // Serde: a missing map is linear; a saved one loads back.
         let back: VelocityMap = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(back, s);
@@ -740,7 +789,8 @@ mod tests {
             let mut out = Vec::new();
             k.feed(&m, &mut out);
             for e in out {
-                take.events.push((t, curve_event(e, &VelocityMap::from_curve(0.5))));
+                take.events
+                    .push((t, curve_event(e, &VelocityMap::from_curve(0.5))));
             }
         }
         let mut c = take.to_clip(&tempo, 2.0, None, 1, "Take").unwrap();
@@ -760,6 +810,9 @@ mod tests {
         let (plan, _) = crate::midi::plan_events(std::slice::from_ref(&c), &tempo);
         let mut sent: Vec<(u8, u8)> = plan.iter().map(|n| (n.pitch, n.channel)).collect();
         sent.sort();
-        assert_eq!(sent, vec![(60, 0), (60, 5), (64, 2), (64, 2), (67, 15), (67, 15)]);
+        assert_eq!(
+            sent,
+            vec![(60, 0), (60, 5), (64, 2), (64, 2), (67, 15), (67, 15)]
+        );
     }
 }

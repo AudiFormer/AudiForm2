@@ -58,7 +58,10 @@ pub fn draw_ruler(
     }
     // An edge under the ruler, so it never runs into what is below it.
     p.line_segment(
-        [pos2(rect.left(), rect.bottom() - 0.5), pos2(rect.right(), rect.bottom() - 0.5)],
+        [
+            pos2(rect.left(), rect.bottom() - 0.5),
+            pos2(rect.right(), rect.bottom() - 0.5),
+        ],
         Stroke::new(1.0_f32, c(th.border)),
     );
     for m in markers {
@@ -137,7 +140,11 @@ pub fn input(
         let t = snap(st, x_to_time(v, x_rect, pp.x), v, x_rect, markers).clamp(0.0, max_t);
         let release =
             r.clicked() || (r.drag_stopped() && ui.data(|d| d.get_temp::<f64>(id)).is_some());
-        let hit = if r.clicked() { marker_at(st, v, x_rect, pp.x) } else { None };
+        let hit = if r.clicked() {
+            marker_at(st, v, x_rect, pp.x)
+        } else {
+            None
+        };
         if let Some((mt, ml)) = hit {
             st.go_to_marker(mt, ml);
             ui.data_mut(|d| d.remove::<f64>(id));

@@ -288,7 +288,12 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State) {
             // its own: its effects come after it.
             if !is_clip(target) && target != FILE && target != MASTER {
                 let ti = target as usize;
-                if st.session.tracks.get(ti).is_some_and(|t| t.kind == TrackKind::Midi) {
+                if st
+                    .session
+                    .tracks
+                    .get(ti)
+                    .is_some_and(|t| t.kind == TrackKind::Midi)
+                {
                     instrument_slot(ui, st, ti, &th, w0 - 10.0);
                     ui.add_space(4.0);
                 }
@@ -314,11 +319,27 @@ fn instrument_slot(ui: &mut egui::Ui, st: &mut State, ti: usize, th: &Theme, w: 
     let (rect, _) = ui.allocate_exact_size(vec2(w, row_h), Sense::hover());
     let p = ui.painter_at(rect);
     p.rect_filled(rect, Rounding::ZERO, ca(th.panel_raised, 140));
-    p.rect_stroke(rect, Rounding::ZERO, Stroke::new(1.0_f32, ca(th.border, 200)));
+    p.rect_stroke(
+        rect,
+        Rounding::ZERO,
+        Stroke::new(1.0_f32, ca(th.border, 200)),
+    );
     let glyph = Rect::from_min_size(rect.min, vec2(42.0, row_h));
-    p.line_segment([glyph.right_top(), glyph.right_bottom()], Stroke::new(1.0_f32, ca(th.border, 120)));
-    p.text(glyph.center(), Align2::CENTER_CENTER, "♪", FontId::proportional(13.0), c(th.accent));
-    let inner = Rect::from_min_max(pos2(glyph.right() + 4.0, rect.top() + 2.0), pos2(rect.right() - 2.0, rect.bottom() - 2.0));
+    p.line_segment(
+        [glyph.right_top(), glyph.right_bottom()],
+        Stroke::new(1.0_f32, ca(th.border, 120)),
+    );
+    p.text(
+        glyph.center(),
+        Align2::CENTER_CENTER,
+        "♪",
+        FontId::proportional(13.0),
+        c(th.accent),
+    );
+    let inner = Rect::from_min_max(
+        pos2(glyph.right() + 4.0, rect.top() + 2.0),
+        pos2(rect.right() - 2.0, rect.bottom() - 2.0),
+    );
     // The name fills the row; ▾ (about 22 points) takes the end.
     let name_w = (inner.width() - 26.0).max(60.0);
     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(inner), |ui| {
@@ -632,9 +653,7 @@ fn slots(ui: &mut egui::Ui, st: &mut State, target: u16, th: &Theme) {
         ui.allocate_new_ui(egui::UiBuilder::new().max_rect(arrow), |ui| {
             // The arrow is drawn, not a font glyph: not every system's
             // fonts have one, and the button keeps exactly the cell's size.
-            let btn = egui::Button::new("")
-                .frame(false)
-                .min_size(arrow.size());
+            let btn = egui::Button::new("").frame(false).min_size(arrow.size());
             let inner = egui::menu::menu_custom_button(ui, btn, |ui| match slot {
                 Some((i, _)) => {
                     // The effects themselves: picking one puts it in this
@@ -654,10 +673,18 @@ fn slots(ui: &mut egui::Ui, st: &mut State, target: u16, th: &Theme) {
                 }
             });
             let r = inner.response;
-            let col = if r.hovered() { c(th.accent) } else { c(th.text) };
+            let col = if r.hovered() {
+                c(th.accent)
+            } else {
+                c(th.text)
+            };
             let m = arrow.center();
             ui.painter().add(egui::Shape::convex_polygon(
-                vec![m + vec2(-2.5, -4.5), m + vec2(3.5, 0.0), m + vec2(-2.5, 4.5)],
+                vec![
+                    m + vec2(-2.5, -4.5),
+                    m + vec2(3.5, 0.0),
+                    m + vec2(-2.5, 4.5),
+                ],
                 col,
                 Stroke::NONE,
             ));
@@ -1037,12 +1064,19 @@ pub fn apply_file_rack(st: &mut State) {
     let doc = d.id;
     // Applied, the effects leave the rack (they're in the file now); Undo
     // puts them back with the sound as it was, Redo takes them out again.
-    st.file_rack_undo.entry(doc).or_default().0.push((chain, rack));
+    st.file_rack_undo
+        .entry(doc)
+        .or_default()
+        .0
+        .push((chain, rack));
     if let Some((_, redo)) = st.file_rack_undo.get_mut(&doc) {
         redo.clear();
     }
     st.file_chain.clear();
-    st.file_rack = af2_core::Rack { bypass: false, ..rack };
+    st.file_rack = af2_core::Rack {
+        bypass: false,
+        ..rack
+    };
     st.toast("Applied: the effects are in the file and the rack is empty. Undo brings them back.");
 }
 
@@ -1101,31 +1135,28 @@ fn presets_row(ui: &mut egui::Ui, st: &mut State, target: u16, th: &Theme) {
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.label(RichText::new("Presets:").color(c(th.text_dim)));
-                egui::ComboBox::from_id_salt("rack-preset")
-                    .selected_text("(Default)")
-                    .width((ui.available_width() - 8.0).max(40.0))
-                    .show_ui(ui, |ui| {
-                        if ui.selectable_label(false, "(Default)").clicked() {
-                            load = Some(String::new());
-                        }
-                        for n in &names {
-                            if ui.selectable_label(false, n).clicked() {
-                                load = Some(n.clone());
-                            }
-                        }
-                        // The presets that come with the app, by group.
-                        let mut group = "";
-                        for p in crate::rack_builtins::all() {
-                            if p.group != group {
-                                group = p.group;
-                                ui.separator();
-                                ui.label(RichText::new(group).small().color(c(th.text_dim)));
-                            }
-                            if ui.selectable_label(false, p.name).clicked() {
-                                load = Some(format!("\u{1}{}", p.name));
-                            }
-                        }
-                    });
+                let mut entries = vec![crate::preset_picker::Entry::new("(Default)", "")];
+                let mut keys = vec![String::new()];
+                for n in &names {
+                    entries.push(crate::preset_picker::Entry::new(n.clone(), "Yours"));
+                    keys.push(n.clone());
+                }
+                // The presets that come with the app, by group.
+                for p in crate::rack_builtins::all() {
+                    entries.push(crate::preset_picker::Entry::new(p.name, p.group));
+                    keys.push(format!("\u{1}{}", p.name));
+                }
+                let w = (ui.available_width() - 8.0).max(40.0);
+                if let Some(crate::preset_picker::Picked::Pick(k)) = crate::preset_picker::show(
+                    ui,
+                    "rack-preset",
+                    RichText::new("(Default)"),
+                    w,
+                    &entries,
+                    &th,
+                ) {
+                    load = Some(keys[k].clone());
+                }
             });
         },
     );
@@ -1221,69 +1252,69 @@ pub fn windows(ctx: &egui::Context, st: &mut State) {
             window = window.max_width(fit.max(200.0));
         }
         window
-        .id(egui::Id::new(("fx-window", target, i)))
-        .open(&mut keep)
-        .resizable(eq)
-        .collapsible(true)
-        .default_size(if eq {
-            crate::eq_editor::DEFAULT_SIZE
-        } else {
-            [320.0, 128.0]
-        })
-        .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                let (pr, resp) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
-                power_icon(ui.painter(), pr, !slot.bypass, resp.hovered(), &th);
-                if resp.on_hover_text("On or bypassed").clicked() {
-                    let before = st.session.clone();
-                    if let Some(s) = chain_of(st, target).and_then(|c| c.get_mut(i)) {
-                        s.bypass = !s.bypass;
+            .id(egui::Id::new(("fx-window", target, i)))
+            .open(&mut keep)
+            .resizable(eq)
+            .collapsible(true)
+            .default_size(if eq {
+                crate::eq_editor::DEFAULT_SIZE
+            } else {
+                [320.0, 128.0]
+            })
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    let (pr, resp) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
+                    power_icon(ui.painter(), pr, !slot.bypass, resp.hovered(), &th);
+                    if resp.on_hover_text("On or bypassed").clicked() {
+                        let before = st.session.clone();
+                        if let Some(s) = chain_of(st, target).and_then(|c| c.get_mut(i)) {
+                            s.bypass = !s.bypass;
+                        }
+                        if target != FILE {
+                            st.live_slot(target, i);
+                            st.commit_live("Bypass", before);
+                        }
+                        crate::plugins::show_bypassed(st, target, i);
                     }
-                    if target != FILE {
-                        st.live_slot(target, i);
-                        st.commit_live("Bypass", before);
-                    }
-                    crate::plugins::show_bypassed(st, target, i);
+                    ui.label(RichText::new(format!("Slot {}", i + 1)).color(c(th.text_dim)));
+                });
+                if target != FILE
+                    && target != MASTER
+                    && !is_clip(target)
+                    && crate::fx::takes_key(&slot.effect)
+                {
+                    listen_to(ui, st, target, i, &th);
                 }
-                ui.label(RichText::new(format!("Slot {}", i + 1)).color(c(th.text_dim)));
+                // A rule across the window that takes no width of its own (a
+                // separator would fill the window and keep it from shrinking).
+                let (sep, _) = ui.allocate_exact_size(vec2(0.0, 6.0), Sense::hover());
+                ui.painter().hline(
+                    ui.max_rect().x_range(),
+                    sep.center().y,
+                    ui.visuals().widgets.noninteractive.bg_stroke,
+                );
+                if af2_core::plugin::is_plugin(&slot.effect) {
+                    crate::plugins::slot_controls(ui, st, target, i, &th);
+                } else if eq {
+                    crate::fx_windows::presets_only(ui, st, target, i, &th);
+                    crate::eq_editor::show(ui, st, target, i, &th);
+                } else if slot.effect == af2_fx::effects::tube_master::ID {
+                    crate::fx_windows::presets_only(ui, st, target, i, &th);
+                    crate::tube_master_ui::ui(ui, st, target, i);
+                } else if crate::tube_master_ui::ui(ui, st, target, i) {
+                    // Tube Master draws its own hardware panel.
+                } else if !crate::fx_windows::custom(ui, st, target, i, &th) {
+                    crate::fx_windows::presets_only(ui, st, target, i, &th);
+                    slot_controls(ui, st, target, i, &th);
+                }
+                if !eq {
+                    let w = ui.min_rect().width().ceil();
+                    if (w - fit).abs() > 0.5 {
+                        ui.ctx().data_mut(|d| d.insert_temp(fit_id, w));
+                        ui.ctx().request_repaint();
+                    }
+                }
             });
-            if target != FILE
-                && target != MASTER
-                && !is_clip(target)
-                && crate::fx::takes_key(&slot.effect)
-            {
-                listen_to(ui, st, target, i, &th);
-            }
-            // A rule across the window that takes no width of its own (a
-            // separator would fill the window and keep it from shrinking).
-            let (sep, _) = ui.allocate_exact_size(vec2(0.0, 6.0), Sense::hover());
-            ui.painter().hline(
-                ui.max_rect().x_range(),
-                sep.center().y,
-                ui.visuals().widgets.noninteractive.bg_stroke,
-            );
-            if af2_core::plugin::is_plugin(&slot.effect) {
-                crate::plugins::slot_controls(ui, st, target, i, &th);
-            } else if eq {
-                crate::fx_windows::presets_only(ui, st, target, i, &th);
-                crate::eq_editor::show(ui, st, target, i, &th);
-            } else if slot.effect == af2_fx::effects::tube_master::ID {
-                crate::fx_windows::presets_only(ui, st, target, i, &th);
-                crate::tube_master_ui::ui(ui, st, target, i);
-            } else if crate::tube_master_ui::ui(ui, st, target, i) {
-                // Tube Master draws its own hardware panel.
-            } else if !crate::fx_windows::custom(ui, st, target, i, &th) {
-                crate::fx_windows::presets_only(ui, st, target, i, &th);
-                slot_controls(ui, st, target, i, &th);
-            }
-            if !eq {
-                let w = ui.min_rect().width().ceil();
-                if (w - fit).abs() > 0.5 {
-                    ui.ctx().data_mut(|d| d.insert_temp(fit_id, w));
-                    ui.ctx().request_repaint();
-                }
-            }
-        });
         if !keep {
             st.fx_windows.retain(|w| *w != (target, i));
         }

@@ -172,6 +172,7 @@ pub fn read(bytes: &[u8]) -> Result<SmfImport, String> {
                 velocity: vel.clamp(1, 127),
                 channel: ch,
                 pan: p,
+                cents: 0.0,
             });
         };
         for ev in events {
@@ -460,8 +461,13 @@ pub fn write(session: &Session) -> Result<Vec<u8>, String> {
         .filter(|t| t.kind == TrackKind::Midi || !t.midi.is_empty());
     for (k, tr) in midi_tracks.enumerate() {
         // The notes as they play: through each clip's timing and stretch,
-        // transposed by its whole semitones of pitch shift (a fraction of
-        // a semitone has no place in a note number and is left out).
+        // transposed by its whole semitones of pitch shift and each note
+        // to the nearest semitone of its own tuning (a fraction of a
+        // semitone has no place in a MIDI 1.0 note number and is left
+        // out: per-note microtuning would need a channel and pitch bend
+        // per note).
+        // A drum track's notes all go on channel 10, General MIDI's drums.
+        let drums = tr.is_drums();
         let tempo = &session.tempo;
         let mut notes: Vec<(u64, u64, MidiNote)> = Vec::new();
         for c in tr.midi.iter().filter(|c| !c.muted) {
@@ -469,8 +475,17 @@ pub fn write(session: &Session) -> Result<Vec<u8>, String> {
                 let s = tick(c.beats_at(n.start, tempo));
                 let end = (n.start + n.length).min(c.length);
                 let e = tick(c.beats_at(end, tempo)).max(s + 1);
-                let pitch = c.shifted(n.pitch);
-                notes.push((s, e, MidiNote { pitch, ..*n }));
+                let pitch = c.key_of(n);
+                notes.push((
+                    s,
+                    e,
+                    MidiNote {
+                        pitch,
+                        cents: 0.0,
+                        channel: if drums { 9 } else { n.channel },
+                        ..*n
+                    },
+                ));
             }
         }
         notes.sort_by_key(|(s, _, n)| (*s, n.channel, n.pitch));
@@ -540,6 +555,7 @@ mod tests {
             velocity,
             channel,
             pan,
+            cents: 0.0,
         }
     }
 
@@ -622,6 +638,23 @@ mod tests {
             assert!((x.length - y.length).abs() < 1e-9, "{x:?} {y:?}");
             assert!((x.pan - y.pan).abs() < 1e-6, "{x:?} {y:?}");
         }
+    }
+
+    #[test]
+    fn a_drum_tracks_notes_are_written_on_channel_10() {
+        let mut s = session();
+        // Track b ("Drums") plays a kit; its notes were drawn on channel 1.
+        let b = &mut s.tracks[1];
+        b.instrument.kit = Some(af2_core::drums::DrumKit::BedroomPop);
+        for n in &mut b.midi[0].notes {
+            n.channel = 0;
+        }
+        let imp = read(&write(&s).unwrap()).unwrap();
+        let drums: Vec<_> = imp.tracks.iter().filter(|t| t.channel == 9).collect();
+        assert_eq!(drums.len(), 1);
+        assert!(drums[0].notes.iter().all(|n| n.channel == 9));
+        // The plain track keeps its own channel.
+        assert!(imp.tracks.iter().any(|t| t.channel == 0));
     }
 
     #[test]
@@ -714,6 +747,26 @@ mod tests {
         let kn = &imp.tracks[1].notes;
         assert!((kn[0].start - 5.0).abs() < 1e-3, "{kn:?}");
         assert!((kn[0].length - 0.5).abs() < 1e-3, "{kn:?}");
+    }
+
+    #[test]
+    fn a_tuned_note_exports_at_its_nearest_semitone_and_imports_untuned() {
+        let mut s = Session::new("Song", 48_000, 0);
+        let a = s.add_track_of(TrackKind::Midi);
+        let mut c = MidiClip::new(5, "c", 0.0, 8.0);
+        c.notes.push(MidiNote {
+            cents: 160.0,
+            ..note(60, 0.0, 1.0, 100, 0, 0.0)
+        });
+        c.notes.push(MidiNote {
+            cents: -49.0,
+            ..note(64, 1.0, 1.0, 100, 0, 0.0)
+        });
+        s.track_mut(a).unwrap().midi.push(c);
+        let imp = read(&write(&s).unwrap()).unwrap();
+        let n = &imp.tracks[0].notes;
+        assert_eq!((n[0].pitch, n[1].pitch), (62, 64));
+        assert!(n.iter().all(|n| n.cents == 0.0));
     }
 
     #[test]

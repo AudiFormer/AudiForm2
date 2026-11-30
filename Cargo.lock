@@ -120,7 +120,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "af2-core"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -128,7 +128,7 @@ dependencies = [
 
 [[package]]
 name = "af2-dsp"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "af2-core",
  "rustfft",
@@ -136,14 +136,14 @@ dependencies = [
 
 [[package]]
 name = "af2-dts"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "hound",
 ]
 
 [[package]]
 name = "af2-engine"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "af2-core",
  "af2-dsp",
@@ -159,7 +159,7 @@ dependencies = [
 
 [[package]]
 name = "af2-fx"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "af2-core",
  "af2-dsp",
@@ -172,7 +172,7 @@ dependencies = [
 
 [[package]]
 name = "af2-interop"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "af2-core",
  "af2-dsp",
@@ -186,7 +186,7 @@ dependencies = [
 
 [[package]]
 name = "af2-io"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "af2-core",
  "af2-dsp",
@@ -197,6 +197,7 @@ dependencies = [
  "id3",
  "lofty",
  "metaflac",
+ "mp3lame-encoder",
  "ogg",
  "opus-pure",
  "serde",
@@ -205,14 +206,14 @@ dependencies = [
 
 [[package]]
 name = "af2-osdecode"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "windows 0.58.0",
 ]
 
 [[package]]
 name = "af2-separation"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "af2-core",
  "af2-dsp",
@@ -225,7 +226,7 @@ dependencies = [
 
 [[package]]
 name = "af2-space"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "af2-core",
  "af2-dsp",
@@ -234,7 +235,7 @@ dependencies = [
 
 [[package]]
 name = "af2-vst3"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "af2-core",
  "af2-dsp",
@@ -248,7 +249,7 @@ dependencies = [
 
 [[package]]
 name = "af2-vst3-testplug"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "vst3",
 ]
@@ -645,7 +646,7 @@ dependencies = [
 
 [[package]]
 name = "audiform2"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "af2-core",
  "af2-dsp",
@@ -2593,6 +2594,24 @@ checksum = "bb85c154ba489f01b25c0d36ae69a87e4a1c73a72631fc6c0eb6dde34a73e44b"
 dependencies = [
  "num-traits",
  "pxfm",
+]
+
+[[package]]
+name = "mp3lame-encoder"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a768064bbfe7e0853bda4d0fd9c2ee65e4642f9a4d085265a2a12702a8d30f78"
+dependencies = [
+ "mp3lame-sys",
+]
+
+[[package]]
+name = "mp3lame-sys"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a01c8bcc75d256a40b8e3c8dfefbbebe704eef1615cab5025bf362ba2a55f0c0"
+dependencies = [
+ "cc",
 ]
 
 [[package]]

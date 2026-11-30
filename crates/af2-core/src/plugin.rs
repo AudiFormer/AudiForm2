@@ -33,6 +33,14 @@ pub struct PluginData {
     pub params: BTreeMap<String, f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
+    /// A track instrument: its notes show in the Piano Roll's drum roll.
+    /// None follows the plug-in's name (see [`PluginData::plays_drums`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drum_roll: Option<bool>,
+    /// A track instrument: the drum key map its notes are named by in
+    /// the Piano Roll ("gm", "ad2"). None follows the plug-in's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_map: Option<String>,
 }
 
 pub fn param_key(id: u32) -> String {
@@ -54,6 +62,14 @@ pub fn new_inst() -> String {
 }
 
 impl PluginData {
+    /// Whether an instrument plug-in's notes are drum hits (the drum
+    /// roll): as the user set it, else when its name says "drum"
+    /// (Addictive Drums, Superior Drummer...).
+    pub fn plays_drums(&self) -> bool {
+        self.drum_roll
+            .unwrap_or_else(|| self.name.to_lowercase().contains("drum"))
+    }
+
     pub fn parse(data: Option<&str>) -> PluginData {
         data.and_then(|d| serde_json::from_str(d).ok())
             .unwrap_or_default()
@@ -111,5 +127,47 @@ mod tests {
         assert_eq!(param_id("x"), None);
         assert_ne!(new_inst(), new_inst());
         assert_eq!(PluginData::parse(Some("not json")), PluginData::default());
+    }
+
+    #[test]
+    fn drum_plugins_get_the_drum_roll_unless_switched_off() {
+        let mut s = crate::Session::default();
+        let id = s.add_track_of(crate::TrackKind::Midi);
+        let t = s.track_mut(id).unwrap();
+        let slot = |d: PluginData| crate::EffectSlot {
+            position: None,
+            effect: "vst3:56535432000000000000000000000000".into(),
+            values: Vec::new(),
+            bypass: false,
+            sidechain: None,
+            data: Some(d.to_json()),
+            ext_id: None,
+        };
+        let mut d = PluginData {
+            name: "Addictive Drums 2".into(),
+            ..Default::default()
+        };
+        // Old files (no switch) read as before; the name decides.
+        assert!(!d.to_json().contains("drum_roll"));
+        t.instrument_plugin = Some(slot(d.clone()));
+        assert!(t.is_drums());
+        d.drum_roll = Some(false);
+        t.instrument_plugin = Some(slot(d.clone()));
+        assert!(!t.is_drums());
+        let synth = PluginData {
+            name: "Pianoteq 8".into(),
+            ..Default::default()
+        };
+        t.instrument_plugin = Some(slot(synth.clone()));
+        assert!(!t.is_drums());
+        t.instrument_plugin = Some(slot(PluginData {
+            drum_roll: Some(true),
+            ..synth
+        }));
+        assert!(t.is_drums());
+        assert_eq!(
+            PluginData::parse(Some(r#"{"drum_roll":true}"#)).drum_roll,
+            Some(true)
+        );
     }
 }

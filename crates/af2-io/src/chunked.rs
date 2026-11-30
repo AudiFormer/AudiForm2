@@ -34,59 +34,113 @@ fn store_gain() -> f32 {
 /// a half-written file never has the final name).
 pub fn write(path: &Path, buf: &AudioBuffer, chunk: usize) -> Result<(), String> {
     let ch = buf.num_channels();
+    write_with(path, buf.rate, ch, buf.frames(), chunk, &|f, c| {
+        buf.channels[c].get(f).copied().unwrap_or(0.0)
+    })
+}
+
+/// [`write`] from interleaved frames of `channels` channels, as a render
+/// hands them out (no second copy of the audio needed).
+pub fn write_interleaved(
+    path: &Path,
+    rate: u32,
+    channels: usize,
+    inter: &[f32],
+    chunk: usize,
+) -> Result<(), String> {
+    let frames = inter.len() / channels.max(1);
+    write_with(path, rate, channels, frames, chunk, &|f, c| inter[f * channels + c])
+}
+
+/// Chunk `k` (frames `a..b`) as a FLAC stream.
+fn encode_chunk(
+    rate: u32,
+    ch: usize,
+    a: usize,
+    b: usize,
+    sample: &(dyn Fn(usize, usize) -> f32 + Sync),
+) -> Result<Vec<u8>, String> {
+    let g = store_gain() * 8_388_608.0;
+    let mut inter: Vec<i32> = Vec::with_capacity((b - a) * ch);
+    for f in a..b {
+        for c in 0..ch {
+            let s = sample(f, c);
+            inter.push(((s * g).round() as i32).clamp(-8_388_608, 8_388_607));
+        }
+    }
+    let mut w = crate::export::flac::FlacWriter::new(Cursor::new(Vec::new()), rate, ch, 24, LEVEL, &[])?;
+    w.write(&inter)?;
+    let (cur, _) = w.finish()?;
+    Ok(cur.into_inner())
+}
+
+/// Encodes every chunk, several at once (each is its own FLAC stream, so
+/// the file is the same as one made a chunk at a time), and writes the
+/// file.
+fn write_with(
+    path: &Path,
+    rate: u32,
+    ch: usize,
+    frames: usize,
+    chunk: usize,
+    sample: &(dyn Fn(usize, usize) -> f32 + Sync),
+) -> Result<(), String> {
     if ch == 0 || ch > crate::export::flac::MAX_CHANNELS {
         return Err(format!("{ch} channels cannot be stored"));
     }
     let chunk = chunk.max(4096);
-    let frames = buf.frames();
     let count = frames.div_ceil(chunk);
-    let g = store_gain() * 8_388_608.0;
-    let mut body: Vec<u8> = Vec::new();
-    let mut offsets = Vec::with_capacity(count + 1);
-    let head_len = 8 + 4 + 4 + 8 + 4 + 4 + 8 * (count + 1);
-    let mut inter: Vec<i32> = Vec::with_capacity(chunk * ch);
-    for k in 0..count {
-        offsets.push((head_len + body.len()) as u64);
-        let a = k * chunk;
-        let b = (a + chunk).min(frames);
-        inter.clear();
-        for f in a..b {
-            for c in &buf.channels {
-                let s = c.get(f).copied().unwrap_or(0.0);
-                inter.push(((s * g).round() as i32).clamp(-8_388_608, 8_388_607));
-            }
+    let workers = std::thread::available_parallelism()
+        .map_or(2, |n| n.get())
+        .clamp(1, 8)
+        .min(count.max(1));
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut parts: Vec<Option<Result<Vec<u8>, String>>> = (0..count).map(|_| None).collect();
+    let done = std::sync::Mutex::new(&mut parts);
+    std::thread::scope(|sc| {
+        for _ in 0..workers {
+            sc.spawn(|| loop {
+                let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if k >= count {
+                    break;
+                }
+                let a = k * chunk;
+                let r = encode_chunk(rate, ch, a, (a + chunk).min(frames), sample);
+                done.lock().unwrap_or_else(|e| e.into_inner())[k] = Some(r);
+            });
         }
-        let mut w = crate::export::flac::FlacWriter::new(
-            Cursor::new(Vec::new()),
-            buf.rate,
-            ch,
-            24,
-            LEVEL,
-            &[],
-        )?;
-        w.write(&inter)?;
-        let (cur, _) = w.finish()?;
-        body.extend_from_slice(&cur.into_inner());
+    });
+    let parts: Vec<Vec<u8>> = parts
+        .into_iter()
+        .map(|p| p.unwrap_or_else(|| Err("a chunk was not encoded".into())))
+        .collect::<Result<_, _>>()?;
+    let head_len = 8 + 4 + 4 + 8 + 4 + 4 + 8 * (count + 1);
+    let mut head = Vec::with_capacity(head_len);
+    head.extend_from_slice(MAGIC);
+    head.extend_from_slice(&rate.to_le_bytes());
+    head.extend_from_slice(&(ch as u32).to_le_bytes());
+    head.extend_from_slice(&(frames as u64).to_le_bytes());
+    head.extend_from_slice(&(chunk as u32).to_le_bytes());
+    head.extend_from_slice(&(count as u32).to_le_bytes());
+    let mut at = head_len as u64;
+    for p in &parts {
+        head.extend_from_slice(&at.to_le_bytes());
+        at += p.len() as u64;
     }
-    offsets.push((head_len + body.len()) as u64);
-    let mut out = Vec::with_capacity(head_len + body.len());
-    out.extend_from_slice(MAGIC);
-    out.extend_from_slice(&buf.rate.to_le_bytes());
-    out.extend_from_slice(&(ch as u32).to_le_bytes());
-    out.extend_from_slice(&(frames as u64).to_le_bytes());
-    out.extend_from_slice(&(chunk as u32).to_le_bytes());
-    out.extend_from_slice(&(count as u32).to_le_bytes());
-    for o in &offsets {
-        out.extend_from_slice(&o.to_le_bytes());
-    }
-    out.extend_from_slice(&body);
+    head.extend_from_slice(&at.to_le_bytes());
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
     let tmp = path.with_extension("part");
-    File::create(&tmp)
-        .and_then(|mut f| f.write_all(&out).and_then(|_| f.sync_all()))
-        .map_err(|e| e.to_string())?;
+    let written = File::create(&tmp).and_then(|f| {
+        let mut w = std::io::BufWriter::new(f);
+        w.write_all(&head)?;
+        for p in &parts {
+            w.write_all(p)?;
+        }
+        w.into_inner().map_err(|e| e.into_error())?.sync_all()
+    });
+    written.map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
 
@@ -218,6 +272,66 @@ mod tests {
         }
         let size = std::fs::metadata(&path).unwrap().len() as usize;
         assert!(size < frames * 2 * 4, "smaller than float: {size}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn chunks_made_together_match_one_at_a_time_and_interleaved_input() {
+        let dir = std::env::temp_dir().join(format!("af2-chunked-par-{}", std::process::id()));
+        let frames = 4096 * 9 + 123;
+        let mut buf = AudioBuffer::new(44_100, 2, frames);
+        for i in 0..frames {
+            buf.channels[0][i] = (i as f32 * 0.02).sin() * 1.5;
+            buf.channels[1][i] = (i as f32 * 0.005).cos() * 0.2;
+        }
+        let a = dir.join("a.afr");
+        write(&a, &buf, 4096).unwrap();
+        let mut inter = Vec::new();
+        for i in 0..frames {
+            inter.extend([buf.channels[0][i], buf.channels[1][i]]);
+        }
+        let b = dir.join("b.afr");
+        write_interleaved(&b, 44_100, 2, &inter, 4096).unwrap();
+        let bytes = std::fs::read(&a).unwrap();
+        assert_eq!(bytes, std::fs::read(&b).unwrap());
+        // The same bytes as encoding the chunks in order.
+        let mut serial = Vec::new();
+        for k in 0..frames.div_ceil(4096) {
+            let s = |f: usize, c: usize| buf.channels[c][f];
+            serial.extend(encode_chunk(44_100, 2, k * 4096, ((k + 1) * 4096).min(frames), &s).unwrap());
+        }
+        let head = 32 + 8 * (frames.div_ceil(4096) + 1);
+        assert_eq!(&bytes[head..], &serial[..]);
+        assert_eq!(Chunked::open(&b).unwrap().read_all().unwrap().frames(), frames);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `cargo test --release -p af2-io chunk_bench -- --ignored --nocapture`:
+    /// a 3.5-minute 64 kHz stereo render stored one chunk at a time and
+    /// several at once.
+    #[test]
+    #[ignore]
+    fn chunk_bench() {
+        let frames: usize = 64_000 * 213;
+        let mut rng = 1u32;
+        let inter: Vec<f32> = (0..frames * 2)
+            .map(|i| {
+                rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (i as f32 * 0.001).sin() * 0.5 + (rng >> 9) as f32 / 8_388_608.0 * 0.05
+            })
+            .collect();
+        let s = |f: usize, c: usize| inter[f * 2 + c];
+        let t = std::time::Instant::now();
+        let mut n = 0;
+        for k in 0..frames.div_ceil(65_536) {
+            n += encode_chunk(64_000, 2, k * 65_536, ((k + 1) * 65_536).min(frames), &s).unwrap().len();
+        }
+        let serial = t.elapsed().as_secs_f64();
+        let dir = std::env::temp_dir().join(format!("af2-chunk-bench-{}", std::process::id()));
+        let t = std::time::Instant::now();
+        write_interleaved(&dir.join("b.afr"), 64_000, 2, &inter, 65_536).unwrap();
+        let par = t.elapsed().as_secs_f64();
+        eprintln!("{n} bytes: one at a time {serial:.2} s, together {par:.2} s");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

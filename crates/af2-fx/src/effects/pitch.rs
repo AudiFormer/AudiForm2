@@ -205,7 +205,8 @@ impl PitchShift {
             .sum::<f32>()
             / total;
         let onset = flux > 0.3 && flux > 2.5 * self.flux_avg;
-        self.flux_avg += 0.1 * (flux - self.flux_avg);
+        // Died away in silence: zero, not a denormal kept for ever.
+        self.flux_avg = super::flush(self.flux_avg + 0.1 * (flux - self.flux_avg));
         self.last_mag.copy_from_slice(&self.mag);
 
         let ha = self.hop as f32;

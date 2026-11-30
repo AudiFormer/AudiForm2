@@ -105,7 +105,13 @@ fn feed(track: TrackId) -> (rtrb::Producer<f32>, Feed) {
 
 /// Renders `blocks` callbacks of BLOCK frames, the input carrying `level`
 /// throughout; the last frame's left and right.
-fn run(v: &mut Voice, tx: &mut rtrb::Producer<f32>, f: &mut Feed, level: f32, blocks: usize) -> (f32, f32) {
+fn run(
+    v: &mut Voice,
+    tx: &mut rtrb::Producer<f32>,
+    f: &mut Feed,
+    level: f32,
+    blocks: usize,
+) -> (f32, f32) {
     let mut out = vec![0.0f32; BLOCK * 2];
     for _ in 0..blocks {
         for _ in 0..BLOCK {
@@ -144,7 +150,10 @@ fn stopped_the_input_is_heard_through_the_chain_and_the_clips_are_not() {
     let mut v = voice(&s, buf, false);
     let (mut tx, mut f) = feed(id);
     let got = run(&mut v, &mut tx, &mut f, 0.1, 4);
-    assert!(near(got.0, want.0) && near(got.1, want.1), "{got:?} vs {want:?}");
+    assert!(
+        near(got.0, want.0) && near(got.1, want.1),
+        "{got:?} vs {want:?}"
+    );
     // Still stopped where it was.
     assert_eq!(v.t, 0.0);
 }

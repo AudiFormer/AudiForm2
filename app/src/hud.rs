@@ -65,7 +65,11 @@ impl Fx {
     pub fn animating(&self, th: &Theme) -> bool {
         // Caustics (`th.caustics`) move only with `motion` too: still water
         // needs no frames. Wind moves the backdrop on its own.
-        th.motion > 0.0 || (th.wind > 0.0 && !th.picture.is_empty())
+        th.motion > 0.0
+            || (th.wind > 0.0 && !th.picture.is_empty())
+            || th.neon_life > 0.0
+            || th.confetti > 0.0
+            || th.fountain > 0.0
     }
 }
 
@@ -867,6 +871,21 @@ pub fn transport_button(
         draw_icon(&p, icon, at, 13.0, legend);
         return resp;
     }
+    if crate::marker::on(th) {
+        // A felt-tip box: coloured in when on.
+        let p = ui.painter_at(rect.expand(4.0));
+        let lit = (on || down).then_some(rgb);
+        crate::marker::pen_box(&p, rect.shrink(1.0), lit, th.panel, th.border, hover);
+        let col = if on || down {
+            crate::theme::c(th.meander_bg.unwrap_or(th.panel))
+        } else if icon == Icon::Record {
+            crate::theme::c(rgb)
+        } else {
+            crate::theme::c(th.text)
+        };
+        draw_icon(&p, icon, rect.center(), 13.0, col);
+        return resp;
+    }
     if th.bevel.is_some() {
         // A square bevelled key; pressed or on, it sinks.
         let face = match (on, th.button_on) {
@@ -1110,6 +1129,55 @@ pub fn segmented(
         let _ = (id, fx);
         return clicked;
     }
+    if crate::marker::on(th) {
+        // Felt-tip boxes side by side; the current one coloured in.
+        let mut clicked = None;
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let paper = th.meander_bg.unwrap_or(th.panel);
+        for (i, l) in labels.iter().enumerate() {
+            let font = FontId::proportional(12.0);
+            let text = l.to_uppercase();
+            let w = ui
+                .painter()
+                .layout_no_wrap(text.clone(), font, Color32::BLACK)
+                .size()
+                .x
+                + 30.0;
+            let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 24.0), Sense::click());
+            let on = i == current;
+            let hover = ui.ctx().animate_bool(resp.id, resp.hovered());
+            let p = ui.painter_at(r.expand(4.0));
+            crate::marker::pen_box(
+                &p,
+                r.shrink(1.0),
+                on.then_some(th.accent),
+                th.panel,
+                th.border,
+                hover,
+            );
+            let col = if on {
+                crate::theme::c(paper)
+            } else {
+                crate::theme::c(th.text)
+            };
+            spaced(
+                &p,
+                r.center(),
+                Align2::CENTER_CENTER,
+                &text,
+                11.5,
+                1.6,
+                col,
+                false,
+            );
+            if resp.clicked() {
+                clicked = Some(i);
+            }
+        }
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let _ = (id, fx);
+        return clicked;
+    }
     let font = FontId::proportional(12.5);
     let widths: Vec<f32> = labels
         .iter()
@@ -1164,7 +1232,7 @@ pub fn segmented(
         let resp = ui.interact(r, ui.id().with((id, i)), Sense::click());
         let on = i == current;
         let col = if on {
-            crate::theme::lerp(th.accent, [255, 255, 255], 0.35)
+            picked_text(th)
         } else if resp.hovered() {
             crate::theme::c(th.text)
         } else {
@@ -1423,23 +1491,28 @@ pub fn wordmark(ui: &mut Ui, th: &Theme, fx: &Fx) {
 }
 
 /// The boot sequence over the whole window for the first moments. Returns
-/// true while it is still showing. Any key or click skips it.
-pub fn boot(ctx: &egui::Context, th: &Theme, fx: &Fx, skipped: &mut bool) -> bool {
+/// true while it is still showing. Any key or click skips it: it fades out
+/// in `jingles::SKIP_FADE` from then (`skipped` holds when, on its clock).
+pub fn boot(ctx: &egui::Context, th: &Theme, fx: &Fx, skipped: &mut Option<f32>) -> bool {
     let themed = matches!(
         th.splash.as_str(),
         "mall-day" | "mall-night" | "undercurrent"
-    ) || th.splash.starts_with("pop:");
+    ) || th.splash.starts_with("pop:")
+        || th.splash.starts_with("scribble:");
     let len = if themed { crate::splash::LEN } else { 2.1 };
     // Timed from the first frame it is drawn on, not from when the app
     // started: a slow start (big theme pictures, many plug-ins) would
     // otherwise use the whole splash up before the window shows.
     static START: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
     let t = fx.clock - *START.get_or_init(|| fx.clock);
-    if *skipped || !th.intro || t > len {
+    if !th.intro || t > len {
         return false;
     }
-    if ctx.input(|i| i.pointer.any_click() || !i.keys_down.is_empty()) {
-        *skipped = true;
+    if skipped.is_none() && ctx.input(|i| i.pointer.any_click() || !i.keys_down.is_empty()) {
+        *skipped = Some(t);
+    }
+    let gone = skipped.map_or(1.0, |at| 1.0 - (t - at) / crate::jingles::SKIP_FADE);
+    if gone <= 0.0 {
         return false;
     }
     let screen = ctx.screen_rect();
@@ -1451,11 +1524,17 @@ pub fn boot(ctx: &egui::Context, th: &Theme, fx: &Fx, skipped: &mut bool) -> boo
         (len - t) / 0.45
     } else {
         1.0
-    };
+    }
+    .min(gone);
     if themed {
         match th.splash.as_str() {
             "undercurrent" => crate::splash::undercurrent(&p, screen, th, t, fade),
-            s if s.starts_with("pop:") => crate::splash::pop(&p, screen, th, t, fade, &s[4..]),
+            s if s.starts_with("pop:") => {
+                crate::splash::pop(&p, screen, th, t, fade, &s[4..], false)
+            }
+            s if s.starts_with("scribble:") => {
+                crate::splash::pop(&p, screen, th, t, fade, &s[9..], true)
+            }
             s => crate::splash::mall(&p, screen, th, t, fade, s == "mall-night"),
         }
         p.ctx().request_repaint();
@@ -1582,5 +1661,30 @@ mod tests {
             fx.update(&ctx, &th, 0.01);
         }
         assert!(fx.level < 0.9);
+    }
+}
+
+/// The picked segment's words: the accent paled (as on dark themes) where
+/// that reads on the picked fill, else the accent, else the theme's text.
+fn picked_text(th: &crate::theme::Theme) -> Color32 {
+    let rgb = |c: Color32| [c.r(), c.g(), c.b()];
+    let ground = rgb(crate::theme::lerp(th.wave_background, th.accent, 46.0 / 255.0));
+    let pale = rgb(crate::theme::lerp(th.accent, [255, 255, 255], 0.35));
+    [pale, th.accent, th.text]
+        .into_iter()
+        .find(|&c| crate::mall_life::contrast(c, ground) >= 3.0)
+        .map_or(crate::theme::c(th.text), crate::theme::c)
+}
+
+#[cfg(test)]
+mod picked_text_tests {
+    #[test]
+    fn the_picked_mode_reads_on_every_theme() {
+        for th in crate::theme::Theme::builtins() {
+            let col = super::picked_text(&th);
+            let g = crate::theme::lerp(th.wave_background, th.accent, 46.0 / 255.0);
+            let c = crate::mall_life::contrast([col.r(), col.g(), col.b()], [g.r(), g.g(), g.b()]);
+            assert!(c >= 2.5, "{}: {c}", th.name);
+        }
     }
 }

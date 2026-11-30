@@ -23,6 +23,7 @@ impl Theme {
             Theme::grey_desktop_95(),
             Theme::mall_pastel_95(),
             Theme::mall_pastel_95_night(),
+            Theme::mall_pastel_95_live(),
             Theme::phosphor(),
             Theme::undercurrent(),
             Theme::studio_lite(),
@@ -50,11 +51,18 @@ impl Theme {
             let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
             [m(a[0], b[0]), m(a[1], b[1]), m(a[2], b[2])]
         };
-        let dark = d.dark.or(d.window.map(|w| luminance(w) < 0.18)).unwrap_or(true);
+        let dark = d
+            .dark
+            .or(d.window.map(|w| luminance(w) < 0.18))
+            .unwrap_or(true);
         let window = d
             .window
             .unwrap_or(if dark { [32, 35, 38] } else { [239, 240, 241] });
-        let view = d.view.unwrap_or(if dark { mix(window, [0, 0, 0], 0.25) } else { [252, 252, 252] });
+        let view = d.view.unwrap_or(if dark {
+            mix(window, [0, 0, 0], 0.25)
+        } else {
+            [252, 252, 252]
+        });
         let text = d
             .window_text
             .unwrap_or(if dark { [232, 232, 232] } else { [32, 33, 36] });
@@ -65,18 +73,22 @@ impl Theme {
         let (h, s, v) = crate::theme::to_hsv(accent);
         // The desktop's second accent, or a warm colour opposite the
         // accent, for keys.
-        let accent_alt = d
-            .accent_alt
-            .unwrap_or_else(|| crate::theme::from_hsv((h + 150.0) % 360.0, s.max(0.55), v.max(0.8)));
-        let raised = d.button.unwrap_or(mix(window, text, if dark { 0.08 } else { 0.05 }));
+        let accent_alt = d.accent_alt.unwrap_or_else(|| {
+            crate::theme::from_hsv((h + 150.0) % 360.0, s.max(0.55), v.max(0.8))
+        });
+        let raised = d
+            .button
+            .unwrap_or(mix(window, text, if dark { 0.08 } else { 0.05 }));
         let (wave_peak, wave_centre) = if dark {
             (mix(accent, view, 0.35), mix(accent, [255, 255, 255], 0.25))
         } else {
             (mix(accent, [0, 0, 0], 0.25), accent)
         };
-        let background = d
-            .background
-            .unwrap_or(mix(window, if dark { [0, 0, 0] } else { [90, 90, 90] }, 0.12));
+        let background = d.background.unwrap_or(mix(
+            window,
+            if dark { [0, 0, 0] } else { [90, 90, 90] },
+            0.12,
+        ));
         let lite = Theme::studio_lite();
         let mut t = Theme {
             name: crate::theme::SYSTEM_NAME.into(),
@@ -93,10 +105,16 @@ impl Theme {
             wave_peak,
             wave_centre,
             wave_background: view,
-            grid: mix(view, d.view_text.unwrap_or(text), if dark { 0.09 } else { 0.1 }),
+            grid: mix(
+                view,
+                d.view_text.unwrap_or(text),
+                if dark { 0.09 } else { 0.1 },
+            ),
             selection: d.selection.unwrap_or(accent),
             selection_alpha: if dark { 60 } else { 70 },
-            playhead: d.negative.unwrap_or(if dark { [235, 80, 80] } else { [205, 40, 40] }),
+            playhead: d
+                .negative
+                .unwrap_or(if dark { [235, 80, 80] } else { [205, 40, 40] }),
             marker: d.neutral.unwrap_or(accent_alt),
             meter_low: d.positive.unwrap_or(lite.meter_low),
             meter_mid: d.neutral.unwrap_or(lite.meter_mid),
@@ -107,6 +125,10 @@ impl Theme {
             phase_low: Some(accent),
             phase_high: Some(mix(accent, [255, 255, 255], 0.6)),
             font: "system".into(),
+            // The desktop's colours on the plain AudiForm 2 icon, not
+            // Studio Lite's picture.
+            icon: String::new(),
+            jingle: "system".into(),
             ..lite
         };
         crate::system_look::guard(&mut t);
@@ -121,6 +143,8 @@ impl Theme {
     pub fn studio_lite() -> Theme {
         Theme {
             name: "Studio Lite".into(),
+            icon: "studio".into(),
+            jingle: "studio-lite".into(),
             author: "Audiform".into(),
             background: [29, 29, 31],
             panel: [38, 38, 40],
@@ -179,6 +203,15 @@ impl Theme {
             vignette: 0.0,
             caustics: 0.0,
             wind: 0.0,
+            neon_life: 0.0,
+            confetti: 0.0,
+            fountain: 0.0,
+            live: String::new(),
+            live_mix: 0.0,
+            live_blended: false,
+            column_width: 0.0,
+            band_height: 0.0,
+            bars_full_width: false,
             dark: true,
             pixel: false,
             brackets: false,
@@ -261,6 +294,15 @@ impl Theme {
             vignette: 0.8,
             caustics: 0.0,
             wind: 0.0,
+            neon_life: 0.0,
+            confetti: 0.0,
+            fountain: 0.0,
+            live: String::new(),
+            live_mix: 0.0,
+            live_blended: false,
+            column_width: 0.0,
+            band_height: 0.0,
+            bars_full_width: false,
             dark: true,
             pixel: false,
             brackets: false,
@@ -272,7 +314,8 @@ impl Theme {
             unlock: "".into(),
             splash: "".into(),
             pointers: "".into(),
-            icon: String::new(),
+            icon: "analog".into(),
+            jingle: "analog".into(),
             columns: "".into(),
             title_text: "".into(),
             title_picture: "".into(),
@@ -355,6 +398,15 @@ impl Theme {
             vignette: 0.6,
             caustics: 0.0,
             wind: 0.0,
+            neon_life: 0.0,
+            confetti: 0.0,
+            fountain: 0.0,
+            live: String::new(),
+            live_mix: 0.0,
+            live_blended: false,
+            column_width: 0.0,
+            band_height: 0.0,
+            bars_full_width: false,
             dark: true,
             pixel: false,
             brackets: false,
@@ -366,7 +418,8 @@ impl Theme {
             unlock: "".into(),
             splash: "".into(),
             pointers: "glass".into(),
-            icon: String::new(),
+            icon: "aero".into(),
+            jingle: "moonlight-aero".into(),
             columns: "".into(),
             title_text: "".into(),
             title_picture: "".into(),
@@ -450,6 +503,15 @@ impl Theme {
             vignette: 0.5,
             caustics: 0.0,
             wind: 0.0,
+            neon_life: 0.0,
+            confetti: 0.0,
+            fountain: 0.0,
+            live: String::new(),
+            live_mix: 0.0,
+            live_blended: false,
+            column_width: 0.0,
+            band_height: 0.0,
+            bars_full_width: false,
             dark: true,
             pixel: false,
             brackets: false,
@@ -461,7 +523,8 @@ impl Theme {
             unlock: "".into(),
             splash: "".into(),
             pointers: "glass".into(),
-            icon: String::new(),
+            icon: "prism".into(),
+            jingle: "prism".into(),
             columns: "".into(),
             title_text: "".into(),
             title_picture: "".into(),
@@ -549,6 +612,15 @@ impl Theme {
             vignette: 0.0,
             caustics: 0.0,
             wind: 0.0,
+            neon_life: 0.0,
+            confetti: 0.0,
+            fountain: 0.0,
+            live: String::new(),
+            live_mix: 0.0,
+            live_blended: false,
+            column_width: 0.0,
+            band_height: 0.0,
+            bars_full_width: false,
             dark: false,
             pixel: true,
             brackets: false,
@@ -560,7 +632,8 @@ impl Theme {
             unlock: "".into(),
             splash: "".into(),
             pointers: "".into(),
-            icon: String::new(),
+            icon: "desktop95".into(),
+            jingle: "grey-desktop-95".into(),
             columns: "".into(),
             title_text: "".into(),
             title_picture: "".into(),
@@ -643,6 +716,15 @@ impl Theme {
             vignette: 0.0,
             caustics: 0.0,
             wind: 0.0,
+            neon_life: 0.35,
+            confetti: 0.6,
+            fountain: 0.5,
+            live: String::new(),
+            live_mix: 0.0,
+            live_blended: false,
+            column_width: 0.0,
+            band_height: 0.0,
+            bars_full_width: false,
             dark: false,
             pixel: false,
             brackets: false,
@@ -655,6 +737,7 @@ impl Theme {
             splash: "mall-day".into(),
             pointers: "mall".into(),
             icon: "pastel".into(),
+            jingle: "mall-day".into(),
             columns: "mall-day".into(),
             title_text: "ＡＵＤＩＦＯＲＭ".into(),
             title_picture: "mall-day-neon".into(),
@@ -674,6 +757,19 @@ impl Theme {
             clock: Some([[59, 42, 92], [159, 240, 214]]),
             chrome: "".into(),
             font: "".into(),
+        }
+    }
+
+    /// The plaza by the clock: open by day, closed after dusk, blending
+    /// over an hour and a half at dusk and dawn.
+    pub fn mall_pastel_95_live() -> Theme {
+        Theme {
+            name: "Mall Pastel '95 Live (モール・パステル '95 ライブ)".into(),
+            live: Theme::mall_pastel_95_night().name,
+            // By the clock: the day's jingle, or after dusk the night's (the
+            // blend takes the night's name with the night).
+            jingle: "mall-day".into(),
+            ..Theme::mall_pastel_95()
         }
     }
 
@@ -737,6 +833,15 @@ impl Theme {
             vignette: 0.0,
             caustics: 0.0,
             wind: 0.0,
+            neon_life: 1.0,
+            confetti: 0.45,
+            fountain: 0.6,
+            live: String::new(),
+            live_mix: 0.0,
+            live_blended: false,
+            column_width: 0.0,
+            band_height: 0.0,
+            bars_full_width: false,
             dark: true,
             pixel: false,
             brackets: false,
@@ -749,6 +854,7 @@ impl Theme {
             splash: "mall-night".into(),
             pointers: "mall".into(),
             icon: "pastel-night".into(),
+            jingle: "mall-night".into(),
             columns: "mall-night".into(),
             title_text: "ＡＵＤＩＦＯＲＭ".into(),
             title_picture: "mall-night-neon".into(),
@@ -831,6 +937,15 @@ impl Theme {
             vignette: 0.3,
             caustics: 0.0,
             wind: 0.0,
+            neon_life: 0.0,
+            confetti: 0.0,
+            fountain: 0.0,
+            live: String::new(),
+            live_mix: 0.0,
+            live_blended: false,
+            column_width: 0.0,
+            band_height: 0.0,
+            bars_full_width: false,
             dark: true,
             pixel: true,
             brackets: false,
@@ -842,7 +957,8 @@ impl Theme {
             unlock: "".into(),
             splash: "".into(),
             pointers: "phosphor".into(),
-            icon: String::new(),
+            icon: "phosphor".into(),
+            jingle: "phosphor".into(),
             columns: "".into(),
             title_text: "".into(),
             title_picture: "".into(),
@@ -925,6 +1041,15 @@ impl Theme {
             vignette: 0.6,
             caustics: 0.55,
             wind: 0.0,
+            neon_life: 0.0,
+            confetti: 0.0,
+            fountain: 0.0,
+            live: String::new(),
+            live_mix: 0.0,
+            live_blended: false,
+            column_width: 0.0,
+            band_height: 0.0,
+            bars_full_width: false,
             dark: true,
             pixel: false,
             brackets: false,
@@ -937,6 +1062,7 @@ impl Theme {
             splash: "undercurrent".into(),
             pointers: "".into(),
             icon: "undercurrent".into(),
+            jingle: "undercurrent".into(),
             columns: "".into(),
             title_text: "".into(),
             title_picture: "title-audiform".into(),

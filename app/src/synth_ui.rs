@@ -39,7 +39,7 @@ const LABEL_W: f32 = 46.0;
 /// A stepped switch's height.
 const SEG_H: f32 = 22.0;
 /// The filter curve's width, and the gap before a drawing.
-const CURVE_W: f32 = 210.0;
+const CURVE_W: f32 = 138.0;
 const DRAW_GAP: f32 = 10.0;
 
 /// What the window's widgets did this frame.
@@ -160,7 +160,7 @@ fn body(ui: &mut egui::Ui, th: &Theme, inst: &mut Instrument, ed: &mut Edit) {
         });
     });
     // …then what shapes it, and the envelopes that move it…
-    let w_filter = sec_w(DRAW_GAP + CURVE_W, 3);
+    let w_filter = sec_w(DRAW_GAP + CURVE_W, 4);
     let w_amp = sec_w(0.0, 3);
     let w_env = WIDTH - w_filter - w_amp - 2.0 * GAP;
     band(ui, "shape", |ui| {
@@ -191,6 +191,18 @@ fn body(ui: &mut egui::Ui, th: &Theme, inst: &mut Instrument, ed: &mut Edit) {
     });
 }
 
+/// The heading a model is listed under in the model picker.
+fn model_group(m: SynthModel) -> &'static str {
+    use SynthModel::*;
+    match m {
+        Default | PolyChorus | BrassPoly | StringMachine => "Poly & Pads",
+        DuskPad | GritDrone => "Poly & Pads",
+        MonoLadder | AcidLine | SyncLead => "Mono & Bass",
+        GlassVerseLead | PrairieLead => "Leads",
+        FmKeys | FrostBell | PulsePluck => "Keys, Bells & Plucks",
+    }
+}
+
 fn model_row(ui: &mut egui::Ui, th: &Theme, inst: &mut Instrument, ed: &mut Edit) {
     ui.horizontal(|ui| {
         ui.label(
@@ -202,20 +214,20 @@ fn model_row(ui: &mut egui::Ui, th: &Theme, inst: &mut Instrument, ed: &mut Edit
         );
         let cur = inst.ext.model;
         let mut pick = None;
-        egui::ComboBox::from_id_salt("synth-model")
-            .selected_text(RichText::new(cur.name()).strong())
-            .width(170.0)
-            .show_ui(ui, |ui| {
-                for m in SynthModel::ALL {
-                    if ui
-                        .selectable_label(m == cur, m.name())
-                        .on_hover_text(m.blurb())
-                        .clicked()
-                    {
-                        pick = Some(m);
-                    }
-                }
-            });
+        let entries: Vec<crate::preset_picker::Entry> = SynthModel::ALL
+            .iter()
+            .map(|&m| {
+                crate::preset_picker::Entry::new(m.name(), model_group(m))
+                    .on(m == cur)
+                    .hover(m.blurb())
+            })
+            .collect();
+        let text = RichText::new(cur.name()).strong();
+        if let Some(crate::preset_picker::Picked::Pick(k)) =
+            crate::preset_picker::show(ui, "synth-model", text, 170.0, &entries, th)
+        {
+            pick = Some(SynthModel::ALL[k]);
+        }
         if let Some(m) = pick {
             *inst = m.preset();
             ed.changed = true;
@@ -306,10 +318,7 @@ fn section(
                             ui.spacing_mut().item_spacing.x = 6.0;
                             if !step.is_empty() {
                                 ui.label(
-                                    RichText::new(step)
-                                        .size(11.0)
-                                        .strong()
-                                        .color(c(th.accent)),
+                                    RichText::new(step).size(11.0).strong().color(c(th.accent)),
                                 );
                             }
                             ui.label(
@@ -678,18 +687,7 @@ fn tone(ui: &mut egui::Ui, inst: &mut Instrument, ed: &mut Edit, iw: f32, kh: f3
             )
         });
         cell(ui, cw, |ui| {
-            knob(
-                ui,
-                ed,
-                "air",
-                "Air",
-                &mut x.air,
-                0.0,
-                1.0,
-                0.0,
-                false,
-                &pct,
-            )
+            knob(ui, ed, "air", "Air", &mut x.air, 0.0, 1.0, 0.0, false, &pct)
         });
         cell_mid(ui, cw, kh, 20.0, |ui| {
             let r = widgets::switch(ui, &mut x.sync, "Sync")
@@ -720,16 +718,7 @@ fn tone(ui: &mut egui::Ui, inst: &mut Instrument, ed: &mut Edit, iw: f32, kh: f3
         });
         cell(ui, cw, |ui| {
             knob(
-                ui,
-                ed,
-                "fm2",
-                "FM 2",
-                &mut x.fm2,
-                0.0,
-                8.0,
-                0.0,
-                false,
-                &plain,
+                ui, ed, "fm2", "FM 2", &mut x.fm2, 0.0, 8.0, 0.0, false, &plain,
             )
         });
         cell(ui, cw, |ui| {
@@ -791,7 +780,7 @@ fn filter(ui: &mut egui::Ui, th: &Theme, inst: &mut Instrument, ed: &mut Edit, i
             ],
         );
     });
-    let cw = (iw - DRAW_GAP - CURVE_W) / 3.0;
+    let cw = (iw - DRAW_GAP - CURVE_W) / 4.0;
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         ui.vertical(|ui| {
@@ -836,6 +825,20 @@ fn filter(ui: &mut egui::Ui, th: &Theme, inst: &mut Instrument, ed: &mut Edit, i
                         0.0,
                         false,
                         &pct,
+                    )
+                });
+                cell(ui, cw, |ui| {
+                    knob(
+                        ui,
+                        ed,
+                        "lowcut",
+                        "Low Cut",
+                        &mut inst.ext.low_cut,
+                        0.0,
+                        5000.0,
+                        0.0,
+                        true,
+                        &|v| if v < 1.0 { "Off".into() } else { hz(v) },
                     )
                 });
             });
@@ -1693,7 +1696,11 @@ fn scope(ui: &mut egui::Ui, th: &Theme, inst: &Instrument, size: egui::Vec2) {
         p.text(
             rect.center(),
             Align2::CENTER_CENTER,
-            if shot.out.is_empty() { "…" } else { "silent at sustain" },
+            if shot.out.is_empty() {
+                "…"
+            } else {
+                "silent at sustain"
+            },
             FontId::proportional(11.0),
             c(th.text_dim),
         );
@@ -1745,6 +1752,16 @@ fn screen(ui: &mut egui::Ui, th: &Theme, size: egui::Vec2) -> (Rect, egui::Paint
 }
 
 /// |H| of the filter at `f` Hz (analog prototypes of the two filters).
+/// The low cut's gain at `f` Hz (one pole; 1 when off).
+fn low_cut(inst: &Instrument, f: f32) -> f32 {
+    let fc = inst.ext.low_cut;
+    if fc <= 0.0 {
+        return 1.0;
+    }
+    let w = f / fc;
+    w / (1.0 + w * w).sqrt()
+}
+
 fn response(inst: &Instrument, f: f32) -> f32 {
     let w = f / inst.cutoff.max(1.0);
     let res = inst.resonance.clamp(0.0, 1.0);
@@ -1819,7 +1836,7 @@ fn filter_curve(ui: &mut egui::Ui, th: &Theme, inst: &Instrument, size: egui::Ve
             .map(|k| {
                 let u = k as f32 / n as f32;
                 let f = (lo + (hi - lo) * u).exp();
-                let db = 20.0 * response(inst, f).max(1e-6).log10();
+                let db = 20.0 * (response(inst, f) * low_cut(inst, f)).max(1e-6).log10();
                 pos2(rect.left() + rect.width() * u, y_of(db))
             })
             .collect();

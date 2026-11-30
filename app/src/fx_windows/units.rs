@@ -123,9 +123,21 @@ fn plate(
     let square = th.bevel.is_some();
     let rad = if square { 0.0 } else { 6.0 };
     let mut shapes = parts::vgrad(rect, rad, c(th.panel_raised), c(th.background));
-    let trim = if th.dark { c(look.trim) } else { ca(look.trim, 120) };
-    shapes.push(Shape::rect_stroke(rect.shrink(1.5), rad, Stroke::new(2.0_f32, trim)));
-    shapes.push(Shape::rect_stroke(rect, rad, Stroke::new(1.0_f32, Color32::from_black_alpha(200))));
+    let trim = if th.dark {
+        c(look.trim)
+    } else {
+        ca(look.trim, 120)
+    };
+    shapes.push(Shape::rect_stroke(
+        rect.shrink(1.5),
+        rad,
+        Stroke::new(2.0_f32, trim),
+    ));
+    shapes.push(Shape::rect_stroke(
+        rect,
+        rad,
+        Stroke::new(1.0_f32, Color32::from_black_alpha(200)),
+    ));
     ui.painter().set(back, Shape::Vec(shapes));
     rect
 }
@@ -138,21 +150,33 @@ fn note(ui: &mut egui::Ui, th: &Theme, w: f32, text: &str) {
 fn led_switch(ui: &mut egui::Ui, th: &Theme, on: bool, label: &str, tip: &str) -> egui::Response {
     let font = FontId::proportional(10.0);
     let text = label.to_uppercase();
-    let tw = ui.fonts(|f| f.layout_no_wrap(text.clone(), font.clone(), Color32::WHITE).size().x);
+    let tw = ui.fonts(|f| {
+        f.layout_no_wrap(text.clone(), font.clone(), Color32::WHITE)
+            .size()
+            .x
+    });
     let (rect, resp) = ui.allocate_exact_size(vec2(tw + 30.0, 22.0), Sense::click());
     let p = ui.painter_at(rect.expand(4.0));
     let hot = resp.hovered();
     let top = lerp(th.panel_raised, th.text, if hot { 0.16 } else { 0.10 });
     let bottom = lerp(th.panel_raised, th.background, 0.5);
     p.add(Shape::mesh(parts::blend(rect, top, bottom)));
-    p.rect_stroke(rect, Rounding::same(3.0), Stroke::new(1.0_f32, Color32::from_black_alpha(200)));
+    p.rect_stroke(
+        rect,
+        Rounding::same(3.0),
+        Stroke::new(1.0_f32, Color32::from_black_alpha(200)),
+    );
     let led = pos2(rect.left() + 12.0, rect.center().y);
     if on {
         p.circle_filled(led, 6.0, ca(th.accent, 50));
         p.circle_filled(led, 3.5, c(th.accent));
     } else {
         p.circle_filled(led, 3.5, lerp(th.accent, th.background, 0.78));
-        p.circle_stroke(led, 3.5, Stroke::new(1.0_f32, Color32::from_black_alpha(160)));
+        p.circle_stroke(
+            led,
+            3.5,
+            Stroke::new(1.0_f32, Color32::from_black_alpha(160)),
+        );
     }
     p.text(
         pos2(rect.left() + 21.0, rect.center().y),
@@ -200,7 +224,10 @@ fn grille(ui: &egui::Ui, plate: Rect) {
         );
     }
     p.line_segment(
-        [pos2(band.left(), band.bottom() + 1.0), pos2(band.right(), band.bottom() + 1.0)],
+        [
+            pos2(band.left(), band.bottom() + 1.0),
+            pos2(band.right(), band.bottom() + 1.0),
+        ],
         Stroke::new(2.0_f32, Color32::from_rgb(0x6b, 0x5f, 0x45)),
     );
 }
@@ -298,9 +325,16 @@ fn amp_section(ui: &mut egui::Ui, th: &Theme, w: f32, title: &str) {
         c(th.accent),
     );
     let tw = text.size().x;
-    p.galley(pos2(r.left(), r.center().y - text.size().y / 2.0), text, c(th.accent));
+    p.galley(
+        pos2(r.left(), r.center().y - text.size().y / 2.0),
+        text,
+        c(th.accent),
+    );
     p.line_segment(
-        [pos2(r.left() + tw + 8.0, r.center().y), pos2(r.right(), r.center().y)],
+        [
+            pos2(r.left() + tw + 8.0, r.center().y),
+            pos2(r.right(), r.center().y),
+        ],
         Stroke::new(1.0_f32, ca(th.text, 40)),
     );
 }
@@ -409,9 +443,13 @@ pub fn amp(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
                 &th,
                 AMP_W,
                 "Capture",
-                sum.model
-                    .as_ref()
-                    .map(|m| (m.name.as_str(), meta.as_deref().unwrap_or(""), m.detail.as_str())),
+                sum.model.as_ref().map(|m| {
+                    (
+                        m.name.as_str(),
+                        meta.as_deref().unwrap_or(""),
+                        m.detail.as_str(),
+                    )
+                }),
                 "None loaded: the rig plays without an amp in it.",
             );
             let warn = |ui: &mut egui::Ui, t: &str| {
@@ -477,22 +515,27 @@ pub fn amp(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
 
             // Amp: the gate and boost before the capture, its tone after.
             amp_section(ui, &th, AMP_W, "Amp");
-            layout::row(ui, AMP_W, &[1.15, 1.1, 1.0, 1.0, 1.0, 1.0, 1.0, 1.1], |ui, i| match i {
-                0 => {
-                    ui.vertical_centered(|ui| {
-                        led_toggle(ui, &th, fx, "gate", "Gate");
-                        ui.add_space(2.0);
-                        fx.knob(ui, "gate_db", 44.0, "Threshold", &[]);
-                    });
-                }
-                1 => fx.knob(ui, "input", 58.0, "", &[]),
-                2 => fx.knob(ui, "boost", 50.0, "", &[]),
-                3 => fx.knob(ui, "tight", 50.0, "", &[]),
-                4 => fx.knob(ui, "bass", 50.0, "", &[]),
-                5 => fx.knob(ui, "middle", 50.0, "", &[]),
-                6 => fx.knob(ui, "treble", 50.0, "", &[]),
-                _ => fx.knob(ui, "output", 58.0, "", &[]),
-            });
+            layout::row(
+                ui,
+                AMP_W,
+                &[1.15, 1.1, 1.0, 1.0, 1.0, 1.0, 1.0, 1.1],
+                |ui, i| match i {
+                    0 => {
+                        ui.vertical_centered(|ui| {
+                            led_toggle(ui, &th, fx, "gate", "Gate");
+                            ui.add_space(2.0);
+                            fx.knob(ui, "gate_db", 44.0, "Threshold", &[]);
+                        });
+                    }
+                    1 => fx.knob(ui, "input", 58.0, "", &[]),
+                    2 => fx.knob(ui, "boost", 50.0, "", &[]),
+                    3 => fx.knob(ui, "tight", 50.0, "", &[]),
+                    4 => fx.knob(ui, "bass", 50.0, "", &[]),
+                    5 => fx.knob(ui, "middle", 50.0, "", &[]),
+                    6 => fx.knob(ui, "treble", 50.0, "", &[]),
+                    _ => fx.knob(ui, "output", 58.0, "", &[]),
+                },
+            );
 
             // Cab: a built-in cabinet, or the loaded response.
             amp_section(ui, &th, AMP_W, "Cab");
@@ -501,8 +544,8 @@ pub fn amp(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
                     led_toggle(ui, &th, fx, "cab", "Cabinet");
-                    let cur = (fx.get("cab_type").round().max(0.0) as usize)
-                        .min(amp_rig::CABS.len() - 1);
+                    let cur =
+                        (fx.get("cab_type").round().max(0.0) as usize).min(amp_rig::CABS.len() - 1);
                     ui.add_enabled_ui(fx.on("cab") && !ir_used, |ui| {
                         egui::ComboBox::from_id_salt(fx.uid.with("cab-type"))
                             .selected_text(amp_rig::CABS[cur])
@@ -604,7 +647,9 @@ const TUBE_W: f32 = 600.0;
 const BIG: f32 = 108.0;
 const SMALL: f32 = 58.0;
 /// Audiform's numbered dial scale.
-const NUMS: [f64; 11] = [0.0, 10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0];
+const NUMS: [f64; 11] = [
+    0.0, 10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0,
+];
 
 /// The title strip: the name in amber capitals and what it is.
 fn tube_title(ui: &mut egui::Ui, th: &Theme, w: f32, name: &str, sub: &str) {
@@ -626,7 +671,10 @@ fn tube_title(ui: &mut egui::Ui, th: &Theme, w: f32, name: &str, sub: &str) {
         );
     });
     let (x, y) = (ui.cursor().left(), ui.cursor().top() + 2.0);
-    ui.painter().line_segment([pos2(x, y), pos2(x + w, y)], Stroke::new(1.0_f32, ca(th.accent, 90)));
+    ui.painter().line_segment(
+        [pos2(x, y), pos2(x + w, y)],
+        Stroke::new(1.0_f32, ca(th.accent, 90)),
+    );
     ui.add_space(GAP_S);
 }
 
@@ -634,7 +682,10 @@ fn tube_title(ui: &mut egui::Ui, th: &Theme, w: f32, name: &str, sub: &str) {
 fn tube_rule(ui: &mut egui::Ui, th: &Theme, w: f32) {
     ui.add_space(2.0);
     let (x, y) = (ui.cursor().left(), ui.cursor().top());
-    ui.painter().line_segment([pos2(x, y), pos2(x + w, y)], Stroke::new(1.0_f32, ca(th.accent, 52)));
+    ui.painter().line_segment(
+        [pos2(x, y), pos2(x + w, y)],
+        Stroke::new(1.0_f32, ca(th.accent, 52)),
+    );
     ui.add_space(6.0);
 }
 
@@ -656,19 +707,36 @@ fn lever(ui: &mut egui::Ui, th: &Theme, fx: &mut Fx, key: &str, a: &str, b: &str
         word(ui, b, on);
         let (r, resp) = ui.allocate_exact_size(vec2(22.0, 30.0), Sense::click());
         let p = ui.painter();
-        p.rect_filled(r, Rounding::same(11.0), lerp(th.panel_raised, th.text, 0.18));
-        p.rect_stroke(r, Rounding::same(11.0), Stroke::new(1.0_f32, Color32::BLACK));
+        p.rect_filled(
+            r,
+            Rounding::same(11.0),
+            lerp(th.panel_raised, th.text, 0.18),
+        );
+        p.rect_stroke(
+            r,
+            Rounding::same(11.0),
+            Stroke::new(1.0_f32, Color32::BLACK),
+        );
         p.circle_filled(r.center(), 6.0, lerp(th.background, [0, 0, 0], 0.4));
         let tip = if on {
             pos2(r.center().x, r.top() + 3.0)
         } else {
             pos2(r.center().x, r.bottom() - 3.0)
         };
-        p.line_segment([r.center(), tip], Stroke::new(6.0_f32, Color32::from_rgb(0x8d, 0x8f, 0x94)));
-        p.line_segment([r.center(), tip], Stroke::new(2.5_f32, Color32::from_rgb(0xe8, 0xe9, 0xec)));
+        p.line_segment(
+            [r.center(), tip],
+            Stroke::new(6.0_f32, Color32::from_rgb(0x8d, 0x8f, 0x94)),
+        );
+        p.line_segment(
+            [r.center(), tip],
+            Stroke::new(2.5_f32, Color32::from_rgb(0xe8, 0xe9, 0xec)),
+        );
         word(ui, a, !on);
         if resp
-            .on_hover_text(format!("{name}: {}. Click to switch.", if on { b } else { a }))
+            .on_hover_text(format!(
+                "{name}: {}. Click to switch.",
+                if on { b } else { a }
+            ))
             .clicked()
         {
             fx.set(key, if on { 0.0 } else { 1.0 });
@@ -690,11 +758,18 @@ fn vu(ui: &mut egui::Ui, id: egui::Id, reading: f64, caption: &str, width: f32) 
     let (outer, _) = ui.allocate_exact_size(vec2(width + 12.0, h + 12.0), Sense::hover());
     let shown = parts::ballistic(ui, id, reading, 0.12);
     let p = ui.painter_at(outer);
-    p.rect_filled(outer, Rounding::same(6.0), Color32::from_rgb(0x14, 0x13, 0x12));
+    p.rect_filled(
+        outer,
+        Rounding::same(6.0),
+        Color32::from_rgb(0x14, 0x13, 0x12),
+    );
     let rect = outer.shrink(6.0);
     // The face: warm cream, brighter low in the middle.
     let mut face = egui::Mesh::default();
-    let (rim, mid) = (Color32::from_rgb(0xd9, 0xbf, 0x86), Color32::from_rgb(0xf6, 0xe7, 0xc1));
+    let (rim, mid) = (
+        Color32::from_rgb(0xd9, 0xbf, 0x86),
+        Color32::from_rgb(0xf6, 0xe7, 0xc1),
+    );
     face.colored_vertex(pos2(rect.center().x, rect.top() + h * 0.85), mid);
     let n = 24;
     for k in 0..=n {
@@ -717,19 +792,30 @@ fn vu(ui: &mut egui::Ui, id: egui::Id, reading: f64, caption: &str, width: f32) 
     let ang = |u: f64| (-48.0 + u * 96.0 - 90.0f64).to_radians() as f32;
     let at = |u: f64, r: f32| pivot + vec2(ang(u).cos(), ang(u).sin()) * r;
     let arc = |from: f64, to: f64| -> Vec<egui::Pos2> {
-        (0..=40).map(|k| at(from + (to - from) * k as f64 / 40.0, radius)).collect()
+        (0..=40)
+            .map(|k| at(from + (to - from) * k as f64 / 40.0, radius))
+            .collect()
     };
     let zero = needle_pos(0.0);
     p.add(Shape::line(arc(0.0, 1.0), Stroke::new(1.4_f32, ink)));
     p.add(Shape::line(arc(zero, 1.0), Stroke::new(4.0_f32, red)));
-    for m in [-20.0, -10.0, -7.0, -5.0, -3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0] {
+    for m in [
+        -20.0, -10.0, -7.0, -5.0, -3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0,
+    ] {
         let u = needle_pos(m);
         let col = if m > 0.0 { red } else { ink };
-        p.line_segment([at(u, radius), at(u, radius + 6.0)], Stroke::new(1.2_f32, col));
+        p.line_segment(
+            [at(u, radius), at(u, radius + 6.0)],
+            Stroke::new(1.2_f32, col),
+        );
         p.text(
             at(u, radius + 14.0),
             Align2::CENTER_CENTER,
-            if m > 0.0 { format!("+{m}") } else { format!("{m}") },
+            if m > 0.0 {
+                format!("+{m}")
+            } else {
+                format!("{m}")
+            },
             FontId::proportional(9.0),
             col,
         );
@@ -742,7 +828,10 @@ fn vu(ui: &mut egui::Ui, id: egui::Id, reading: f64, caption: &str, width: f32) 
         Color32::from_rgb(0x5a, 0x4c, 0x3c),
     );
     let tip = at(needle_pos(shown), radius + 4.0);
-    p.line_segment([pivot, tip], Stroke::new(1.6_f32, Color32::from_rgb(0x1a, 0x15, 0x12)));
+    p.line_segment(
+        [pivot, tip],
+        Stroke::new(1.6_f32, Color32::from_rgb(0x1a, 0x15, 0x12)),
+    );
     let hood = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 14.0), rect.max);
     p.rect_filled(hood, Rounding::ZERO, Color32::from_rgb(0x1c, 0x1a, 0x18));
 }
@@ -825,7 +914,13 @@ pub fn opto(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
     let reading = if out_mode { output_db(env) + 18.0 } else { -gr };
     with_theme(ui, &th, |ui| {
         plate(ui, &th, &TUBE, TUBE_W, 0.0, |ui| {
-            tube_title(ui, &th, TUBE_W, "Opto Leveler", "optical leveling amplifier");
+            tube_title(
+                ui,
+                &th,
+                TUBE_W,
+                "Opto Leveler",
+                "optical leveling amplifier",
+            );
             layout::row(ui, TUBE_W, &[1.0, 1.9, 1.0], |ui, i| match i {
                 0 => fx.knob_fmt(ui, "gain", BIG, "", &NUMS, &|v| format!("{v:.1}")),
                 1 => {
@@ -887,8 +982,18 @@ fn slider_row(ui: &mut egui::Ui, th: &Theme, fx: &mut Fx, key: &str, marks: &[f6
     let x_of = |t: f32| track.left() + t.clamp(0.0, 1.0) * track.width();
     for &m in marks {
         let x = x_of(pos(m));
-        let t = if m.abs() >= 1000.0 { format!("{}k", m / 1000.0) } else { format!("{m}") };
-        p.text(pos2(x, track.top() - 4.0), Align2::CENTER_BOTTOM, t, FontId::proportional(9.0), c(th.text_dim));
+        let t = if m.abs() >= 1000.0 {
+            format!("{}k", m / 1000.0)
+        } else {
+            format!("{m}")
+        };
+        p.text(
+            pos2(x, track.top() - 4.0),
+            Align2::CENTER_BOTTOM,
+            t,
+            FontId::proportional(9.0),
+            c(th.text_dim),
+        );
         p.line_segment(
             [pos2(x, track.bottom() + 3.0), pos2(x, track.bottom() + 7.0)],
             Stroke::new(1.0_f32, ca(th.text_dim, 170)),
@@ -902,17 +1007,27 @@ fn slider_row(ui: &mut egui::Ui, th: &Theme, fx: &mut Fx, key: &str, marks: &[f6
         Rounding::same(2.0),
         c(th.accent),
     );
-    let hit = Rect::from_min_max(pos2(track.left() - 8.0, rect.top() + 8.0), pos2(track.right() + 8.0, rect.bottom()));
+    let hit = Rect::from_min_max(
+        pos2(track.left() - 8.0, rect.top() + 8.0),
+        pos2(track.right() + 8.0, rect.bottom()),
+    );
     let resp = ui
         .interact(hit, fx.uid.with(("slider", key)), Sense::click_and_drag())
         .on_hover_text(format!("{}. Double-click to reset.", ctl.name));
     let hot = resp.hovered() || resp.dragged();
     let knob = pos2(x_of(at), track.center().y);
     p.circle_filled(knob, if hot { 7.5 } else { 6.5 }, c(th.panel_raised));
-    p.circle_stroke(knob, if hot { 7.5 } else { 6.5 }, Stroke::new(2.0_f32, if hot { c(th.accent) } else { c(th.text) }));
+    p.circle_stroke(
+        knob,
+        if hot { 7.5 } else { 6.5 },
+        Stroke::new(2.0_f32, if hot { c(th.accent) } else { c(th.text) }),
+    );
     if resp.double_clicked() {
         fx.set(key, ctl.default);
-    } else if let Some(pp) = resp.interact_pointer_pos().filter(|_| resp.dragged() || resp.clicked()) {
+    } else if let Some(pp) = resp
+        .interact_pointer_pos()
+        .filter(|_| resp.dragged() || resp.clicked())
+    {
         let fine = ui.input(|i| i.modifiers.ctrl || i.modifiers.shift);
         let t = if fine && resp.dragged() {
             at + resp.drag_delta().x / track.width().max(1.0) * 0.1
@@ -929,14 +1044,24 @@ fn slider_row(ui: &mut egui::Ui, th: &Theme, fx: &mut Fx, key: &str, marks: &[f6
     if resp.drag_stopped() {
         fx.released = true;
     }
-    let well = Rect::from_min_size(pos2(rect.right() - BOX_W, rect.center().y - 5.0), vec2(BOX_W, 18.0));
+    let well = Rect::from_min_size(
+        pos2(rect.right() - BOX_W, rect.center().y - 5.0),
+        vec2(BOX_W, 18.0),
+    );
     let mut bv = f64::from(fx.vals[k]);
     let unit = ctl.unit.clone();
     let b = ui
         .allocate_new_ui(egui::UiBuilder::new().max_rect(well), |ui| {
-            widgets::value_box(ui, fx.uid.with(("box", key)), &mut bv, ctl.min, ctl.max, ctl.log, BOX_W, &|v| {
-                widgets::fmt_unit(v, &unit)
-            })
+            widgets::value_box(
+                ui,
+                fx.uid.with(("box", key)),
+                &mut bv,
+                ctl.min,
+                ctl.max,
+                ctl.log,
+                BOX_W,
+                &|v| widgets::fmt_unit(v, &unit),
+            )
         })
         .inner;
     if b.changed() {
@@ -1001,9 +1126,38 @@ mod tests {
                 assert!(info.param(k).is_some(), "{id} {k}");
             }
         };
-        has("af.amp_model", &["gate", "gate_db", "input", "bass", "middle", "treble", "output", "level", "cab"]);
-        has("af.tube_preamp", &["input", "drive", "transformer", "output", "low", "high", "mix"]);
-        has("af.opto_leveler", &["gain", "peak", "mode", "meter", "emphasis", "tube", "mix"]);
-        has("af.limiter", &["detect", "ceiling", "input_boost", "lookahead", "release", "linked"]);
+        has(
+            "af.amp_model",
+            &[
+                "gate", "gate_db", "input", "bass", "middle", "treble", "output", "level", "cab",
+            ],
+        );
+        has(
+            "af.tube_preamp",
+            &[
+                "input",
+                "drive",
+                "transformer",
+                "output",
+                "low",
+                "high",
+                "mix",
+            ],
+        );
+        has(
+            "af.opto_leveler",
+            &["gain", "peak", "mode", "meter", "emphasis", "tube", "mix"],
+        );
+        has(
+            "af.limiter",
+            &[
+                "detect",
+                "ceiling",
+                "input_boost",
+                "lookahead",
+                "release",
+                "linked",
+            ],
+        );
     }
 }

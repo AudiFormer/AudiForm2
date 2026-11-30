@@ -22,7 +22,7 @@ pub fn scale_aware(dpi: u32, override_: Option<&str>) -> bool {
 }
 
 #[cfg(windows)]
-pub use win::{pump_messages, Window};
+pub use win::{pump_messages, View, Window};
 
 /// The VST 3 key code (`VirtualKeyCodes`) of a Windows virtual key; 0 for
 /// a key that is a plain character.
@@ -88,8 +88,10 @@ mod win {
     use windows_sys::Win32::Graphics::Gdi::*;
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::HiDpi::{
-        GetDpiForMonitor, SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
-        DPI_AWARENESS_CONTEXT_UNAWARE, MDT_EFFECTIVE_DPI,
+        AdjustWindowRectExForDpi, GetDpiForMonitor, GetDpiForWindow,
+        GetWindowDpiAwarenessContext, SetThreadDpiAwarenessContext,
+        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, DPI_AWARENESS_CONTEXT_UNAWARE,
+        MDT_EFFECTIVE_DPI,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -105,8 +107,45 @@ mod win {
     /// Strip height at 96 DPI.
     const STRIP: i32 = 22;
 
+    /// What a plug-in window needs from the plug-in's view: a VST3
+    /// `IPlugView`, or a VST 2 plug-in's editor.
+    pub trait View {
+        /// The window's view area is now `w` by `h`.
+        unsafe fn on_size(&self, w: i32, h: i32);
+        /// A key on our own window; true when the plug-in took it.
+        unsafe fn key(&self, down: bool, ch: u16, code: i16, mods: i16) -> bool;
+        /// The window is going: the plug-in lets go of it.
+        unsafe fn removed(&self);
+    }
+
+    struct Vst3View(ComPtr<IPlugView>);
+
+    impl View for Vst3View {
+        unsafe fn on_size(&self, w: i32, h: i32) {
+            let mut r = ViewRect {
+                left: 0,
+                top: 0,
+                right: w,
+                bottom: h,
+            };
+            self.0.onSize(&mut r);
+        }
+        unsafe fn key(&self, down: bool, ch: u16, code: i16, mods: i16) -> bool {
+            let r = if down {
+                self.0.onKeyDown(ch, code, mods)
+            } else {
+                self.0.onKeyUp(ch, code, mods)
+            };
+            r == kResultTrue
+        }
+        unsafe fn removed(&self) {
+            self.0.setFrame(std::ptr::null_mut());
+            self.0.removed();
+        }
+    }
+
     struct State {
-        view: ComPtr<IPlugView>,
+        view: Box<dyn View>,
         child: HWND,
         strip: i32,
         bypassed: Cell<bool>,
@@ -155,7 +194,24 @@ mod win {
         }
     }
 
+    /// Runs `f` in window `hwnd`'s DPI awareness, so sizes given in its
+    /// units (pixels for an aware window, 96-DPI units for a stretched
+    /// one) mean the same to Windows. The host's own thread is unaware;
+    /// without this an aware window resized from it came out scaled.
+    unsafe fn in_dpi_of<T>(hwnd: HWND, f: impl FnOnce() -> T) -> T {
+        let old = SetThreadDpiAwarenessContext(GetWindowDpiAwarenessContext(hwnd));
+        let r = f();
+        if !old.is_null() {
+            SetThreadDpiAwarenessContext(old);
+        }
+        r
+    }
+
     unsafe fn fit_top(top: HWND, w: i32, h: i32) {
+        in_dpi_of(top, || fit_top_now(top, w, h));
+    }
+
+    unsafe fn fit_top_now(top: HWND, w: i32, h: i32) {
         let style = GetWindowLongW(top, GWL_STYLE) as u32;
         let ex = GetWindowLongW(top, GWL_EXSTYLE) as u32;
         let mut rc = RECT {
@@ -164,7 +220,7 @@ mod win {
             right: w.max(100),
             bottom: h.max(60),
         };
-        AdjustWindowRectEx(&mut rc, style, 0, ex);
+        AdjustWindowRectExForDpi(&mut rc, style, 0, ex, GetDpiForWindow(top));
         SetWindowPos(
             top,
             std::ptr::null_mut(),
@@ -177,6 +233,10 @@ mod win {
     }
 
     unsafe fn fit_child(top: HWND, st: &State) {
+        in_dpi_of(top, || fit_child_now(top, st));
+    }
+
+    unsafe fn fit_child_now(top: HWND, st: &State) {
         let mut rc: RECT = std::mem::zeroed();
         GetClientRect(top, &mut rc);
         let w = rc.right - rc.left;
@@ -304,13 +364,7 @@ mod win {
                     if st.resizable && !st.following.get() {
                         let mut rc: RECT = std::mem::zeroed();
                         GetClientRect(st.child, &mut rc);
-                        let mut r = ViewRect {
-                            left: 0,
-                            top: 0,
-                            right: rc.right,
-                            bottom: rc.bottom,
-                        };
-                        st.view.onSize(&mut r);
+                        st.view.on_size(rc.right, rc.bottom);
                     }
                 }
                 0
@@ -425,7 +479,7 @@ mod win {
     pub struct Window {
         top: HWND,
         state: *mut State,
-        _frame: ComWrapper<Frame>,
+        _frame: Option<ComWrapper<Frame>>,
     }
 
     impl Window {
@@ -489,7 +543,7 @@ mod win {
                 right: w,
                 bottom: h + strip,
             };
-            AdjustWindowRectEx(&mut rc, style, 0, 0);
+            AdjustWindowRectExForDpi(&mut rc, style, 0, 0, if aware { dpi } else { 96 });
             let inst = GetModuleHandleW(std::ptr::null());
             let class = wide(TOP_CLASS);
             let name = wide(title);
@@ -528,7 +582,7 @@ mod win {
             );
             SetThreadDpiAwarenessContext(old);
             let state = Box::into_raw(Box::new(State {
-                view: view.clone(),
+                view: Box::new(Vst3View(view.clone())),
                 child,
                 strip,
                 bypassed: Cell::new(bypassed),
@@ -559,8 +613,178 @@ mod win {
             Ok(Window {
                 top,
                 state,
-                _frame: frame,
+                _frame: Some(frame),
             })
+        }
+
+        /// A window for a VST 2 plug-in's editor: `attach` is handed the
+        /// view window (an HWND) to open the editor in, and returns its
+        /// size, or None when it would not open. DPI aware or stretched by
+        /// the same rule as a VST3 window ([`super::scale_aware`]): VST 2
+        /// has no way to tell a plug-in the screen's scale, and a plug-in
+        /// that scales itself (JUCE) in a stretched window at an in-between
+        /// scale (115%) drew small and off to one side, or too big and
+        /// cut off. Aware, sizes are pixels and the plug-in sees the
+        /// screen as it is.
+        #[allow(clippy::too_many_arguments)]
+        pub fn open_with(
+            view: Box<dyn View>,
+            size: (i32, i32),
+            resizable: bool,
+            title: &str,
+            owner: u64,
+            bypassed: bool,
+            edits: Edits,
+            attach: &mut dyn FnMut(HWND) -> Option<(i32, i32)>,
+        ) -> Result<Window, String> {
+            unsafe {
+                register();
+                let owner = owner as HWND;
+                let dpi = monitor_dpi(owner);
+                let aware =
+                    super::scale_aware(dpi, std::env::var("AF2_PLUGIN_DPI").ok().as_deref());
+                let old = SetThreadDpiAwarenessContext(if aware {
+                    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+                } else {
+                    DPI_AWARENESS_CONTEXT_UNAWARE
+                });
+                let strip = if aware {
+                    (STRIP as f32 * dpi as f32 / 96.0).round() as i32
+                } else {
+                    STRIP
+                };
+                let (w, h) = (size.0.max(100), size.1.max(60));
+                let mut style =
+                    WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
+                if resizable {
+                    style |= WS_THICKFRAME | WS_MAXIMIZEBOX;
+                }
+                let mut rc = RECT {
+                    left: 0,
+                    top: 0,
+                    right: w,
+                    bottom: h + strip,
+                };
+                AdjustWindowRectExForDpi(&mut rc, style, 0, 0, if aware { dpi } else { 96 });
+                let inst = GetModuleHandleW(std::ptr::null());
+                let class = wide(TOP_CLASS);
+                let name = wide(title);
+                let top = CreateWindowExW(
+                    0,
+                    class.as_ptr(),
+                    name.as_ptr(),
+                    style,
+                    CW_USEDEFAULT,
+                    CW_USEDEFAULT,
+                    rc.right - rc.left,
+                    rc.bottom - rc.top,
+                    owner,
+                    std::ptr::null_mut(),
+                    inst,
+                    std::ptr::null(),
+                );
+                if top.is_null() {
+                    SetThreadDpiAwarenessContext(old);
+                    return Err("The window could not be made.".into());
+                }
+                let vclass = wide(VIEW_CLASS);
+                let child = CreateWindowExW(
+                    0,
+                    vclass.as_ptr(),
+                    std::ptr::null(),
+                    WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
+                    0,
+                    0,
+                    w,
+                    h,
+                    top,
+                    std::ptr::null_mut(),
+                    inst,
+                    std::ptr::null(),
+                );
+                let state = Box::into_raw(Box::new(State {
+                    view,
+                    child,
+                    strip,
+                    bypassed: Cell::new(bypassed),
+                    resizable,
+                    edits,
+                    following: Cell::new(false),
+                    last_focus: Cell::new(std::ptr::null_mut()),
+                }));
+                SetWindowLongPtrW(top, GWLP_USERDATA, state as isize);
+                let opened = attach(child);
+                SetThreadDpiAwarenessContext(old);
+                let Some((w2, h2)) = opened else {
+                    SetWindowLongPtrW(top, GWLP_USERDATA, 0);
+                    DestroyWindow(top);
+                    drop(Box::from_raw(state));
+                    return Err("The plug-in would not open its window.".into());
+                };
+                let window = Window {
+                    top,
+                    state,
+                    _frame: None,
+                };
+                if (w2, h2) != (w, h) && w2 > 0 && h2 > 0 {
+                    window.resize(w2, h2);
+                }
+                // Some size their own window on opening without saying.
+                window.follow_plugin();
+                ShowWindow(top, SW_SHOW);
+                SetForegroundWindow(top);
+                give_focus(top, &*state);
+                Ok(window)
+            }
+        }
+
+        /// The plug-in asked for a view of `w` by `h`.
+        pub fn resize(&self, w: i32, h: i32) {
+            unsafe {
+                let st = &*self.state;
+                st.following.set(true);
+                fit_top(self.top, w, h + st.strip);
+                st.following.set(false);
+                fit_child(self.top, st);
+            }
+        }
+
+        /// Fits the window to the plug-in's own window inside it, when the
+        /// plug-in sized that itself without asking (a VST 2 editor
+        /// switched to a bigger view, or scaling itself): otherwise it is
+        /// cut off at the right and bottom, or leaves a band. For windows
+        /// the user cannot resize. True when it changed.
+        pub fn follow_plugin(&self) -> bool {
+            unsafe {
+                let st = &*self.state;
+                if st.resizable {
+                    return false;
+                }
+                in_dpi_of(self.top, || {
+                    let c = GetWindow(st.child, GW_CHILD);
+                    if c.is_null() || IsWindowVisible(c) == 0 {
+                        return false;
+                    }
+                    let mut r: RECT = std::mem::zeroed();
+                    GetWindowRect(c, &mut r);
+                    let (w, h) = (r.right - r.left, r.bottom - r.top);
+                    let mut v: RECT = std::mem::zeroed();
+                    GetClientRect(st.child, &mut v);
+                    if w < 50 || h < 30 || (w, h) == (v.right, v.bottom) {
+                        return false;
+                    }
+                    st.following.set(true);
+                    fit_top_now(self.top, w, h + st.strip);
+                    st.following.set(false);
+                    fit_child_now(self.top, st);
+                    true
+                })
+            }
+        }
+
+        /// Whether the window is showing (not hidden or minimised).
+        pub fn visible(&self) -> bool {
+            unsafe { IsWindowVisible(self.top) != 0 && IsIconic(self.top) == 0 }
         }
 
         pub fn set_bypassed(&self, b: bool) {
@@ -600,7 +824,6 @@ mod win {
         fn drop(&mut self) {
             unsafe {
                 let st = &*self.state;
-                st.view.setFrame(std::ptr::null_mut());
                 st.view.removed();
                 SetWindowLongPtrW(self.top, GWLP_USERDATA, 0);
                 DestroyWindow(self.top);
@@ -675,12 +898,7 @@ mod win {
             mods |= 4;
         }
         let k = key as u32 as u16;
-        let r = if down {
-            st.view.onKeyDown(k, code, mods)
-        } else {
-            st.view.onKeyUp(k, code, mods)
-        };
-        r == kResultTrue
+        st.view.key(down, k, code, mods)
     }
 
     /// Space (no Ctrl or Alt) in a plug-in window, outside a text box,

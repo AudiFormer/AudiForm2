@@ -404,7 +404,12 @@ impl Palette {
     /// (what the theme looks like, rather than its Phase scope's pair), on
     /// its waveform background. `low`/`high`, the user's own Phase colours
     /// when they chose some, come first.
-    pub fn for_theme(scheme: Scheme, low: Option<Rgb>, high: Option<Rgb>, th: &crate::theme::Theme) -> Palette {
+    pub fn for_theme(
+        scheme: Scheme,
+        low: Option<Rgb>,
+        high: Option<Rgb>,
+        th: &crate::theme::Theme,
+    ) -> Palette {
         if scheme != Scheme::Theme {
             return Palette::new(scheme, low, high);
         }
@@ -429,8 +434,16 @@ impl Palette {
     /// dark backdrop): floors, walls and rooms a step off the background.
     pub fn step(&self, k: f32) -> [f32; 3] {
         let b = self.back;
-        let to = if b[0] + b[1] + b[2] < 384.0 { 255.0 } else { 0.0 };
-        [b[0] + (to - b[0]) * k, b[1] + (to - b[1]) * k, b[2] + (to - b[2]) * k]
+        let to = if b[0] + b[1] + b[2] < 384.0 {
+            255.0
+        } else {
+            0.0
+        };
+        [
+            b[0] + (to - b[0]) * k,
+            b[1] + (to - b[1]) * k,
+            b[2] + (to - b[2]) * k,
+        ]
     }
 
     pub fn at(&self, t: f32) -> [f32; 3] {
@@ -1485,23 +1498,111 @@ struct Pose {
 const MOVES: [[Pose; 2]; 4] = [
     // The noodle: arms rolling out and in, knees bent wide.
     [
-        Pose { upper_l: 1.1, lower_l: -1.4, upper_r: 0.6, lower_r: -0.5, hip_l: 0.35, knee_l: -0.5, hip_r: 0.35, knee_r: -0.5, lean: -0.08, dip: 0.0 },
-        Pose { upper_l: 0.6, lower_l: -0.5, upper_r: 1.1, lower_r: -1.4, hip_l: 0.35, knee_l: -0.5, hip_r: 0.35, knee_r: -0.5, lean: 0.08, dip: 0.6 },
+        Pose {
+            upper_l: 1.1,
+            lower_l: -1.4,
+            upper_r: 0.6,
+            lower_r: -0.5,
+            hip_l: 0.35,
+            knee_l: -0.5,
+            hip_r: 0.35,
+            knee_r: -0.5,
+            lean: -0.08,
+            dip: 0.0,
+        },
+        Pose {
+            upper_l: 0.6,
+            lower_l: -0.5,
+            upper_r: 1.1,
+            lower_r: -1.4,
+            hip_l: 0.35,
+            knee_l: -0.5,
+            hip_r: 0.35,
+            knee_r: -0.5,
+            lean: 0.08,
+            dip: 0.6,
+        },
     ],
     // The wave: one arm up over the head, swaying.
     [
-        Pose { upper_l: 2.6, lower_l: 0.5, upper_r: 0.4, lower_r: -0.3, hip_l: 0.2, knee_l: -0.2, hip_r: 0.45, knee_r: -0.8, lean: -0.12, dip: 0.3 },
-        Pose { upper_l: 2.2, lower_l: -0.6, upper_r: 0.5, lower_r: -0.6, hip_l: 0.45, knee_l: -0.8, hip_r: 0.2, knee_r: -0.2, lean: 0.1, dip: 0.7 },
+        Pose {
+            upper_l: 2.6,
+            lower_l: 0.5,
+            upper_r: 0.4,
+            lower_r: -0.3,
+            hip_l: 0.2,
+            knee_l: -0.2,
+            hip_r: 0.45,
+            knee_r: -0.8,
+            lean: -0.12,
+            dip: 0.3,
+        },
+        Pose {
+            upper_l: 2.2,
+            lower_l: -0.6,
+            upper_r: 0.5,
+            lower_r: -0.6,
+            hip_l: 0.45,
+            knee_l: -0.8,
+            hip_r: 0.2,
+            knee_r: -0.2,
+            lean: 0.1,
+            dip: 0.7,
+        },
     ],
     // The squat bounce: hands on knees, sinking and rising.
     [
-        Pose { upper_l: 0.5, lower_l: -0.9, upper_r: 0.5, lower_r: -0.9, hip_l: 0.55, knee_l: -1.0, hip_r: 0.55, knee_r: -1.0, lean: 0.0, dip: 1.0 },
-        Pose { upper_l: 0.7, lower_l: -0.3, upper_r: 0.7, lower_r: -0.3, hip_l: 0.25, knee_l: -0.3, hip_r: 0.25, knee_r: -0.3, lean: 0.0, dip: 0.0 },
+        Pose {
+            upper_l: 0.5,
+            lower_l: -0.9,
+            upper_r: 0.5,
+            lower_r: -0.9,
+            hip_l: 0.55,
+            knee_l: -1.0,
+            hip_r: 0.55,
+            knee_r: -1.0,
+            lean: 0.0,
+            dip: 1.0,
+        },
+        Pose {
+            upper_l: 0.7,
+            lower_l: -0.3,
+            upper_r: 0.7,
+            lower_r: -0.3,
+            hip_l: 0.25,
+            knee_l: -0.3,
+            hip_r: 0.25,
+            knee_r: -0.3,
+            lean: 0.0,
+            dip: 0.0,
+        },
     ],
     // The sprinkler: both arms out, turning side to side.
     [
-        Pose { upper_l: 1.6, lower_l: 0.2, upper_r: 1.5, lower_r: 1.2, hip_l: 0.3, knee_l: -0.4, hip_r: 0.3, knee_r: -0.4, lean: -0.15, dip: 0.2 },
-        Pose { upper_l: 1.5, lower_l: 1.2, upper_r: 1.6, lower_r: 0.2, hip_l: 0.3, knee_l: -0.4, hip_r: 0.3, knee_r: -0.4, lean: 0.15, dip: 0.5 },
+        Pose {
+            upper_l: 1.6,
+            lower_l: 0.2,
+            upper_r: 1.5,
+            lower_r: 1.2,
+            hip_l: 0.3,
+            knee_l: -0.4,
+            hip_r: 0.3,
+            knee_r: -0.4,
+            lean: -0.15,
+            dip: 0.2,
+        },
+        Pose {
+            upper_l: 1.5,
+            lower_l: 1.2,
+            upper_r: 1.6,
+            lower_r: 0.2,
+            hip_l: 0.3,
+            knee_l: -0.4,
+            hip_r: 0.3,
+            knee_r: -0.4,
+            lean: 0.15,
+            dip: 0.5,
+        },
     ],
 ];
 
@@ -1541,9 +1642,23 @@ impl Visual for Dancer {
         let tv_h = tv_w * 0.78;
         let (tx, ty) = ((w - tv_w) / 2.0, (h - tv_h) / 2.0 - h * 0.02);
         let body = [150.0, 152.0, 160.0];
-        cv.fill_rect(tx + tv_w * 0.18, ty + tv_h, tv_w * 0.64, tv_h * 0.05, [40.0, 40.0, 46.0], 1.0);
+        cv.fill_rect(
+            tx + tv_w * 0.18,
+            ty + tv_h,
+            tv_w * 0.64,
+            tv_h * 0.05,
+            [40.0, 40.0, 46.0],
+            1.0,
+        );
         cv.fill_rect(tx, ty, tv_w, tv_h, body, 1.0);
-        cv.fill_rect(tx, ty + tv_h * 0.86, tv_w, tv_h * 0.14, [128.0, 130.0, 138.0], 1.0);
+        cv.fill_rect(
+            tx,
+            ty + tv_h * 0.86,
+            tv_w,
+            tv_h * 0.14,
+            [128.0, 130.0, 138.0],
+            1.0,
+        );
         // Speaker grilles either side of the screen.
         let grille = [118.0, 120.0, 128.0];
         for side in [0.0f32, 1.0] {
@@ -1561,12 +1676,40 @@ impl Visual for Dancer {
             }
         }
         // Knobs and the tape slot along the bottom.
-        cv.ring(tx + tv_w * 0.16, ty + tv_h * 0.93, tv_w * 0.018, 2.0, [60.0, 60.0, 66.0], 1.0);
-        cv.ring(tx + tv_w * 0.2, ty + tv_h * 0.93, tv_w * 0.012, 2.0, [60.0, 60.0, 66.0], 1.0);
-        cv.fill_rect(tx + tv_w * 0.3, ty + tv_h * 0.905, tv_w * 0.42, tv_h * 0.05, [110.0, 112.0, 120.0], 1.0);
+        cv.ring(
+            tx + tv_w * 0.16,
+            ty + tv_h * 0.93,
+            tv_w * 0.018,
+            2.0,
+            [60.0, 60.0, 66.0],
+            1.0,
+        );
+        cv.ring(
+            tx + tv_w * 0.2,
+            ty + tv_h * 0.93,
+            tv_w * 0.012,
+            2.0,
+            [60.0, 60.0, 66.0],
+            1.0,
+        );
+        cv.fill_rect(
+            tx + tv_w * 0.3,
+            ty + tv_h * 0.905,
+            tv_w * 0.42,
+            tv_h * 0.05,
+            [110.0, 112.0, 120.0],
+            1.0,
+        );
         // The screen, faintly lit in the scheme's colour.
         let (sx, sy, sw, sh) = (tx + tv_w * 0.16, ty + tv_h * 0.07, tv_w * 0.68, tv_h * 0.74);
-        cv.fill_rect(sx - 4.0, sy - 4.0, sw + 8.0, sh + 8.0, [70.0, 70.0, 80.0], 1.0);
+        cv.fill_rect(
+            sx - 4.0,
+            sy - 4.0,
+            sw + 8.0,
+            sh + 8.0,
+            [70.0, 70.0, 80.0],
+            1.0,
+        );
         cv.fill_rect(sx, sy, sw, sh, [6.0, 6.0, 10.0], 1.0);
         let tint = pal.css(a.tk(0.02));
         cv.fill_rect(sx, sy, sw, sh, tint, 0.04 + a.level * 0.05);
@@ -1586,7 +1729,18 @@ impl Visual for Dancer {
         self.blend = (self.blend + dt * 1.2).min(1.0);
         let now = pose_of(self.step, self.phase);
         let was = pose_of(self.step + MOVES.len() - 1, self.phase);
-        let calm = Pose { upper_l: 0.35, lower_l: -0.2, upper_r: 0.35, lower_r: -0.2, hip_l: 0.15, knee_l: -0.15, hip_r: 0.15, knee_r: -0.15, lean: 0.0, dip: 0.2 };
+        let calm = Pose {
+            upper_l: 0.35,
+            lower_l: -0.2,
+            upper_r: 0.35,
+            lower_r: -0.2,
+            hip_l: 0.15,
+            knee_l: -0.15,
+            hip_r: 0.15,
+            knee_r: -0.15,
+            lean: 0.0,
+            dip: 0.2,
+        };
         let dancing = mix_pose(&was, &now, self.blend);
         let p = mix_pose(&calm, &dancing, (0.25 + lively * 1.5).min(1.0));
         self.wobble += dt * (2.0 + a.treble * 14.0);
@@ -1624,7 +1778,14 @@ impl Visual for Dancer {
             cv.segment(k, f, limb * 0.9, true, shade, 1.0);
             // A little three-toed foot, toes pointed down (it floats).
             for t in [-0.35f32, 0.0, 0.35] {
-                cv.segment(f, (f.0 + dir * u * 0.15 + t * u * 0.3, f.1 + u * 0.3), limb * 0.45, true, shade, 1.0);
+                cv.segment(
+                    f,
+                    (f.0 + dir * u * 0.15 + t * u * 0.3, f.1 + u * 0.3),
+                    limb * 0.45,
+                    true,
+                    shade,
+                    1.0,
+                );
             }
         }
         // Body: a soft pear.
@@ -1665,9 +1826,21 @@ impl Visual for Dancer {
             let ey = head.1 + hr * 0.02;
             let er = hr * 0.3 * open.max(0.15);
             cv.disc(ex, ey, er, [8.0, 8.0, 14.0], 1.0);
-            cv.disc(ex + dir * er * 0.35, ey - er * 0.2, er * 0.9, [8.0, 8.0, 14.0], 1.0);
+            cv.disc(
+                ex + dir * er * 0.35,
+                ey - er * 0.2,
+                er * 0.9,
+                [8.0, 8.0, 14.0],
+                1.0,
+            );
             if open > 0.5 {
-                cv.disc(ex - er * 0.3, ey - er * 0.35, er * 0.22, [240.0, 240.0, 250.0], 0.9);
+                cv.disc(
+                    ex - er * 0.3,
+                    ey - er * 0.35,
+                    er * 0.22,
+                    [240.0, 240.0, 250.0],
+                    0.9,
+                );
             }
         }
         // A little round mouth that sings with the loudness.
@@ -1682,8 +1855,22 @@ impl Visual for Dancer {
         }
         for k in 0..6 {
             let inset = k as f32 * u * 0.12;
-            cv.fill_rect(sx + inset, sy + inset, sw - inset * 2.0, u * 0.12, [0.0, 0.0, 0.0], 0.12);
-            cv.fill_rect(sx + inset, sy + sh - inset - u * 0.12, sw - inset * 2.0, u * 0.12, [0.0, 0.0, 0.0], 0.12);
+            cv.fill_rect(
+                sx + inset,
+                sy + inset,
+                sw - inset * 2.0,
+                u * 0.12,
+                [0.0, 0.0, 0.0],
+                0.12,
+            );
+            cv.fill_rect(
+                sx + inset,
+                sy + sh - inset - u * 0.12,
+                sw - inset * 2.0,
+                u * 0.12,
+                [0.0, 0.0, 0.0],
+                0.12,
+            );
         }
     }
 }
@@ -1838,7 +2025,10 @@ fn panel(ui: &mut egui::Ui, st: &mut State, v: &mut Visualizer) {
     // Only as wide as the card shows, inside the window: the panel can be
     // handed more width than is visible (when the dock is wider than the
     // window), and then the controls overflow and the picture is cut off.
-    let shown = ui.max_rect().intersect(ui.clip_rect()).intersect(ui.ctx().screen_rect());
+    let shown = ui
+        .max_rect()
+        .intersect(ui.clip_rect())
+        .intersect(ui.ctx().screen_rect());
     if shown.width() > 0.0 {
         ui.set_max_width(shown.width());
     }
@@ -1847,7 +2037,11 @@ fn panel(ui: &mut egui::Ui, st: &mut State, v: &mut Visualizer) {
     // and a new row starts when the next pair would not fit.
     let font = egui::TextStyle::Body.resolve(ui.style());
     let text_w = |ui: &egui::Ui, t: &str| {
-        ui.fonts(|f| f.layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE).size().x)
+        ui.fonts(|f| {
+            f.layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE)
+                .size()
+                .x
+        })
     };
     let gap = ui.spacing().item_spacing.x;
     let widths = [
@@ -2144,7 +2338,10 @@ mod tests {
         // The user's own Phase colours come first; other schemes keep their own.
         let own = Palette::for_theme(Scheme::Theme, Some([0, 0, 255]), Some([0, 255, 0]), &th);
         assert!((own.at(0.0)[2] - 255.0).abs() < 1.5);
-        assert_eq!(Palette::for_theme(Scheme::Fire, None, None, &th).back, BACKDROP);
+        assert_eq!(
+            Palette::for_theme(Scheme::Fire, None, None, &th).back,
+            BACKDROP
+        );
     }
 
     #[test]

@@ -22,8 +22,8 @@ impl Comb {
     #[inline]
     fn tick(&mut self, x: f32, feedback: f32, damp: f32) -> f32 {
         let y = self.buf[self.pos];
-        self.store = y * (1.0 - damp) + self.store * damp;
-        self.buf[self.pos] = x + self.store * feedback;
+        self.store = crate::live::flush(y * (1.0 - damp) + self.store * damp);
+        self.buf[self.pos] = crate::live::flush(x + self.store * feedback);
         self.pos += 1;
         if self.pos == self.buf.len() {
             self.pos = 0;
@@ -42,7 +42,7 @@ impl Allpass {
     fn tick(&mut self, x: f32) -> f32 {
         let b = self.buf[self.pos];
         let y = b - x;
-        self.buf[self.pos] = x + b * 0.5;
+        self.buf[self.pos] = crate::live::flush(x + b * 0.5);
         self.pos += 1;
         if self.pos == self.buf.len() {
             self.pos = 0;

@@ -253,7 +253,11 @@ fn new_file_window(ctx: &egui::Context, st: &mut State) {
     crate::ui::popup(
         ctx,
         egui::Id::new(("af2-popup", "new_dialogs.rs", 0)),
-        if d.record_after { "New Audio File to Record" } else { "New Audio File" },
+        if d.record_after {
+            "New Audio File to Record"
+        } else {
+            "New Audio File"
+        },
     )
     .open(&mut open)
     .collapsible(false)
@@ -492,7 +496,11 @@ fn create_session(st: &mut State, d: NewSessionDraft) {
     st.prefs.save();
     let dir = d.folder.join(&name);
     match std::fs::create_dir_all(&dir) {
-        Ok(()) => st.save_session_to(dir.join(format!("{name}.audfrm"))),
+        // In the format Settings > Session Media says new sessions save as.
+        Ok(()) => {
+            let ext = st.storage().ext();
+            st.save_session_to(dir.join(format!("{name}.{ext}")))
+        }
         Err(e) => st.error(format!(
             "Could not make the session folder {}: {e}. The session is open but not saved yet.",
             dir.display()
@@ -602,7 +610,12 @@ mod defaults_tests {
         let s = old.starting();
         assert_eq!((s.rate, s.channels, s.bits), (48_000, 2, 24));
         // Ticked "Make these my defaults": they stay.
-        let mine = NewFileDefaults { rate: 96_000, channels: 1, bits: 32, chosen: true };
+        let mine = NewFileDefaults {
+            rate: 96_000,
+            channels: 1,
+            bits: 32,
+            chosen: true,
+        };
         assert_eq!(mine.starting().rate, 96_000);
     }
 }

@@ -194,14 +194,30 @@ pub struct InputPick {
     /// The device by name; None is the recording device in Settings (or
     /// the system default).
     pub device: Option<String>,
-    /// 0-based channels: one (mono) or two (stereo).
+    /// 0-based channels: one (mono) or two (stereo). Empty: every input
+    /// of the device, in one take with as many channels.
     pub channels: Vec<u16>,
 }
 
 impl InputPick {
-    /// "Mono 3" or "Stereo 1-2" (1-based, as on the hardware).
+    /// Every input of `device` (None: the recording device in Settings).
+    pub fn whole(device: Option<String>) -> InputPick {
+        InputPick {
+            device,
+            channels: Vec::new(),
+        }
+    }
+
+    /// True for a pick of every input of the device.
+    pub fn is_whole(&self) -> bool {
+        self.channels.is_empty()
+    }
+
+    /// "Mono 3", "Stereo 1-2" (1-based, as on the hardware) or "All
+    /// inputs".
     pub fn channels_label(&self) -> String {
         match self.channels.as_slice() {
+            [] => "All inputs".to_string(),
             [a] => format!("Mono {}", a + 1),
             [a, b] => format!("Stereo {}-{}", a + 1, b + 1),
             other => {
@@ -429,6 +445,9 @@ mod tests {
             .label(),
             "Default input: Mono 3"
         );
+        let all = InputPick::whole(Some("SSL ASIO Driver 1".into()));
+        assert!(all.is_whole());
+        assert_eq!(all.label(), "SSL ASIO Driver 1: All inputs");
     }
 
     #[test]

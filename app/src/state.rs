@@ -58,7 +58,8 @@ pub struct Doc {
     pub path: Option<PathBuf>,
     pub buf: Arc<AudioBuffer>,
     pub peaks: Arc<Peaks>,
-    pub history: History<Arc<AudioBuffer>>,
+    /// Undo steps: the audio and the markers as they were before each.
+    pub history: History<(Arc<AudioBuffer>, Vec<Marker>)>,
     pub dirty: bool,
     pub view: View,
     /// Time selection in seconds.
@@ -69,7 +70,8 @@ pub struct Doc {
     pub version: u64,
     /// Spectral display open under the waveform.
     pub spectral: bool,
-    /// Display-only amplitude zoom of the waveform (1 to 16).
+    /// Display-only amplitude zoom of the waveform (about 0.25, +12 dB of
+    /// headroom shown, to 16).
     pub amp: f32,
     /// The spectral selection (time x frequency shapes).
     pub spec_sel: crate::spectral_select::SpecSel,
@@ -142,11 +144,66 @@ impl Doc {
         }
     }
 
-    /// Replaces the audio, keeping the old version for undo.
+    /// Replaces the audio, keeping the old version (and the markers as
+    /// they were) for undo.
     pub fn set_buffer(&mut self, label: &str, buf: AudioBuffer) {
-        self.history.push(label, self.buf.clone());
+        self.history
+            .push(label, (self.buf.clone(), self.markers.clone()));
         self.buf = Arc::new(buf);
         self.after_change();
+    }
+
+    /// [`Doc::set_buffer`] for an edit that put `new_len` frames in place
+    /// of the frames `r`: the markers move with the audio (see
+    /// [`Doc::markers_follow`]), and undo brings them back with it.
+    pub fn set_buffer_moving(&mut self, label: &str, buf: AudioBuffer, r: Range, new_len: usize) {
+        let before = self.markers.clone();
+        self.markers_follow(r, new_len);
+        let moved = std::mem::replace(&mut self.markers, before);
+        self.set_buffer(label, buf);
+        self.markers = moved;
+    }
+
+    /// Changes the markers as one undo step (they are saved in the file,
+    /// so the file then has unsaved changes).
+    pub fn edit_markers(&mut self, label: &str, f: impl FnOnce(&mut Vec<Marker>)) {
+        let before = self.markers.clone();
+        f(&mut self.markers);
+        if self.markers != before {
+            self.history.push(label, (self.buf.clone(), before));
+            self.dirty = true;
+            self.version += 1;
+        }
+    }
+
+    /// The markers after an edit that put `new_len` frames in place of the
+    /// frames `r` (at the rate the file has before it): those after it
+    /// move with the audio, those inside stay with it (squeezed or
+    /// stretched), and cues in a part taken out go with it.
+    pub fn markers_follow(&mut self, r: Range, new_len: usize) {
+        let rate = f64::from(self.buf.rate.max(1));
+        let (a, b) = (r.start as f64 / rate, r.end as f64 / rate);
+        let n = new_len as f64 / rate;
+        if (n - (b - a)).abs() < 1e-12 {
+            return;
+        }
+        let map = |t: f64| {
+            if t < a {
+                t
+            } else if t >= b {
+                t + n - (b - a)
+            } else {
+                a + (t - a) * n / (b - a)
+            }
+        };
+        self.markers.retain_mut(|m| {
+            let gone = n == 0.0 && m.time >= a && m.time < b;
+            let end = map(m.time + m.length);
+            m.time = map(m.time);
+            m.length = (end - m.time).max(0.0);
+            // A range keeps what is left of it.
+            !(gone && m.length <= 1e-9)
+        });
     }
 
     /// [`Doc::set_buffer`] for an edit of the channels that are on: the
@@ -171,9 +228,10 @@ impl Doc {
     }
 
     pub fn undo(&mut self) -> bool {
-        match self.history.undo(self.buf.clone()) {
-            Some(b) => {
+        match self.history.undo((self.buf.clone(), self.markers.clone())) {
+            Some((b, m)) => {
                 self.buf = b;
+                self.markers = m;
                 self.after_change();
                 true
             }
@@ -182,9 +240,10 @@ impl Doc {
     }
 
     pub fn redo(&mut self) -> bool {
-        match self.history.redo(self.buf.clone()) {
-            Some(b) => {
+        match self.history.redo((self.buf.clone(), self.markers.clone())) {
+            Some((b, m)) => {
                 self.buf = b;
+                self.markers = m;
                 self.after_change();
                 true
             }
@@ -281,6 +340,8 @@ pub struct State {
     pub synth_editor: Option<af2_core::TrackId>,
     /// A new selection taking over the loop while playing.
     loop_watch: crate::transport::Settle,
+    /// The Waveform editor's heads-up level knob.
+    pub level_hud: crate::level_hud::LevelHud,
     /// Seconds of held Left/Right since playback last skipped along.
     scrub_clock: f64,
     /// When the app started (the clock for settling a new loop).
@@ -367,7 +428,11 @@ pub struct State {
     pub recording_target: Option<RecordTarget>,
     /// Takes being written to disk in the background: (file, its path,
     /// the result when done).
-    pub take_saves: Vec<(DocId, PathBuf, std::sync::mpsc::Receiver<Result<(), String>>)>,
+    pub take_saves: Vec<(
+        DocId,
+        PathBuf,
+        std::sync::mpsc::Receiver<Result<(), String>>,
+    )>,
     /// Where recordings come from, per track.
     pub rec_inputs: crate::record_input::RecordInputs,
     /// The MIDI clip open in the Piano Roll.
@@ -388,7 +453,13 @@ pub struct State {
     pub file_rack: af2_core::Rack,
     /// The file rack as it was before each Apply on a file (undo, redo), so
     /// undoing an Apply brings its effects back to the rack.
-    pub file_rack_undo: HashMap<DocId, (Vec<(Vec<af2_core::EffectSlot>, af2_core::Rack)>, Vec<(Vec<af2_core::EffectSlot>, af2_core::Rack)>)>,
+    pub file_rack_undo: HashMap<
+        DocId,
+        (
+            Vec<(Vec<af2_core::EffectSlot>, af2_core::Rack)>,
+            Vec<(Vec<af2_core::EffectSlot>, af2_core::Rack)>,
+        ),
+    >,
     /// Track or master rack in the Effects panel.
     pub rack_tab: crate::rack::RackTab,
     /// A rack preset being named.
@@ -426,6 +497,9 @@ pub struct State {
     pub gesture: bool,
     /// Bring the Piano Roll to the front.
     pub want_piano: bool,
+    /// A file being loaded that must become the open file when it
+    /// arrives (a mixdown just exported), whatever else loads meanwhile.
+    pub focus_on_load: Option<PathBuf>,
     /// The Audiform document the session was opened from (or last saved
     /// as), so saving keeps everything Audiform2 does not use.
     pub session_base: Option<serde_json::Value>,
@@ -592,6 +666,23 @@ impl State {
 /// The app's data folder, `<data>/Audiform2` (moved there from
 /// `<data>/Audiform2` the first time it is asked for).
 pub fn data_dir() -> PathBuf {
+    // A test run never touches the real profile (settings, autosaves,
+    // recovery copies), whatever APPDATA says: its own folder in temp,
+    // one per test process.
+    #[cfg(test)]
+    {
+        static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        return DIR
+            .get_or_init(|| {
+                let d = std::env::temp_dir()
+                    .join("af2-test-profile")
+                    .join(std::process::id().to_string());
+                let _ = std::fs::create_dir_all(&d);
+                d
+            })
+            .clone();
+    }
+    #[allow(unreachable_code)]
     af2_separation::app_dir()
 }
 
@@ -599,6 +690,10 @@ impl State {
     pub fn new() -> State {
         af2_engine::health::set_log_path(data_dir().join("audio.log"));
         af2_engine::health::install_panic_log();
+        // Tests run the real engine but never sound on the machine running
+        // them (they preview notes, play and tap pads).
+        #[cfg(test)]
+        af2_engine::health::SILENT_OUTPUT.store(true, std::sync::atomic::Ordering::Relaxed);
         let audio = crate::settings::Prefs::load().audio.choice();
         let (engine, engine_error) = match Engine::open(&audio) {
             Ok(e) => (Some(e), None),
@@ -620,6 +715,7 @@ impl State {
             None => theme_base.clone(),
         };
         let prefs = crate::settings::Prefs::load();
+        crate::settings::apply_clip_tails(&prefs);
         let mut session = Session::default();
         for (i, t) in session.tracks.iter_mut().enumerate() {
             t.color = theme.track_colors[i % theme.track_colors.len().max(1)];
@@ -662,6 +758,7 @@ impl State {
             midi: Default::default(),
             synth_editor: None,
             loop_watch: Default::default(),
+            level_hud: crate::level_hud::LevelHud::load(),
             scrub_clock: 0.0,
             born: Instant::now(),
             last_tick: 0.0,
@@ -747,6 +844,7 @@ impl State {
             clip_lanes: Default::default(),
             gesture: false,
             want_piano: false,
+            focus_on_load: None,
             session_base: None,
             fx_pick: None,
             fx_values: HashMap::new(),
@@ -959,6 +1057,14 @@ impl State {
                 Ok(opened) => {
                     // Opened before (a copy found again, or a second drop).
                     if let Some(id) = self.doc_for_path(&path) {
+                        if self
+                            .focus_on_load
+                            .as_deref()
+                            .is_some_and(|p| crate::sessions::same_path(p, &path))
+                        {
+                            self.focus_on_load = None;
+                            self.current = Some(id);
+                        }
                         if let Some(b) = batch {
                             self.batch_loaded(b, Some(id));
                         } else if let Some((track, at)) = place {
@@ -994,6 +1100,14 @@ impl State {
                         .filter(|m| same(m))
                         .map(|m| m.id)
                         .collect();
+                    // Audio a session uses loads quietly: it never takes the
+                    // editor from what's open (or from a mixdown on its way).
+                    let session_media = !waiting.is_empty()
+                        || self
+                            .sessions
+                            .parked
+                            .iter()
+                            .any(|p| p.session.media.iter().any(same));
                     for m in waiting {
                         self.link_media(m, id);
                     }
@@ -1009,15 +1123,33 @@ impl State {
                             p.media_docs.insert(m.id, id);
                         }
                     }
-                    if let Some(b) = batch {
+                    let wanted = self
+                        .focus_on_load
+                        .as_deref()
+                        .is_some_and(|p| crate::sessions::same_path(p, &path));
+                    if wanted {
+                        self.focus_on_load = None;
+                        self.current = Some(id);
+                        self.mode = Mode::Waveform;
+                    } else if let Some(b) = batch {
                         self.batch_loaded(b, Some(id));
                     } else if let Some((track, at)) = place {
                         self.place_doc(id, track, at);
-                    } else if self.current.is_none() || self.mode == Mode::Waveform {
+                    } else if self.focus_on_load.is_none()
+                        && !session_media
+                        && (self.current.is_none() || self.mode == Mode::Waveform)
+                    {
                         self.current = Some(id);
                     }
                 }
                 Err(e) => {
+                    if self
+                        .focus_on_load
+                        .as_deref()
+                        .is_some_and(|p| crate::sessions::same_path(p, &path))
+                    {
+                        self.focus_on_load = None;
+                    }
                     if let Some(b) = batch {
                         self.batch_loaded(b, None);
                     }
@@ -1138,6 +1270,11 @@ impl State {
             }
             None => {}
         }
+        // A one-file session (crate::sessions).
+        if crate::sessions::pack::is_pack_path(path) {
+            self.open_pack(path);
+            return;
+        }
         let ext = path
             .extension()
             .and_then(|e| e.to_str())
@@ -1181,8 +1318,8 @@ impl State {
                 self.session_history.clear();
                 // Audiform sessions save back to themselves; a .sesx import
                 // asks for a name on first save.
-                self.session_path =
-                    matches!(ext.as_str(), "af2" | "af27" | "audfrm" | "altaudio").then(|| {
+                self.session_path = matches!(ext.as_str(), "af2" | "af27" | "audfrm" | "altaudio")
+                    .then(|| {
                         if ext == "altaudio" {
                             path.with_extension("audfrm")
                         } else {
@@ -1223,6 +1360,13 @@ impl State {
     /// folder (Session Media), media no clip uses that was never saved is
     /// left out, and the file as it was goes into Backups.
     pub fn save_session_to(&mut self, path: PathBuf) {
+        // Everything in one file, or (switching from that) its audio out
+        // into the folder (crate::sessions).
+        if crate::sessions::pack::is_pack_path(&path) {
+            self.save_pack_to(path);
+            return;
+        }
+        self.leave_pack_cache(&path);
         self.keep_playhead();
         crate::plugins::capture_all(self);
         let is_dump = path
@@ -1239,6 +1383,7 @@ impl State {
             }
         }
         self.keep_waveform_edits(&path);
+        self.write_unsaved_media(&path);
         self.copy_new_media_on_save(&path);
         self.prune_unsaved_media();
         if self.prefs.backups {
@@ -1323,8 +1468,9 @@ impl State {
 
     /// The selection as playback sees it: in Normal playback with Stop at
     /// End of Selection off, none (it plays on to the end).
-    fn play_selection(&self) -> Option<(f64, f64)> {
-        let through = self.play_mode() == crate::transport::PlayMode::Normal && !self.prefs.stop_at_sel_end;
+    pub(crate) fn play_selection(&self) -> Option<(f64, f64)> {
+        let through =
+            self.play_mode() == crate::transport::PlayMode::Normal && !self.prefs.stop_at_sel_end;
         self.selection().filter(|_| !through)
     }
 
@@ -1350,7 +1496,9 @@ impl State {
     /// Edit > Adjust Selection: one edge of the time selection moves one
     /// pixel at the zoom on screen (`dir` -1 left, 1 right).
     pub fn adjust_selection(&mut self, end: bool, dir: f64) {
-        let Some(sel) = self.raw_selection() else { return };
+        let Some(sel) = self.raw_selection() else {
+            return;
+        };
         let (len, px) = match self.mode {
             Mode::Waveform => (self.doc().map_or(0.0, |d| d.view.len), self.wave_px),
             Mode::Multitrack => (self.session_view.len, self.session_px),
@@ -1503,7 +1651,10 @@ impl State {
                 // Through the file's rack, live (mono and stereo files).
                 Some(d) if self.file_rack_heard() && d.buf.num_channels() <= 2 => {
                     let rate = self.engine.as_ref().map_or(d.buf.rate, |e| e.rate);
-                    let buf = d.chans.audible(&d.buf).map_or_else(|| d.buf.clone(), Arc::new);
+                    let buf = d
+                        .chans
+                        .audible(&d.buf)
+                        .map_or_else(|| d.buf.clone(), Arc::new);
                     let p = file_mix_program(buf, &self.file_chain, self.file_rack, rate);
                     if let af2_engine::Program::Mix(m) = &p {
                         self.rack_meters = m.tracks.iter().map(|t| t.meter.clone()).collect();
@@ -1782,6 +1933,23 @@ impl State {
         }
     }
 
+    /// While playing: the session's (or file's) end moved, so a loop of
+    /// the whole thing, or the stop at its end, moves with it. A plan
+    /// change only; the playing mix is left alone.
+    fn follow_end(&mut self) {
+        if self.is_recording() {
+            return;
+        }
+        let len = self.program_len();
+        let Some(old) = self.loop_watch.end_moved(len) else {
+            return;
+        };
+        let whole = self.loop_watch.whole();
+        if let Some(e) = &mut self.engine {
+            e.follow_end(old, len, whole);
+        }
+    }
+
     /// While looping: a new selection becomes the loop once it settles.
     fn follow_new_loop(&mut self) {
         use crate::transport::{plan_for, takeover, PlayMode};
@@ -2039,6 +2207,7 @@ impl State {
         }
         if self.transport_live && self.is_playing() {
             self.follow_new_loop();
+            self.follow_end();
             self.auto_tick();
         }
         // MIDI keys play armed tracks whichever editor is in front.
@@ -2091,8 +2260,16 @@ impl State {
             }
         }
         self.settle_track_heights(false);
-        self.toasts
-            .retain(|t| t.at.elapsed().as_secs_f32() < if t.error { 8.0 } else if t.reveal.is_some() { 12.0 } else { 4.0 });
+        self.toasts.retain(|t| {
+            t.at.elapsed().as_secs_f32()
+                < if t.error {
+                    8.0
+                } else if t.reveal.is_some() {
+                    12.0
+                } else {
+                    4.0
+                }
+        });
         self.autosave();
     }
 
@@ -2198,7 +2375,14 @@ impl State {
                     .iter()
                     .find(|t| t.armed && t.kind != af2_core::TrackKind::Midi)
                     .map(|t| t.id);
-                match armed.or(self.selected_track) {
+                // A selected MIDI track takes no audio: it records once armed.
+                let selected = self.selected_track.filter(|&id| {
+                    self.session
+                        .tracks
+                        .iter()
+                        .any(|t| t.id == id && t.kind != af2_core::TrackKind::Midi)
+                });
+                match armed.or(selected) {
                     Some(t) => RecordTarget::Track(t, self.session_cursor),
                     None => {
                         self.error("Arm a track (R) to record onto it.");
@@ -2274,7 +2458,11 @@ impl State {
         let out = doc.chans.fit_len(e.process(&seg, &vals), seg.frames());
         let new_len = out.frames();
         b.replace(r, &out);
+        let before = doc.markers.clone();
+        doc.markers_follow(r, new_len);
+        let moved = std::mem::replace(&mut doc.markers, before);
         doc.set_buffer_on(e.name(), b);
+        doc.markers = moved;
         if doc.sel.is_some() {
             let rate = doc.buf.rate as f64;
             doc.sel = Some((r.start as f64 / rate, (r.start + new_len) as f64 / rate));
@@ -2297,7 +2485,10 @@ impl State {
 
     pub fn edit_delete(&mut self, label: &str) {
         if self.mode == Mode::Multitrack {
-            self.delete_clip();
+            // Picked automation points go before any clip.
+            if !crate::mixing::delete_picked_points(self) {
+                self.delete_clip();
+            }
             return;
         }
         if let Some(d) = self.doc_mut() {
@@ -2314,7 +2505,7 @@ impl State {
                 return;
             }
             b.cut(r);
-            d.set_buffer(label, b);
+            d.set_buffer_moving(label, b, r, 0);
             d.cursor = r.start as f64 / d.buf.rate as f64;
             d.sel = None;
         }
@@ -2359,17 +2550,20 @@ impl State {
         }
         c = af2_dsp::resample::remix(&c, d.buf.num_channels());
         let mut b = (*d.buf).clone();
-        let at = match d.sel {
+        let (at, over) = match d.sel {
             Some(_) => {
                 let r = d.target();
                 b.cut(r);
-                r.start
+                (r.start, r)
             }
-            None => (d.cursor * d.buf.rate as f64) as usize,
+            None => {
+                let at = ((d.cursor * d.buf.rate as f64) as usize).min(d.buf.frames());
+                (at, Range::new(at, at))
+            }
         };
         b.insert(at, &c);
         let rate = b.rate as f64;
-        d.set_buffer("Paste", b);
+        d.set_buffer_moving("Paste", b, over, c.frames());
         d.sel = Some((at as f64 / rate, (at + c.frames()) as f64 / rate));
     }
 
@@ -2383,8 +2577,14 @@ impl State {
                 d.chans.silence_outside(&mut b, r);
                 d.set_buffer_on("Crop", b);
             } else if d.sel.is_some() {
-                let b = d.buf.slice(d.target());
+                let r = d.target();
+                let b = d.buf.slice(r);
+                let before = d.markers.clone();
+                d.markers_follow(Range::new(r.end, d.buf.frames()), 0);
+                d.markers_follow(Range::new(0, r.start), 0);
+                let moved = std::mem::replace(&mut d.markers, before);
                 d.set_buffer("Crop", b);
+                d.markers = moved;
                 d.sel = None;
                 d.cursor = 0.0;
                 d.view = View::fit(d.duration());
@@ -2408,10 +2608,10 @@ impl State {
             d.buf.num_channels(),
         );
         let mut b = (*d.buf).clone();
-        let at = (d.cursor * d.buf.rate as f64) as usize;
+        let at = ((d.cursor * d.buf.rate as f64) as usize).min(d.buf.frames());
         b.insert(at, &c);
         let rate = b.rate as f64;
-        d.set_buffer(label, b);
+        d.set_buffer_moving(label, b, Range::new(at, at), c.frames());
         d.sel = Some((at as f64 / rate, (at + c.frames()) as f64 / rate));
         d.view = View::fit(d.duration());
     }
@@ -2431,7 +2631,10 @@ impl State {
         match self.mode {
             Mode::Waveform => {
                 if let Some(d) = self.doc_mut() {
-                    let applied = d.history.undo_label().is_some_and(|l| l.starts_with(crate::rack::APPLIED));
+                    let applied = d
+                        .history
+                        .undo_label()
+                        .is_some_and(|l| l.starts_with(crate::rack::APPLIED));
                     let id = d.id;
                     if d.undo() && applied {
                         // The rack's effects come back with the dry sound.
@@ -2465,7 +2668,10 @@ impl State {
         match self.mode {
             Mode::Waveform => {
                 if let Some(d) = self.doc_mut() {
-                    let applied = d.history.redo_label().is_some_and(|l| l.starts_with(crate::rack::APPLIED));
+                    let applied = d
+                        .history
+                        .redo_label()
+                        .is_some_and(|l| l.starts_with(crate::rack::APPLIED));
                     let id = d.id;
                     if d.redo() && applied {
                         // Applied again: the effects leave the rack again.
@@ -2514,15 +2720,17 @@ impl State {
         match self.mode {
             Mode::Waveform => {
                 if let Some(d) = self.doc_mut() {
-                    let n = d.markers.len() + 1;
-                    d.markers.push(Marker {
-                        name: format!("{} {n:02}", base),
-                        time: t,
-                        length: 0.0,
-                        ext_id: None,
-                        kind: kind.clone(),
+                    d.edit_markers("Add marker", |ms| {
+                        let n = ms.len() + 1;
+                        ms.push(Marker {
+                            name: format!("{} {n:02}", base),
+                            time: t,
+                            length: 0.0,
+                            ext_id: None,
+                            kind: kind.clone(),
+                        });
+                        ms.sort_by(|a, b| a.time.total_cmp(&b.time));
                     });
-                    d.markers.sort_by(|a, b| a.time.total_cmp(&b.time));
                 }
             }
             Mode::Multitrack => {
@@ -2960,6 +3168,12 @@ impl State {
         };
         for tr in &mut session.tracks {
             keep(&mut tr.chain);
+            // A plug-in instrument too: its notes would start a copy of
+            // it and play probe notes into it (the export's warm-up) at
+            // every playhead move or edit while stopped.
+            if tr.instrument_plugin.take().is_some() {
+                tr.midi.clear();
+            }
         }
         keep(&mut session.master_chain);
         let media: HashMap<MediaId, Arc<AudioBuffer>> = session
@@ -3186,7 +3400,10 @@ mod howl_tests {
         // A loud sung vowel: a fundamental and strong harmonics.
         let (pk, ms) = frame(|t| {
             let f = 220.0;
-            0.35 * (TAU * f * t).sin() + 0.25 * (TAU * 2.0 * f * t).sin() + 0.2 * (TAU * 3.0 * f * t).sin() + 0.12 * (TAU * 5.0 * f * t).sin()
+            0.35 * (TAU * f * t).sin()
+                + 0.25 * (TAU * 2.0 * f * t).sin()
+                + 0.2 * (TAU * 3.0 * f * t).sin()
+                + 0.12 * (TAU * 5.0 * f * t).sin()
         });
         let mut s = 0.0;
         for _ in 0..120 {
@@ -3204,17 +3421,31 @@ mod file_rack_tests {
     use super::*;
 
     fn file(frames: usize, rate: u32) -> Arc<AudioBuffer> {
-        let l: Vec<f32> = (0..frames).map(|i| ((i as f32) * 0.01).sin() * 0.5).collect();
+        let l: Vec<f32> = (0..frames)
+            .map(|i| ((i as f32) * 0.01).sin() * 0.5)
+            .collect();
         let r: Vec<f32> = l.iter().map(|v| -v).collect();
-        Arc::new(AudioBuffer { rate, channels: vec![l, r] })
+        Arc::new(AudioBuffer {
+            rate,
+            channels: vec![l, r],
+        })
     }
 
-    fn render(buf: &Arc<AudioBuffer>, chain: &[af2_core::EffectSlot], rack: af2_core::Rack) -> AudioBuffer {
+    fn render(
+        buf: &Arc<AudioBuffer>,
+        chain: &[af2_core::EffectSlot],
+        rack: af2_core::Rack,
+    ) -> AudioBuffer {
         // As at startup: chains can build the Audiform effects.
         crate::fx::register();
         let rate = buf.rate;
         let secs = buf.frames() as f64 / f64::from(rate);
-        af2_engine::render(file_mix_program(buf.clone(), chain, rack, rate), rate, 0.0, secs)
+        af2_engine::render(
+            file_mix_program(buf.clone(), chain, rack, rate),
+            rate,
+            0.0,
+            secs,
+        )
     }
 
     #[test]
@@ -3224,7 +3455,12 @@ mod file_rack_tests {
         off.bypass = true;
         let out = render(&buf, &[off], Default::default());
         for c in 0..2 {
-            for (a, b) in out.channels[c].iter().zip(&buf.channels[c]).skip(10).take(4_000) {
+            for (a, b) in out.channels[c]
+                .iter()
+                .zip(&buf.channels[c])
+                .skip(10)
+                .take(4_000)
+            {
                 assert!((a - b).abs() < 1e-3, "{a} vs {b}");
             }
         }
@@ -3234,9 +3470,15 @@ mod file_rack_tests {
     fn the_file_mix_runs_the_rack() {
         let buf = file(4_800, 48_000);
         let mut gain = crate::rack::new_slot(af2_fx::effects::dynamics::GAIN);
-        gain.values = crate::fx_windows::values_for(gain.effect.as_str(), &[("gain".into(), -6.0206)]);
+        gain.values =
+            crate::fx_windows::values_for(gain.effect.as_str(), &[("gain".into(), -6.0206)]);
         let out = render(&buf, &[gain], Default::default());
-        for (a, b) in out.channels[0].iter().zip(&buf.channels[0]).skip(100).take(4_000) {
+        for (a, b) in out.channels[0]
+            .iter()
+            .zip(&buf.channels[0])
+            .skip(100)
+            .take(4_000)
+        {
             assert!((a - b * 0.5).abs() < 2e-3, "{a} vs {}", b * 0.5);
         }
     }
@@ -3256,7 +3498,8 @@ mod apply_rack_tests {
         let doc = st.add_doc("a.wav".into(), None, b);
         st.current = Some(doc);
         let mut gain = crate::rack::new_slot(af2_fx::effects::dynamics::GAIN);
-        gain.values = crate::fx_windows::values_for(gain.effect.as_str(), &[("gain".into(), -6.0206)]);
+        gain.values =
+            crate::fx_windows::values_for(gain.effect.as_str(), &[("gain".into(), -6.0206)]);
         st.file_chain.push(gain);
         let level = |st: &State| st.doc().unwrap().buf.channels[0][2_000];
         crate::rack::apply_file_rack(&mut st);
@@ -3287,7 +3530,11 @@ mod video_drop_tests {
         let track = st.session.tracks.first().map(|t| t.id);
         st.import_paths(
             vec![path],
-            crate::sessions::Layout::Drop { track, at: 0.0, alt: false },
+            crate::sessions::Layout::Drop {
+                track,
+                at: 0.0,
+                alt: false,
+            },
         );
         for _ in 0..600 {
             st.poll_jobs();
@@ -3298,7 +3545,11 @@ mod video_drop_tests {
         }
         let clips: usize = st.session.tracks.iter().map(|t| t.clips.len()).sum();
         let msgs: Vec<String> = st.toasts.iter().map(|t| t.text.clone()).collect();
-        eprintln!("clips {clips}, video {:?}, docs {}, messages {msgs:?}", st.session.video, st.docs.len());
+        eprintln!(
+            "clips {clips}, video {:?}, docs {}, messages {msgs:?}",
+            st.session.video,
+            st.docs.len()
+        );
         assert_eq!(clips, 1, "{msgs:?}");
         assert!(st.session.video.is_some());
     }

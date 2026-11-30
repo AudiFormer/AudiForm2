@@ -26,6 +26,11 @@ fn stage(what: &str) {
 }
 
 pub fn scan(bundle: &Path) -> i32 {
+    if crate::vst2::is_vst2_path(bundle) {
+        super::vst2::scan(bundle, &say, &stage);
+        say(&ScanLine::Done);
+        crate::exit_now(0);
+    }
     stage("loading its file");
     let module = match Module::open(bundle) {
         Ok(m) => Arc::new(m),

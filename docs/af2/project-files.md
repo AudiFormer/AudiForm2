@@ -47,6 +47,20 @@ lead's sessions, `real_sessions_round_trip_exactly`).
 | Markers (name, position, length) | yes | yes; kind, colour, chapters kept |
 | View, libraries, playlist, episode metadata, later fields | kept | kept |
 
+## `.audpack` (AudiForm 2 one-file session)
+
+A session that keeps its audio inside its file (`app/src/session_pack.rs`).
+It is a zip: first `mimetype` (stored, `application/x-audiform-session-pack`,
+so the kind shows in the first bytes), then `pack.json` (format name,
+version 1), `session.audfrm` (the same JSON document an `.audfrm` holds,
+each media `path` and `relative_path` naming its member) and the audio
+under `Audio/`, each file stored as it was (no recompression, so a save is
+a copy). Saves go to `<name>.audpack.part` and are renamed into place. While
+open, the audio is unpacked into `<data>/open-sessions/<id>/` (removed when
+the session closes, or at the next start after a crash unless a recovery
+copy needs it). Audiform 1 does not open these; an `.audfrm` session (audio
+in the folder beside it) is unchanged.
+
 ## `.sesx` (Multitrack session XML)
 
 | What | Open | Save as `.sesx` |

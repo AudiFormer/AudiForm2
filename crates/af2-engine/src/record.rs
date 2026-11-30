@@ -160,15 +160,26 @@ pub(crate) struct Resolved {
     pub(crate) channels: Option<Vec<u16>>,
 }
 
+/// The device channels a source's take keeps (0-based, in take order):
+/// a mono or stereo pick its own, the plain input and a whole-device pick
+/// every channel (None).
+pub(crate) fn take_channels(source: &RecordSource) -> Option<Vec<u16>> {
+    match source {
+        RecordSource::Channels(p) if !p.is_whole() => Some(p.channels.clone()),
+        _ => None,
+    }
+}
+
 pub(crate) fn resolve(
     source: &RecordSource,
     host: HostKind,
     asio: Option<&cpal::Device>,
 ) -> Result<Resolved, String> {
-    let (want, channels) = match source {
-        RecordSource::Channels(p) => (p.device.clone(), Some(p.channels.clone())),
-        _ => (None, None),
+    let want = match source {
+        RecordSource::Channels(p) => p.device.clone(),
+        _ => None,
     };
+    let channels = take_channels(source);
     if host == HostKind::Asio {
         let dev = asio.ok_or("The ASIO driver is not open.")?;
         let name = dev.name().unwrap_or_else(|_| "ASIO".into());
@@ -608,8 +619,16 @@ mod tests {
             data.push(-0.25);
         }
         let targets = vec![
-            Target { index: 0, source: RecordSource::Input, channels: Some(vec![0]) },
-            Target { index: 1, source: RecordSource::Input, channels: Some(vec![1]) },
+            Target {
+                index: 0,
+                source: RecordSource::Input,
+                channels: Some(vec![0]),
+            },
+            Target {
+                index: 1,
+                source: RecordSource::Input,
+                channels: Some(vec![1]),
+            },
         ];
         let mut r = fake(targets, 2, data);
         r.scan();
@@ -696,6 +715,39 @@ mod tests {
         assert_eq!(takes[1].source, RecordSource::Input);
         assert_eq!(takes[1].buf.channels, vec![vec![0.5, 0.5]]);
         assert_eq!(takes[2].buf.channels, vec![vec![2.0, 4.0, 6.0]]);
+    }
+
+    #[test]
+    fn stereo_pairs_put_their_inputs_left_and_right_and_the_whole_device_keeps_all() {
+        use crate::routing::InputPick;
+        let dev = Some("SSL ASIO Driver 1".to_string());
+        let pair = |a: u16| {
+            RecordSource::Channels(InputPick {
+                device: dev.clone(),
+                channels: vec![a, a + 1],
+            })
+        };
+        let whole = RecordSource::Channels(InputPick::whole(dev.clone()));
+        assert_eq!(take_channels(&pair(0)), Some(vec![0, 1]));
+        assert_eq!(take_channels(&pair(2)), Some(vec![2, 3]));
+        assert_eq!(take_channels(&whole), None);
+        assert_eq!(take_channels(&RecordSource::Input), None);
+        // Four inputs, two frames: input n plays n (and 10 + n next frame).
+        let data = vec![1.0, 2.0, 3.0, 4.0, 11.0, 12.0, 13.0, 14.0];
+        let targets = [pair(0), pair(2), whole]
+            .into_iter()
+            .enumerate()
+            .map(|(index, source)| Target {
+                index,
+                channels: take_channels(&source),
+                source,
+            })
+            .collect();
+        let takes = finish_all(vec![fake(targets, 4, data)]);
+        assert_eq!(takes[0].buf.channels, vec![vec![1.0, 11.0], vec![2.0, 12.0]]);
+        assert_eq!(takes[1].buf.channels, vec![vec![3.0, 13.0], vec![4.0, 14.0]]);
+        assert_eq!(takes[2].buf.num_channels(), 4);
+        assert_eq!(takes[2].buf.channels[3], vec![4.0, 14.0]);
     }
 
     #[test]

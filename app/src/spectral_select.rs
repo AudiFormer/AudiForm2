@@ -136,7 +136,10 @@ impl SpecSel {
     /// `harm` as long as `regions` (missing ones: shapes of their own).
     fn fill_tags(&mut self) {
         while self.harm.len() < self.regions.len() {
-            self.harm.push(Tag { group: new_group(), k: 1 });
+            self.harm.push(Tag {
+                group: new_group(),
+                k: 1,
+            });
         }
         self.harm.truncate(self.regions.len());
     }
@@ -151,7 +154,10 @@ impl SpecSel {
 
     pub fn push(&mut self, r: Region) {
         self.fill_tags();
-        self.harm.push(Tag { group: new_group(), k: 1 });
+        self.harm.push(Tag {
+            group: new_group(),
+            k: 1,
+        });
         self.regions.push(r);
         self.bump();
     }
@@ -194,7 +200,6 @@ impl SpecSel {
         }
         self.bump();
     }
-
 
     /// (t0, t1, u0, u1) around every shape.
     pub fn bounds(&self) -> Option<(f64, f64, f64, f64)> {
@@ -462,7 +467,6 @@ impl Mapper {
         r.bottom() - self.spec.pos(u_to_hz(u), self.ny) as f32 * r.height()
     }
 
-
     /// The brush's radius in selection units for a `px`-pixel radius at `pos`.
     fn brush_radius(&self, k: usize, pos: Pos2, px: f32) -> (f64, f64) {
         let rt = px as f64 / self.area.width().max(1.0) as f64 * self.view.len;
@@ -521,7 +525,9 @@ fn centre_hz(r: &Region) -> Option<f64> {
 /// `to`: the same shape and the same size in Hz, its middle at `to /
 /// from` times where it was. (A copy, not a stretched shape.)
 fn harmonic_shift(r: &Region, from: f64, to: f64) -> Region {
-    let Some(c) = centre_hz(r) else { return r.clone() };
+    let Some(c) = centre_hz(r) else {
+        return r.clone();
+    };
     let d = c / from * (to - from);
     let mv = |p: &SPoint| SPoint {
         t: p.t,
@@ -552,7 +558,9 @@ pub fn harmonic(r: &Region, k: f64) -> Region {
 /// The harmonics in `set` above the first, each with its number, that
 /// still fit below `ny` Hz.
 pub fn harmonics_of(r: &Region, set: HarmSet, ny: f64) -> Vec<(u8, Region)> {
-    let Some(c) = centre_hz(r) else { return Vec::new() };
+    let Some(c) = centre_hz(r) else {
+        return Vec::new();
+    };
     // A shape down at 0 Hz has no meaningful multiples.
     if c < 10.0 {
         return Vec::new();
@@ -651,7 +659,12 @@ fn edge_hit(m: &Mapper, sel: &SpecSel, pp: Pos2) -> Option<(Edges, usize)> {
     let (yt, yb) = (m.y(k, u1), m.y(k, u0));
     let inx = pp.x > x0 - GRAB && pp.x < x1 + GRAB;
     let iny = pp.y > yt - GRAB && pp.y < yb + GRAB;
-    let (dl, dr, dt, db) = ((pp.x - x0).abs(), (pp.x - x1).abs(), (pp.y - yt).abs(), (pp.y - yb).abs());
+    let (dl, dr, dt, db) = (
+        (pp.x - x0).abs(),
+        (pp.x - x1).abs(),
+        (pp.y - yt).abs(),
+        (pp.y - yb).abs(),
+    );
     let e = Edges {
         l: iny && dl < GRAB && dl <= dr,
         r: iny && dr < GRAB && dr < dl,
@@ -700,7 +713,10 @@ fn stretched(m: &Mapper, rz: &Resize, pp: Pos2) -> Vec<Region> {
     rz.orig
         .iter()
         .map(|reg| match reg {
-            Region::Box { a, b } => Region::Box { a: map(a), b: map(b) },
+            Region::Box { a, b } => Region::Box {
+                a: map(a),
+                b: map(b),
+            },
             Region::Lasso(v) => Region::Lasso(v.iter().map(map).collect()),
             Region::Brush { pts, rt, ru } => Region::Brush {
                 pts: pts.iter().map(map).collect(),
@@ -772,7 +788,10 @@ pub fn overlay(ui: &mut egui::Ui, st: &mut State, sa: Rect) -> Option<egui::Resp
         return Some(resp);
     }
     if resp.drag_started() {
-        if let Some(pp) = pressed_at.filter(|p| sa.contains(*p)).or(resp.interact_pointer_pos()) {
+        if let Some(pp) = pressed_at
+            .filter(|p| sa.contains(*p))
+            .or(resp.interact_pointer_pos())
+        {
             let k = m.band_of(pp.y);
             let p = m.point(k, pp);
             let region = match tool {
@@ -794,7 +813,11 @@ pub fn overlay(ui: &mut egui::Ui, st: &mut State, sa: Rect) -> Option<egui::Resp
             d.spec_sel.push(region);
             d.sel = None;
             let base = d.spec_sel.regions.len() - 1;
-            let harmonics = if tool == Tool::SpotRepair { HARM_OFF } else { st.harmonics };
+            let harmonics = if tool == Tool::SpotRepair {
+                HARM_OFF
+            } else {
+                st.harmonics
+            };
             ui.data_mut(|x| {
                 x.insert_temp(
                     drag_id(),
@@ -956,7 +979,16 @@ pub fn draw(ui: &egui::Ui, st: &State, sa: Rect, p: &egui::Painter) {
                 let (x0, x1) = (m.x(t0), m.x(t1));
                 let (y0, y1) = (m.y(k, u1), m.y(k, u0));
                 let (xm, ym) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
-                for (x, y) in [(x0, y0), (xm, y0), (x1, y0), (x1, ym), (x1, y1), (xm, y1), (x0, y1), (x0, ym)] {
+                for (x, y) in [
+                    (x0, y0),
+                    (xm, y0),
+                    (x1, y0),
+                    (x1, ym),
+                    (x1, y1),
+                    (xm, y1),
+                    (x0, y1),
+                    (x0, ym),
+                ] {
                     let h = Rect::from_center_size(pos2(x, y), vec2(5.0, 5.0));
                     pc.rect_filled(h, 0.0, ca(th.selection, 230));
                     pc.rect_stroke(h, 0.0, Stroke::new(1.0_f32, ca(th.background, 200)));
@@ -983,13 +1015,20 @@ pub fn draw(ui: &egui::Ui, st: &State, sa: Rect, p: &egui::Painter) {
 /// it, with corners cut at 45 degrees.
 pub fn outline(mask: &[f32], cols: usize, rows: usize) -> Vec<[Pos2; 2]> {
     let on = |c: isize, r: isize| {
-        c >= 0 && r >= 0 && (c as usize) < cols && (r as usize) < rows && mask[r as usize * cols + c as usize] > 0.0
+        c >= 0
+            && r >= 0
+            && (c as usize) < cols
+            && (r as usize) < rows
+            && mask[r as usize * cols + c as usize] > 0.0
     };
     let (w, h) = (cols as f32, rows as f32);
     let mut out = Vec::new();
     for r in -1..rows as isize {
         for c in -1..cols as isize {
-            let idx = (on(c, r) as u8) << 3 | (on(c + 1, r) as u8) << 2 | (on(c + 1, r + 1) as u8) << 1 | on(c, r + 1) as u8;
+            let idx = (on(c, r) as u8) << 3
+                | (on(c + 1, r) as u8) << 2
+                | (on(c + 1, r + 1) as u8) << 1
+                | on(c, r + 1) as u8;
             if idx == 0 || idx == 15 {
                 continue;
             }
@@ -1251,9 +1290,10 @@ pub fn colors_menu(ui: &mut egui::Ui, st: &mut State) {
 }
 
 /// The two colours a theme suggests: a dark one from low in its spectrum
-/// gradient and its loudest colour.
+/// gradient and its loudest colour (a light theme's gradient, which runs
+/// pale to dark, turned round so quiet is still the dark end).
 pub fn theme_pair(th: &crate::theme::Theme) -> [[u8; 3]; 2] {
-    let s = &th.spectrum;
+    let s = dark_first(&th.spectrum);
     match s.len() {
         0 => [[20, 0, 60], [255, 240, 120]],
         1 => [[0, 0, 0], s[0]],
@@ -1281,15 +1321,144 @@ pub fn wheel_blend(a: [u8; 3], b: [u8; 3], f: f32) -> [u8; 3] {
 
 /// 256 spectrogram colours, quiet to loud, from the chosen colours.
 pub fn color_lut(st: &State) -> Vec<[u8; 3]> {
+    match st.spec_colors {
+        Some([a, b]) => (0..256)
+            .map(|i| wheel_blend(a, b, i as f32 / 255.0))
+            .collect(),
+        None => theme_ramp(&quiet_on_ground(&st.theme)),
+    }
+}
+
+/// The theme's spectrum stops, darkest first, with silence taking half its
+/// hue from the editor's ground: a deep shade of the theme (plum on a
+/// pink one) rather than a black slab.
+pub fn quiet_on_ground(th: &crate::theme::Theme) -> Vec<[u8; 3]> {
+    let mut s = dark_first(&th.spectrum);
+    if s.len() >= 2 {
+        let g = th.wave_background;
+        s[0] = [0, 1, 2].map(|k| ((u16::from(s[0][k]) + u16::from(g[k])) / 2) as u8);
+    }
+    s
+}
+
+/// sRGB 0..255 to linear light 0..1.
+fn to_linear(u: u8) -> f32 {
+    let x = u as f32 / 255.0;
+    if x <= 0.04045 {
+        x / 12.92
+    } else {
+        ((x + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// Linear light 0..1 to sRGB 0..255.
+fn from_linear(x: f32) -> u8 {
+    let x = x.clamp(0.0, 1.0);
+    let s = if x <= 0.003_130_8 {
+        x * 12.92
+    } else {
+        1.055 * x.powf(1.0 / 2.4) - 0.055
+    };
+    (s * 255.0).round().clamp(0.0, 255.0) as u8
+}
+
+/// Relative luminance (0..1) of linear-light channels.
+fn luminance_lin(l: [f32; 3]) -> f32 {
+    0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2]
+}
+
+/// CIE lightness L* (0..100) of an sRGB colour: how light it looks.
+pub fn lightness(c: [u8; 3]) -> f32 {
+    let y = luminance_lin(c.map(to_linear));
+    if y > 0.008_856 {
+        116.0 * y.cbrt() - 16.0
+    } else {
+        903.3 * y
+    }
+}
+
+/// The luminance with lightness `l` (inverse of [`lightness`]).
+fn luminance_of(l: f32) -> f32 {
+    let l = l.clamp(0.0, 100.0);
+    if l > 8.0 {
+        ((l + 16.0) / 116.0).powi(3)
+    } else {
+        l / 903.3
+    }
+}
+
+/// A theme's spectrum stops, darkest end first (light themes list theirs
+/// pale to dark).
+fn dark_first(stops: &[[u8; 3]]) -> Vec<[u8; 3]> {
+    let mut s = stops.to_vec();
+    if s.len() >= 2 && lightness(s[0]) > lightness(s[s.len() - 1]) {
+        s.reverse();
+    }
+    s
+}
+
+/// Silence is at most this light (L*), so it reads as dark on any theme.
+const QUIET_L: f32 = 16.0;
+/// The loudest colour is at least this light.
+const LOUD_L: f32 = 65.0;
+
+/// 256 spectrogram colours from a theme's spectrum stops, quiet to loud:
+/// the theme's hues, but always dark for silence rising to bright for
+/// loud, with lightness climbing steadily the whole way (a light theme's
+/// pale-to-dark gradient is turned round, and a stop that would dip is
+/// lifted). Each colour keeps its hue and is only darkened or lightened
+/// to its place on the ramp.
+pub fn theme_ramp(stops: &[[u8; 3]]) -> Vec<[u8; 3]> {
+    let s = if stops.len() >= 2 {
+        dark_first(stops)
+    } else {
+        vec![[0, 0, 0], [255, 255, 255]]
+    };
+    let n = s.len();
+    // The lightness each stop should have: its own, but rising, starting
+    // dark and ending bright.
+    let mut want: Vec<f32> = s.iter().map(|&c| lightness(c)).collect();
+    want[0] = want[0].min(QUIET_L);
+    for i in 1..n {
+        want[i] = want[i].max(want[i - 1] + 1.0);
+    }
+    want[n - 1] = want[n - 1].max(LOUD_L);
+    let top = want[n - 1];
+    if top > 97.0 {
+        // Pushed past white: squeeze back under it, still rising.
+        let lo = want[0];
+        for w in &mut want {
+            *w = lo + (*w - lo) * (97.0 - lo) / (top - lo);
+        }
+    }
     (0..256)
         .map(|i| {
-            let f = i as f32 / 255.0;
-            match st.spec_colors {
-                Some([a, b]) => wheel_blend(a, b, f),
-                None => st.theme.spectrum_color(f),
-            }
+            let t = i as f32 / 255.0 * (n - 1) as f32;
+            let k = (t.floor() as usize).min(n - 2);
+            let f = t - k as f32;
+            let (a, b) = (s[k], s[k + 1]);
+            let hue = [0, 1, 2].map(|j| a[j] as f32 + (b[j] as f32 - a[j] as f32) * f);
+            let l = want[k] + (want[k + 1] - want[k]) * f;
+            with_lightness(hue, l)
         })
         .collect()
+}
+
+/// `c` (sRGB 0..255, fractional) darkened toward black or lightened toward
+/// white until its lightness is `l`.
+fn with_lightness(c: [f32; 3], l: f32) -> [u8; 3] {
+    let lin = c.map(|x| to_linear(x.round().clamp(0.0, 255.0) as u8));
+    let y = luminance_lin(lin);
+    let target = luminance_of(l);
+    let out = if y < 1e-6 {
+        [target; 3]
+    } else if target <= y {
+        lin.map(|x| x * target / y)
+    } else {
+        let k = (target - y) / (1.0 - y).max(1e-6);
+        lin.map(|x| x + (1.0 - x) * k)
+    };
+    out.map(from_linear)
 }
 
 // ---------------------------------------------------------------- jobs
@@ -1522,6 +1691,40 @@ pub fn audition(st: &mut State) -> Audition {
 mod tests {
     use super::*;
 
+    /// Lightness never drops as the level rises, and silence is dark and
+    /// loud bright, on every built-in theme (light ones too).
+    fn assert_rising(name: &str, ramp: &[[u8; 3]]) {
+        let ls: Vec<f32> = ramp.iter().map(|&c| lightness(c)).collect();
+        for w in ls.windows(2) {
+            // Rounding to whole sRGB steps may wobble a hair.
+            assert!(w[1] >= w[0] - 0.6, "{name}: {} then {}", w[0], w[1]);
+        }
+        assert!(ls[0] <= QUIET_L + 1.0, "{name}: silence at L* {}", ls[0]);
+        assert!(ls[255] >= LOUD_L - 1.0, "{name}: loud at L* {}", ls[255]);
+        assert!(ls[192] > ls[64] + 15.0, "{name}: {} vs {}", ls[64], ls[192]);
+    }
+
+    #[test]
+    fn spectrogram_lightness_rises_with_level_on_every_theme() {
+        let all = crate::theme::Theme::builtins();
+        let pastel = all
+            .iter()
+            .find(|t| t.name.contains("Mall Pastel"))
+            .expect("Mall Pastel '95 is built in");
+        // Its stops run pale to dark; the ramp turns them round.
+        assert!(lightness(pastel.spectrum[0]) > lightness(*pastel.spectrum.last().unwrap()));
+        assert_rising(&pastel.name, &theme_ramp(&pastel.spectrum));
+        for t in &all {
+            assert_rising(&t.name, &theme_ramp(&t.spectrum));
+        }
+        // Odd stops: one that dips in the middle, none at all.
+        assert_rising("dip", &theme_ramp(&[[10, 10, 40], [250, 250, 250], [60, 0, 60], [255, 200, 0]]));
+        assert_rising("none", &theme_ramp(&[]));
+        // The suggested two colours start dark too.
+        let [q, l] = theme_pair(pastel);
+        assert!(lightness(q) < lightness(l), "{q:?} {l:?}");
+    }
+
     #[test]
     fn isolate_keeps_only_the_selected_band_and_channels() {
         let rate = 48_000u32;
@@ -1605,7 +1808,10 @@ mod tests {
         assert!(!segs.is_empty());
         // No outline runs through the overlap (columns 5 to 7, rows 3 to 4).
         for [a, b] in &segs {
-            let mid = pos2((a.x + b.x) / 2.0 * cols as f32, (a.y + b.y) / 2.0 * rows as f32);
+            let mid = pos2(
+                (a.x + b.x) / 2.0 * cols as f32,
+                (a.y + b.y) / 2.0 * rows as f32,
+            );
             let inside = mid.x > 5.5 && mid.x < 7.5 && mid.y > 3.0 && mid.y < 5.0;
             assert!(!inside, "a line inside the overlap at {mid:?}");
         }
@@ -1623,7 +1829,10 @@ mod tests {
     fn harmonics_sit_at_whole_multiples() {
         let set = |ks: &[u32]| ks.iter().fold(0u64, |s, k| s | (1u64 << k));
         // 200 to 220 Hz: centre 210 Hz, 20 Hz tall.
-        let r = Region::Box { a: sp(1.0, 200.0), b: sp(2.0, 220.0) };
+        let r = Region::Box {
+            a: sp(1.0, 200.0),
+            b: sp(2.0, 220.0),
+        };
         // Just the 3rd and 5th (not the 2nd or 4th).
         let h = harmonics_of(&r, set(&[1, 3, 5]), 24_000.0);
         assert_eq!(h.iter().map(|(k, _)| *k).collect::<Vec<_>>(), vec![3, 5]);
@@ -1632,12 +1841,28 @@ mod tests {
             let n = *k as f64;
             assert_eq!((t0, t1), (1.0, 2.0), "same time");
             // A copy: the same 20 Hz, its middle at k x 210 Hz.
-            assert!((u_to_hz(u0) - (210.0 * n - 10.0)).abs() < 1e-6, "{k}: {}", u_to_hz(u0));
-            assert!((u_to_hz(u1) - (210.0 * n + 10.0)).abs() < 1e-6, "{k}: {}", u_to_hz(u1));
+            assert!(
+                (u_to_hz(u0) - (210.0 * n - 10.0)).abs() < 1e-6,
+                "{k}: {}",
+                u_to_hz(u0)
+            );
+            assert!(
+                (u_to_hz(u1) - (210.0 * n + 10.0)).abs() < 1e-6,
+                "{k}: {}",
+                u_to_hz(u1)
+            );
         }
         // All: up to the top of the spectrum, no further.
-        assert_eq!(harmonics_of(&r, HARM_ALL, 24_000.0).len(), 62, "2nd to 63rd");
-        assert_eq!(harmonics_of(&r, HARM_ALL, 2_000.0).len(), 8, "up to 9 x 210 + 10 Hz");
+        assert_eq!(
+            harmonics_of(&r, HARM_ALL, 24_000.0).len(),
+            62,
+            "2nd to 63rd"
+        );
+        assert_eq!(
+            harmonics_of(&r, HARM_ALL, 2_000.0).len(),
+            8,
+            "up to 9 x 210 + 10 Hz"
+        );
         // Off: none.
         assert!(harmonics_of(&r, HARM_OFF, 24_000.0).is_empty());
         let mut sel = SpecSel::default();
@@ -1660,8 +1885,14 @@ mod tests {
     fn dragging_an_edge_stretches_the_whole_selection() {
         let m = mapper(SpecView::default(), 1);
         let orig = vec![
-            Region::Box { a: sp(2.0, 500.0), b: sp(4.0, 1000.0) },
-            Region::Box { a: sp(3.0, 2000.0), b: sp(6.0, 3000.0) },
+            Region::Box {
+                a: sp(2.0, 500.0),
+                b: sp(4.0, 1000.0),
+            },
+            Region::Box {
+                a: sp(3.0, 2000.0),
+                b: sp(6.0, 3000.0),
+            },
         ];
         let mut sel = SpecSel::default();
         for r in &orig {
@@ -1672,22 +1903,46 @@ mod tests {
         let mid_y = (m.y(0, u0) + m.y(0, u1)) / 2.0;
         let (e, band) = edge_hit(&m, &sel, pos2(m.x(t1), mid_y)).unwrap();
         assert!(e.r && !e.l && !e.t && !e.b);
-        let rz = Resize { edges: e, band, orig: orig.clone(), t0, t1, f0: m.frac(u0), f1: m.frac(u1) };
+        let rz = Resize {
+            edges: e,
+            band,
+            orig: orig.clone(),
+            t0,
+            t1,
+            f0: m.frac(u0),
+            f1: m.frac(u1),
+        };
         // Dragged to 8 s: every shape stretches in time from the left edge.
         let out = stretched(&m, &rz, pos2(m.x(8.0), mid_y));
         let b0 = out[0].bounds().unwrap();
         let b1 = out[1].bounds().unwrap();
-        assert!((b0.0 - 2.0).abs() < 1e-9 && (b0.1 - 5.0).abs() < 1e-6, "{b0:?}");
+        assert!(
+            (b0.0 - 2.0).abs() < 1e-9 && (b0.1 - 5.0).abs() < 1e-6,
+            "{b0:?}"
+        );
         assert!((b1.1 - 8.0).abs() < 1e-6, "{b1:?}");
         // Frequencies untouched.
         assert!((u_to_hz(b0.2) - 500.0).abs() < 1e-3 && (u_to_hz(b1.3) - 3000.0).abs() < 1e-3);
         // A corner moves both ways; the top edge only the height.
         let (e, _) = edge_hit(&m, &sel, pos2(m.x(t0), m.y(0, u1))).unwrap();
         assert!(e.l && e.t);
-        let top = Resize { edges: Edges { t: true, ..Edges::default() }, ..rz };
+        let top = Resize {
+            edges: Edges {
+                t: true,
+                ..Edges::default()
+            },
+            ..rz
+        };
         let out = stretched(&m, &top, pos2(m.x(5.0), m.y(0, hz_to_u(6000.0))));
-        let all = out.iter().filter_map(Region::bounds).fold((f64::MAX, f64::MIN), |a, b| (a.0.min(b.2), a.1.max(b.3)));
-        assert!((u_to_hz(all.1) - 6000.0).abs() < 30.0, "top {}", u_to_hz(all.1));
+        let all = out
+            .iter()
+            .filter_map(Region::bounds)
+            .fold((f64::MAX, f64::MIN), |a, b| (a.0.min(b.2), a.1.max(b.3)));
+        assert!(
+            (u_to_hz(all.1) - 6000.0).abs() < 30.0,
+            "top {}",
+            u_to_hz(all.1)
+        );
         assert!((u_to_hz(all.0) - 500.0).abs() < 1e-3, "bottom stays");
         // Nowhere near: no edge.
         assert!(edge_hit(&m, &sel, pos2(m.x(3.0), m.y(0, hz_to_u(700.0)))).is_none());
@@ -1895,18 +2150,28 @@ mod drag_tests {
 
     fn setup(harmonics: HarmSet) -> State {
         let mut st = State::new();
-        let id = st.add_doc("t.wav".into(), None, af2_core::AudioBuffer::new(48_000, 1, 48_000 * 10));
+        let id = st.add_doc(
+            "t.wav".into(),
+            None,
+            af2_core::AudioBuffer::new(48_000, 1, 48_000 * 10),
+        );
         st.current = Some(id);
         st.mode = crate::state::Mode::Waveform;
         if let Some(d) = st.doc_mut() {
-            d.view = View { start: 0.0, len: 10.0 };
+            d.view = View {
+                start: 0.0,
+                len: 10.0,
+            };
         }
         st.tool = Tool::BoxSelect;
         st.harmonics = harmonics;
         st
     }
 
-    const SA: Rect = Rect { min: pos2(0.0, 100.0), max: pos2(1000.0, 600.0) };
+    const SA: Rect = Rect {
+        min: pos2(0.0, 100.0),
+        max: pos2(1000.0, 600.0),
+    };
 
     fn frame(ctx: &egui::Context, st: &mut State, events: Vec<Event>) {
         let input = egui::RawInput {
@@ -1915,18 +2180,29 @@ mod drag_tests {
             ..Default::default()
         };
         let _ = ctx.run(input, |ctx| {
-            egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| {
-                overlay(ui, st, SA);
-            });
+            egui::CentralPanel::default()
+                .frame(egui::Frame::none())
+                .show(ctx, |ui| {
+                    overlay(ui, st, SA);
+                });
         });
     }
 
     fn drag(ctx: &egui::Context, st: &mut State, from: Pos2, to: Pos2) {
-        let press = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+        let press = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
         frame(ctx, st, vec![Event::PointerMoved(from)]);
         frame(ctx, st, vec![press(from, true)]);
         for k in 1..=10 {
-            frame(ctx, st, vec![Event::PointerMoved(from + (to - from) * (k as f32 / 10.0))]);
+            frame(
+                ctx,
+                st,
+                vec![Event::PointerMoved(from + (to - from) * (k as f32 / 10.0))],
+            );
         }
         frame(ctx, st, vec![press(to, false)]);
         frame(ctx, st, vec![]);
@@ -1947,12 +2223,29 @@ mod drag_tests {
         let mut st = setup(HARM_OFF);
         drag(&ctx, &mut st, pos2(200.0, 560.0), pos2(400.0, 540.0));
         assert_eq!(st.doc().unwrap().spec_sel.regions.len(), 1);
-        st.doc_mut().unwrap().spec_sel.set_harmonics(0b11110, 24_000.0);
-        assert_eq!(st.doc().unwrap().spec_sel.regions.len(), 4, "the box and 3 harmonics");
-        st.doc_mut().unwrap().spec_sel.set_harmonics(0b110, 24_000.0);
+        st.doc_mut()
+            .unwrap()
+            .spec_sel
+            .set_harmonics(0b11110, 24_000.0);
+        assert_eq!(
+            st.doc().unwrap().spec_sel.regions.len(),
+            4,
+            "the box and 3 harmonics"
+        );
+        st.doc_mut()
+            .unwrap()
+            .spec_sel
+            .set_harmonics(0b110, 24_000.0);
         assert_eq!(st.doc().unwrap().spec_sel.regions.len(), 2, "fewer again");
-        st.doc_mut().unwrap().spec_sel.set_harmonics(HARM_OFF, 24_000.0);
-        assert_eq!(st.doc().unwrap().spec_sel.regions.len(), 1, "back to what was drawn");
+        st.doc_mut()
+            .unwrap()
+            .spec_sel
+            .set_harmonics(HARM_OFF, 24_000.0);
+        assert_eq!(
+            st.doc().unwrap().spec_sel.regions.len(),
+            1,
+            "back to what was drawn"
+        );
     }
 
     #[test]

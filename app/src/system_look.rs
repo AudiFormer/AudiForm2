@@ -74,7 +74,10 @@ pub fn colors() -> DesktopColors {
         // it is Breeze, light or dark as the portal says.
         if plasma {
             return DesktopColors {
-                accent: c.accent.or(portal.and_then(|p| p.accent)).or(Some(BREEZE_BLUE)),
+                accent: c
+                    .accent
+                    .or(portal.and_then(|p| p.accent))
+                    .or(Some(BREEZE_BLUE)),
                 ..breeze(portal.is_some_and(|p| p.dark))
             };
         }
@@ -214,9 +217,23 @@ fn kde_colors(k: &str) -> DesktopColors {
 /// Plasma's Breeze scheme, for a desktop that has not changed it.
 fn breeze(dark: bool) -> DesktopColors {
     let (window, view, text, button, dim, alt) = if dark {
-        ([32, 35, 38], [20, 22, 24], [252, 252, 252], [41, 44, 48], [161, 169, 177], [27, 30, 32])
+        (
+            [32, 35, 38],
+            [20, 22, 24],
+            [252, 252, 252],
+            [41, 44, 48],
+            [161, 169, 177],
+            [27, 30, 32],
+        )
     } else {
-        ([239, 240, 241], [255, 255, 255], [35, 38, 41], [252, 252, 252], [112, 125, 138], [227, 229, 231])
+        (
+            [239, 240, 241],
+            [255, 255, 255],
+            [35, 38, 41],
+            [252, 252, 252],
+            [112, 125, 138],
+            [227, 229, 231],
+        )
     };
     DesktopColors {
         dark: Some(dark),
@@ -241,7 +258,10 @@ fn breeze(dark: bool) -> DesktopColors {
 fn kde_font(v: &str) -> DesktopFont {
     let mut parts = v.split(',');
     let family = parts.next().unwrap_or("").trim().to_string();
-    let points = parts.next().and_then(|p| p.trim().parse::<f32>().ok()).filter(|p| *p > 0.0);
+    let points = parts
+        .next()
+        .and_then(|p| p.trim().parse::<f32>().ok())
+        .filter(|p| *p > 0.0);
     DesktopFont { family, points }
 }
 
@@ -257,7 +277,10 @@ fn gsettings(schema: &str, key: &str) -> Option<String> {
     if !out.status.success() {
         return None;
     }
-    let s = String::from_utf8_lossy(&out.stdout).trim().trim_matches('\'').to_string();
+    let s = String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .trim_matches('\'')
+        .to_string();
     (!s.is_empty()).then_some(s)
 }
 
@@ -270,7 +293,8 @@ fn gnome_colors() -> DesktopColors {
         Some("prefer-dark") => Some(true),
         Some("prefer-light") => Some(false),
         // No stated preference: GTK desktops name a dark theme `...-dark`.
-        _ => gsettings("org.gnome.desktop.interface", "gtk-theme").map(|n| n.to_ascii_lowercase().contains("dark")),
+        _ => gsettings("org.gnome.desktop.interface", "gtk-theme")
+            .map(|n| n.to_ascii_lowercase().contains("dark")),
     };
     match dark {
         Some(d) => adwaita(d, accent),
@@ -296,7 +320,11 @@ fn adwaita(dark: bool, accent: Option<Rgb>) -> DesktopColors {
         button: Some(if dark { [50, 50, 54] } else { [235, 235, 237] }),
         background: Some(if dark { [24, 24, 27] } else { [235, 235, 237] }),
         window_text: Some(if dark { [255, 255, 255] } else { [51, 51, 56] }),
-        dim_text: Some(if dark { [154, 154, 157] } else { [120, 120, 125] }),
+        dim_text: Some(if dark {
+            [154, 154, 157]
+        } else {
+            [120, 120, 125]
+        }),
         positive: Some(positive),
         neutral: Some(neutral),
         negative: Some(negative),
@@ -745,11 +773,29 @@ ForegroundNormal=35,38,41
 ";
 
     fn readable(t: &Theme) {
-        assert!(contrast(t.text, t.panel) >= 4.5, "text {:?} on {:?}", t.text, t.panel);
+        assert!(
+            contrast(t.text, t.panel) >= 4.5,
+            "text {:?} on {:?}",
+            t.text,
+            t.panel
+        );
         assert!(contrast(t.text_dim, t.panel) >= 3.0);
         assert!(contrast(t.accent, t.panel) >= 3.0);
-        for c in [t.wave_peak, t.wave_centre, t.playhead, t.marker, t.meter_low, t.meter_mid, t.meter_high, t.selection] {
-            assert!(contrast(c, t.wave_background) >= 3.0, "{c:?} on {:?}", t.wave_background);
+        for c in [
+            t.wave_peak,
+            t.wave_centre,
+            t.playhead,
+            t.marker,
+            t.meter_low,
+            t.meter_mid,
+            t.meter_high,
+            t.selection,
+        ] {
+            assert!(
+                contrast(c, t.wave_background) >= 3.0,
+                "{c:?} on {:?}",
+                t.wave_background
+            );
         }
     }
 
@@ -761,7 +807,11 @@ ForegroundNormal=35,38,41
         assert_eq!(c.button, Some([41, 44, 48]));
         assert_eq!(c.window_text, Some([252, 252, 252]));
         assert_eq!(c.dim_text, Some([161, 169, 177]));
-        assert_eq!(c.accent, Some([61, 174, 233]), "no AccentColor: the selection's");
+        assert_eq!(
+            c.accent,
+            Some([61, 174, 233]),
+            "no AccentColor: the selection's"
+        );
         assert_eq!(c.dark, Some(true));
         let with_accent = format!("{BREEZE_DARK}AccentColor=233,100,61\n");
         assert_eq!(kde_colors(&with_accent).accent, Some([233, 100, 61]));
@@ -773,7 +823,11 @@ ForegroundNormal=35,38,41
     #[test]
     fn oxygen_dark_maps_every_colour() {
         let c = kde_colors(OXYGEN_DARK);
-        assert_eq!(c.accent, Some([61, 174, 233]), "AccentColor[$e] is still the accent");
+        assert_eq!(
+            c.accent,
+            Some([61, 174, 233]),
+            "AccentColor[$e] is still the accent"
+        );
         assert_eq!(c.background, Some([22, 33, 39]));
         assert_eq!(c.selection, Some([51, 130, 171]));
         // Hover is the accent itself: the visited colour instead.
@@ -795,7 +849,11 @@ ForegroundNormal=35,38,41
     fn breeze_light_is_light_and_readable() {
         let c = kde_colors(BREEZE_LIGHT);
         assert_eq!(c.dark, Some(false));
-        assert_eq!(c.accent, Some([61, 174, 233]), "the selection, with no AccentColor");
+        assert_eq!(
+            c.accent,
+            Some([61, 174, 233]),
+            "the selection, with no AccentColor"
+        );
         let t = Theme::system_from(&c);
         assert!(!t.dark);
         assert_eq!(t.panel, [239, 240, 241]);
@@ -825,7 +883,10 @@ ForegroundNormal=35,38,41
         };
         let t = Theme::system_from(&light);
         assert!(!t.dark);
-        assert!(luma(t.panel) > 0.8 && luma(t.text) < 0.3, "dark text on light panels");
+        assert!(
+            luma(t.panel) > 0.8 && luma(t.text) < 0.3,
+            "dark text on light panels"
+        );
         readable(&t);
         // A dim accent on a dark desktop is lifted so it reads.
         let dim = DesktopColors {
@@ -842,7 +903,10 @@ ForegroundNormal=35,38,41
 
     #[test]
     fn a_pale_accent_on_white_is_deepened() {
-        for d in [adwaita(false, Some([250, 240, 200])), adwaita(true, Some([20, 20, 60]))] {
+        for d in [
+            adwaita(false, Some([250, 240, 200])),
+            adwaita(true, Some([20, 20, 60])),
+        ] {
             let t = Theme::system_from(&d);
             readable(&t);
             // Its hue stays: still more red/green than blue for the pale
@@ -862,7 +926,11 @@ ForegroundNormal=35,38,41
         assert!((contrast([7; 3], [7; 3]) - 1.0).abs() < 1e-6);
         let c = ensure_contrast([120, 120, 120], [128, 128, 128], 4.5);
         assert!(contrast(c, [128, 128, 128]) >= 4.5);
-        assert_eq!(ensure_contrast([255; 3], [0; 3], 4.5), [255; 3], "already fine: untouched");
+        assert_eq!(
+            ensure_contrast([255; 3], [0; 3], 4.5),
+            [255; 3],
+            "already fine: untouched"
+        );
     }
 
     #[test]

@@ -54,7 +54,12 @@ pub struct PhaseRotate {
     window: Vec<f32>,
     fwd: Arc<dyn RealToComplex<f32>>,
     inv: Arc<dyn ComplexToReal<f32>>,
+    /// The last `n` input samples per side: a ring written twice (at `at`
+    /// and `at + n`), so the window is always the run from `in_at`, oldest
+    /// first, with no shifting. (Shifting the whole window along by one
+    /// every sample was most of this effect's time.)
     input: [Vec<f32>; 2],
+    in_at: usize,
     /// Overlapped output, a ring of `2n`.
     acc: [Vec<f32>; 2],
     t: usize,
@@ -97,7 +102,8 @@ impl PhaseRotate {
             spec: fwd.make_output_vec(),
             fwd,
             inv,
-            input: [vec![0.0; n], vec![0.0; n]],
+            input: [vec![0.0; 2 * n], vec![0.0; 2 * n]],
+            in_at: 0,
             acc: [vec![0.0; 2 * n], vec![0.0; 2 * n]],
             t: 0,
             since: 0,
@@ -141,8 +147,9 @@ impl PhaseRotate {
         let start = self.t + n - n;
         let scale = 1.0 / (2.0 * n as f32);
         for ch in 0..2 {
-            for i in 0..n {
-                self.time[i] = self.input[ch][i] * self.window[i];
+            let input = &self.input[ch][self.in_at..self.in_at + n];
+            for ((t, x), w) in self.time.iter_mut().zip(input).zip(&self.window) {
+                *t = x * w;
             }
             let _ = self.fwd.process_with_scratch(&mut self.time, &mut self.spec, &mut self.scratch_f);
             if self.sides[ch] {
@@ -172,9 +179,10 @@ impl Processor for PhaseRotate {
         let dlen = self.delay[0].len();
         for fr in buf.as_chunks_mut::<2>().0 {
             for ch in 0..2 {
-                self.input[ch].copy_within(1.., 0);
-                self.input[ch][n - 1] = fr[ch];
+                self.input[ch][self.in_at] = fr[ch];
+                self.input[ch][self.in_at + n] = fr[ch];
             }
+            self.in_at = if self.in_at + 1 == n { 0 } else { self.in_at + 1 };
             self.t += 1;
             self.since += 1;
             if self.since >= self.hop {
@@ -213,6 +221,7 @@ impl Processor for PhaseRotate {
         for ch in 0..2 {
             self.input[ch].fill(0.0);
             self.acc[ch].fill(0.0);
+            self.in_at = 0;
             self.delay[ch].fill(0.0);
         }
         self.since = 0;

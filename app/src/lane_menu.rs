@@ -29,14 +29,42 @@ fn soon(ui: &mut egui::Ui, label: &str) {
         .on_disabled_hover_text(SOON);
 }
 
+/// What the stereo items say after their name: why they are off (no
+/// stereo clip), or, on a track mixing mono and stereo clips, that only
+/// the stereo ones change.
+pub(crate) fn stereo_note(stereo: usize, all: usize) -> String {
+    match (stereo, all) {
+        (0, 0) => " \u{2014} needs a stereo clip (the track is empty)".into(),
+        (0, _) => " \u{2014} needs a stereo clip (these are mono)".into(),
+        (s, a) if s < a => format!(" ({s} of {a} clips are stereo)"),
+        _ => String::new(),
+    }
+}
+
 /// Swap Stereo Channels and Split Stereo to Center Mono for a track's
 /// stereo clips: their Source Channels change, the audio is not rewritten.
+/// With no stereo clip they are greyed out and say why in their own text;
+/// with mono and stereo clips mixed they change the stereo ones (and say
+/// how many).
 fn stereo_items(ui: &mut egui::Ui, st: &mut State, track: af2_core::TrackId) {
-    let has = stereo_clips(&st.session, track) > 0;
-    let why = "The track has no stereo clips";
+    let n = stereo_clips(&st.session, track);
+    let all = st
+        .session
+        .tracks
+        .iter()
+        .find(|t| t.id == track)
+        .map_or(0, |t| t.clips.len());
+    let has = n > 0;
+    let note = stereo_note(n, all);
+    let why = "Recorded from one input or imported mono: there is no left and right to swap or split. The Mono button's menu (right-click Mo) folds a track to mono.";
     if ui
-        .add_enabled(has, egui::Button::new("Swap Stereo Channels"))
-        .on_hover_text("Left plays right and right plays left (Source Channels; no audio is rewritten)")
+        .add_enabled(
+            has,
+            egui::Button::new(format!("Swap Stereo Channels{note}")),
+        )
+        .on_hover_text(
+            "Left plays right and right plays left (Source Channels; no audio is rewritten)",
+        )
         .on_disabled_hover_text(why)
         .clicked()
     {
@@ -44,7 +72,7 @@ fn stereo_items(ui: &mut egui::Ui, st: &mut State, track: af2_core::TrackId) {
         ui.close_menu();
     }
     if ui
-        .add_enabled(has, egui::Button::new("Split Stereo to Center Mono"))
+        .add_enabled(has, egui::Button::new(format!("Split Stereo to Center Mono{note}")))
         .on_hover_text("Both sides play half of each channel, in the middle (Source Channels; no audio is rewritten)")
         .on_disabled_hover_text(why)
         .clicked()
@@ -56,15 +84,12 @@ fn stereo_items(ui: &mut egui::Ui, st: &mut State, track: af2_core::TrackId) {
 
 /// How many of the track's clips play a two-channel file.
 fn stereo_clips(s: &af2_core::Session, track: af2_core::TrackId) -> usize {
-    s.tracks
-        .iter()
-        .find(|t| t.id == track)
-        .map_or(0, |t| {
-            t.clips
-                .iter()
-                .filter(|c| s.media(c.media).is_some_and(|m| m.channels == 2))
-                .count()
-        })
+    s.tracks.iter().find(|t| t.id == track).map_or(0, |t| {
+        t.clips
+            .iter()
+            .filter(|c| s.media(c.media).is_some_and(|m| m.channels == 2))
+            .count()
+    })
 }
 
 /// Sets the Source Channels of the track's stereo clips: swapped, or both
@@ -72,9 +97,24 @@ fn stereo_clips(s: &af2_core::Session, track: af2_core::TrackId) -> usize {
 fn set_stereo(s: &mut af2_core::Session, track: af2_core::TrackId, swap: bool) -> bool {
     use af2_core::session::ChannelSend;
     let map = if swap {
-        vec![ChannelSend { left: 0.0, right: 1.0 }, ChannelSend { left: 1.0, right: 0.0 }]
+        vec![
+            ChannelSend {
+                left: 0.0,
+                right: 1.0,
+            },
+            ChannelSend {
+                left: 1.0,
+                right: 0.0,
+            },
+        ]
     } else {
-        vec![ChannelSend { left: 0.5, right: 0.5 }; 2]
+        vec![
+            ChannelSend {
+                left: 0.5,
+                right: 0.5
+            };
+            2
+        ]
     };
     let stereo: Vec<bool> = match s.tracks.iter().find(|t| t.id == track) {
         Some(t) => t
@@ -121,6 +161,20 @@ pub fn show(ui: &mut egui::Ui, st: &mut State, at: MenuAt) {
         return;
     }
     empty_items(ui, st, at);
+    // On a track (its header or empty lane): the track's own commands too,
+    // Swap Stereo and the rest, not only from a clip.
+    if let Some(ti) = at.track {
+        ui.separator();
+        track_items(ui, st, ti, at.below);
+    }
+}
+
+/// The menu a right-click on track `ti`'s header opens: the track's own
+/// commands (Swap Stereo and Split Stereo to Center Mono for audio, Pre-
+/// render, routing, automation and the rest).
+pub fn header_menu(ui: &mut egui::Ui, st: &mut State, ti: usize) {
+    ui.set_min_width(220.0);
+    track_items(ui, st, ti, true);
 }
 
 fn fade_menu(ui: &mut egui::Ui, st: &mut State, clip: ClipId, fade_in: bool) {
@@ -500,10 +554,10 @@ fn track_items(ui: &mut egui::Ui, st: &mut State, ti: usize, below: bool) {
             "Render the track's clips and effects ahead in the background; playback uses the render so its plug-ins rest. Fader, pan, sends and output stay live.",
         ),
         (
-            "Mono",
+            "Fold to Mono after Effects",
             t.mono,
             |t| &mut t.mono,
-            "Fold left and right together after the effects",
+            "Fold left and right together after the effects (also on the track's Mono button)",
         ),
         (
             "Invert Polarity",
@@ -819,16 +873,32 @@ fn empty_items(ui: &mut egui::Ui, st: &mut State, at: MenuAt) {
 }
 
 /// Mixes the session (or a part of it) into a new file in the Waveform
-/// editor.
-fn mixdown_new(st: &mut State, range: Option<(f64, f64)>) {
+/// editor, which shows it (not whichever file it had open, or none).
+pub(crate) fn mixdown_new(st: &mut State, range: Option<(f64, f64)>) {
     let (a, b) = range.unwrap_or((0.0, st.session.duration()));
     if b <= a {
         st.toast("Nothing to mix down yet");
         return;
     }
-    let buf = st.render_mix(a, b, false);
+    // The entire session rings on past its end until effect tails have
+    // died away (as Export Mixdown does); a time selection is exact.
+    let buf = if range.is_none() {
+        let heard = st.heard_session();
+        let rate = st.session.rate;
+        let program = af2_engine::mix_program(&heard, &|m| st.heard_media(m), rate);
+        let mut inter = Vec::new();
+        let tail = Some(af2_engine::Tail::MIXDOWN);
+        af2_engine::render_each_tail(program, rate, a, b, false, tail, |x| {
+            inter.extend_from_slice(x);
+            true
+        });
+        af2_core::AudioBuffer::from_interleaved(rate, 2, &inter)
+    } else {
+        st.render_mix(a, b, false)
+    };
     let name = format!("{} Mixdown", st.session.name);
-    st.add_doc(name, None, buf);
+    let id = st.add_doc(name, None, buf);
+    st.current = Some(id);
     st.mode = Mode::Waveform;
 }
 
@@ -844,7 +914,10 @@ pub fn multitrack_menu_top(ui: &mut egui::Ui, st: &mut State) {
         add_track_items(ui, st, None);
         ui.separator();
         if ui
-            .add_enabled(sel_track.is_some(), egui::Button::new("Duplicate Selected Track"))
+            .add_enabled(
+                sel_track.is_some(),
+                egui::Button::new("Duplicate Selected Track"),
+            )
             .on_disabled_hover_text("Click a track's header to select it first")
             .clicked()
         {
@@ -854,7 +927,10 @@ pub fn multitrack_menu_top(ui: &mut egui::Ui, st: &mut State) {
             ui.close_menu();
         }
         if ui
-            .add_enabled(sel_track.is_some(), egui::Button::new("Delete Selected Track"))
+            .add_enabled(
+                sel_track.is_some(),
+                egui::Button::new("Delete Selected Track"),
+            )
             .on_disabled_hover_text("Click a track's header to select it first")
             .clicked()
         {
@@ -959,9 +1035,20 @@ mod tests {
     #[test]
     fn stereo_items_change_only_stereo_clips_source_channels() {
         let mut st = State::new();
-        let stereo = st.add_doc("s.wav".into(), None, af2_core::AudioBuffer::new(48_000, 2, 4_800));
-        let mono = st.add_doc("m.wav".into(), None, af2_core::AudioBuffer::new(48_000, 1, 4_800));
-        let (ms, mm) = (st.media_for_doc(stereo).unwrap(), st.media_for_doc(mono).unwrap());
+        let stereo = st.add_doc(
+            "s.wav".into(),
+            None,
+            af2_core::AudioBuffer::new(48_000, 2, 4_800),
+        );
+        let mono = st.add_doc(
+            "m.wav".into(),
+            None,
+            af2_core::AudioBuffer::new(48_000, 1, 4_800),
+        );
+        let (ms, mm) = (
+            st.media_for_doc(stereo).unwrap(),
+            st.media_for_doc(mono).unwrap(),
+        );
         let t = st.session.tracks[0].id;
         let a = st.session.add_clip(t, ms, 0.0).unwrap();
         let b = st.session.add_clip(t, mm, 5.0).unwrap();
@@ -972,10 +1059,19 @@ mod tests {
         };
         assert!(set_stereo(&mut st.session, t, true));
         let m = map(&st, a).unwrap();
-        assert_eq!((m[0].left, m[0].right, m[1].left, m[1].right), (0.0, 1.0, 1.0, 0.0));
+        assert_eq!(
+            (m[0].left, m[0].right, m[1].left, m[1].right),
+            (0.0, 1.0, 1.0, 0.0)
+        );
         assert_eq!(map(&st, b), None);
-        assert!(!set_stereo(&mut st.session, t, true), "the same again changes nothing");
+        assert!(
+            !set_stereo(&mut st.session, t, true),
+            "the same again changes nothing"
+        );
         assert!(set_stereo(&mut st.session, t, false));
-        assert!(map(&st, a).unwrap().iter().all(|c| c.left == 0.5 && c.right == 0.5));
+        assert!(map(&st, a)
+            .unwrap()
+            .iter()
+            .all(|c| c.left == 0.5 && c.right == 0.5));
     }
 }

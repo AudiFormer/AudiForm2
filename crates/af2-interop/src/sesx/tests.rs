@@ -1033,3 +1033,42 @@ fn rack_level_and_mix_lines_come_across_and_export_back() {
     let (_, rep) = crate::sesx_out::to_sesx(&s2, None);
     assert_eq!(rep.lanes_left_out, 1);
 }
+
+#[test]
+fn a_sidechain_feed_keys_the_effect_and_writes_back_as_one() {
+    // As in a real session: track 10002 feeds the plug-in in slot 0 of
+    // track 10006 (`destCompIndex`), a sidechain, not a send to a bus.
+    let tracks = r#"<audioTrack id="10002" index="1"><trackParameters><name>Guide</name></trackParameters>
+      <trackAudioParameters audioChannelType="stereo"><trackOutput outputID="10000" type="trackID"/>
+        <sendList><sendSlot destCompIndex="0" preFader="true" sendOutputID="10006" slotIndex="0">
+          <component componentID="Audition.Send" id="sendComponent" powered="true"><parameter index="0" name="Power On/Off" parameterValue="1"/><parameter index="1" name="Level" parameterValue="1"/></component>
+          <component componentID="Audition.StereoPanner" id="sendPan" powered="true"><parameter index="0" name="Pan" parameterValue="0"/></component>
+        </sendSlot></sendList>
+      </trackAudioParameters>
+    </audioTrack>
+    <audioTrack id="10006" index="2"><trackParameters><name>Dub</name></trackParameters>
+      <trackAudioParameters audioChannelType="stereo"><trackOutput outputID="10000" type="trackID"/></trackAudioParameters>
+      <effectsRack preFader="true">
+        <slot powered="true" sideChainChannels="2" slotIndex="0"><component componentID="3:56535441 54383141 75746f2d 54756e65" name="Aligner"><presetChunkData><![CDATA[AAEC]]></presetChunkData></component></slot>
+      </effectsRack>
+    </audioTrack>
+    <masterTrack id="10000" index="3"/>"#;
+    let xml = wrap(r#"sampleRate="48000""#, tracks, "");
+    let (s, r) = read_s(&xml);
+    assert!(r.dropped.is_empty(), "{:?}", r.dropped);
+    assert_eq!(r.sends, 0);
+    let (guide, dub) = (&s.tracks[0], &s.tracks[1]);
+    assert!(guide.sends.is_empty(), "no send to an audio track");
+    assert_eq!(dub.chain[0].sidechain, Some(guide.id));
+    // The session it makes is a valid one.
+    let v = crate::audfrm::export(&mut s.clone(), None);
+    assert!(crate::check::validate(&v).is_empty(), "{:?}", crate::check::validate(&v));
+
+    let (out, _) = crate::sesx_out::to_sesx(&s, None);
+    assert!(out.contains(r#"sideChainChannels="2""#), "{out}");
+    assert!(out.contains(r#"<sendSlot destCompIndex="0" preFader="true" sendOutputID="10002""#), "{out}");
+    let (b, rb) = read_s(&out);
+    assert!(rb.dropped.is_empty(), "{:?}", rb.dropped);
+    assert!(b.tracks[0].sends.is_empty());
+    assert_eq!(b.tracks[1].chain[0].sidechain, Some(b.tracks[0].id));
+}

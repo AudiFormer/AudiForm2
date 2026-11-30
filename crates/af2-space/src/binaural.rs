@@ -22,6 +22,20 @@ const SOUND: f32 = 343.0;
 const ALPHA_MIN: f32 = 0.1;
 const THETA_MIN: f32 = 150.0;
 
+/// `x`, or zero once it has died away under 1e-20 (-400 dBFS): the
+/// memory of the one-pole filters below. In f32, `c * y` with `c` near 1
+/// rounds back to `y` for the smallest denormals, so without this a tail
+/// never reached zero and the monitor ran on denormal numbers (about a
+/// hundred times the CPU) for as long as the session stayed silent.
+#[inline(always)]
+fn flush(x: f32) -> f32 {
+    if x.abs() < 1e-20 {
+        0.0
+    } else {
+        x
+    }
+}
+
 /// A one-pole, one-zero filter.
 #[derive(Debug, Clone, Copy, Default)]
 struct Shelf {
@@ -59,7 +73,7 @@ impl Shelf {
     fn run(&mut self, x: f32) -> f32 {
         let y = self.b0 * x + self.b1 * self.x1 - self.a1 * self.y1;
         self.x1 = x;
-        self.y1 = y;
+        self.y1 = flush(y);
         y
     }
 }
@@ -96,7 +110,7 @@ struct Air {
 impl Air {
     #[inline]
     fn run(&mut self, x: f32) -> f32 {
-        self.lp = (1.0 - self.c) * x + self.c * self.lp;
+        self.lp = flush((1.0 - self.c) * x + self.c * self.lp);
         x + self.amount * (x - self.lp)
     }
 }
@@ -305,5 +319,23 @@ mod tests {
         let (low, top) = (re[1].hypot(im[1]), re[85].hypot(im[85]));
         let db = 20.0 * (top / low).log10();
         assert!(db.abs() < 0.5, "top {db:+.2} dB against the lows");
+    }
+
+    #[test]
+    fn silence_after_sound_is_true_silence() {
+        // Every one-pole memory used to sink into denormals and stay there.
+        for layout in SpaceLayout::ALL {
+            let mut b = Binaural::new(layout, 48_000);
+            let n = b.channels();
+            let loud: Vec<f32> = (0..4800 * n).map(|i| ((i * 7919) % 200) as f32 / 100.0 - 1.0).collect();
+            let mut out = vec![0f32; 4800 * 2];
+            b.process(&loud, &mut out);
+            let silent = vec![0f32; 48_000 * n];
+            let mut out = vec![0f32; 48_000 * 2];
+            for _ in 0..4 {
+                b.process(&silent, &mut out);
+            }
+            assert!(out.iter().all(|v| *v == 0.0), "{layout:?}");
+        }
     }
 }

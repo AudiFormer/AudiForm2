@@ -235,6 +235,20 @@ pub fn db_to_gain(db: f64) -> f32 {
     10f64.powf(db / 20.0) as f32
 }
 
+/// `x`, or zero once it has died away under 1e-20 (-400 dBFS). For the
+/// memory of a recursive filter or a feedback line kept in f32: as such a
+/// tail fades, `k * x` with `k` near 1 rounds back to `x` for the
+/// smallest denormal numbers, so without this it never reaches zero and
+/// every sample after it costs the CPU about a hundred times as much.
+#[inline(always)]
+pub fn flush(x: f32) -> f32 {
+    if x.abs() < 1e-20 {
+        0.0
+    } else {
+        x
+    }
+}
+
 /// An effect running on interleaved stereo audio.
 pub trait Processor: Send {
     /// Processes interleaved stereo frames (L, R, L, R, ...) in place.

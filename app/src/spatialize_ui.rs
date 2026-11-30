@@ -127,7 +127,9 @@ fn refuse(st: &State) -> Option<String> {
         return Some("Open a file in the Waveform editor first.".into());
     };
     let n = d.buf.num_channels();
-    (n > 2).then(|| format!("This file already has {n} channels: Spatialize takes a mono or stereo file."))
+    (n > 2).then(|| {
+        format!("This file already has {n} channels: Spatialize takes a mono or stereo file.")
+    })
 }
 
 /// The stretch Preview and the meters listen to: from the selection or
@@ -142,14 +144,20 @@ fn stretch(st: &State, secs: f64) -> Option<AudioBuffer> {
     let len = (secs * rate) as usize;
     let a = ((from * rate) as usize).min(d.buf.frames());
     let b = (a + len).min(d.buf.frames());
-    let a = if b - a < rate as usize / 2 { b.saturating_sub(len) } else { a };
+    let a = if b - a < rate as usize / 2 {
+        b.saturating_sub(len)
+    } else {
+        a
+    };
     (b > a).then(|| d.buf.slice(af2_core::Range::new(a, b)))
 }
 
 /// A key for "the same settings on the same stretch".
 fn key(st: &State) -> String {
     let sp = &st.spatialize;
-    let at = st.doc().map(|d| (d.buf.frames(), d.cursor, d.sel, d.buf.num_channels()));
+    let at = st
+        .doc()
+        .map(|d| (d.buf.frames(), d.cursor, d.sel, d.buf.num_channels()));
     format!("{:?}|{:?}|{:?}|{:?}", sp.layout, sp.pos, sp.up, at)
 }
 
@@ -166,7 +174,12 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
     let why = refuse(st);
     let src_ch = st.doc().map_or(2, |d| d.buf.num_channels());
     let stereo = src_ch >= 2;
-    let reading = st.spatialize.analysis.lock().ok().and_then(|a| a.as_ref().map(|(_, r)| r.clone()));
+    let reading = st
+        .spatialize
+        .analysis
+        .lock()
+        .ok()
+        .and_then(|a| a.as_ref().map(|(_, r)| r.clone()));
     let mut open = true;
     let (mut apply, mut preview) = (false, false);
     let hear_before = st.spatialize.hear;
@@ -183,24 +196,31 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
                     .show_ui(ui, |ui| {
                         for l in layouts() {
                             let n = af2_space::speakers(l).len();
-                            ui.selectable_value(&mut sp.layout, l, format!("{}  ({n} channels)", l.label()));
+                            ui.selectable_value(
+                                &mut sp.layout,
+                                l,
+                                format!("{}  ({n} channels)", l.label()),
+                            );
                         }
                     })
                     .response
-                    .on_hover_text("The speakers the file is written for: it gets one channel for each");
-                ui.checkbox(&mut sp.up.exact, "Exact")
                     .on_hover_text(
-                        "Folding the result back to stereo gives the original exactly: whatever the \
-                         upmix changes in the fold is made up in the front pair",
+                        "The speakers the file is written for: it gets one channel for each",
                     );
+                ui.checkbox(&mut sp.up.exact, "Exact").on_hover_text(
+                    "Folding the result back to stereo gives the original exactly: whatever the \
+                         upmix changes in the fold is made up in the front pair",
+                );
             });
             ui.add_space(4.0);
             room(ui, &th, sp.layout, &mut sp.pos, stereo, reading.as_ref());
             meters(ui, &th, sp.layout, reading.as_ref(), sp.up.exact);
             ui.add_space(4.0);
-            egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
-                controls(ui, sp, stereo);
-            });
+            egui::ScrollArea::vertical()
+                .max_height(300.0)
+                .show(ui, |ui| {
+                    controls(ui, sp, stereo);
+                });
             ui.add_space(6.0);
             let n = af2_space::speakers(sp.layout).len();
             let note = match &why {
@@ -225,7 +245,9 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
                 ui.selectable_value(&mut sp.hear, Hear::Upmix, "Upmix")
                     .on_hover_text("The result, each speaker heard around your head (headphones)");
                 ui.selectable_value(&mut sp.hear, Hear::Fold, "Fold")
-                    .on_hover_text("The result folded back to stereo, as a stereo player would play it");
+                    .on_hover_text(
+                        "The result folded back to stereo, as a stereo player would play it",
+                    );
                 if ui
                     .button("Reset")
                     .on_hover_text("Front centre, Place Elements at 75%, every upmix choice off")
@@ -279,7 +301,9 @@ fn keep_meters(ctx: &egui::Context, st: &mut State) {
     if refuse(st).is_some() {
         return;
     }
-    let Some(seg) = stretch(st, ANALYSIS_SECS) else { return };
+    let Some(seg) = stretch(st, ANALYSIS_SECS) else {
+        return;
+    };
     let sp = &st.spatialize;
     let (layout, pos, up, slot) = (sp.layout, sp.pos, sp.up, sp.analysis.clone());
     let ctx = ctx.clone();
@@ -320,26 +344,40 @@ pub fn apply(st: &mut State) {
 /// upmix folded to stereo, from `at` seconds into it.
 fn play_preview(st: &mut State, at: f64) {
     let k = key(st);
-    let fresh = st.spatialize.preview.as_ref().is_some_and(|(pk, _, _)| *pk == k);
+    let fresh = st
+        .spatialize
+        .preview
+        .as_ref()
+        .is_some_and(|(pk, _, _)| *pk == k);
     if !fresh {
-        let Some(seg) = stretch(st, PREVIEW_SECS) else { return };
+        let Some(seg) = stretch(st, PREVIEW_SECS) else {
+            return;
+        };
         let sp = &st.spatialize;
         let bed = render(&seg, sp.layout, &sp.pos, &sp.up);
         st.spatialize.preview = Some((k, seg, bed));
     }
-    let Some((_, seg, bed)) = &st.spatialize.preview else { return };
+    let Some((_, seg, bed)) = &st.spatialize.preview else {
+        return;
+    };
     let (layout, rate) = (st.spatialize.layout, seg.rate);
     let heard = match st.spatialize.hear {
         Hear::Source => {
             if seg.num_channels() == 1 {
-                AudioBuffer { rate, channels: vec![seg.channels[0].clone(), seg.channels[0].clone()] }
+                AudioBuffer {
+                    rate,
+                    channels: vec![seg.channels[0].clone(), seg.channels[0].clone()],
+                }
             } else {
                 seg.clone()
             }
         }
         Hear::Fold => {
             let (l, r) = upmix::downmix(layout, &bed.channels);
-            AudioBuffer { rate, channels: vec![l, r] }
+            AudioBuffer {
+                rate,
+                channels: vec![l, r],
+            }
         }
         Hear::Upmix => {
             let mut m = af2_space::Monitoring::new(layout, Monitor::Binaural, rate);
@@ -374,7 +412,12 @@ fn room(
     let (rect, resp) = ui.allocate_exact_size(vec2(side, side * 0.78), Sense::click_and_drag());
     let p = ui.painter_at(rect);
     let box_ = rect.shrink(18.0);
-    let to = |x: f32, y: f32| pos2(box_.center().x + x * box_.width() / 2.0, box_.center().y - y * box_.height() / 2.0);
+    let to = |x: f32, y: f32| {
+        pos2(
+            box_.center().x + x * box_.width() / 2.0,
+            box_.center().y - y * box_.height() / 2.0,
+        )
+    };
     p.rect_filled(rect, 4.0, c(th.wave_background));
     // Where the sound lands: a glow per speaker, by its level.
     let sp = af2_space::speakers(layout);
@@ -395,21 +438,45 @@ fn room(
         }
     }
     p.rect_stroke(box_, 2.0, Stroke::new(1.0_f32, ca(th.text_dim, 90)));
-    p.text(pos2(rect.center().x, rect.top() + 3.0), Align2::CENTER_TOP, "Front", FontId::proportional(9.5), ca(th.text_dim, 160));
+    p.text(
+        pos2(rect.center().x, rect.top() + 3.0),
+        Align2::CENTER_TOP,
+        "Front",
+        FontId::proportional(9.5),
+        ca(th.text_dim, 160),
+    );
     // The listener.
-    p.circle_stroke(box_.center(), 6.0, Stroke::new(1.0_f32, ca(th.text_dim, 140)));
+    p.circle_stroke(
+        box_.center(),
+        6.0,
+        Stroke::new(1.0_f32, ca(th.text_dim, 140)),
+    );
     for s in sp {
         let Some([x, y, z]) = s.at else { continue };
         let at = to(x, y);
         let top = z > 0.5;
         let r = Rect::from_center_size(at, vec2(9.0, 9.0));
         if top {
-            p.rect_stroke(r.shrink(1.0), 1.0, Stroke::new(1.2_f32, ca(th.accent_alt, 200)));
+            p.rect_stroke(
+                r.shrink(1.0),
+                1.0,
+                Stroke::new(1.2_f32, ca(th.accent_alt, 200)),
+            );
         } else {
             p.rect_filled(r, 1.0, ca(th.text, 170));
         }
-        let off = if top { vec2(0.0, -11.0) } else { vec2(0.0, 11.0) };
-        p.text(at + off, Align2::CENTER_CENTER, s.name, FontId::proportional(8.5), ca(th.text_dim, 200));
+        let off = if top {
+            vec2(0.0, -11.0)
+        } else {
+            vec2(0.0, 11.0)
+        };
+        p.text(
+            at + off,
+            Align2::CENTER_CENTER,
+            s.name,
+            FontId::proportional(8.5),
+            ca(th.text_dim, 200),
+        );
     }
     // Dragging moves the spot.
     if let Some(pp) = resp.interact_pointer_pos() {
@@ -424,7 +491,11 @@ fn room(
     let spot = to(pos.x as f32, pos.y as f32);
     let col = c(th.accent);
     if pos.size > 0.0 {
-        p.circle_filled(spot, 6.0 + pos.size as f32 * box_.width() * 0.45, ca(th.accent, 28));
+        p.circle_filled(
+            spot,
+            6.0 + pos.size as f32 * box_.width() * 0.45,
+            ca(th.accent, 28),
+        );
     }
     if stereo {
         let [l, r] = af2_space::pan::sides(pos);
@@ -435,7 +506,12 @@ fn room(
     }
     let d = 6.0;
     p.add(egui::Shape::convex_polygon(
-        vec![spot + vec2(0.0, -d), spot + vec2(d, 0.0), spot + vec2(0.0, d), spot + vec2(-d, 0.0)],
+        vec![
+            spot + vec2(0.0, -d),
+            spot + vec2(d, 0.0),
+            spot + vec2(0.0, d),
+            spot + vec2(-d, 0.0),
+        ],
         col,
         Stroke::NONE,
     ));
@@ -443,12 +519,24 @@ fn room(
 
 fn dot(p: &egui::Painter, at: Pos2, label: &str, col: Color32, th: &crate::theme::Theme) {
     p.circle_filled(at, 7.0, col);
-    p.text(at, Align2::CENTER_CENTER, label, FontId::proportional(9.0), c(th.background));
+    p.text(
+        at,
+        Align2::CENTER_CENTER,
+        label,
+        FontId::proportional(9.0),
+        c(th.background),
+    );
 }
 
 /// A meter per speaker (its level over a few seconds from the playhead)
 /// and how faithful the stereo fold is.
-fn meters(ui: &mut egui::Ui, th: &crate::theme::Theme, layout: SpaceLayout, reading: Option<&Analysis>, exact: bool) {
+fn meters(
+    ui: &mut egui::Ui,
+    th: &crate::theme::Theme,
+    layout: SpaceLayout,
+    reading: Option<&Analysis>,
+    exact: bool,
+) {
     let sp = af2_space::speakers(layout);
     let w = ui.available_width().min(300.0);
     let (rect, _) = ui.allocate_exact_size(vec2(w, 44.0), Sense::hover());
@@ -457,25 +545,43 @@ fn meters(ui: &mut egui::Ui, th: &crate::theme::Theme, layout: SpaceLayout, read
     let slot = rect.width() / n as f32;
     for (i, s) in sp.iter().enumerate() {
         let x0 = rect.left() + i as f32 * slot;
-        let bar = Rect::from_min_max(pos2(x0 + slot * 0.2, rect.top()), pos2(x0 + slot * 0.8, rect.bottom() - 12.0));
+        let bar = Rect::from_min_max(
+            pos2(x0 + slot * 0.2, rect.top()),
+            pos2(x0 + slot * 0.8, rect.bottom() - 12.0),
+        );
         p.rect_filled(bar, 1.0, ca(th.text_dim, 40));
         if let Some(db) = reading.and_then(|r| r.db.get(i)) {
             let k = ((db + 60.0) / 60.0).clamp(0.0, 1.0);
-            let lit = Rect::from_min_max(pos2(bar.left(), bar.bottom() - bar.height() * k), bar.max);
+            let lit =
+                Rect::from_min_max(pos2(bar.left(), bar.bottom() - bar.height() * k), bar.max);
             let col = if *db > -1.0 { th.meter_high } else { th.accent };
             p.rect_filled(lit, 1.0, c(col));
         }
-        p.text(pos2(x0 + slot / 2.0, rect.bottom()), Align2::CENTER_BOTTOM, s.name, FontId::proportional(8.0), ca(th.text_dim, 200));
+        p.text(
+            pos2(x0 + slot / 2.0, rect.bottom()),
+            Align2::CENTER_BOTTOM,
+            s.name,
+            FontId::proportional(8.0),
+            ca(th.text_dim, 200),
+        );
     }
     let (text, col) = match reading {
         None => ("Working out the levels…".to_string(), th.text_dim),
-        Some(r) if exact || r.fold_db < -40.0 => ("Folds back to the original stereo".to_string(), th.text_dim),
+        Some(r) if exact || r.fold_db < -40.0 => {
+            ("Folds back to the original stereo".to_string(), th.text_dim)
+        }
         Some(r) if r.fold_db < -12.0 => (
-            format!("The stereo fold differs a little from the original ({:.0} dB)", r.fold_db),
+            format!(
+                "The stereo fold differs a little from the original ({:.0} dB)",
+                r.fold_db
+            ),
             th.text_dim,
         ),
         Some(r) => (
-            format!("The stereo fold differs from the original ({:.0} dB): Exact keeps it", r.fold_db),
+            format!(
+                "The stereo fold differs from the original ({:.0} dB): Exact keeps it",
+                r.fold_db
+            ),
             th.meter_high,
         ),
     };
@@ -486,7 +592,12 @@ fn meters(ui: &mut egui::Ui, th: &crate::theme::Theme, layout: SpaceLayout, read
 /// Every setting below the room.
 fn controls(ui: &mut egui::Ui, sp: &mut SpatializeUi, stereo: bool) {
     let layout = sp.layout;
-    let before = (sp.pos.width, sp.pos.spread, sp.pos.spatialize, sp.up.ambient_height as f64);
+    let before = (
+        sp.pos.width,
+        sp.pos.spread,
+        sp.pos.spatialize,
+        sp.up.ambient_height as f64,
+    );
     egui::CollapsingHeader::new("Spot").default_open(true).show(ui, |ui| {
         spot_controls(ui, &mut sp.pos, stereo, layout);
         if stereo {
@@ -511,19 +622,26 @@ fn controls(ui: &mut egui::Ui, sp: &mut SpatializeUi, stereo: bool) {
         });
     }
     let has_lfe = af2_space::lfe_channel(layout).is_some();
-    egui::CollapsingHeader::new("Low frequencies").default_open(false).show(ui, |ui| {
-        ui.add(Slider::new(&mut sp.up.lfe_hz, 40.0..=200.0).suffix(" Hz").text("Crossover"))
+    egui::CollapsingHeader::new("Low frequencies")
+        .default_open(false)
+        .show(ui, |ui| {
+            ui.add(
+                Slider::new(&mut sp.up.lfe_hz, 40.0..=200.0)
+                    .suffix(" Hz")
+                    .text("Crossover"),
+            )
             .on_hover_text("The LFE's low pass, the Split point and the centre lows' split");
-        if has_lfe {
-            ui.horizontal(|ui| {
-                ui.label("LFE");
-                for m in LfeMode::ALL {
-                    ui.selectable_value(&mut sp.up.lfe_mode, m, m.label()).on_hover_text(m.tip());
-                }
-            });
-            lfe_send(ui, &mut sp.pos, sp.up.lfe_hz);
-        }
-    });
+            if has_lfe {
+                ui.horizontal(|ui| {
+                    ui.label("LFE");
+                    for m in LfeMode::ALL {
+                        ui.selectable_value(&mut sp.up.lfe_mode, m, m.label())
+                            .on_hover_text(m.tip());
+                    }
+                });
+                lfe_send(ui, &mut sp.pos, sp.up.lfe_hz);
+            }
+        });
     if upmix::has_heights(layout) {
         egui::CollapsingHeader::new("Height").default_open(false).show(ui, |ui| {
             let mut height = sp.pos.z * 100.0;
@@ -549,10 +667,26 @@ fn controls(ui: &mut egui::Ui, sp: &mut SpatializeUi, stereo: bool) {
         }
     });
     if sp.link && stereo {
-        let after = (sp.pos.width, sp.pos.spread, sp.pos.spatialize, sp.up.ambient_height as f64);
-        let deltas = [after.0 - before.0, after.1 - before.1, after.2 - before.2, after.3 - before.3];
+        let after = (
+            sp.pos.width,
+            sp.pos.spread,
+            sp.pos.spatialize,
+            sp.up.ambient_height as f64,
+        );
+        let deltas = [
+            after.0 - before.0,
+            after.1 - before.1,
+            after.2 - before.2,
+            after.3 - before.3,
+        ];
         if let Some(d) = deltas.iter().copied().find(|d| d.abs() > 1e-9) {
-            let moved = |v: f64, own: f64| if own.abs() > 1e-9 { v } else { (v + d).clamp(0.0, 1.0) };
+            let moved = |v: f64, own: f64| {
+                if own.abs() > 1e-9 {
+                    v
+                } else {
+                    (v + d).clamp(0.0, 1.0)
+                }
+            };
             sp.pos.width = moved(after.0, deltas[0]);
             sp.pos.spread = moved(after.1, deltas[1]);
             sp.pos.spatialize = moved(after.2, deltas[2]);
@@ -566,7 +700,11 @@ fn spot_controls(ui: &mut egui::Ui, p: &mut SpacePos, stereo: bool, layout: Spac
     if !upmix::has_heights(layout) {
         let mut height = p.z * 100.0;
         if ui
-            .add(Slider::new(&mut height, -100.0..=100.0).suffix("%").text("Height"))
+            .add(
+                Slider::new(&mut height, -100.0..=100.0)
+                    .suffix("%")
+                    .text("Height"),
+            )
             .on_hover_text("Ear level 0, ceiling 100%, below ear level down to -100%")
             .changed()
         {
@@ -576,8 +714,14 @@ fn spot_controls(ui: &mut egui::Ui, p: &mut SpacePos, stereo: bool, layout: Spac
     if stereo {
         ui.add(Slider::new(&mut p.width, 0.0..=1.0).text("Width"))
             .on_hover_text("How far each side sits from the spot");
-        ui.add(Slider::new(&mut p.rotation, -180.0..=180.0).suffix("°").text("Rotation"))
-            .on_hover_text("Turns the pair, clockwise seen from above (90 puts the left side in front)");
+        ui.add(
+            Slider::new(&mut p.rotation, -180.0..=180.0)
+                .suffix("°")
+                .text("Rotation"),
+        )
+        .on_hover_text(
+            "Turns the pair, clockwise seen from above (90 puts the left side in front)",
+        );
         ui.add(Slider::new(&mut p.spatialize, 0.0..=1.0).text("Spatialize"))
             .on_hover_text("How much of the pair opens out into the room");
         let mode = p.spatialize_mode;
@@ -597,13 +741,27 @@ fn spot_controls(ui: &mut egui::Ui, p: &mut SpacePos, stereo: bool, layout: Spac
 }
 
 fn lfe_send(ui: &mut egui::Ui, p: &mut SpacePos, hz: f32) {
-    let mut db = if p.lfe > 0.0 { (20.0 * p.lfe.log10()).max(-60.0) } else { -60.0 };
+    let mut db = if p.lfe > 0.0 {
+        (20.0 * p.lfe.log10()).max(-60.0)
+    } else {
+        -60.0
+    };
     if ui
-        .add(Slider::new(&mut db, -60.0..=0.0).suffix(" dB").text("LFE send"))
-        .on_hover_text(format!("Also copies the sound into the LFE (low-passed at {hz:.0} Hz). Far left is off"))
+        .add(
+            Slider::new(&mut db, -60.0..=0.0)
+                .suffix(" dB")
+                .text("LFE send"),
+        )
+        .on_hover_text(format!(
+            "Also copies the sound into the LFE (low-passed at {hz:.0} Hz). Far left is off"
+        ))
         .changed()
     {
-        p.lfe = if db <= -59.95 { 0.0 } else { 10f64.powf(db / 20.0) };
+        p.lfe = if db <= -59.95 {
+            0.0
+        } else {
+            10f64.powf(db / 20.0)
+        };
     }
 }
 
@@ -620,7 +778,12 @@ mod tests {
         };
         for l in layouts() {
             let out = render(&buf, l, &start_pos(), &Upmix::default());
-            assert_eq!(out.num_channels(), af2_space::speakers(l).len(), "{}", l.label());
+            assert_eq!(
+                out.num_channels(),
+                af2_space::speakers(l).len(),
+                "{}",
+                l.label()
+            );
             assert_eq!(out.frames(), n);
             assert_eq!(out.rate, 48_000);
         }
@@ -631,9 +794,13 @@ mod tests {
     fn the_new_file_names_its_channels_by_its_layout() {
         // 5.1.2 and 7.1 both have eight channels; the mask tells them apart.
         let m512 = af2_space::pan::channel_mask(SpaceLayout::Surround512);
-        let names: Vec<&str> = (0..8).map(|k| crate::waveform::channel_name_in(8, Some(m512), k)).collect();
+        let names: Vec<&str> = (0..8)
+            .map(|k| crate::waveform::channel_name_in(8, Some(m512), k))
+            .collect();
         assert_eq!(names, ["L", "R", "C", "LFE", "Ls", "Rs", "Ltf", "Rtf"]);
-        let by_count: Vec<&str> = (0..8).map(|k| crate::waveform::channel_name(8, k)).collect();
+        let by_count: Vec<&str> = (0..8)
+            .map(|k| crate::waveform::channel_name(8, k))
+            .collect();
         assert_eq!(by_count, ["L", "R", "C", "LFE", "Lb", "Rb", "Ls", "Rs"]);
     }
 }

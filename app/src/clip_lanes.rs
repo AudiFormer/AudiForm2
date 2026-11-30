@@ -7,11 +7,15 @@
 //! same list): its volume and pan (on unless switched off), any value of
 //! its own effects, and its effects rack's input, output, mix and power.
 //! Which lines show is not saved; showing one adds nothing to the
-//! session. A click on a line adds a point (the first makes the clip's
-//! lane, so an untouched clip saves nothing new), a point drags (between
-//! its neighbours, inside the clip, its value shown beside it, snapping
-//! to the line's default unless Alt is held), right-click removes it and
-//! double-click switches it between a ramp and a hold. The lanes count
+//! session. A press on a line adds a point and keeps dragging it (the
+//! first makes the clip's lane, so an untouched clip saves nothing new);
+//! a press within 8 px of a point picks and grabs it at once (inside the
+//! clip, passing the other points, its value shown beside it, snapping
+//! to the line's default unless Alt is held; Shift+click picks a run of
+//! points, Ctrl+click one more, and a picked point drags the whole pick;
+//! Delete removes the pick); right-click removes it and
+//! double-click switches it between a ramp and a hold. Each gesture is
+//! one undo step, taken on release. The lanes count
 //! from the clip's left edge, so they move with the clip.
 
 use std::collections::HashMap;
@@ -21,7 +25,7 @@ use af2_core::automation::{Curve, Lane, LanePoint, LaneTarget, RackParam};
 use af2_core::{ClipId, Session};
 use egui::{pos2, vec2, Color32, CursorIcon, Rect, Sense, Stroke};
 
-use crate::mixing::{drag_value, draw_readout, lane_label_in, lane_value_text_in};
+use crate::mixing::{drag_value, draw_readout, lane_label_in, lane_value_text_in, SelLane};
 use crate::state::{State, View};
 use crate::waveform::{time_to_x, x_to_time};
 
@@ -221,12 +225,62 @@ fn lines(st: &State, c: &af2_core::Clip) -> Vec<Line> {
         .collect()
 }
 
+/// How near (points, up or down) to a clip's line a press adds a point:
+/// as near as on a track's lane, on both sides of a line run along the
+/// top or bottom of the clip's body too.
+const LINE_HIT: f32 = crate::mixing::LINE_HIT;
+
+/// Clip lane points being dragged: their lane (index in the clip's
+/// lanes), the point pressed (`i` in `orig`; `cur`, where it is now),
+/// the pointer's offset from it, whether it moved and whether the press
+/// made it; the lane's points as the press found them, the picked points
+/// moving with it and the pick's anchor; and whether a release without a
+/// drag narrows the pick to the point pressed.
+#[derive(Debug, Clone)]
+struct ClipGrab {
+    k: usize,
+    i: usize,
+    cur: usize,
+    off: egui::Vec2,
+    moved: bool,
+    added: bool,
+    orig: Vec<LanePoint>,
+    sel: Vec<usize>,
+    anchor: Option<usize>,
+    narrow: bool,
+}
+
+/// A line's height in `body` for `val` (lane range `lo..hi`, upside down
+/// when `flip`).
+fn y_in(body: Rect, (lo, hi, flip): (f64, f64, bool), val: f64) -> f32 {
+    let mut x = ((val - lo) / (hi - lo).max(1e-9)).clamp(0.0, 1.0);
+    if flip {
+        x = 1.0 - x;
+    }
+    body.bottom() - x as f32 * body.height()
+}
+
+/// The value at height `y` in `body` (see [`y_in`]).
+fn val_in(body: Rect, (lo, hi, flip): (f64, f64, bool), y: f32) -> f64 {
+    let mut x = ((body.bottom() - y) / body.height().max(1.0)).clamp(0.0, 1.0) as f64;
+    if flip {
+        x = 1.0 - x;
+    }
+    lo + (hi - lo) * x
+}
+
 /// Draws clip `id`'s lines over it (in track row `row`) and edits them:
-/// a click on a line adds a point (the clip's first point on a line makes
-/// its lane), points drag, right-click removes one, double-click holds.
-/// `free` is false while the pointer is on one of the clip's handles or
-/// edges, or something else is being dragged: the lines then leave the
-/// pointer alone (a point already being dragged carries on).
+/// a press on a point picks it (Shift: a run; Ctrl: one more or less)
+/// and grabs the pick at once; a press on a line adds a point
+/// there (the clip's first point on a line makes its lane) and keeps
+/// dragging it in the same gesture; right-click removes a point,
+/// double-click holds. `idle` is false while something else is being
+/// dragged or another tool is on: the lines then leave the pointer alone
+/// (a point already held carries on). `free` is false besides while the
+/// pointer is on one of the clip's handles or edges: no point is added
+/// there, though a point within reach still wins. Each gesture is one
+/// undo step, taken on release; nothing is rebuilt while dragging.
+#[allow(clippy::too_many_arguments)]
 pub fn overlay(
     ui: &mut egui::Ui,
     st: &mut State,
@@ -234,8 +288,14 @@ pub fn overlay(
     row: Rect,
     v: &View,
     lanes: Rect,
+    idle: bool,
     free: bool,
 ) {
+    // A press anywhere drops the picked points, unless it lands on one.
+    let (pressed_now, now_t) = ui.input(|i| (i.pointer.primary_pressed(), i.time));
+    if pressed_now {
+        st.mixing.points.note_press(now_t);
+    }
     let Some((ti, ci)) = st.session.find_clip(id) else {
         return;
     };
@@ -261,34 +321,27 @@ pub fn overlay(
     let readout_area = lanes.intersect(row.expand2(vec2(80.0, 0.0)));
     let readout_painter = ui.painter_at(readout_area);
     let hover = ui.input(|i| i.pointer.hover_pos());
-    let mut edited: Option<(&str, Session)> = None;
-    let mut on_point = false;
-    let mut readout: Option<(egui::Pos2, String)> = None;
-    // The line nearest the pointer, for a click to add a point to:
-    // (distance, line index, value there).
-    let mut nearest: Option<(f32, usize, f64)> = None;
+    // Each line's lane (an empty one while the clip has none for it), its
+    // range and its resting value.
+    let geo: Vec<(Lane, (f64, f64, bool), f64)> = shown
+        .iter()
+        .map(|line| {
+            let lane = line.lane.map_or_else(
+                || Lane::new(line.target.clone()),
+                |k| clip.props.lanes[k].clone(),
+            );
+            let (lo, hi) = crate::mixing::lane_range_in(chain, &lane.target);
+            let flip = crate::mixing::drawn_flipped(&lane.target);
+            let rest = resting(&clip, &lane.target);
+            (lane, (lo, hi, flip), rest)
+        })
+        .collect();
+    // Every point inside the clip: (line, lane index, point, where).
+    let mut points: Vec<(usize, usize, usize, egui::Pos2)> = Vec::new();
     let mut named = 0;
     for (li, line) in shown.iter().enumerate() {
-        let empty = Lane::new(line.target.clone());
-        let lane = line.lane.map_or(&empty, |k| &clip.props.lanes[k]);
-        let (lo, hi) = crate::mixing::lane_range_in(chain, &lane.target);
-        // Pan runs left at the top, right at the bottom.
-        let flip = crate::mixing::drawn_flipped(&lane.target);
-        let y_of = |val: f64| {
-            let mut x = ((val - lo) / (hi - lo).max(1e-9)).clamp(0.0, 1.0);
-            if flip {
-                x = 1.0 - x;
-            }
-            body.bottom() - x as f32 * body.height()
-        };
-        let val_of = |y: f32| {
-            let mut x = ((body.bottom() - y) / body.height().max(1.0)).clamp(0.0, 1.0) as f64;
-            if flip {
-                x = 1.0 - x;
-            }
-            lo + (hi - lo) * x
-        };
-        let px_per_unit = body.height() as f64 / (hi - lo).max(1e-9);
+        let (lane, g, rest) = &geo[li];
+        let y_of = |val: f64| y_in(body, *g, val);
         let pts = &lane.points;
         // A line with no points yet is drawn quieter.
         let col = if !lane.enabled {
@@ -300,8 +353,7 @@ pub fn overlay(
         };
         // The line across the clip: the value at each edge, the points
         // inside, and the steps of held points.
-        let rest = resting(&clip, &lane.target);
-        let at = |t: f64| lane.value_at(t).unwrap_or(rest);
+        let at = |t: f64| lane.value_at(t).unwrap_or(*rest);
         let inside: Vec<(usize, LanePoint)> = pts
             .iter()
             .copied()
@@ -318,8 +370,12 @@ pub fn overlay(
         path.push(pos2(x1, y_of(at(len))));
         let width = if pts.is_empty() { 1.0_f32 } else { 1.5 };
         painter.add(egui::Shape::line(path, Stroke::new(width, col)));
-        for (_, p) in &inside {
-            painter.circle_filled(pos2(x_of(p.time), y_of(p.value)), 3.0, col);
+        for (i, p) in &inside {
+            let pt = pos2(x_of(p.time), y_of(p.value));
+            crate::mixing::draw_point(&painter, pt, p.curve, col);
+            if let Some(k) = line.lane {
+                points.push((li, k, *i, pt));
+            }
         }
         // Lines other than volume and pan say what they are.
         if body.width() > 60.0 && !matches!(lane.target, LaneTarget::Volume | LaneTarget::Pan) {
@@ -332,175 +388,336 @@ pub fn overlay(
             );
             named += 1;
         }
-        // How close the pointer is to this line (a click adds a point to
-        // the nearest one), with the value the line has there (so a new
-        // point never jumps).
-        if let Some(hp) = hover {
-            let t = t_of(hp.x);
-            let d = (hp.y - y_of(at(t))).abs();
-            if nearest.is_none_or(|n| d < n.0) {
-                nearest = Some((d, li, at(t)));
-            }
-        }
-        let Some(k) = line.lane else {
-            // No lane yet: nothing to drag.
-            continue;
-        };
-        if edited.is_some() {
-            continue;
-        }
+    }
 
-        // The points.
-        let drag_key = egui::Id::new(("af2-clip-lane-drag", id, k));
-        for (i, p) in inside.iter().copied() {
-            let at_pt = pos2(x_of(p.time), y_of(p.value));
-            let pid = egui::Id::new(("af2-clip-pt", id, k, i));
-            // Never over a handle, unless already being dragged.
-            if !free && !ui.ctx().is_being_dragged(pid) {
-                continue;
-            }
-            // Only inside the lanes (never over the track headers); a
-            // point scrolled out of view keeps its id, so a drag carries on.
-            let r = ui.interact(
-                Rect::from_center_size(at_pt, vec2(11.0, 11.0)).intersect(lanes),
-                pid,
-                Sense::click_and_drag(),
-            );
-            if r.hovered() || r.dragged() {
-                on_point = true;
-                ui.ctx().set_cursor_icon(CursorIcon::Grab);
-                painter.circle_stroke(at_pt, 5.0, Stroke::new(1.5_f32, col));
-            }
-            if r.drag_started() {
-                let before = st.session.clone();
-                ui.data_mut(|d| d.insert_temp(drag_key, before));
-                st.selected_clip = Some(id);
-            }
-            if r.dragged() {
-                let mut shown_at = (at_pt, p.value);
-                if let Some(pos) = r.interact_pointer_pos() {
-                    let (lo_t, hi_t) = (
-                        i.checked_sub(1).map_or(0.0, |j| pts[j].time.max(0.0)),
-                        pts.get(i + 1).map_or(len, |q| q.time.min(len)),
-                    );
-                    let value = drag_value(ui, chain, &lane.target, val_of(pos.y), px_per_unit);
-                    let pl = &mut st.session.tracks[ti].clips[ci].props.lanes[k].points[i];
-                    pl.time = t_of(pos.x).clamp(lo_t, hi_t.max(lo_t));
-                    pl.value = value;
-                    shown_at = (pos2(x_of(pl.time), y_of(value)), value);
-                    st.session_version += 1;
-                }
-                readout = Some((
-                    shown_at.0,
-                    lane_value_text_in(chain, &lane.target, shown_at.1),
-                ));
-            }
-            if r.drag_stopped() {
-                if let Some(b) = ui.data_mut(|d| d.remove_temp::<Session>(drag_key)) {
-                    edited = Some(("Move Clip Automation Point", b));
-                }
-            }
-            if r.secondary_clicked() {
-                let before = st.session.clone();
-                st.session.tracks[ti].clips[ci].props.lanes[k]
-                    .points
-                    .remove(i);
-                edited = Some(("Remove Clip Automation Point", before));
-                break;
-            }
-            if r.double_clicked() {
-                let before = st.session.clone();
-                let pm = &mut st.session.tracks[ti].clips[ci].props.lanes[k].points[i];
-                pm.curve = match pm.curve {
-                    Curve::Linear => Curve::Hold,
-                    _ => Curve::Linear,
-                };
-                edited = Some(("Edit Clip Automation", before));
-                break;
-            }
-            if !r.dragged() {
-                r.on_hover_text(format!(
-                    "{} {}. Drag to move (snaps to the default; hold Alt to move freely), right-click to remove, double-click for a hold.",
-                    lane_label_in(chain, &lane.target),
-                    lane_value_text_in(chain, &lane.target, p.value)
-                ));
-            }
+    // Editing.
+    let eid = egui::Id::new(("af2-clip-lanes-edit", id));
+    let grab_key = eid.with("grab");
+    let before_key = eid.with("before");
+    let near_point = |pos: egui::Pos2| {
+        points
+            .iter()
+            .map(|p| (*p, p.3.distance(pos)))
+            .filter(|(_, d)| *d <= crate::mixing::POINT_HIT)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(p, _)| p)
+    };
+    // The line nearest `pos` within reach: (line, the value there).
+    let near_line = |pos: egui::Pos2| -> Option<(usize, f64)> {
+        if !body.expand2(vec2(0.0, LINE_HIT)).contains(pos) || !lanes.contains(pos) {
+            return None;
+        }
+        let t = t_of(pos.x);
+        geo.iter()
+            .enumerate()
+            .map(|(li, (lane, g, rest))| {
+                let val = lane.value_at(t).unwrap_or(*rest);
+                (li, val, (pos.y - y_in(body, *g, val)).abs())
+            })
+            .filter(|x| x.2 <= LINE_HIT)
+            .min_by(|a, b| a.2.total_cmp(&b.2))
+            .map(|(li, val, _)| (li, val))
+    };
+    // The picked points, ringed.
+    let sel_col = Color32::from_rgb(th.text[0], th.text[1], th.text[2]);
+    for (_, k, i, at) in &points {
+        let n = clip.props.lanes[*k].points.len();
+        if st
+            .mixing
+            .points
+            .picked(SelLane::Clip(id, *k), n)
+            .contains(i)
+        {
+            painter.circle_stroke(*at, 4.5, Stroke::new(1.5_f32, sel_col));
         }
     }
-    // Near a line (not on a point): a click adds a point there.
-    if let (true, false, None, Some(hp), Some((d, li, value))) =
-        (free, on_point, edited.as_ref(), hover, nearest)
-    {
-        let near_line = d < 4.5 && body.expand2(vec2(0.0, 4.0)).contains(hp) && lanes.contains(hp);
-        if near_line {
-            let line = &shown[li];
-            let r = ui.interact(
-                Rect::from_center_size(hp, vec2(12.0, 12.0)),
-                egui::Id::new(("af2-clip-line", id)),
-                Sense::click(),
+    let mut grab: Option<ClipGrab> = ui.data(|d| d.get_temp(grab_key));
+    let wants = |pos: egui::Pos2| {
+        lanes.contains(pos)
+            && idle
+            && (near_point(pos).is_some() || (free && near_line(pos).is_some()))
+    };
+    let claim = grab.is_some() || hover.is_some_and(wants);
+    if !claim {
+        return;
+    }
+    let (down, origin, latest, pressed) = ui.input(|i| {
+        (
+            i.pointer.primary_down(),
+            i.pointer.press_origin(),
+            i.pointer.latest_pos(),
+            i.pointer.primary_pressed(),
+        )
+    });
+    let edit_rect = lanes.intersect(body.expand(crate::mixing::POINT_HIT));
+    let resp = ui.interact(edit_rect, eid, Sense::click_and_drag());
+    // Pressed: pick the point there and grab the pick, or add a point on
+    // the line (picked alone) and grab it.
+    if pressed && resp.is_pointer_button_down_on() && grab.is_none() {
+        let pos = origin.or(hover).unwrap_or_default();
+        let before = st.session.clone();
+        let g = if let Some((_, k, i, at)) = near_point(pos) {
+            let orig = clip.props.lanes[k].points.clone();
+            let mods = crate::mixing::pick_mods(ui);
+            let (sel, anchor, narrow) = crate::mixing::press_pick(
+                &mut st.mixing.points,
+                SelLane::Clip(id, k),
+                orig.len(),
+                i,
+                mods,
+                now_t,
             );
-            if r.hovered() {
-                ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
-                painter.circle_stroke(hp, 3.5, Stroke::new(1.0_f32, line.col));
-            }
-            if r.clicked() {
-                let before = st.session.clone();
-                let t = t_of(hp.x);
-                let mut target = line.target.clone();
-                // An effect value names its slot by id: give the slot one
-                // (with this first point, never just for showing it).
-                if let LaneTarget::Effect { slot, .. } = &mut target {
-                    if let Some(si) = slot
-                        .strip_prefix("pending-")
-                        .and_then(|n| n.parse::<usize>().ok())
-                    {
-                        let new = af2_core::session::new_uuid();
-                        st.session.tracks[ti].clips[ci].props.chain[si].ext_id = Some(new.clone());
-                        *slot = new;
-                        let old = line.target.clone();
-                        let mut v = st.clip_lines_shown(id);
-                        for x in v.iter_mut().filter(|x| **x == old) {
-                            *x = target.clone();
-                        }
-                        st.clip_lanes.shown.insert(id, v);
-                    }
-                }
-                let hold = matches!(target, LaneTarget::Rack(RackParam::Power));
-                let ls = &mut st.session.tracks[ti].clips[ci].props.lanes;
-                // The clip's first point on this line makes its lane.
-                let k = match ls.iter().position(|l| l.target == target) {
-                    Some(k) => k,
-                    None => {
-                        ls.push(Lane::new(target.clone()));
-                        ls.len() - 1
-                    }
-                };
-                ls[k].points.push(LanePoint {
-                    time: t,
-                    value: if hold {
-                        (value >= 0.5) as u8 as f64
-                    } else {
-                        value
-                    },
-                    curve: if hold { Curve::Hold } else { Curve::Linear },
-                });
-                ls[k].sort();
-                st.selected_clip = Some(id);
-                edited = Some(("Add Clip Automation Point", before));
-            }
-            r.on_hover_text(format!(
-                "{}: {}. Click to add a point.",
-                lane_label_in(chain, &line.target),
-                lane_value_text_in(chain, &line.target, value)
-            ));
+            // A Ctrl+click that takes a point away grabs nothing.
+            sel.contains(&i).then(|| ClipGrab {
+                k,
+                i,
+                cur: i,
+                off: at - pos,
+                moved: false,
+                added: false,
+                orig,
+                sel,
+                anchor,
+                narrow,
+            })
+        } else if let Some((li, value)) = near_line(pos).filter(|_| free) {
+            let (k, i) = add_point(st, id, ti, ci, &shown[li].target, t_of(pos.x), value);
+            crate::mixing::mark_added(ui, eid);
+            let orig = st.session.tracks[ti].clips[ci].props.lanes[k]
+                .points
+                .clone();
+            st.mixing
+                .points
+                .set(SelLane::Clip(id, k), vec![i], Some(i), orig.len(), now_t);
+            Some(ClipGrab {
+                k,
+                i,
+                cur: i,
+                off: egui::Vec2::ZERO,
+                moved: false,
+                added: true,
+                orig,
+                sel: vec![i],
+                anchor: Some(i),
+                narrow: false,
+            })
+        } else {
+            None
+        };
+        if let Some(g) = g {
+            st.selected_clip = Some(id);
+            ui.data_mut(|d| {
+                d.insert_temp(before_key, before);
+                d.insert_temp(grab_key, g.clone());
+            });
+            grab = Some(g);
         }
+    }
+    // Held: the pick follows the pointer from its first move (inside the
+    // clip), passing the points not picked.
+    let mut readout: Option<(egui::Pos2, String)> = None;
+    if let (Some(g), true, Some(pos)) = (grab.as_mut(), down, latest) {
+        if g.moved || origin.is_some_and(|o| o != pos) {
+            g.moved = true;
+            let c = &st.session.tracks[ti].clips[ci];
+            let chain_now = c.props.chain.clone();
+            if let Some(lane) = c.props.lanes.get(g.k) {
+                let target = lane.target.clone();
+                let (lo, hi) = crate::mixing::lane_range_in(&chain_now, &target);
+                let gm = (lo, hi, crate::mixing::drawn_flipped(&target));
+                let at = pos + g.off;
+                let px_per_unit = body.height() as f64 / (hi - lo).max(1e-9);
+                let value =
+                    drag_value(ui, &chain_now, &target, val_in(body, gm, at.y), px_per_unit);
+                let o = g.orig[g.i];
+                let (moved, map) = crate::mixing::move_points(
+                    &g.orig,
+                    &g.sel,
+                    t_of(at.x) - o.time,
+                    value - o.value,
+                    (0.0, len),
+                    (lo, hi),
+                );
+                g.cur = map[g.i];
+                let p = moved[g.cur];
+                readout = Some((
+                    pos2(x_of(p.time), y_in(body, gm, p.value)),
+                    lane_value_text_in(&chain_now, &target, p.value),
+                ));
+                let n = moved.len();
+                st.session.tracks[ti].clips[ci].props.lanes[g.k].points = moved;
+                let sel = g.sel.iter().map(|&i| map[i]).collect();
+                let anchor = g.anchor.and_then(|a| map.get(a).copied());
+                st.mixing
+                    .points
+                    .set(SelLane::Clip(id, g.k), sel, anchor, n, now_t);
+            }
+            let g = g.clone();
+            ui.data_mut(|d| d.insert_temp(grab_key, g));
+        }
+    }
+    // Let go: one undo step for the whole gesture.
+    if let (Some(g), false) = (grab.clone(), down) {
+        ui.data_mut(|d| d.remove::<ClipGrab>(grab_key));
+        let before: Option<Session> = ui.data_mut(|d| d.remove_temp(before_key));
+        if g.narrow && !g.moved {
+            let n = g.orig.len();
+            st.mixing
+                .points
+                .set(SelLane::Clip(id, g.k), vec![g.i], Some(g.i), n, now_t);
+        }
+        if let Some(b) = before {
+            if g.added {
+                st.commit_session("Add Clip Automation Point", b);
+            } else if g.moved {
+                st.commit_session(
+                    if g.sel.len() > 1 {
+                        "Move Clip Automation Points"
+                    } else {
+                        "Move Clip Automation Point"
+                    },
+                    b,
+                );
+            }
+        }
+        grab = None;
+    }
+    let mut removed = false;
+    if grab.is_none() && resp.secondary_clicked() {
+        if let Some((_, k, i, _)) = resp.interact_pointer_pos().and_then(near_point) {
+            let before = st.session.clone();
+            st.session.tracks[ti].clips[ci].props.lanes[k]
+                .points
+                .remove(i);
+            st.commit_session("Remove Clip Automation Point", before);
+            removed = true;
+        }
+    }
+    // The second click of a double-click that added a point leaves it a
+    // ramp.
+    if !removed && grab.is_none() && resp.double_clicked() && !crate::mixing::just_added(ui, eid) {
+        if let Some((_, k, i, _)) = resp.interact_pointer_pos().and_then(near_point) {
+            let before = st.session.clone();
+            let pm = &mut st.session.tracks[ti].clips[ci].props.lanes[k].points[i];
+            pm.curve = match pm.curve {
+                Curve::Linear => Curve::Hold,
+                _ => Curve::Linear,
+            };
+            st.commit_session("Edit Clip Automation", before);
+            removed = true;
+        }
+    }
+    // Under the pointer: a point ringed (Grab), or where a point would go
+    // on the line (Crosshair).
+    let hot_point = if removed || grab.is_some() {
+        None
+    } else {
+        hover.and_then(near_point)
+    };
+    if let Some((li, k, i, at)) = hot_point {
+        painter.circle_stroke(at, 5.0, Stroke::new(1.5_f32, shown[li].col));
+        ui.ctx().set_cursor_icon(CursorIcon::Grab);
+        let target = &geo[li].0.target;
+        let value = clip.props.lanes[k].points[i].value;
+        resp.on_hover_text(format!(
+            "{} {}. Drag to move (snaps to the default; hold Alt to move freely), Shift+click to pick every point from the last one clicked, Ctrl+click to pick or drop one (a picked point drags them all; Delete removes them), right-click to remove, double-click for a hold.",
+            lane_label_in(chain, target),
+            lane_value_text_in(chain, target, value)
+        ));
+    } else if grab.is_some() {
+        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+    } else if let Some((li, value)) = hover.and_then(near_line).filter(|_| free) {
+        let hp = hover.unwrap_or_default();
+        ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+        painter.circle_stroke(hp, 3.5, Stroke::new(1.0_f32, shown[li].col));
+        resp.on_hover_text(format!(
+            "{}: {}. Press to add a point (drag to place it).",
+            lane_label_in(chain, &shown[li].target),
+            lane_value_text_in(chain, &shown[li].target, value)
+        ));
     }
     if let Some((at, text)) = readout {
         draw_readout(&readout_painter, &th, at, text, readout_area);
     }
-    if let Some((label, before)) = edited {
-        st.commit_session(label, before);
+}
+
+/// Whether clip `id` shows its lane `k` (so Delete may remove its picked
+/// points).
+pub fn shows_lane(st: &State, id: ClipId, k: usize) -> bool {
+    let Some((ti, ci)) = st.session.find_clip(id) else {
+        return false;
+    };
+    if st.shown_lane(ti).is_some() {
+        return false;
     }
+    lines(st, &st.session.tracks[ti].clips[ci])
+        .iter()
+        .any(|l| l.lane == Some(k))
+}
+
+/// Adds a point at `t` (seconds into the clip) with `value` to the clip's
+/// line `target` (the clip at `ti`, `ci`), making its lane (and naming an
+/// effect slot by id) if this is the line's first point. Returns the
+/// lane's index and the new point's.
+fn add_point(
+    st: &mut State,
+    id: ClipId,
+    ti: usize,
+    ci: usize,
+    target: &LaneTarget,
+    t: f64,
+    value: f64,
+) -> (usize, usize) {
+    let was = target.clone();
+    let mut target = target.clone();
+    // An effect value names its slot by id: give the slot one (with this
+    // first point, never just for showing it).
+    let mut renamed = false;
+    if let LaneTarget::Effect { slot, .. } = &mut target {
+        if let Some(si) = slot
+            .strip_prefix("pending-")
+            .and_then(|n| n.parse::<usize>().ok())
+        {
+            let new = af2_core::session::new_uuid();
+            st.session.tracks[ti].clips[ci].props.chain[si].ext_id = Some(new.clone());
+            *slot = new;
+            renamed = true;
+        }
+    }
+    if renamed {
+        let mut v = st.clip_lines_shown(id);
+        for x in v.iter_mut().filter(|x| **x == was) {
+            *x = target.clone();
+        }
+        st.clip_lanes.shown.insert(id, v);
+    }
+    let hold = matches!(target, LaneTarget::Rack(RackParam::Power));
+    let ls = &mut st.session.tracks[ti].clips[ci].props.lanes;
+    // The clip's first point on this line makes its lane.
+    let k = match ls.iter().position(|l| l.target == target) {
+        Some(k) => k,
+        None => {
+            ls.push(Lane::new(target.clone()));
+            ls.len() - 1
+        }
+    };
+    let p = LanePoint {
+        time: t,
+        value: if hold {
+            (value >= 0.5) as u8 as f64
+        } else {
+            value
+        },
+        curve: if hold { Curve::Hold } else { Curve::Linear },
+    };
+    ls[k].points.push(p);
+    ls[k].sort();
+    let i = ls[k]
+        .points
+        .iter()
+        .position(|q| q.time == p.time && q.value == p.value)
+        .unwrap_or(0);
+    (k, i)
 }
 
 /// Opens the first clip's lines menu once (`AF2_OPEN_CLIP_LANES=1`, for
@@ -638,10 +855,12 @@ pub fn menu(ui: &mut egui::Ui, st: &mut State, id: ClipId) {
         if af2_core::plugin::is_plugin(&s.effect) {
             let title = format!("{} {}", si + 1, crate::plugins::slot_name(s));
             let has = |t: &LaneTarget| is_shown(t);
-            if let Some(pid) =
-                crate::mixing::plugin_lane_menu(ui, &title, s, id as usize, &has)
-            {
-                plug_pick = Some(crate::mixing::plugin_target(s, pid, &format!("pending-{si}")));
+            if let Some(pid) = crate::mixing::plugin_lane_menu(ui, &title, s, id as usize, &has) {
+                plug_pick = Some(crate::mixing::plugin_target(
+                    s,
+                    pid,
+                    &format!("pending-{si}"),
+                ));
             }
             continue;
         }

@@ -11,7 +11,9 @@
 //! flutter a few pixels and twinkle brighter and dimmer in patches.
 
 use egui::epaint::{Mesh, Vertex};
-use egui::{Color32, ColorImage, Context, Painter, Pos2, Rect, Shape, TextureHandle, TextureOptions};
+use egui::{
+    Color32, ColorImage, Context, Painter, Pos2, Rect, Shape, TextureHandle, TextureOptions,
+};
 use std::sync::{Arc, Mutex};
 
 /// The two layers of a picture, ready or still being made.
@@ -24,7 +26,10 @@ enum Slot {
 /// The canopy and tips textures for picture `name` at about `want_px`
 /// wide; None until they are made (on a worker thread) or if they can't be.
 fn layers(ctx: &Context, name: &str, want_px: f32) -> Option<(TextureHandle, TextureHandle)> {
-    let w = [960u32, 1280, 1920].into_iter().find(|&s| s as f32 >= want_px).unwrap_or(1920);
+    let w = [960u32, 1280, 1920]
+        .into_iter()
+        .find(|&s| s as f32 >= want_px)
+        .unwrap_or(1920);
     let id = egui::Id::new(("af2-wind-layers", name, w));
     match ctx.data(|d| d.get_temp::<Slot>(id)) {
         Some(Slot::Ready(t)) => t,
@@ -32,8 +37,16 @@ fn layers(ctx: &Context, name: &str, want_px: f32) -> Option<(TextureHandle, Tex
             let done = job.lock().ok().and_then(|mut g| g.take())?;
             let tex = done.map(|(canopy, tips)| {
                 (
-                    ctx.load_texture(format!("wind-canopy-{name}-{w}"), canopy, TextureOptions::LINEAR),
-                    ctx.load_texture(format!("wind-tips-{name}-{w}"), tips, TextureOptions::LINEAR),
+                    ctx.load_texture(
+                        format!("wind-canopy-{name}-{w}"),
+                        canopy,
+                        TextureOptions::LINEAR,
+                    ),
+                    ctx.load_texture(
+                        format!("wind-tips-{name}-{w}"),
+                        tips,
+                        TextureOptions::LINEAR,
+                    ),
                 )
             });
             ctx.data_mut(|d| d.insert_temp(id, Slot::Ready(tex.clone())));
@@ -44,13 +57,15 @@ fn layers(ctx: &Context, name: &str, want_px: f32) -> Option<(TextureHandle, Tex
             let job = Arc::new(Mutex::new(None));
             ctx.data_mut(|d| d.insert_temp(id, Slot::Making(job.clone())));
             let ctx2 = ctx.clone();
-            let _ = std::thread::Builder::new().name("wind".into()).spawn(move || {
-                let made = split(bytes, w);
-                if let Ok(mut g) = job.lock() {
-                    *g = Some(made);
-                }
-                ctx2.request_repaint();
-            });
+            let _ = std::thread::Builder::new()
+                .name("wind".into())
+                .spawn(move || {
+                    let made = split(bytes, w);
+                    if let Ok(mut g) = job.lock() {
+                        *g = Some(made);
+                    }
+                    ctx2.request_repaint();
+                });
             None
         }
     }
@@ -92,7 +107,11 @@ fn blur(src: &[f32], w: usize, h: usize, ch: usize, r: usize) -> Vec<f32> {
 /// The picture split into the still canopy and the moving tips.
 fn split(bytes: &[u8], width: u32) -> Option<(ColorImage, ColorImage)> {
     let img = image::load_from_memory(bytes).ok()?;
-    let img = if img.width() > width { img.resize(width, u32::MAX, image::imageops::FilterType::Triangle) } else { img };
+    let img = if img.width() > width {
+        img.resize(width, u32::MAX, image::imageops::FilterType::Triangle)
+    } else {
+        img
+    };
     let rgb = img.to_rgb8();
     let (w, h) = (rgb.width() as usize, rgb.height() as usize);
     let px: Vec<f32> = rgb.as_raw().iter().map(|&v| v as f32 / 255.0).collect();
@@ -117,15 +136,37 @@ fn split(bytes: &[u8], width: u32) -> Option<(ColorImage, ColorImage)> {
             to8(c[2] + (s[2] - c[2]) * k),
         ));
         // The tip on clear (premultiplied).
-        tips.push(Color32::from_rgba_premultiplied(to8(c[0] * k), to8(c[1] * k), to8(c[2] * k), to8(k)));
+        tips.push(Color32::from_rgba_premultiplied(
+            to8(c[0] * k),
+            to8(c[1] * k),
+            to8(c[2] * k),
+            to8(k),
+        ));
     }
-    Some((ColorImage { size: [w, h], pixels: canopy }, ColorImage { size: [w, h], pixels: tips }))
+    Some((
+        ColorImage {
+            size: [w, h],
+            pixels: canopy,
+        },
+        ColorImage {
+            size: [w, h],
+            pixels: tips,
+        },
+    ))
 }
 
 /// Draws picture `name` (texture points `uv`) over `rect` in a wind of
 /// strength `wind`, `t` seconds of real time, tinted `tint`. False while
 /// its layers are still being made (draw the plain picture meanwhile).
-pub fn draw(p: &Painter, rect: Rect, uv: Rect, name: &str, wind: f32, t: f32, tint: Color32) -> bool {
+pub fn draw(
+    p: &Painter,
+    rect: Rect,
+    uv: Rect,
+    name: &str,
+    wind: f32,
+    t: f32,
+    tint: Color32,
+) -> bool {
     let want = rect.width() * p.ctx().pixels_per_point();
     let Some((canopy, tips)) = layers(p.ctx(), name, want) else {
         return false;
@@ -150,20 +191,32 @@ pub fn draw(p: &Painter, rect: Rect, uv: Rect, name: &str, wind: f32, t: f32, ti
             let (u, v) = (i as f32 / nx as f32, j as f32 / ny as f32);
             let (x, y) = (u * aspect * f, v * f);
             // A steady jostle, and a quicker flick on top.
-            let du = 0.55 * noise(x + t * 1.9, y - t * 0.6, 911) + 0.25 * noise(x * 0.9 - t * 1.6, y * 0.9 + t * 1.3, 912)
+            let du = 0.55 * noise(x + t * 1.9, y - t * 0.6, 911)
+                + 0.25 * noise(x * 0.9 - t * 1.6, y * 0.9 + t * 1.3, 912)
                 + 0.35 * noise(x * 1.3 + t * 4.2, y * 1.3, 918);
-            let dv = 0.55 * noise(x - t * 1.8, y + t * 0.7, 914) + 0.25 * noise(x * 0.9 + t * 1.5, y * 0.9 - t * 1.2, 915)
+            let dv = 0.55 * noise(x - t * 1.8, y + t * 0.7, 914)
+                + 0.25 * noise(x * 0.9 + t * 1.5, y * 0.9 - t * 1.2, 915)
                 + 0.35 * noise(x * 1.3, y * 1.3 - t * 4.0, 919);
             // The tips turn in and out of the light: brighter and dimmer
             // in patches, more so in a gust.
-            let glint = (0.8 + 0.7 * wind * gust * noise(x * 1.1 + t * 2.6, y * 1.1 - t * 2.0, 917)).clamp(0.15, 1.6);
+            let glint = (0.8
+                + 0.7 * wind * gust * noise(x * 1.1 + t * 2.6, y * 1.1 - t * 2.0, 917))
+            .clamp(0.15, 1.6);
             let k = |c: u8| ((c as f32 * glint).min(255.0)) as u8;
             let pu = u + du * amp;
             let pv = v + dv * amp * aspect;
             m.vertices.push(Vertex {
-                pos: Pos2::new(rect.left() + u * rect.width(), rect.top() + v * rect.height()),
+                pos: Pos2::new(
+                    rect.left() + u * rect.width(),
+                    rect.top() + v * rect.height(),
+                ),
                 uv: Pos2::new(uv.left() + pu * uv.width(), uv.top() + pv * uv.height()),
-                color: Color32::from_rgba_premultiplied(k(tr), k(tg), k(tb), ((ta as f32) * glint.min(1.0)) as u8),
+                color: Color32::from_rgba_premultiplied(
+                    k(tr),
+                    k(tg),
+                    k(tb),
+                    ((ta as f32) * glint.min(1.0)) as u8,
+                ),
             });
         }
     }

@@ -56,7 +56,10 @@ impl Allpass {
     #[inline]
     fn run(&mut self, x: f32) -> f32 {
         let d = self.line.buf[self.line.at];
+        // A ring that has died away is zero: in f32, g * d rounds back to
+        // d for the smallest denormals, so it went round for ever.
         let v = x + self.g * d;
+        let v = if v.abs() < 1e-20 { 0.0 } else { v };
         self.line.run(v);
         d - self.g * v
     }

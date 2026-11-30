@@ -41,12 +41,22 @@ pub fn bytes(name: &str) -> Option<&'static [u8]> {
         }
         "mall-night-real-shaft" => include_bytes!("../../assets/themes/mall-night-real-shaft.png"),
         "mall-night-real-base" => include_bytes!("../../assets/themes/mall-night-real-base.png"),
-        _ => return user_file(name),
+        // A theme file's own: by its file name, or for the names the app
+        // makes up itself (`<columns>-shaft`, `-meander`, `-tiles`...) the
+        // same with `.png`.
+        _ => {
+            return user_file(name).or_else(|| {
+                (!name.contains('.'))
+                    .then(|| user_file(&format!("{name}.png")))
+                    .flatten()
+            })
+        }
     })
 }
 
-static EMBEDDED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, &'static [u8]>>> =
-    std::sync::OnceLock::new();
+static EMBEDDED: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, &'static [u8]>>,
+> = std::sync::OnceLock::new();
 
 /// A picture carried inside a user's theme file (its `assets`), by name.
 fn embedded(name: &str) -> Option<&'static [u8]> {
@@ -76,14 +86,19 @@ pub fn register_assets(assets: &serde_json::Map<String, serde_json::Value>) {
 /// named with its extension: `"my-wall.jpg"`. Read once and kept for the
 /// run of the app. Plain file names only, nothing outside that folder.
 fn user_file(name: &str) -> Option<&'static [u8]> {
+    theme_file(name, &[".png", ".jpg", ".jpeg", ".webp"])
+}
+
+/// A file a theme carries (in its `assets`) or one beside it in the
+/// themes folder, by plain file name ending in one of `exts` (lowercase,
+/// with the dot). Read once and kept for the run of the app.
+pub fn theme_file(name: &str, exts: &[&str]) -> Option<&'static [u8]> {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
     let plain = !name.is_empty()
         && !name.contains(['/', '\\', ':'])
         && !name.starts_with('.')
-        && [".png", ".jpg", ".jpeg", ".webp"]
-            .iter()
-            .any(|e| name.to_ascii_lowercase().ends_with(e));
+        && exts.iter().any(|e| name.to_ascii_lowercase().ends_with(e));
     if !plain {
         return None;
     }
@@ -177,10 +192,19 @@ pub fn texture(ctx: &Context, name: &str, want_px: f32) -> Option<TextureHandle>
 }
 
 /// Decodes a picture and shrinks it to at most `max_w` pixels wide.
+/// The largest side a GPU texture may have everywhere (wgpu's default
+/// limit); a bigger picture is scaled down to fit rather than crashing.
+const MAX_SIDE: u32 = 8192;
+
 fn decode(b: &[u8], max_w: u32) -> Option<egui::ColorImage> {
     let img = image::load_from_memory(b).ok()?;
     let img = if img.width() > max_w {
         img.resize(max_w, u32::MAX, image::imageops::FilterType::Triangle)
+    } else {
+        img
+    };
+    let img = if img.width() > MAX_SIDE || img.height() > MAX_SIDE {
+        img.resize(MAX_SIDE, MAX_SIDE, image::imageops::FilterType::Triangle)
     } else {
         img
     };
@@ -191,6 +215,16 @@ fn decode(b: &[u8], max_w: u32) -> Option<egui::ColorImage> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_picture_taller_than_the_gpu_allows_is_scaled_to_fit() {
+        let mut png = Vec::new();
+        image::RgbaImage::new(8, 11_200)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let img = super::decode(&png, u32::MAX).unwrap();
+        assert!(img.size[1] <= 8192 && img.size[0] >= 1, "{:?}", img.size);
+    }
+
     #[test]
     fn titles_clamp_and_tiles_repeat() {
         use egui::TextureWrapMode::*;

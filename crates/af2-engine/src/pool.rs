@@ -61,6 +61,13 @@ const SPIN: Duration = Duration::from_micros(1000);
 
 impl Pool {
     fn new(workers: usize) -> Pool {
+        Pool::with_priority(workers, true)
+    }
+
+    /// A pool whose threads run at high priority (`high`, for playback)
+    /// or at the normal priority (offline renders: below playback, and not
+    /// starved by other programs' normal work while an export runs).
+    fn with_priority(workers: usize, high: bool) -> Pool {
         let shared = Arc::new(Shared {
             generation: AtomicU64::new(0),
             ticket: AtomicU64::new(0),
@@ -75,7 +82,7 @@ impl Pool {
             let s = shared.clone();
             let h = std::thread::Builder::new()
                 .name(format!("af2-engine-{k}"))
-                .spawn(move || worker(s, k))
+                .spawn(move || worker(s, k, high))
                 .expect("engine worker thread");
             threads.push(h.thread().clone());
         }
@@ -172,8 +179,10 @@ fn claim(s: &Shared, gen: u64) {
     }
 }
 
-fn worker(s: Arc<Shared>, k: usize) {
-    raise_priority();
+fn worker(s: Arc<Shared>, k: usize, high: bool) {
+    if high {
+        raise_priority();
+    }
     crate::denormal::flush_to_zero();
     // Generation 0 is "no job yet": a worker that starts late still sees
     // the first job as new.
@@ -253,6 +262,16 @@ fn workers_wanted() -> usize {
 }
 
 static POOL: OnceLock<Pool> = OnceLock::new();
+static OFFLINE: OnceLock<Pool> = OnceLock::new();
+
+/// The pool offline mixes (export, pre-render, archive, bounce) spread
+/// their tracks over: threads of their own, at normal priority. On
+/// the playback pool an export run while playing took the pool from the
+/// audio thread, which then mixed its block alone (late), and the
+/// export's work ran at the audio's high priority.
+pub fn offline_pool() -> &'static Pool {
+    OFFLINE.get_or_init(|| Pool::with_priority(workers_wanted(), false))
+}
 
 /// The engine's pool, started on first use. Call it once from the UI
 /// thread (building a mix does) so the threads never start on the audio
@@ -310,6 +329,29 @@ mod tests {
             ids.lock().unwrap().insert(std::thread::current().id());
         });
         assert!(ids.lock().unwrap().len() >= 2);
+    }
+
+    #[test]
+    fn offline_work_spreads_while_playback_holds_its_pool() {
+        // Playback's pool, busy with a long block.
+        let held = Arc::new(AtomicBool::new(false));
+        let h2 = held.clone();
+        let player = std::thread::spawn(move || {
+            pool().run(2, &|_| {
+                h2.store(true, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(300));
+            });
+        });
+        while !held.load(Ordering::SeqCst) {
+            std::hint::spin_loop();
+        }
+        let ids = std::sync::Mutex::new(std::collections::HashSet::new());
+        offline_pool().run(64, &|_| {
+            std::thread::sleep(Duration::from_millis(2));
+            ids.lock().unwrap().insert(std::thread::current().id());
+        });
+        assert!(ids.lock().unwrap().len() >= 2 || offline_pool().workers() == 0);
+        player.join().unwrap();
     }
 
     #[test]

@@ -126,6 +126,10 @@ pub struct ClipFx {
     lat: usize,
     /// Ran last block (a fresh start clears the chain first).
     running: bool,
+    /// Past the clip's end, how long the tail has been under
+    /// [`TAIL_FLOOR`] (seconds), and how long it has rung in all.
+    quiet: f64,
+    rung: f64,
     /// Which effects the rack holds and their settings (see `Mix::adopt`).
     sig: ChainSig,
     vals: Vec<Vec<f32>>,
@@ -191,6 +195,8 @@ impl ClipFx {
             l: vec![0.0; BLOCK],
             r: vec![0.0; BLOCK],
             running: false,
+            quiet: 0.0,
+            rung: 0.0,
             sig: chain_sig(slots),
             vals: chain_vals(slots),
         }))
@@ -393,10 +399,16 @@ pub struct MixSend {
 pub enum LaneKind {
     Volume,
     Pan,
-    Effect { slot: u8, param: u8 },
+    Effect {
+        slot: u8,
+        param: u8,
+    },
     /// A plug-in control: VST3 id `id` of the instrument (`slot` None)
     /// or of chain slot `slot`.
-    Plugin { slot: Option<u8>, id: u32 },
+    Plugin {
+        slot: Option<u8>,
+        id: u32,
+    },
 }
 
 /// A rack's own control lanes (each empty when it has none playing):
@@ -603,6 +615,8 @@ pub struct MixTrack {
     pub sign: f32,
     /// Folds left and right together after the chain.
     pub mono: bool,
+    /// A MIDI track's instrument folded to mono before the chain.
+    pub mono_in: bool,
     pub clips: Vec<MixClip>,
     pub synth: Option<Synth>,
     /// A SoundFont in place of the built-in synth.
@@ -759,6 +773,9 @@ pub struct Mix {
     levels: Vec<Vec<usize>>,
     /// Spread track work over the engine's threads (false: all on the caller).
     pub parallel: bool,
+    /// Rendered offline: spread over [`crate::pool::offline_pool`], not
+    /// the playback pool.
+    offline: bool,
     /// The graph.s kept edges, run order and master keys, for aligning
     /// again (an export: plug-ins are late by other amounts there).
     kept: Vec<(usize, usize)>,
@@ -930,9 +947,17 @@ fn run_chain(t: &mut MixTrack, tracks: TrackPtr, n: usize, tin: f64, dt: f64) {
         r,
         auto,
         mono,
+        mono_in,
         meter,
         ..
     } = &mut *t;
+    if *mono_in {
+        for (x, y) in l[..n].iter_mut().zip(r[..n].iter_mut()) {
+            let m = (*x + *y) * 0.5;
+            *x = m;
+            *y = m;
+        }
+    }
     if let Some(a) = auto.as_deref_mut() {
         a.rack.apply(chain, tin);
         for p in &mut a.plug {
@@ -1050,6 +1075,17 @@ fn render_source(
     run_chain(t, tracks, n, tin, dt);
 }
 
+/// Clip effects ring on past the clip's end (a reverb or echo tail) when
+/// set (the default); off, they stop at the clip's end. Settings ›
+/// Multitrack › "Clip effects ring past the clip".
+pub static CLIP_TAILS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// A clip's tail is done once it stays under this peak (-90 dBFS) for
+/// [`TAIL_HOLD`] seconds, or after [`TAIL_MAX`] seconds at most.
+const TAIL_FLOOR: f32 = 3.162_278e-5;
+const TAIL_HOLD: f64 = 1.0;
+const TAIL_MAX: f64 = 30.0;
+
 /// Adds one block of a clip with its own effects into `l` and `r`: the
 /// clip is read `fx.lat` frames ahead into the rack's buffers, run
 /// through its chain (effect lanes moving every [`FX_STEP`] frames) and
@@ -1067,8 +1103,15 @@ fn clip_through_fx(
     let lead = dt * fx.lat as f64;
     let t1 = ts + dt * n as f64;
     // Output for ts..t1 comes from the input at ts + lead..t1 + lead.
-    if c.start >= t1 + lead || c.start + c.length <= ts {
+    let end = c.start + c.length;
+    let ring = CLIP_TAILS.load(std::sync::atomic::Ordering::Relaxed);
+    // Past the end, a tail rings on only from a chain that was running
+    // (jumping into where a tail would be plays nothing).
+    let tail = end <= ts && ring && fx.running && fx.rung < TAIL_MAX && fx.quiet < TAIL_HOLD;
+    if c.start >= t1 + lead || (end <= ts && !tail) {
         fx.running = false;
+        fx.quiet = 0.0;
+        fx.rung = 0.0;
         return;
     }
     let ClipFx {
@@ -1127,13 +1170,28 @@ fn clip_through_fx(
         a = b;
     }
     peak_into(&meter.output, fl, fr, 1.0);
-    // Only what falls inside the clip (tails stop at its end).
+    // What falls inside the clip, and with tails on what rings after it.
     let first = if c.start > ts {
         (((c.start - ts) / dt).ceil() as usize).min(n)
     } else {
         0
     };
-    let last = (((c.start + c.length - ts) / dt).ceil().max(0.0) as usize).min(n);
+    let last = if ring {
+        n
+    } else {
+        (((end - ts) / dt).ceil().max(0.0) as usize).min(n)
+    };
+    if ring && t1 > end {
+        // Time this block spends past the end, and whether it was quiet.
+        let past = (t1 - end.max(ts)).max(0.0);
+        let peak = fl.iter().chain(fr.iter()).fold(0f32, |m, v| m.max(v.abs()));
+        fx.rung += past;
+        if peak < TAIL_FLOOR {
+            fx.quiet += past;
+        } else {
+            fx.quiet = 0.0;
+        }
+    }
     if first < last {
         add_into(
             &mut l[first..last],
@@ -1414,12 +1472,9 @@ type Instruments = (
 /// missing or cannot play leaves the track silent.
 fn instruments(t: &af2_core::Track, tempo: &af2_core::midi::Tempo, rate: u32) -> Instruments {
     if let Some(slot) = &t.instrument_plugin {
-        let plug = af2_dsp::instrument::build_instrument(
-            slot,
-            rate,
-            af2_dsp::instrument::Use::Playback,
-        )
-        .map(|i| Box::new(crate::plugin_inst::PlugTrack::new(i, &t.midi, tempo)));
+        let plug =
+            af2_dsp::instrument::build_instrument(slot, rate, af2_dsp::instrument::Use::Playback)
+                .map(|i| Box::new(crate::plugin_inst::PlugTrack::new(i, &t.midi, tempo)));
         return (None, None, plug);
     }
     let notes = af2_core::midi::plan_notes(&t.midi, tempo);
@@ -1582,6 +1637,7 @@ pub fn build(
                 pan: t.pan,
                 sign: if t.polarity { -1.0 } else { 1.0 },
                 mono: t.mono,
+                mono_in: t.mono_input && t.kind == TrackKind::Midi,
                 clips,
                 synth,
                 font,
@@ -1723,6 +1779,7 @@ pub fn build(
         order,
         master_keys,
         parallel: true,
+        offline: false,
         tracks,
         master_chain,
         master_sig: chain_sig(&session.master_chain),
@@ -1862,13 +1919,20 @@ impl Mix {
     /// Works out every stretched clip's audio now (waiting for any the
     /// background is on), so an offline render hears them all.
     pub fn prepare_now(&self) {
-        for t in &self.tracks {
-            for c in &t.clips {
-                if let Some(p) = &c.prepared {
-                    p.ensure();
-                }
-            }
-        }
+        let todo: Vec<&Arc<crate::stretch::Prepared>> = self
+            .tracks
+            .iter()
+            .flat_map(|t| &t.clips)
+            .filter_map(|c| c.prepared.as_ref())
+            .filter(|p| p.ready().is_none())
+            .collect();
+        // Several at once (a session with hundreds of stretched clips
+        // otherwise waited on them one by one, with only the few
+        // background stretch workers helping). Each is worked out once: one
+        // already under way elsewhere is waited for.
+        crate::pool::offline_pool().run(todo.len(), &|i| {
+            todo[i].ensure();
+        });
     }
 
     pub fn channels_out(&self) -> usize {
@@ -1916,6 +1980,7 @@ impl Mix {
     /// process (VST3 plug-ins) start copies of their own and wait for
     /// every block.
     pub fn set_offline(&mut self) {
+        self.offline = true;
         for t in &mut self.tracks {
             for s in t.clips.iter_mut().filter_map(|c| c.stream.as_deref_mut()) {
                 s.blocking = true;
@@ -1933,7 +1998,8 @@ impl Mix {
                 if let Some(p) = t.plug.as_deref_mut() {
                     s.spawn(move || {
                         p.inst.set_offline(true);
-                        p.inst.warm_up();
+                        let probe = p.first_pitches();
+                        p.inst.warm_up(&probe);
                     });
                 }
             }
@@ -2015,6 +2081,27 @@ impl Mix {
         self.master_cur = old.master_cur;
         self.primed = true;
         true
+    }
+
+    /// A new mix taking over from `old` without its running state (while
+    /// stopped, or when [`Mix::adopt`] could not): the notes `old`'s
+    /// plug-in instruments were left playing are let go of with the next
+    /// block, since a plug-in's live copy outlives the mix and may keep
+    /// them through a reset. No allocation.
+    pub fn inherit_notes(&mut self, old: &mut Mix) {
+        for t in &mut self.tracks {
+            let Some(p) = t.plug.as_deref_mut() else {
+                continue;
+            };
+            if let Some(q) = old
+                .tracks
+                .iter_mut()
+                .find(|o| o.tid == t.tid)
+                .and_then(|o| o.plug.as_deref_mut())
+            {
+                p.inherit(q);
+            }
+        }
     }
 
     /// Renders the frames the mix is late by (delay compensation and the
@@ -2362,7 +2449,12 @@ impl Mix {
                     space::render_track(t, ts, dt, n);
                 };
                 if self.parallel && level.len() >= 2 {
-                    crate::pool::pool().run(level.len(), &job);
+                    let pool = if self.offline {
+                        crate::pool::offline_pool()
+                    } else {
+                        crate::pool::pool()
+                    };
+                    pool.run(level.len(), &job);
                 } else {
                     (0..level.len()).for_each(job);
                 }

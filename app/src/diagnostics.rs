@@ -109,10 +109,42 @@ impl Default for Settings {
 /// Starting points for the pause scan: (name, quiet dB, quiet ms, sound
 /// dB, sound ms, keep ms, fix).
 pub const PAUSE_PRESETS: [(&str, f32, f32, f32, f32, f32, PauseFix); 4] = [
-    ("Trim long pauses", -50.0, 1200.0, -40.0, 250.0, 400.0, PauseFix::Delete),
-    ("Tighten a conversation", -48.0, 600.0, -40.0, 300.0, 180.0, PauseFix::Delete),
-    ("Strip dead air", -60.0, 2000.0, -50.0, 200.0, 500.0, PauseFix::Delete),
-    ("Turn down pauses and breaths", -38.0, 250.0, -30.0, 150.0, 0.0, PauseFix::TurnDown),
+    (
+        "Trim long pauses",
+        -50.0,
+        1200.0,
+        -40.0,
+        250.0,
+        400.0,
+        PauseFix::Delete,
+    ),
+    (
+        "Tighten a conversation",
+        -48.0,
+        600.0,
+        -40.0,
+        300.0,
+        180.0,
+        PauseFix::Delete,
+    ),
+    (
+        "Strip dead air",
+        -60.0,
+        2000.0,
+        -50.0,
+        200.0,
+        500.0,
+        PauseFix::Delete,
+    ),
+    (
+        "Turn down pauses and breaths",
+        -38.0,
+        250.0,
+        -30.0,
+        150.0,
+        0.0,
+        PauseFix::TurnDown,
+    ),
 ];
 
 /// One thing found, in seconds from the start of the file.
@@ -263,7 +295,13 @@ pub struct Outcome {
 }
 
 /// Fixes `items` (start, length in seconds) found by a scan of `kind`.
-pub fn fix(buf: &AudioBuffer, kind: Kind, set: &Settings, items: &[(f64, f64)], first_no: usize) -> Outcome {
+pub fn fix(
+    buf: &AudioBuffer,
+    kind: Kind,
+    set: &Settings,
+    items: &[(f64, f64)],
+    first_no: usize,
+) -> Outcome {
     let rate = buf.rate as f64;
     let fr = |t: f64| ((t * rate).round().max(0.0) as usize).min(buf.frames());
     let mut items: Vec<(f64, f64)> = items.to_vec();
@@ -296,7 +334,13 @@ pub fn fix(buf: &AudioBuffer, kind: Kind, set: &Settings, items: &[(f64, f64)], 
                 let (s, e) = (fr(*a), fr(a + l));
                 if e > s {
                     for ch in &mut b.channels {
-                        repair::fill(ch, Span { start: s, len: e - s });
+                        repair::fill(
+                            ch,
+                            Span {
+                                start: s,
+                                len: e - s,
+                            },
+                        );
                     }
                 }
             }
@@ -378,7 +422,13 @@ pub fn shift(t: f64, removed: &[(f64, f64)]) -> f64 {
 
 // ---------------------------------------------------------------- UI
 
-fn db_drag(ui: &mut egui::Ui, label: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>, unit: &str) {
+fn db_drag(
+    ui: &mut egui::Ui,
+    label: &str,
+    v: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    unit: &str,
+) {
     ui.label(label);
     ui.add(egui::DragValue::new(v).range(range).speed(0.2).suffix(unit));
     ui.end_row();
@@ -468,7 +518,10 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State) {
             act = Some(true);
         }
         if ui
-            .add_enabled(d.found.iter().any(|f| f.fixed), egui::Button::new("Clear Done"))
+            .add_enabled(
+                d.found.iter().any(|f| f.fixed),
+                egui::Button::new("Clear Done"),
+            )
             .clicked()
         {
             d.found.retain(|f| !f.fixed);
@@ -536,7 +589,10 @@ fn apply(st: &mut State, d: &mut Diagnostics, all: bool, verb: &str) {
     if idx.is_empty() {
         return;
     }
-    let items: Vec<(f64, f64)> = idx.iter().map(|&i| (d.found[i].start, d.found[i].len)).collect();
+    let items: Vec<(f64, f64)> = idx
+        .iter()
+        .map(|&i| (d.found[i].start, d.found[i].len))
+        .collect();
     let Some(doc) = st.doc_mut() else {
         return;
     };
@@ -652,9 +708,7 @@ mod tests {
         let rate = 48_000;
         let mut v = Vec::new();
         let tone = |n: usize, amp: f32| -> Vec<f32> {
-            (0..n)
-                .map(|i| (i as f32 * 0.05).sin() * amp)
-                .collect()
+            (0..n).map(|i| (i as f32 * 0.05).sin() * amp).collect()
         };
         v.extend(tone(rate, 0.3));
         v.extend(tone((gap * rate as f64) as usize, 0.0005));
@@ -723,7 +777,9 @@ mod tests {
         let one = *f.iter().find(|f| hit(f)).expect("the planted click");
         let out = fix(&b, Kind::Clicks, &set, &[(one.start, one.len)], 1);
         let nb = out.buf.unwrap();
-        assert!(!scan(&nb, 0, nb.frames(), Kind::Clicks, &set).iter().any(hit));
+        assert!(!scan(&nb, 0, nb.frames(), Kind::Clicks, &set)
+            .iter()
+            .any(hit));
     }
 
     #[test]

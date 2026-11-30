@@ -669,6 +669,7 @@ struct Strip {
     mono: bool,
     polarity: bool,
     solo_safe: bool,
+    mono_input: bool,
     automation: AutomationMode,
     show_lanes: bool,
 }
@@ -684,6 +685,7 @@ fn strip_from(t: &Value) -> Strip {
         mono: flag("mono"),
         polarity: flag("polarity_inverted"),
         solo_safe: flag("af27_solo_safe"),
+        mono_input: flag("af27_mono_input"),
         automation: t
             .get("automation_mode")
             .and_then(|m| serde_json::from_value(m.clone()).ok())
@@ -715,6 +717,7 @@ fn write_strip(o: &mut Map<String, Value>, now: &Strip, is_bus: bool) {
     let mut optional = vec![
         ("mono", now.mono, was.mono),
         ("af27_solo_safe", now.solo_safe, was.solo_safe),
+        ("af27_mono_input", now.mono_input, was.mono_input),
     ];
     if !is_bus {
         optional.push(("polarity_inverted", now.polarity, was.polarity));
@@ -930,6 +933,8 @@ fn midi_clip_from(m: &Value, id: u64) -> MidiClip {
                 velocity: n["velocity"].as_u64().unwrap_or(100).clamp(1, 127) as u8,
                 channel: n["channel"].as_u64().unwrap_or(0).min(15) as u8,
                 pan: n["pan"].as_f64().unwrap_or(0.0) as f32,
+                // Audiform 1 has no note tuning: Audiform2 keeps its own.
+                cents: n["af27_cents"].as_f64().unwrap_or(0.0) as f32,
             })
             .collect(),
         // Audiform 1 has none of these; Audiform2 keeps its own fields.
@@ -1018,6 +1023,9 @@ fn write_midi_clip(mo: &mut Map<String, Value>, m: &MidiClip) {
                 }
                 if n.pan != 0.0 {
                     put_f32(&mut no, "pan", n.pan);
+                }
+                if n.cents != 0.0 {
+                    put_f32(&mut no, "af27_cents", n.cents);
                 }
                 Value::Object(no)
             })
@@ -1304,6 +1312,7 @@ fn import_value(v: Value, base_dir: &Path) -> Result<Imported, String> {
             tr.mono = sf.mono;
             tr.polarity = sf.polarity;
             tr.solo_safe = sf.solo_safe;
+            tr.mono_input = sf.mono_input;
             tr.automation = sf.automation;
             tr.show_lanes = sf.show_lanes;
             if kind == TrackKind::Midi {
@@ -1314,6 +1323,7 @@ fn import_value(v: Value, base_dir: &Path) -> Result<Imported, String> {
             tr.prerender = t["prerender"].as_bool().unwrap_or(false);
             if kind == TrackKind::Audio {
                 tr.input = t["input"].as_str().map(str::to_string);
+                tr.record_from = t["af27_record_from"].as_str().map(str::to_string);
             }
             // Audiform's instrument slot (a VST3 plug-in) plays the track.
             if kind == TrackKind::Midi && t["instrument"].is_object() {
@@ -1814,6 +1824,17 @@ pub fn export(session: &mut Session, base: Option<&Value>) -> Value {
         if had_height.map(|h| (h as f32).max(40.0)) != Some(t.height) {
             o.insert("height".into(), json!(t.height.round() as u32));
         }
+        // The track's colour (it was read but never written: a session
+        // from a .sesx or made here came back in the default colours). A
+        // track the file had without one keeps none, so files saved
+        // unchanged stay the same.
+        let had_color = orig.is_some_and(|x| x.get("color").is_some());
+        if (orig.is_none() || had_color)
+            && hex_color(&o.get("color").cloned().unwrap_or(Value::Null)) != Some(t.color)
+        {
+            let [r, g, b] = t.color;
+            o.insert("color".into(), json!(format!("#{r:02x}{g:02x}{b:02x}")));
+        }
         write_strip(
             &mut o,
             &Strip {
@@ -1824,6 +1845,7 @@ pub fn export(session: &mut Session, base: Option<&Value>) -> Value {
                 mono: t.mono,
                 polarity: t.polarity,
                 solo_safe: t.solo_safe,
+                mono_input: t.mono_input,
                 automation: t.automation,
                 show_lanes: t.show_lanes,
             },
@@ -1936,6 +1958,15 @@ pub fn export(session: &mut Session, base: Option<&Value>) -> Value {
             let was = o.get("input").and_then(Value::as_str).map(str::to_string);
             if was != t.input {
                 o.insert("input".into(), json!(t.input));
+            }
+            // AudiForm 2's own input choice, only when the track has one.
+            match &t.record_from {
+                Some(r) => {
+                    o.insert("af27_record_from".into(), json!(r));
+                }
+                None => {
+                    o.shift_remove("af27_record_from");
+                }
             }
         }
         o.insert("monitor_input".into(), json!(t.monitor));
@@ -2343,6 +2374,40 @@ mod tests {
         for k in base.as_object().unwrap().keys() {
             assert!(out.get(k).is_some(), "{k} lost");
         }
+    }
+
+    #[test]
+    fn a_tracks_own_record_input_is_kept_and_cleared() {
+        let text = r##"{"format": "altaudio.session", "schema_version": 1, "id": "s", "name": "Bare",
+            "sample_rate": 48000, "bit_depth": 24, "created": "2026-01-01T00:00:00Z", "modified": "2026-01-01T00:00:00Z",
+            "media": [], "tracks": [], "buses": [],
+            "master": {"channels": "stereo", "height": 64, "volume_db": 0.0,
+              "effects": {"enabled": true, "input_gain_db": 0.0, "output_gain_db": 0.0, "mix": 1.0, "slots": []}, "envelopes": []},
+            "markers": [], "view": {"samples_per_pixel": 512.0, "scroll": 0, "scroll_y": 0, "playhead": 0, "selection": null},
+            "modes": {"podcast": false, "voiceover": false}, "libraries": [], "metadata": {}}"##;
+        let imp = import(text, Path::new(".")).unwrap();
+        let mut s = imp.session;
+        let id = s.add_track_of(TrackKind::Audio);
+        let line = "channels\tSSL ASIO Driver 1\t0".to_string();
+        s.track_mut(id).unwrap().record_from = Some(line.clone());
+        let out = export(&mut s, imp.base.as_ref());
+        let back = import(&out.to_string(), Path::new(".")).unwrap();
+        let t = back
+            .session
+            .tracks
+            .iter()
+            .find(|t| t.kind == TrackKind::Audio)
+            .unwrap();
+        assert_eq!(t.record_from.as_deref(), Some(line.as_str()));
+        // Audiform's own "input" is left alone.
+        assert!(t.input.is_none());
+        // Cleared: the key goes.
+        let mut s2 = back.session;
+        for t in s2.tracks.iter_mut() {
+            t.record_from = None;
+        }
+        let out2 = export(&mut s2, back.base.as_ref());
+        assert!(!out2.to_string().contains("af27_record_from"));
     }
 
     #[test]
@@ -3047,6 +3112,7 @@ mod tests {
             velocity: 100,
             channel: 0,
             pan: 0.0,
+            cents: 0.0,
         });
         s.track_mut(t).unwrap().midi.push(c);
         let plain = export(&mut s, None);
@@ -3054,6 +3120,7 @@ mod tests {
         for k in ["af27_keep_bpm", "af27_stretch", "af27_pitch"] {
             assert!(mo.get(k).is_none(), "{k}");
         }
+        assert!(mo["notes"][0].get("af27_cents").is_none(), "an untuned note as before");
         {
             let c = &mut s.track_mut(t).unwrap().midi[0];
             c.timing = ClipTiming::KeepSpeed { bpm: 96.0 };
@@ -3069,6 +3136,14 @@ mod tests {
         let bc = &back.tracks[0].midi[0];
         assert_eq!(bc.timing, ClipTiming::KeepSpeed { bpm: 96.0 });
         assert_eq!((bc.stretch, bc.pitch), (1.5, -2.5));
+        // A note's tuning rides in its own field too.
+        s.track_mut(t).unwrap().midi[0].notes[0].cents = -12.5;
+        let tuned = export(&mut s, Some(&out));
+        let no = &tuned["tracks"][0]["midi_clips"][0]["notes"][0];
+        assert_eq!(no["af27_cents"], json!(-12.5));
+        let back = import(&tuned.to_string(), Path::new(".")).unwrap().session;
+        assert_eq!(back.tracks[0].midi[0].notes[0].cents, -12.5);
+        s.track_mut(t).unwrap().midi[0].notes[0].cents = 0.0;
         // Back to the defaults: the fields go again.
         {
             let c = &mut s.track_mut(t).unwrap().midi[0];
@@ -3376,6 +3451,19 @@ mod tests {
 #[cfg(test)]
 mod plugin_slots {
     use super::*;
+    #[test]
+    fn track_colours_are_saved() {
+        let mut s = Session::new("c", 48_000, 1);
+        let b = s.add_track_of(TrackKind::Bus);
+        s.tracks[0].color = [0x12, 0xab, 0xef];
+        s.track_mut(b).unwrap().color = [200, 10, 30];
+        let v = export(&mut s, None);
+        assert_eq!(v["tracks"][0]["color"], json!("#12abef"));
+        let back = import(&v.to_string(), Path::new(".")).unwrap().session;
+        assert_eq!(back.tracks[0].color, [0x12, 0xab, 0xef]);
+        assert_eq!(back.tracks.iter().find(|t| t.kind == TrackKind::Bus).unwrap().color, [200, 10, 30]);
+    }
+
 
     const ID: &str = "vst3:5454535630357432723520636C617373";
 

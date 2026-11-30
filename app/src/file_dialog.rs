@@ -181,7 +181,13 @@ impl FileDialog {
             .map(|(name, exts)| {
                 let pats: Vec<String> = exts
                     .iter()
-                    .map(|e| if e == "*" { "*".to_string() } else { format!("*.{e}") })
+                    .map(|e| {
+                        if e == "*" {
+                            "*".to_string()
+                        } else {
+                            format!("*.{e}")
+                        }
+                    })
                     .collect();
                 format!("{}|{}", pats.join(" "), name.replace('|', "/"))
             })
@@ -203,14 +209,31 @@ pub enum Reply {
 /// `labels` names the Yes, No (and Cancel) buttons in Plasma's; `cancel`
 /// adds the third button; `warning` shows the warning sign.
 pub fn ask(title: &str, text: &str, labels: &[&str], cancel: bool, warning: bool) -> Reply {
+    // Unattended runs (tests, screenshots): `AF2_AUTO_REPLY=yes|no|cancel`
+    // answers every question without showing it.
+    if let Ok(v) = std::env::var("AF2_AUTO_REPLY") {
+        return match v.to_ascii_lowercase().as_str() {
+            "yes" => Reply::Yes,
+            "cancel" if cancel => Reply::Cancel,
+            _ => Reply::No,
+        };
+    }
     if let Some(r) = kde_ask(title, text, labels, cancel, warning) {
         return r;
     }
     let r = rfd::MessageDialog::new()
         .set_title(title)
         .set_description(text)
-        .set_level(if warning { rfd::MessageLevel::Warning } else { rfd::MessageLevel::Info })
-        .set_buttons(if cancel { rfd::MessageButtons::YesNoCancel } else { rfd::MessageButtons::YesNo })
+        .set_level(if warning {
+            rfd::MessageLevel::Warning
+        } else {
+            rfd::MessageLevel::Info
+        })
+        .set_buttons(if cancel {
+            rfd::MessageButtons::YesNoCancel
+        } else {
+            rfd::MessageButtons::YesNo
+        })
         .show();
     match r {
         rfd::MessageDialogResult::Yes => Reply::Yes,
@@ -241,15 +264,29 @@ fn kde_ask(title: &str, text: &str, labels: &[&str], cancel: bool, warning: bool
     }
 }
 
-fn kde_ask_args(title: &str, text: &str, labels: &[&str], cancel: bool, warning: bool) -> Vec<String> {
+fn kde_ask_args(
+    title: &str,
+    text: &str,
+    labels: &[&str],
+    cancel: bool,
+    warning: bool,
+) -> Vec<String> {
     let kind = match (warning, cancel) {
         (true, true) => "--warningyesnocancel",
         (true, false) => "--warningyesno",
         (false, true) => "--yesnocancel",
         (false, false) => "--yesno",
     };
-    let mut a = vec!["--title".to_string(), title.to_string(), kind.to_string(), text.to_string()];
-    for (flag, l) in ["--yes-label", "--no-label", "--cancel-label"].iter().zip(labels) {
+    let mut a = vec![
+        "--title".to_string(),
+        title.to_string(),
+        kind.to_string(),
+        text.to_string(),
+    ];
+    for (flag, l) in ["--yes-label", "--no-label", "--cancel-label"]
+        .iter()
+        .zip(labels)
+    {
         a.push(flag.to_string());
         a.push(l.to_string());
     }
@@ -296,9 +333,8 @@ pub fn is_plasma() -> bool {
 
 /// A program by that name is on the PATH.
 pub fn on_path(prog: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|paths| {
-        std::env::split_paths(&paths).any(|d| d.join(prog).is_file())
-    })
+    std::env::var_os("PATH")
+        .is_some_and(|paths| std::env::split_paths(&paths).any(|d| d.join(prog).is_file()))
 }
 
 #[cfg(test)]
@@ -319,20 +355,39 @@ mod tests {
         assert_eq!(a[2], "--getsavefilename");
         assert!(a[3].ends_with("Mix.wav"), "{}", a[3]);
         assert_eq!(a[4], "*.wav *.flac|Audio\n*|All files");
-        let f = FileDialog::new().set_directory("/tmp").kdialog_args(Kind::Folder);
+        let f = FileDialog::new()
+            .set_directory("/tmp")
+            .kdialog_args(Kind::Folder);
         assert_eq!(f, vec!["--getexistingdirectory".to_string(), "/tmp".into()]);
     }
 
     #[test]
     fn kdialog_questions_get_their_buttons() {
         assert_eq!(
-            kde_ask_args("AudiForm 2", "Save changes?", &["Save", "Don't Save", "Cancel"], true, true),
+            kde_ask_args(
+                "AudiForm 2",
+                "Save changes?",
+                &["Save", "Don't Save", "Cancel"],
+                true,
+                true
+            ),
             [
-                "--title", "AudiForm 2", "--warningyesnocancel", "Save changes?",
-                "--yes-label", "Save", "--no-label", "Don't Save", "--cancel-label", "Cancel",
+                "--title",
+                "AudiForm 2",
+                "--warningyesnocancel",
+                "Save changes?",
+                "--yes-label",
+                "Save",
+                "--no-label",
+                "Don't Save",
+                "--cancel-label",
+                "Cancel",
             ]
         );
-        assert_eq!(kde_ask_args("T", "Q", &[], false, false), ["--title", "T", "--yesno", "Q"]);
+        assert_eq!(
+            kde_ask_args("T", "Q", &[], false, false),
+            ["--title", "T", "--yesno", "Q"]
+        );
     }
 
     #[test]

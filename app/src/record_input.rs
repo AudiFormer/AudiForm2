@@ -67,11 +67,7 @@ impl RecordInputs {
     pub fn load() -> RecordInputs {
         let support = af2_engine::capture::support();
         let saved = std::fs::read_to_string(prefs_path()).unwrap_or_default();
-        let default = match saved.trim() {
-            "system" if support.loopback => RecordSource::SystemExceptSelf,
-            "system-all" if support.loopback => RecordSource::System(None),
-            other => parse_channels(other).map_or(RecordSource::Input, RecordSource::Channels),
-        };
+        let default = parse_source(&saved, support.loopback).unwrap_or(RecordSource::Input);
         RecordInputs {
             default,
             per_track: HashMap::new(),
@@ -87,19 +83,21 @@ impl RecordInputs {
         }
     }
 
-    fn save_default(&self) {
-        let v = match &self.default {
-            RecordSource::SystemExceptSelf => "system".to_string(),
-            RecordSource::System(None) => "system-all".to_string(),
-            // Input channels (a mic on input 1 of a four-input interface)
-            // are kept: every track that follows the Record button records
-            // them from then on. If the device is gone, recording says so.
-            RecordSource::Channels(p) => channels_line(p),
-            // Applications change between runs.
-            _ => "input".to_string(),
-        };
+    pub fn save_default(&self) {
+        let v = source_line(&self.default);
         let _ = std::fs::create_dir_all(data_dir());
         let _ = std::fs::write(prefs_path(), v);
+    }
+
+    /// Takes the tracks' own inputs from the session (where they are
+    /// saved), so recording and monitoring use them. Cheap; every frame.
+    pub fn sync(&mut self, tracks: &[af2_core::Track]) {
+        self.per_track.clear();
+        for t in tracks {
+            if let Some(s) = t.record_from.as_deref().and_then(|l| parse_source(l, self.support.loopback)) {
+                self.per_track.insert(t.id, s);
+            }
+        }
     }
 
     /// The source `track` records from.
@@ -235,6 +233,7 @@ pub fn monitor_lanes(st: &State) -> Vec<af2_engine::MonitorLane> {
 /// Every frame: hands the engine the tracks to monitor (it opens and
 /// closes inputs only when they change) and shows why one can't be heard.
 pub fn sync_monitor(st: &mut State) {
+    st.rec_inputs.sync(&st.session.tracks);
     let lanes = monitor_lanes(st);
     let Some(e) = &mut st.engine else { return };
     e.set_monitor(lanes);
@@ -246,6 +245,7 @@ pub fn sync_monitor(st: &mut State) {
 /// Picks the sources to open for `target` and remembers which tracks get
 /// which take.
 pub fn begin(st: &mut State, target: RecordTarget) -> Vec<RecordSource> {
+    st.rec_inputs.sync(&st.session.tracks);
     let inputs = &mut st.rec_inputs;
     match target {
         RecordTarget::File(..) => {
@@ -253,11 +253,12 @@ pub fn begin(st: &mut State, target: RecordTarget) -> Vec<RecordSource> {
             vec![inputs.default.clone()]
         }
         RecordTarget::Track(first, _) => {
+            // Armed MIDI tracks record notes (see `midi_in`), never audio.
             let mut tracks: Vec<TrackId> = st
                 .session
                 .tracks
                 .iter()
-                .filter(|t| t.armed)
+                .filter(|t| t.armed && t.kind != af2_core::TrackKind::Midi)
                 .map(|t| t.id)
                 .collect();
             if tracks.is_empty() {
@@ -296,7 +297,16 @@ pub fn mono_if_one_sided(buf: &AudioBuffer) -> Option<AudioBuffer> {
     } else {
         return None;
     };
-    Some(AudioBuffer { rate: buf.rate, channels: vec![keep.clone()] })
+    Some(AudioBuffer {
+        rate: buf.rate,
+        channels: vec![keep.clone()],
+    })
+}
+
+/// Whether a take from `source` may become mono when it holds one signal:
+/// only the plain default input, which records whatever the device has.
+pub fn folds_to_mono(source: &RecordSource) -> bool {
+    matches!(source, RecordSource::Input)
 }
 
 /// `buf` with `channels` channels at `rate`: resampled, and channels
@@ -323,7 +333,9 @@ pub fn fit_take(buf: AudioBuffer, rate: u32, channels: usize) -> AudioBuffer {
         }
         vec![m]
     } else {
-        (0..channels).map(|k| buf.channels[k.min(have - 1)].clone()).collect()
+        (0..channels)
+            .map(|k| buf.channels[k.min(have - 1)].clone())
+            .collect()
     };
     buf.channels = chans;
     buf
@@ -361,7 +373,12 @@ fn take_into_file(st: &mut State, doc: crate::state::DocId, at: f64, take: Audio
 /// Writes a take's file in the background: the take is open and playable
 /// at once, its file name appears when the write is done (a long take used
 /// to freeze the window while it was encoded).
-fn save_in_background(st: &mut State, doc: crate::state::DocId, path: std::path::PathBuf, bits: u16) {
+fn save_in_background(
+    st: &mut State,
+    doc: crate::state::DocId,
+    path: std::path::PathBuf,
+    bits: u16,
+) {
     let Some(buf) = st.docs.iter().find(|d| d.id == doc).map(|d| d.buf.clone()) else {
         return;
     };
@@ -430,9 +447,11 @@ pub fn finish(st: &mut State, takes: Vec<Take>, target: Option<RecordTarget>) {
         }
         let mut buf = take.buf;
         let to_track = matches!(target, Some(RecordTarget::Track(..)));
-        // A mic in one input of a stereo interface: the other side is
-        // silent (or both are the same), so the file is kept mono.
-        if to_track {
+        // A mic in one input of a stereo interface recorded through the
+        // plain default input: the other side is silent (or both are the
+        // same), so the file is kept mono. A stereo pair or a whole device
+        // picked on purpose keeps every channel it asked for.
+        if to_track && folds_to_mono(&take.source) {
             if let Some(m) = mono_if_one_sided(&buf) {
                 buf = m;
             }
@@ -449,12 +468,20 @@ pub fn finish(st: &mut State, takes: Vec<Take>, target: Option<RecordTarget>) {
         let ext = crate::new_dialogs::lossless_ext(&buf);
         let path = dir.join(format!("Recording {stamp}{suffix}.{ext}"));
         let bits = if to_track { st.session.bit_depth } else { 24 };
+        let chans = buf.channels.len();
         let id = st.add_doc(take_name(n, &take.source), None, buf);
         save_in_background(st, id, path, bits);
         first_doc.get_or_insert(id);
         if let Some(RecordTarget::Track(_, at)) = target {
             for &t in plan.get(i).map(Vec::as_slice).unwrap_or(&[]) {
                 st.place_doc(id, t, at);
+                // A take of several plain inputs isn't surround: every
+                // input is heard, spread left to right.
+                if chans > 2 {
+                    if let Some((ti, ci)) = st.selected_clip.and_then(|c| st.session.find_clip(c)) {
+                        st.session.tracks[ti].clips[ci].props.channel_map = Some(inputs_map(chans));
+                    }
+                }
             }
         }
     }
@@ -464,6 +491,23 @@ pub fn finish(st: &mut State, takes: Vec<Take>, target: Option<RecordTarget>) {
             st.mode = Mode::Waveform;
         }
     }
+}
+
+/// Source Channels for a take of `n` plain inputs: input 1 on the left,
+/// the last on the right, the rest spread between at equal power, scaled
+/// so the inputs together are about as loud as a stereo pair.
+pub fn inputs_map(n: usize) -> Vec<af2_core::session::ChannelSend> {
+    let g = (2.0 / n.max(1) as f32).sqrt();
+    (0..n)
+        .map(|k| {
+            let p = if n > 1 { k as f32 / (n - 1) as f32 } else { 0.5 };
+            let a = p * std::f32::consts::FRAC_PI_2;
+            af2_core::session::ChannelSend {
+                left: a.cos() * g,
+                right: a.sin() * g,
+            }
+        })
+        .collect()
 }
 
 // ----------------------------------------------------------------- UI
@@ -482,6 +526,9 @@ fn clip(s: &str, n: usize) -> String {
 fn short(s: &RecordSource) -> String {
     let t: String = match s {
         RecordSource::Input => "Mic".into(),
+        RecordSource::Channels(p) if p.is_whole() => {
+            p.device.clone().unwrap_or_else(|| "All inputs".into())
+        }
         RecordSource::Channels(p) => p.channels_label(),
         RecordSource::SystemExceptSelf => "System".into(),
         RecordSource::System(None) => "System (all)".into(),
@@ -489,6 +536,23 @@ fn short(s: &RecordSource) -> String {
         RecordSource::App(a) => a.name.clone(),
     };
     clip(&t, 18)
+}
+
+/// A device as one input in the menus: "SSL ASIO Driver 1 (4 in)".
+pub fn whole_device_label(d: &DeviceInfo) -> String {
+    format!("{} ({} in)", d.name, d.channels)
+}
+
+fn whole_device_tip(d: &DeviceInfo) -> String {
+    let n = d.channels;
+    if n == 1 {
+        format!("Record the input of {}", d.name)
+    } else {
+        format!(
+            "Record all {n} inputs of {} into one {n}-channel take (input 1 is channel 1, and so on)",
+            d.name
+        )
+    }
 }
 
 const PER_APP_NOTE: &str = "Recording one application needs Windows 10 build 20348 or \
@@ -531,6 +595,15 @@ fn source_menu(
         "The default recording device",
     );
     let devices = inputs.input_devices();
+    // Each device as one input: every channel in one take.
+    for d in &devices {
+        item(
+            ui,
+            RecordSource::Channels(InputPick::whole(Some(d.name.clone()))),
+            &whole_device_label(d),
+            &whole_device_tip(d),
+        );
+    }
     ui.menu_button("Input channels…", |ui| {
         if devices.is_empty() {
             let text = if inputs.pending.is_some() {
@@ -544,6 +617,13 @@ fn source_menu(
             let picks = af2_engine::routing::input_choices(d.channels);
             let text = format!("{} ({} in)", d.name, d.channels);
             ui.menu_button(text, |ui| {
+                item(
+                    ui,
+                    RecordSource::Channels(InputPick::whole(Some(d.name.clone()))),
+                    &format!("All {} Inputs", d.channels),
+                    &whole_device_tip(d),
+                );
+                ui.separator();
                 for channels in picks {
                     let p = InputPick {
                         device: Some(d.name.clone()),
@@ -645,11 +725,51 @@ fn source_menu(
     pick
 }
 
+/// The saved form of a source (the default's file, a track's
+/// `record_from`): input channels, a whole device (`device<TAB>name`), the
+/// system sound, or the plain input. Applications change between runs, so
+/// they are kept as the plain input.
+pub fn source_line(s: &RecordSource) -> String {
+    match s {
+        RecordSource::SystemExceptSelf => "system".to_string(),
+        RecordSource::System(None) => "system-all".to_string(),
+        RecordSource::Channels(p) if p.is_whole() => {
+            format!("device\t{}", p.device.clone().unwrap_or_default())
+        }
+        RecordSource::Channels(p) => channels_line(p),
+        _ => "input".to_string(),
+    }
+}
+
+/// Reads [`source_line`]'s form back (system sound only where it can be
+/// recorded).
+pub fn parse_source(line: &str, loopback: bool) -> Option<RecordSource> {
+    // Not trim(): a whole default device is saved as "device<TAB>".
+    match line.trim_matches(|c: char| c == ' ' || c == '\r' || c == '\n') {
+        "system" if loopback => Some(RecordSource::SystemExceptSelf),
+        "system-all" if loopback => Some(RecordSource::System(None)),
+        "input" => Some(RecordSource::Input),
+        other => match other.strip_prefix("device\t") {
+            Some(name) => {
+                let name = name.trim();
+                Some(RecordSource::Channels(InputPick::whole(
+                    (!name.is_empty()).then(|| name.to_string()),
+                )))
+            }
+            None => parse_channels(other).map(RecordSource::Channels),
+        },
+    }
+}
+
 /// The saved form of an input-channels pick: `channels<TAB>device<TAB>0,1`
 /// (an empty device is the one in Settings).
 fn channels_line(p: &InputPick) -> String {
     let ch: Vec<String> = p.channels.iter().map(|c| c.to_string()).collect();
-    format!("channels\t{}\t{}", p.device.clone().unwrap_or_default(), ch.join(","))
+    format!(
+        "channels\t{}\t{}",
+        p.device.clone().unwrap_or_default(),
+        ch.join(",")
+    )
 }
 
 fn parse_channels(line: &str) -> Option<InputPick> {
@@ -658,57 +778,153 @@ fn parse_channels(line: &str) -> Option<InputPick> {
         return None;
     }
     let device = it.next()?.to_string();
-    let channels: Vec<u16> = it.next()?.split(',').filter_map(|c| c.trim().parse().ok()).collect();
+    let channels: Vec<u16> = it
+        .next()?
+        .split(',')
+        .filter_map(|c| c.trim().parse().ok())
+        .collect();
     if channels.is_empty() || channels.len() > 2 {
         return None;
     }
-    Some(InputPick { device: (!device.is_empty()).then_some(device), channels })
+    Some(InputPick {
+        device: (!device.is_empty()).then_some(device),
+        channels,
+    })
 }
 
-/// A track's input chooser, for the track header.
-pub fn track_input(ui: &mut Ui, inputs: &mut RecordInputs, track: TrackId) {
+/// A track's input chooser, for the track header. Besides this track's
+/// own source it sets AudiForm 2's default input (kept between runs) and
+/// can set every audio track of the session to one source at once. A
+/// track's own source is saved with the session (`record_from`).
+pub fn track_input(ui: &mut Ui, st: &mut State, track: TrackId) {
+    let inputs = &mut st.rec_inputs;
     let own = inputs.per_track.get(&track).cloned();
     let current = own.clone().unwrap_or_else(|| inputs.default.clone());
-    let text = match &own {
-        Some(s) => short(s),
-        None => format!("{} (default)", short(&current)),
-    };
-    ui.label(RichText::new("In").size(10.0).weak());
     let is_default = own.as_ref().is_none_or(|o| same_source(o, &inputs.default));
-    let mut make_default = false;
+    let text = input_label(&current, is_default);
+    ui.label(RichText::new("In").size(10.0).weak());
+    let mut act: Option<InputAct> = None;
     let r = ui.menu_button(RichText::new(text).size(10.0), |ui| {
         ui.set_min_width(220.0);
-        let pick = source_menu(ui, inputs, &current, true);
-        // This track's input for every track that follows the default,
-        // new ones included (kept between runs).
+        if let Some(p) = source_menu(ui, inputs, &current, true) {
+            act = Some(InputAct::Track(p));
+        }
         ui.separator();
+        let d = inputs.default.clone();
+        // Right after the sources, so it is seen.
+        ui.menu_button(RichText::new("Set every track to\u{2026}").strong(), |ui| {
+            ui.set_min_width(220.0);
+            if ui
+                .button(format!("The default ({})", short(&d)))
+                .on_hover_text("Every audio track follows the default input")
+                .clicked()
+            {
+                act = Some(InputAct::All(None));
+                ui.close_menu();
+            }
+            ui.separator();
+            if let Some(Some(s)) = source_menu(ui, inputs, &current, false) {
+                act = Some(InputAct::All(Some(s)));
+            }
+        })
+        .response
+        .on_hover_text("Every audio track in this session records from one source (saved with the session)");
+        ui.menu_button("Default input for AudiForm 2\u{2026}", |ui| {
+            ui.set_min_width(220.0);
+            ui.label(RichText::new("Every new track and every track on (default) records from:").small().weak());
+            if let Some(Some(s)) = source_menu(ui, inputs, &d, false) {
+                act = Some(InputAct::Default(s));
+            }
+        })
+        .response
+        .on_hover_text("Pick the default straight away (Mono 1 of your interface, say); kept when AudiForm 2 restarts. Also in Settings > Audio Hardware.");
         if ui
-            .add_enabled(!is_default, egui::Button::new(format!("Make \u{201c}{}\u{201d} the Default", short(&current))))
+            .add_enabled(
+                !is_default,
+                egui::Button::new(format!(
+                    "Make \u{201c}{}\u{201d} the Default",
+                    short(&current)
+                )),
+            )
             .on_hover_text("Every track without its own input, and every new track, records from this; kept when AudiForm 2 restarts")
             .on_disabled_hover_text("This is the default input already")
             .clicked()
         {
-            make_default = true;
+            act = Some(InputAct::DefaultFromTrack);
             ui.close_menu();
         }
-        pick
     });
     r.response
         .on_hover_text(format!("Records from: {}", current.label()));
-    match r.inner.flatten() {
-        Some(Some(s)) => {
-            inputs.per_track.insert(track, s);
-        }
-        Some(None) => {
-            inputs.per_track.remove(&track);
-        }
-        None => {}
+    if let Some(a) = act {
+        apply_input(st, track, a, current);
     }
-    if make_default {
-        inputs.default = current;
-        inputs.save_default();
-        // Following the default now, like the rest.
-        inputs.per_track.remove(&track);
+}
+
+/// A track's input as its header shows it: "(default)" whenever the
+/// source in use is the default one, whether the track follows the
+/// default or picked the same source itself.
+pub fn input_label(current: &RecordSource, is_default: bool) -> String {
+    if is_default {
+        format!("{} (default)", short(current))
+    } else {
+        short(current)
+    }
+}
+
+/// What the track input menu asked for.
+enum InputAct {
+    /// This track's own source (None: follow the default).
+    Track(Option<RecordSource>),
+    /// This track's source becomes the default.
+    DefaultFromTrack,
+    /// A new default.
+    Default(RecordSource),
+    /// Every audio track to one source (None: all follow the default).
+    All(Option<RecordSource>),
+}
+
+fn apply_input(st: &mut State, track: TrackId, act: InputAct, current: RecordSource) {
+    let before = st.session.clone();
+    let set = |st: &mut State, id: TrackId, s: Option<&RecordSource>| {
+        if let Some(t) = st.session.track_mut(id) {
+            t.record_from = s.map(source_line);
+        }
+    };
+    let label = match act {
+        InputAct::Track(s) => {
+            set(st, track, s.as_ref());
+            "Track Input"
+        }
+        InputAct::DefaultFromTrack => {
+            st.rec_inputs.default = current;
+            st.rec_inputs.save_default();
+            set(st, track, None);
+            "Track Input"
+        }
+        InputAct::Default(s) => {
+            st.rec_inputs.default = s;
+            st.rec_inputs.save_default();
+            set(st, track, None);
+            "Track Input"
+        }
+        InputAct::All(s) => {
+            let ids: Vec<TrackId> = st
+                .session
+                .tracks
+                .iter()
+                .filter(|t| t.kind == af2_core::TrackKind::Audio)
+                .map(|t| t.id)
+                .collect();
+            for id in ids {
+                set(st, id, s.as_ref());
+            }
+            "Every Track's Input"
+        }
+    };
+    st.rec_inputs.sync(&st.session.tracks);
+    if st.session != before {
+        st.commit_session(label, before);
     }
 }
 
@@ -730,37 +946,269 @@ pub fn default_input(ui: &mut Ui, inputs: &mut RecordInputs) {
     }
 }
 
+/// Settings > Audio Devices: AudiForm 2's default recording source (the
+/// Record button's, and every track's that has no input of its own),
+/// picked from the same list as the track menus and kept at once.
+pub fn settings_default_input(ui: &mut Ui, inputs: &mut RecordInputs) {
+    let current = inputs.default.clone();
+    let r = ui.menu_button(format!("{} \u{25be}", current.label()), |ui| {
+        ui.set_min_width(240.0);
+        ui.label(RichText::new("Make this the default input").strong());
+        source_menu(ui, inputs, &current, false)
+    });
+    r.response.on_hover_text(
+        "AudiForm 2's default recording source: the Record button and every track \
+         on (default) record from it. Saved straight away; tracks can still pick \
+         their own in their In menu.",
+    );
+    if let Some(Some(s)) = r.inner.flatten() {
+        inputs.default = s;
+        inputs.save_default();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn rec_from(st: &State, id: TrackId) -> Option<String> {
+        st.session
+            .tracks
+            .iter()
+            .find(|t| t.id == id)
+            .and_then(|t| t.record_from.clone())
+    }
+
+    #[test]
+    fn sources_save_and_read_back() {
+        let p = InputPick {
+            device: Some("SSL ASIO Driver 1".into()),
+            channels: vec![0],
+        };
+        let pair = InputPick {
+            device: Some("SSL ASIO Driver 1".into()),
+            channels: vec![2, 3],
+        };
+        for s in [
+            RecordSource::Input,
+            RecordSource::Channels(p.clone()),
+            RecordSource::Channels(pair),
+            RecordSource::Channels(InputPick::whole(Some("SSL ASIO Driver 1".into()))),
+            RecordSource::Channels(InputPick::whole(None)),
+            RecordSource::SystemExceptSelf,
+            RecordSource::System(None),
+        ] {
+            assert_eq!(parse_source(&source_line(&s), true), Some(s));
+        }
+        // No system sound where it can't be recorded.
+        assert_eq!(parse_source("system", false), None);
+    }
+
+    #[test]
+    fn every_track_can_be_set_to_one_input_in_one_undo_step_and_it_is_saved() {
+        let mut st = State::new();
+        st.mode = Mode::Multitrack;
+        let a = st.session.add_track_of(af2_core::TrackKind::Audio);
+        let b = st.session.add_track_of(af2_core::TrackKind::Audio);
+        let m = st.session.add_track_of(af2_core::TrackKind::Midi);
+        let mono1 = RecordSource::Channels(InputPick {
+            device: Some("SSL ASIO Driver 1".into()),
+            channels: vec![0],
+        });
+        let cur = st.rec_inputs.default.clone();
+        apply_input(&mut st, a, InputAct::All(Some(mono1.clone())), cur.clone());
+        for id in [a, b] {
+            assert_eq!(st.rec_inputs.source_for(id), &mono1);
+            assert!(rec_from(&st, id).is_some());
+        }
+        // MIDI tracks don't record audio.
+        assert!(rec_from(&st, m).is_none());
+        st.undo();
+        st.rec_inputs.sync(&st.session.tracks);
+        assert!(st.session.tracks.iter().all(|t| t.record_from.is_none()));
+        assert_eq!(st.rec_inputs.source_for(a), &st.rec_inputs.default);
+        // One track's own, then back to following the default.
+        apply_input(&mut st, b, InputAct::Track(Some(mono1.clone())), cur.clone());
+        assert_eq!(st.rec_inputs.source_for(b), &mono1);
+        apply_input(&mut st, b, InputAct::Track(None), cur);
+        assert!(rec_from(&st, b).is_none());
+    }
+
+    #[test]
+    fn a_default_picked_from_the_track_menu_is_remembered() {
+        let mut st = State::new();
+        let a = st.session.add_track_of(af2_core::TrackKind::Audio);
+        let mono1 = RecordSource::Channels(InputPick {
+            device: Some("SSL ASIO Driver 1".into()),
+            channels: vec![0],
+        });
+        let cur = st.rec_inputs.default.clone();
+        apply_input(&mut st, a, InputAct::Default(mono1.clone()), cur);
+        assert_eq!(st.rec_inputs.default, mono1);
+        assert_eq!(RecordInputs::load().default, mono1, "kept between runs");
+        // Put the test profile back.
+        st.rec_inputs.default = RecordSource::Input;
+        st.rec_inputs.save_default();
+    }
+
+    #[test]
+    fn a_four_input_take_spreads_every_input_left_to_right() {
+        let m = inputs_map(4);
+        assert_eq!(m.len(), 4);
+        assert!(m[0].left > 0.6 && m[0].right.abs() < 1e-6);
+        assert!(m[3].right > 0.6 && m[3].left.abs() < 1e-6);
+        assert!(m.iter().all(|s| s.left + s.right > 0.5), "every input heard");
+        let power: f32 = m.iter().map(|s| s.left * s.left + s.right * s.right).sum();
+        assert!((power - 2.0).abs() < 1e-4);
+    }
+
     #[test]
     fn an_input_channels_default_is_kept_between_runs() {
-        let p = InputPick { device: Some("SSL 2+ (ASIO)".into()), channels: vec![0] };
+        let p = InputPick {
+            device: Some("SSL 2+ (ASIO)".into()),
+            channels: vec![0],
+        };
         assert_eq!(parse_channels(&channels_line(&p)), Some(p));
-        let q = InputPick { device: None, channels: vec![2, 3] };
+        let q = InputPick {
+            device: None,
+            channels: vec![2, 3],
+        };
         assert_eq!(parse_channels(&channels_line(&q)), Some(q));
         assert_eq!(parse_channels("input"), None);
         assert_eq!(parse_channels("channels\tx\t"), None);
     }
 
     #[test]
+    fn a_whole_device_is_one_input_saved_with_the_track_and_as_the_default() {
+        let ssl = DeviceInfo {
+            name: "SSL ASIO Driver 1".into(),
+            channels: 4,
+        };
+        assert_eq!(whole_device_label(&ssl), "SSL ASIO Driver 1 (4 in)");
+        let whole = RecordSource::Channels(InputPick::whole(Some(ssl.name.clone())));
+        assert_eq!(short(&whole), "SSL ASIO Driver 1");
+        assert_eq!(whole.label(), "SSL ASIO Driver 1: All inputs");
+        assert_eq!(source_line(&whole), "device\tSSL ASIO Driver 1");
+        // Every track, through Set every track to.
+        let mut st = State::new();
+        let a = st.session.add_track_of(af2_core::TrackKind::Audio);
+        let b = st.session.add_track_of(af2_core::TrackKind::Audio);
+        let cur = st.rec_inputs.default.clone();
+        apply_input(&mut st, a, InputAct::All(Some(whole.clone())), cur.clone());
+        for id in [a, b] {
+            assert_eq!(st.rec_inputs.source_for(id), &whole);
+            assert_eq!(
+                rec_from(&st, id).as_deref(),
+                Some("device\tSSL ASIO Driver 1")
+            );
+        }
+        // Not mixed up with one channel of the same device.
+        let mono1 = RecordSource::Channels(InputPick {
+            device: Some(ssl.name.clone()),
+            channels: vec![0],
+        });
+        assert!(!same_source(&whole, &mono1));
+        // As AudiForm 2's default: the default's file holds the same line
+        // and load() reads it with parse_source (not written here, so
+        // this test can't race the one that does).
+        assert_eq!(parse_source(&source_line(&whole), false), Some(whole));
+    }
+
+    #[test]
+    fn a_picked_stereo_pair_or_device_is_never_folded_to_mono() {
+        let pair = RecordSource::Channels(InputPick {
+            device: Some("SSL ASIO Driver 1".into()),
+            channels: vec![0, 1],
+        });
+        assert!(!folds_to_mono(&pair));
+        assert!(!folds_to_mono(&RecordSource::Channels(InputPick::whole(None))));
+        assert!(folds_to_mono(&RecordSource::Input));
+    }
+
+    #[test]
+    fn a_stereo_pair_take_goes_on_its_track_left_and_right() {
+        let mut st = State::new();
+        st.mode = Mode::Multitrack;
+        st.session.rate = 48_000;
+        let t = st.session.add_track_of(af2_core::TrackKind::Audio);
+        st.rec_inputs.plan = vec![vec![t]];
+        let n = 4800;
+        // A mic on input 1 only: input 2 open and silent.
+        let left: Vec<f32> = (0..n).map(|i| (i as f32 * 0.05).sin() * 0.3).collect();
+        let take = Take {
+            source: RecordSource::Channels(InputPick {
+                device: Some("SSL ASIO Driver 1".into()),
+                channels: vec![0, 1],
+            }),
+            buf: AudioBuffer {
+                rate: 48_000,
+                channels: vec![left.clone(), vec![0.0; n]],
+            },
+            note: None,
+        };
+        finish(&mut st, vec![take], Some(RecordTarget::Track(t, 0.0)));
+        let d = st.docs.last().unwrap();
+        assert_eq!(d.buf.num_channels(), 2, "kept stereo");
+        assert_eq!(d.buf.channels[0], left, "input 1 on the left");
+        assert!(d.buf.channels[1].iter().all(|&s| s == 0.0), "input 2 on the right");
+        let clips = st.session.tracks.iter().find(|x| x.id == t).map(|x| x.clips.len());
+        assert_eq!(clips, Some(1), "placed on its track");
+    }
+
+    #[test]
+    fn a_four_channel_take_writes_and_reads_back_as_wav_and_flac() {
+        let dir = std::env::temp_dir().join(format!("af2-4ch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut b = AudioBuffer::new(48_000, 4, 4800);
+        for (k, c) in b.channels.iter_mut().enumerate() {
+            for (i, s) in c.iter_mut().enumerate() {
+                *s = ((i as f32) * 0.01 * (k as f32 + 1.0)).sin() * 0.25;
+            }
+        }
+        for name in ["take.flac", "take.wav"] {
+            let p = dir.join(name);
+            crate::new_dialogs::write_lossless(&p, &b, 24).unwrap();
+            let back = af2_io::decode_file(&p).unwrap();
+            assert_eq!(back.num_channels(), 4, "{name}");
+            assert_eq!(back.frames(), 4800, "{name}");
+            // Channel 4 is input 4 (within 24-bit rounding).
+            assert!((back.channels[3][100] - b.channels[3][100]).abs() < 1e-4, "{name}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_mic_in_one_input_of_a_stereo_interface_records_mono() {
         let n = 1000;
         let sig: Vec<f32> = (0..n).map(|i| (i as f32 * 0.05).sin() * 0.3).collect();
-        let hiss: Vec<f32> = (0..n).map(|i| if i % 2 == 0 { 0.0001 } else { -0.0001 }).collect();
-        let b = |l: &Vec<f32>, r: &Vec<f32>| AudioBuffer { rate: 48_000, channels: vec![l.clone(), r.clone()] };
+        let hiss: Vec<f32> = (0..n)
+            .map(|i| if i % 2 == 0 { 0.0001 } else { -0.0001 })
+            .collect();
+        let b = |l: &Vec<f32>, r: &Vec<f32>| AudioBuffer {
+            rate: 48_000,
+            channels: vec![l.clone(), r.clone()],
+        };
         // Input 1 only (input 2 open, with a little hiss): the left, mono.
-        assert_eq!(mono_if_one_sided(&b(&sig, &hiss)).unwrap().channels, vec![sig.clone()]);
+        assert_eq!(
+            mono_if_one_sided(&b(&sig, &hiss)).unwrap().channels,
+            vec![sig.clone()]
+        );
         // Input 2 only: the right.
-        assert_eq!(mono_if_one_sided(&b(&hiss, &sig)).unwrap().channels, vec![sig.clone()]);
+        assert_eq!(
+            mono_if_one_sided(&b(&hiss, &sig)).unwrap().channels,
+            vec![sig.clone()]
+        );
         // The same on both sides: one of them.
         assert_eq!(mono_if_one_sided(&b(&sig, &sig)).unwrap().num_channels(), 1);
         // Real stereo, silence, and mono takes stay as they are.
         let other: Vec<f32> = (0..n).map(|i| (i as f32 * 0.07).cos() * 0.3).collect();
         assert!(mono_if_one_sided(&b(&sig, &other)).is_none());
         assert!(mono_if_one_sided(&b(&hiss, &hiss)).is_none());
-        assert!(mono_if_one_sided(&AudioBuffer { rate: 48_000, channels: vec![sig] }).is_none());
+        assert!(mono_if_one_sided(&AudioBuffer {
+            rate: 48_000,
+            channels: vec![sig]
+        })
+        .is_none());
     }
     use af2_core::AudioBuffer;
 
@@ -806,6 +1254,33 @@ mod tests {
             }
         });
         assert_eq!(plan.len(), 2);
+    }
+
+    #[test]
+    fn a_track_on_the_default_source_says_default_however_it_got_there() {
+        let mono = |c: u16| {
+            RecordSource::Channels(InputPick {
+                device: None,
+                channels: vec![c],
+            })
+        };
+        let mut st = State::new();
+        st.rec_inputs.default = mono(0);
+        let a = st.add_track_kind(af2_core::TrackKind::Audio);
+        let b = st.add_track_kind(af2_core::TrackKind::Audio);
+        let c = st.add_track_kind(af2_core::TrackKind::Audio);
+        // a follows the default; b picked Mono 1 itself; c picked Mono 2.
+        st.session.track_mut(b).unwrap().record_from = Some(source_line(&mono(0)));
+        st.session.track_mut(c).unwrap().record_from = Some(source_line(&mono(1)));
+        st.rec_inputs.sync(&st.session.tracks);
+        let label = |id: TrackId| {
+            let inputs = &st.rec_inputs;
+            let cur = inputs.source_for(id).clone();
+            input_label(&cur, same_source(&cur, &inputs.default))
+        };
+        assert_eq!(label(a), "Mono 1 (default)");
+        assert_eq!(label(b), "Mono 1 (default)", "the same source reads the same");
+        assert_eq!(label(c), "Mono 2");
     }
 
     #[test]
@@ -864,7 +1339,9 @@ mod into_file_tests {
             device: Some("SSL 2+ ASIO".into()),
             channels: vec![0],
         };
-        st.rec_inputs.per_track.insert(a, RecordSource::Channels(pick.clone()));
+        st.rec_inputs
+            .per_track
+            .insert(a, RecordSource::Channels(pick.clone()));
         let lanes = monitor_lanes(&st);
         // b waits for its arm; MIDI tracks don't take audio in.
         assert_eq!(lanes.len(), 1);
@@ -882,8 +1359,14 @@ mod into_file_tests {
         let mut st = State::new();
         st.mode = Mode::Waveform;
         st.start_recording();
-        assert!(!st.is_recording(), "nothing records before the file is made");
-        assert!(st.new_file_ui.as_ref().is_some_and(|d| d.record_after), "the New Audio File dialog, to record");
+        assert!(
+            !st.is_recording(),
+            "nothing records before the file is made"
+        );
+        assert!(
+            st.new_file_ui.as_ref().is_some_and(|d| d.record_after),
+            "the New Audio File dialog, to record"
+        );
     }
 
     #[test]
@@ -901,7 +1384,10 @@ mod into_file_tests {
     fn takes_are_fitted_to_the_file() {
         let up = fit_take(tone(48_000, 1, 480, 0.5), 48_000, 2);
         assert_eq!(up.num_channels(), 2);
-        assert!(up.channels.iter().all(|c| c.iter().all(|&s| s == 0.5)), "mono to both sides");
+        assert!(
+            up.channels.iter().all(|c| c.iter().all(|&s| s == 0.5)),
+            "mono to both sides"
+        );
         let mut st = tone(48_000, 2, 480, 0.0);
         st.channels[0].fill(1.0);
         let down = fit_take(st, 48_000, 1);
@@ -916,7 +1402,12 @@ mod into_file_tests {
     fn an_empty_file_takes_the_whole_take_and_a_full_one_is_recorded_over() {
         let mut st = State::new();
         let id = st.add_doc("Untitled".into(), None, AudioBuffer::new(88_200, 2, 0));
-        assert!(take_into_file(&mut st, id, 0.0, tone(48_000, 2, 48_000, 0.5)));
+        assert!(take_into_file(
+            &mut st,
+            id,
+            0.0,
+            tone(48_000, 2, 48_000, 0.5)
+        ));
         let d = st.docs.iter().find(|d| d.id == id).unwrap();
         assert_eq!(d.buf.rate, 88_200, "the file keeps its rate");
         assert!((d.buf.frames() as i64 - 88_200).abs() < 200);
@@ -925,7 +1416,12 @@ mod into_file_tests {
         // A 1 s file, recorded over from 0.5 s with 1 s: 1.5 s, the first
         // half kept.
         let id2 = st.add_doc("Full".into(), None, tone(48_000, 1, 48_000, 0.1));
-        assert!(take_into_file(&mut st, id2, 0.5, tone(48_000, 1, 48_000, 0.9)));
+        assert!(take_into_file(
+            &mut st,
+            id2,
+            0.5,
+            tone(48_000, 1, 48_000, 0.9)
+        ));
         let d = st.docs.iter_mut().find(|d| d.id == id2).unwrap();
         assert_eq!(d.buf.frames(), 72_000);
         assert_eq!(d.buf.channels[0][1_000], 0.1);
@@ -944,7 +1440,11 @@ mod into_file_tests {
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join("take.flac");
         save_in_background(&mut st, id, path.clone(), 24);
-        assert_eq!(st.docs.iter().find(|d| d.id == id).unwrap().path, None, "open at once");
+        assert_eq!(
+            st.docs.iter().find(|d| d.id == id).unwrap().path,
+            None,
+            "open at once"
+        );
         for _ in 0..200 {
             poll_saves(&mut st);
             if st.take_saves.is_empty() {
@@ -953,7 +1453,10 @@ mod into_file_tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert!(st.take_saves.is_empty());
-        assert_eq!(st.docs.iter().find(|d| d.id == id).unwrap().path.as_deref(), Some(path.as_path()));
+        assert_eq!(
+            st.docs.iter().find(|d| d.id == id).unwrap().path.as_deref(),
+            Some(path.as_path())
+        );
         assert!(path.is_file());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -979,7 +1482,11 @@ mod live_record_check {
         st.mode = Mode::Waveform;
         let before = st.docs.len();
         st.start_recording();
-        eprintln!("target after start: {:?}, recording {}", st.recording_target, st.is_recording());
+        eprintln!(
+            "target after start: {:?}, recording {}",
+            st.recording_target,
+            st.is_recording()
+        );
         let t0 = std::time::Instant::now();
         while t0.elapsed().as_secs_f64() < 1.2 {
             st.tick();
@@ -987,8 +1494,16 @@ mod live_record_check {
         }
         eprintln!("target before stop: {:?}", st.recording_target);
         st.stop_recording();
-        eprintln!("docs {} -> {}; current {:?}; song frames {}", before, st.docs.len(), st.current,
-            st.docs.iter().find(|d| d.id == id).map_or(0, |d| d.buf.frames()));
+        eprintln!(
+            "docs {} -> {}; current {:?}; song frames {}",
+            before,
+            st.docs.len(),
+            st.current,
+            st.docs
+                .iter()
+                .find(|d| d.id == id)
+                .map_or(0, |d| d.buf.frames())
+        );
         assert_eq!(st.docs.len(), before, "no new file");
     }
 }

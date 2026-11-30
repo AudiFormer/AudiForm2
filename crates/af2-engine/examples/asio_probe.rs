@@ -8,7 +8,16 @@ fn main() {
     let l = af2_engine::devices::list(af2_engine::HostKind::Asio, None, None);
     println!("drivers: {:?}", l.asio_drivers);
     println!("using: {:?}", l.asio_driver);
-    println!("outputs: {:?}", l.outputs.iter().map(|d| &d.name).collect::<Vec<_>>());
-    println!("inputs: {:?}", l.inputs.iter().map(|d| &d.name).collect::<Vec<_>>());
-    println!("rates {:?}, now {:?}, buffers {:?}, error {:?}", l.rates, l.rate, l.buffer_range, l.error);
+    println!(
+        "outputs: {:?}",
+        l.outputs.iter().map(|d| &d.name).collect::<Vec<_>>()
+    );
+    println!(
+        "inputs: {:?}",
+        l.inputs.iter().map(|d| &d.name).collect::<Vec<_>>()
+    );
+    println!(
+        "rates {:?}, now {:?}, buffers {:?}, error {:?}",
+        l.rates, l.rate, l.buffer_range, l.error
+    );
 }

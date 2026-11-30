@@ -264,9 +264,14 @@ impl Steer {
         for k in 0..BINS {
             let (a, b) = (self.spec_l[k], self.spec_r[k]);
             let sm = self.smooth;
-            self.pll[k] = sm * self.pll[k] + (1.0 - sm) * a.norm_sqr();
-            self.prr[k] = sm * self.prr[k] + (1.0 - sm) * b.norm_sqr();
-            self.plr[k] = self.plr[k] * sm + a * b.conj() * (1.0 - sm);
+            // Powers that have died away are zero: sm * p rounds back to
+            // p for the smallest denormals, so in silence they stuck
+            // there and every frame after worked on them.
+            let tiny = |v: f32| if v.abs() < 1e-30 { 0.0 } else { v };
+            self.pll[k] = tiny(sm * self.pll[k] + (1.0 - sm) * a.norm_sqr());
+            self.prr[k] = tiny(sm * self.prr[k] + (1.0 - sm) * b.norm_sqr());
+            let c = self.plr[k] * sm + a * b.conj() * (1.0 - sm);
+            self.plr[k] = Complex32::new(tiny(c.re), tiny(c.im));
         }
         let [fl, fr] = self.front;
         for k in 0..BINS {

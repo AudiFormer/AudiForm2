@@ -36,22 +36,61 @@ fn main() {
     // (start, end, pitch, velocity) per model: a phrase in the register
     // it was heard in, played with some light and heavy notes.
     type Ph = Vec<(f64, f64, u8, u8)>;
-    let lead: Ph = vec![(0.0, 0.45, 71, 100), (0.5, 1.4, 66, 80), (1.5, 1.9, 69, 110), (2.0, 3.0, 64, 70), (3.2, 3.6, 61, 95), (3.7, 4.6, 61, 85)];
-    let high: Ph = vec![(0.0, 0.6, 83, 90), (0.75, 1.5, 85, 110), (1.6, 2.4, 81, 70), (2.6, 4.4, 83, 100)];
+    let lead: Ph = vec![
+        (0.0, 0.45, 71, 100),
+        (0.5, 1.4, 66, 80),
+        (1.5, 1.9, 69, 110),
+        (2.0, 3.0, 64, 70),
+        (3.2, 3.6, 61, 95),
+        (3.7, 4.6, 61, 85),
+    ];
+    let high: Ph = vec![
+        (0.0, 0.6, 83, 90),
+        (0.75, 1.5, 85, 110),
+        (1.6, 2.4, 81, 70),
+        (2.6, 4.4, 83, 100),
+    ];
     let mut drone: Ph = Vec::new();
-    for (a, b, chord) in [(0.0, 2.3, [57, 61, 64, 69, 73, 76, 80]), (2.4, 4.7, [54, 61, 64, 66, 69, 73, 76])] {
+    for (a, b, chord) in [
+        (0.0, 2.3, [57, 61, 64, 69, 73, 76, 80]),
+        (2.4, 4.7, [54, 61, 64, 66, 69, 73, 76]),
+    ] {
         for p in chord {
             drone.push((a, b, p, 90));
         }
     }
-    let pad: Ph = vec![(0.0, 0.6, 71, 90), (0.6, 2.4, 73, 100), (0.6, 2.4, 66, 75), (2.6, 5.0, 69, 95), (2.6, 5.0, 64, 70)];
-    let ice: Ph = vec![(0.0, 0.3, 83, 100), (0.35, 0.6, 78, 70), (0.7, 1.0, 81, 115), (1.1, 1.6, 76, 80), (1.8, 2.1, 78, 95), (2.2, 2.5, 73, 60), (2.6, 3.4, 73, 105)];
-    let jobs: [(SynthModel, &Ph); 5] = [
+    let pad: Ph = vec![
+        (0.0, 0.6, 71, 90),
+        (0.6, 2.4, 73, 100),
+        (0.6, 2.4, 66, 75),
+        (2.6, 5.0, 69, 95),
+        (2.6, 5.0, 64, 70),
+    ];
+    let ice: Ph = vec![
+        (0.0, 0.3, 83, 100),
+        (0.35, 0.6, 78, 70),
+        (0.7, 1.0, 81, 115),
+        (1.1, 1.6, 76, 80),
+        (1.8, 2.1, 78, 95),
+        (2.2, 2.5, 73, 60),
+        (2.6, 3.4, 73, 105),
+    ];
+    // Single plucks across its range, each left to ring out on its own.
+    let plucks: Ph = [53u8, 60, 65, 72, 77]
+        .into_iter()
+        .enumerate()
+        .map(|(k, p)| {
+            let a = k as f64 * 0.6;
+            (a, a + 0.094, p, 100)
+        })
+        .collect();
+    let jobs: [(SynthModel, &Ph); 6] = [
         (SynthModel::GlassVerseLead, &lead),
         (SynthModel::DuskPad, &pad),
         (SynthModel::PrairieLead, &high),
         (SynthModel::GritDrone, &drone),
         (SynthModel::FrostBell, &ice),
+        (SynthModel::PulsePluck, &plucks),
     ];
     let mut reference = None;
     for (m, ph) in jobs {
@@ -63,7 +102,10 @@ fn main() {
             if toggled {
                 inst.ext.analog = if built_in { 0.0 } else { 0.7 };
             }
-            let notes = ph.iter().map(|&(a, b, p, v)| note(a, b, p, v, 0.0)).collect();
+            let notes = ph
+                .iter()
+                .map(|&(a, b, p, v)| note(a, b, p, v, 0.0))
+                .collect();
             let mut s = Synth::new(inst, notes, RATE);
             let total = (6.0 * RATE as f64) as usize;
             let (mut l, mut r) = (vec![0f32; total], vec![0f32; total]);
@@ -87,7 +129,10 @@ fn main() {
             let rms = |x: &[f32]| (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt();
             let db = 20.0 * rms(&l[..(4.5 * RATE as f64) as usize]).log10();
             let refdb = *reference.get_or_insert_with(|| {
-                let notes = lead.iter().map(|&(a, b, p, v)| note(a, b, p, v, 0.0)).collect();
+                let notes = lead
+                    .iter()
+                    .map(|&(a, b, p, v)| note(a, b, p, v, 0.0))
+                    .collect();
                 let mut s = Synth::new(SynthModel::PolyChorus.preset(), notes, RATE);
                 let mut l = vec![0f32; (4.5 * RATE as f64) as usize];
                 let mut r = l.clone();

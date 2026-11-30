@@ -52,6 +52,8 @@ pub(crate) struct Core {
     keys_rx: Option<rtrb::Consumer<af2_dsp::instrument::NoteEvent>>,
     /// Inputs heard live through their tracks ([`crate::monitor`]).
     monitor: Option<Box<crate::monitor::Feed>>,
+    /// A one-shot sound outside the transport ([`crate::chime`]).
+    chime: Option<Box<crate::chime::Chime>>,
 }
 
 impl Core {
@@ -88,6 +90,7 @@ impl Core {
             keys: None,
             keys_rx: None,
             monitor: None,
+            chime: None,
         }
     }
 
@@ -99,8 +102,7 @@ impl Core {
                 Cmd::Keys(p) => {
                     let old = std::mem::replace(&mut self.keys, p);
                     if let Some(old) = old {
-                        if let Err(rtrb::PushError::Full(old)) =
-                            self.trash.push(Garbage::Keys(old))
+                        if let Err(rtrb::PushError::Full(old)) = self.trash.push(Garbage::Keys(old))
                         {
                             // Never free on the audio thread.
                             std::mem::forget(old);
@@ -130,6 +132,21 @@ impl Core {
                             // Never free on the audio thread.
                             std::mem::forget(old);
                         }
+                    }
+                }
+                Cmd::Chime(c) => {
+                    if let Some(old) = self.chime.replace(c) {
+                        if let Err(rtrb::PushError::Full(old)) =
+                            self.trash.push(Garbage::Chime(old))
+                        {
+                            // Never free on the audio thread.
+                            std::mem::forget(old);
+                        }
+                    }
+                }
+                Cmd::ChimeFade(secs) => {
+                    if let Some(c) = &mut self.chime {
+                        c.fade_out(secs);
                     }
                 }
                 // Monitoring while stopped: an edit's new mix takes over
@@ -171,8 +188,8 @@ impl Core {
         let bed = self.routes.bed_len > 0
             && matches!(self.voice.program.as_deref(),
                 Some(Program::Mix(m)) if m.channels_out() == self.routes.bed_len)
-                || self.routes.bed_len > 0
-                    && matches!(self.voice.program.as_deref(),
+            || self.routes.bed_len > 0
+                && matches!(self.voice.program.as_deref(),
                         Some(Program::Buffer { head: Some(h), .. })
                             if h.is_direct() && h.speakers() == self.routes.bed_len);
         let width = if bed { self.routes.bed_len } else { 2 };
@@ -182,9 +199,13 @@ impl Core {
             f.silence();
         }
         let t0 = self.voice.t;
-        let (l, r) =
-            self.voice
-                .render_live(src, width, self.rate as f64, bed, self.monitor.as_deref_mut());
+        let (l, r) = self.voice.render_live(
+            src,
+            width,
+            self.rate as f64,
+            bed,
+            self.monitor.as_deref_mut(),
+        );
         // A surround file's own channels, metered before the fold.
         let mut src_n = 0u32;
         if let Some(Program::Buffer { buf, .. }) = self.voice.program.as_deref() {
@@ -230,6 +251,20 @@ impl Core {
         }
         if let Some(k) = &mut self.keys {
             k.render(src, width);
+        }
+        // A jingle: heard over everything, but it makes way for playback.
+        if let Some(c) = &mut self.chime {
+            if self.voice.playing && !c.fading() {
+                c.fade_out(crate::chime::PLAYBACK_FADE_SECS);
+            }
+            c.render(src, width);
+            if c.done() {
+                if let Some(old) = self.chime.take() {
+                    if let Err(rtrb::PushError::Full(old)) = self.trash.push(Garbage::Chime(old)) {
+                        std::mem::forget(old);
+                    }
+                }
+            }
         }
         if self.voice.playing {
             for f in src.chunks_exact(width) {
@@ -286,6 +321,9 @@ impl Core {
             }
             self.dev = dev;
         });
+        if health::SILENT_OUTPUT.load(Ordering::Relaxed) {
+            data.fill(T::EQUILIBRIUM);
+        }
     }
 }
 
@@ -520,6 +558,7 @@ pub(crate) fn open(choice: &DeviceChoice) -> Result<Engine, String> {
         monitor: Default::default(),
         notes: Some(built.notes),
         keys: Some(built.keys),
+        plan: Plan::default(),
     })
 }
 
@@ -576,6 +615,41 @@ mod tests {
             from: 0.0,
             plan: Plan::new(to, crate::Region::None),
         });
+    }
+
+    #[test]
+    fn a_chime_plays_while_stopped_and_makes_way_for_playback_or_a_fade() {
+        let map = crate::OutputMap {
+            stereo: [2, 3],
+            ..Default::default()
+        };
+        let (mut c, mut tx) = core(4, map.routes(None));
+        let chime = crate::chime::Chime::new(&tone(48_000, 1.0, 500.0), 48_000, 1.0);
+        let _ = tx.push(Cmd::Chime(Box::new(chime)));
+        let mut out = vec![0.0f32; 2048 * 4];
+        c.process(&mut out);
+        let energy = |o: &[f32], k: usize| o.chunks(4).map(|f| f[k].abs()).sum::<f32>();
+        assert!(
+            energy(&out, 2) > 10.0 && energy(&out, 3) > 10.0,
+            "heard on the stereo pair"
+        );
+        assert_eq!(energy(&out, 0), 0.0);
+        // Asked to fade: silent within the fade, and let go.
+        let _ = tx.push(Cmd::ChimeFade(0.02));
+        for _ in 0..2 {
+            c.process(&mut out);
+        }
+        assert!(c.chime.is_none(), "finished and handed back");
+        assert_eq!(energy(&out, 2), 0.0);
+        // Playback starting under a chime fades it.
+        let chime = crate::chime::Chime::new(&tone(48_000, 1.0, 500.0), 48_000, 1.0);
+        let _ = tx.push(Cmd::Chime(Box::new(chime)));
+        c.process(&mut out);
+        play(&mut tx, tone(48_000, 2.0, 1_000.0), 2.0);
+        for _ in 0..4 {
+            c.process(&mut out);
+        }
+        assert!(c.chime.is_none(), "faded for playback");
     }
 
     #[test]

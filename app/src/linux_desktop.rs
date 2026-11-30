@@ -134,7 +134,10 @@ pub(crate) mod imp {
     /// Whether `file` is an icon this module wrote: the prefix, then a
     /// picture's name or exactly eight lowercase hex digits, then `.png`.
     pub fn is_ours(file: &str) -> bool {
-        let Some(rest) = file.strip_prefix(PREFIX).and_then(|r| r.strip_suffix(".png")) else {
+        let Some(rest) = file
+            .strip_prefix(PREFIX)
+            .and_then(|r| r.strip_suffix(".png"))
+        else {
             return false;
         };
         app_icon::picture_names().any(|n| n == rest)
@@ -142,7 +145,9 @@ pub(crate) mod imp {
     }
 
     fn size_dir(home: &Path, size: u32) -> PathBuf {
-        home.join("icons/hicolor").join(format!("{size}x{size}")).join("apps")
+        home.join("icons/hicolor")
+            .join(format!("{size}x{size}"))
+            .join("apps")
     }
 
     /// Writes `bytes` through a temporary file, so nothing reads half of it.
@@ -165,7 +170,9 @@ pub(crate) mod imp {
 
     /// Removes this module's icons from `dir`, all but `keep` (a file name).
     pub fn clear_ours(dir: &Path, keep: Option<&str>) {
-        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
         for e in rd.flatten() {
             let f = e.file_name();
             let Some(f) = f.to_str() else { continue };
@@ -321,13 +328,22 @@ pub(crate) mod imp {
     /// Errors that came up since the last frame, while away.
     fn errors(s: &mut Seen, st: &State) {
         let seen = *s.toast.get_or_insert_with(Instant::now);
-        let newest = st.toasts.iter().map(|t| t.at).max().unwrap_or(seen).max(seen);
+        let newest = st
+            .toasts
+            .iter()
+            .map(|t| t.at)
+            .max()
+            .unwrap_or(seen)
+            .max(seen);
         s.toast = Some(newest);
         if !away() {
             return;
         }
         for t in st.toasts.iter().filter(|t| t.error && t.at > seen) {
-            send(Note { body: t.text.clone(), error: true });
+            send(Note {
+                body: t.text.clone(),
+                error: true,
+            });
         }
     }
 
@@ -337,7 +353,10 @@ pub(crate) mod imp {
 
     pub fn job_done(text: &str) {
         if away() {
-            send(Note { body: text.to_string(), error: false });
+            send(Note {
+                body: text.to_string(),
+                error: false,
+            });
         }
     }
 
@@ -403,7 +422,11 @@ pub(crate) mod imp {
         let mut hints: HashMap<&str, Value> = HashMap::new();
         hints.insert("desktop-entry", Value::from(ID));
         hints.insert("urgency", Value::U8(if note.error { 2 } else { 1 }));
-        let summary = if note.error { "AudiForm 2: something went wrong" } else { "AudiForm 2" };
+        let summary = if note.error {
+            "AudiForm 2: something went wrong"
+        } else {
+            "AudiForm 2"
+        };
         let reply = conn
             .call_method(
                 Some("org.freedesktop.Notifications"),
@@ -498,7 +521,10 @@ pub(crate) mod imp {
 
         #[test]
         fn bodies_are_markup_escaped() {
-            assert_eq!(escape("Tom & Jerry <1>.wav"), "Tom &amp; Jerry &lt;1&gt;.wav");
+            assert_eq!(
+                escape("Tom & Jerry <1>.wav"),
+                "Tom &amp; Jerry &lt;1&gt;.wav"
+            );
             assert_eq!(escape("plain"), "plain");
         }
 
@@ -539,7 +565,11 @@ pub(crate) mod imp {
             assert!(!entry.exists());
             for size in SIZES {
                 let left = std::fs::read_dir(size_dir(&home, size))
-                    .map(|rd| rd.flatten().filter(|e| e.file_name().to_string_lossy().starts_with(PREFIX)).count())
+                    .map(|rd| {
+                        rd.flatten()
+                            .filter(|e| e.file_name().to_string_lossy().starts_with(PREFIX))
+                            .count()
+                    })
                     .unwrap_or(0);
                 assert_eq!(left, 0);
             }
@@ -552,7 +582,10 @@ pub(crate) mod imp {
         fn sends_a_notification() {
             let id = pollster::block_on(async {
                 let conn = zbus::Connection::session().await.expect("session bus");
-                let note = Note { body: "Exported Tom & Jerry.wav".into(), error: false };
+                let note = Note {
+                    body: "Exported Tom & Jerry.wav".into(),
+                    error: false,
+                };
                 notify(&conn, &note, 0).await
             });
             assert!(id.is_some_and(|id| id > 0), "{id:?}");

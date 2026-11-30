@@ -57,7 +57,12 @@ pub fn panel(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
     egui::Frame::none()
         .stroke(Stroke::new(1.0_f32, ca(th.border, 230)))
         .rounding(if square { 0.0 } else { 6.0 })
-        .inner_margin(egui::Margin { left: 14.0, right: 14.0, top: GAP_S, bottom: GAP })
+        .inner_margin(egui::Margin {
+            left: 14.0,
+            right: 14.0,
+            top: GAP_S,
+            bottom: GAP,
+        })
         .show(ui, |ui| {
             ui.set_width(w);
             // The output tabs.
@@ -78,18 +83,33 @@ pub fn panel(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
             let (head, _) = ui.allocate_exact_size(vec2(w, 16.0), Sense::hover());
             let p = ui.painter();
             let font = FontId::proportional(12.0);
-            p.text(pos2(head.left() + 24.0, head.center().y), Align2::LEFT_CENTER, "Input Channel", font.clone(), c(th.text_dim));
-            p.text(pos2(head.right() - INVERT_W / 2.0, head.center().y), Align2::CENTER_CENTER, "Invert", font, c(th.text_dim));
+            p.text(
+                pos2(head.left() + 24.0, head.center().y),
+                Align2::LEFT_CENTER,
+                "Input Channel",
+                font.clone(),
+                c(th.text_dim),
+            );
+            p.text(
+                pos2(head.right() - INVERT_W / 2.0, head.center().y),
+                Align2::CENTER_CENTER,
+                "Invert",
+                font,
+                c(th.text_dim),
+            );
             let (out, _, out_long) = SIDES[side];
             for (inp, name, long) in SIDES {
                 let (row, _) = ui.allocate_exact_size(vec2(w, ROW_H), Sense::hover());
-                let slider_r = Rect::from_min_max(row.min, pos2(row.right() - INVERT_W, row.bottom()));
+                let slider_r =
+                    Rect::from_min_max(row.min, pos2(row.right() - INVERT_W, row.bottom()));
                 slider_row(ui, fx, th, slider_r, &amount_key(out, inp), name);
                 let inv_r = Rect::from_min_max(pos2(row.right() - INVERT_W, row.top()), row.max);
                 let key = invert_key(out, inp);
                 let on = fx.on(&key);
                 let resp = check(ui, th, fx.uid.with(("mixer-inv", out, inp)), inv_r, on)
-                    .on_hover_text(format!("Flip the polarity of this part (invert {long} into {out_long})"));
+                    .on_hover_text(format!(
+                        "Flip the polarity of this part (invert {long} into {out_long})"
+                    ));
                 if resp.clicked() {
                     fx.set(&key, if on { 0.0 } else { 1.0 });
                 }
@@ -99,21 +119,46 @@ pub fn panel(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
 
 fn capital(s: &str) -> String {
     let mut ch = s.chars();
-    ch.next().map_or_else(String::new, |f| f.to_uppercase().chain(ch).collect())
+    ch.next()
+        .map_or_else(String::new, |f| f.to_uppercase().chain(ch).collect())
 }
 
 /// An output tab: its name, underlined in the accent when shown.
 fn tab(ui: &mut egui::Ui, th: &Theme, name: &str, on: bool) -> egui::Response {
     let font = FontId::proportional(13.0);
-    let g = ui.painter().layout_no_wrap(name.to_string(), font, c(th.text));
+    let g = ui
+        .painter()
+        .layout_no_wrap(name.to_string(), font, c(th.text));
     let (r, resp) = ui.allocate_exact_size(g.size() + vec2(4.0, 4.0), Sense::click());
-    let col = if on || resp.hovered() { c(th.text) } else { c(th.text_dim) };
+    let col = if on || resp.hovered() {
+        c(th.text)
+    } else {
+        c(th.text_dim)
+    };
     let p = ui.painter();
-    p.text(pos2(r.center().x, r.top()), Align2::CENTER_TOP, name, FontId::proportional(13.0), col);
+    p.text(
+        pos2(r.center().x, r.top()),
+        Align2::CENTER_TOP,
+        name,
+        FontId::proportional(13.0),
+        col,
+    );
     // Twice, a hair apart: a heavier face.
-    p.text(pos2(r.center().x + 0.5, r.top()), Align2::CENTER_TOP, name, FontId::proportional(13.0), col);
+    p.text(
+        pos2(r.center().x + 0.5, r.top()),
+        Align2::CENTER_TOP,
+        name,
+        FontId::proportional(13.0),
+        col,
+    );
     if on {
-        p.line_segment([pos2(r.left(), r.bottom() - 1.0), pos2(r.right(), r.bottom() - 1.0)], Stroke::new(2.0_f32, c(th.accent)));
+        p.line_segment(
+            [
+                pos2(r.left(), r.bottom() - 1.0),
+                pos2(r.right(), r.bottom() - 1.0),
+            ],
+            Stroke::new(2.0_f32, c(th.accent)),
+        );
     }
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -124,11 +169,19 @@ fn tab(ui: &mut egui::Ui, th: &Theme, name: &str, on: bool) -> egui::Response {
 /// One input's amount: its name, a long slider over a numbered scale,
 /// and its value in a box.
 fn slider_row(ui: &mut egui::Ui, fx: &mut Fx, th: &Theme, r: Rect, key: &str, name: &str) {
-    let Some(ctl) = fx.ctl(key).cloned() else { return };
+    let Some(ctl) = fx.ctl(key).cloned() else {
+        return;
+    };
     let v = fx.get(key);
     let p = ui.painter_at(r.expand(2.0));
     let cy = r.center().y + 3.0;
-    p.text(pos2(r.left() + NAME_W, cy), Align2::RIGHT_CENTER, name, FontId::proportional(12.0), c(th.text_dim));
+    p.text(
+        pos2(r.left() + NAME_W, cy),
+        Align2::RIGHT_CENTER,
+        name,
+        FontId::proportional(12.0),
+        c(th.text_dim),
+    );
     let track = Rect::from_min_max(
         pos2(r.left() + NAME_W + 10.0 + 7.0, cy - 2.0),
         pos2(r.right() - VALUE_W - 10.0 - 7.0, cy + 2.0),
@@ -138,24 +191,57 @@ fn slider_row(ui: &mut egui::Ui, fx: &mut Fx, th: &Theme, r: Rect, key: &str, na
     let faint = ca(th.text_dim, 170);
     for m in MARKS {
         let x = x_of(pos_of(m, ctl.min, ctl.max));
-        p.text(pos2(x, track.top() - 8.0), Align2::CENTER_BOTTOM, format!("{m}"), FontId::proportional(10.0), faint);
-        p.line_segment([pos2(x, track.bottom() + 6.0), pos2(x, track.bottom() + 10.0)], Stroke::new(1.0_f32, faint));
+        p.text(
+            pos2(x, track.top() - 8.0),
+            Align2::CENTER_BOTTOM,
+            format!("{m}"),
+            FontId::proportional(10.0),
+            faint,
+        );
+        p.line_segment(
+            [
+                pos2(x, track.bottom() + 6.0),
+                pos2(x, track.bottom() + 10.0),
+            ],
+            Stroke::new(1.0_f32, faint),
+        );
     }
     let at = pos_of(v, ctl.min, ctl.max);
     p.rect_filled(track, Rounding::same(2.0), ca(th.text_dim, 55));
-    p.rect_filled(Rect::from_min_max(track.min, pos2(x_of(at), track.max.y)), Rounding::same(2.0), ca(th.accent, 210));
-    let hit = Rect::from_min_max(pos2(track.left() - 8.0, r.top() + 6.0), pos2(track.right() + 8.0, r.bottom()));
+    p.rect_filled(
+        Rect::from_min_max(track.min, pos2(x_of(at), track.max.y)),
+        Rounding::same(2.0),
+        ca(th.accent, 210),
+    );
+    let hit = Rect::from_min_max(
+        pos2(track.left() - 8.0, r.top() + 6.0),
+        pos2(track.right() + 8.0, r.bottom()),
+    );
     let resp = ui
-        .interact(hit, fx.uid.with(("mixer-slider", key)), Sense::click_and_drag())
-        .on_hover_text(format!("{}: drag or click; Ctrl or Shift for fine steps; double-click to reset", ctl.name));
+        .interact(
+            hit,
+            fx.uid.with(("mixer-slider", key)),
+            Sense::click_and_drag(),
+        )
+        .on_hover_text(format!(
+            "{}: drag or click; Ctrl or Shift for fine steps; double-click to reset",
+            ctl.name
+        ));
     let hot = resp.hovered() || resp.dragged();
     let knob = pos2(x_of(at), track.center().y);
     let rad = if hot { 7.5 } else { 6.5 };
     p.circle_filled(knob, rad, c(th.panel_raised));
-    p.circle_stroke(knob, rad, Stroke::new(2.0_f32, if hot { c(th.accent) } else { c(th.text) }));
+    p.circle_stroke(
+        knob,
+        rad,
+        Stroke::new(2.0_f32, if hot { c(th.accent) } else { c(th.text) }),
+    );
     if resp.double_clicked() {
         fx.set(key, ctl.default);
-    } else if let Some(pp) = resp.interact_pointer_pos().filter(|_| resp.dragged() || resp.clicked()) {
+    } else if let Some(pp) = resp
+        .interact_pointer_pos()
+        .filter(|_| resp.dragged() || resp.clicked())
+    {
         let fine = ui.input(|i| i.modifiers.ctrl || i.modifiers.shift);
         let t = if fine && resp.dragged() {
             at + resp.drag_delta().x / track.width().max(1.0) * 0.1
@@ -178,9 +264,16 @@ fn slider_row(ui: &mut egui::Ui, fx: &mut Fx, th: &Theme, r: Rect, key: &str, na
     let unit = ctl.unit.clone();
     // A child placed on the row (the row already took the space).
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(well));
-    let b = widgets::value_box(&mut child, fx.uid.with(("mixer-box", key)), &mut bv, ctl.min, ctl.max, false, VALUE_W, &|v| {
-        widgets::fmt_unit(v, &unit)
-    });
+    let b = widgets::value_box(
+        &mut child,
+        fx.uid.with(("mixer-box", key)),
+        &mut bv,
+        ctl.min,
+        ctl.max,
+        false,
+        VALUE_W,
+        &|v| widgets::fmt_unit(v, &unit),
+    );
     if b.changed() {
         fx.set_live(key, bv);
     }
@@ -195,15 +288,31 @@ fn check(ui: &mut egui::Ui, th: &Theme, id: egui::Id, r: Rect, on: bool) -> egui
     let square = th.bevel.is_some();
     let rad = Rounding::same(if square { 0.0 } else { 3.0 });
     let hot = resp.hovered();
-    p.rect_filled(bx, rad, if on { c(th.accent) } else { c(th.wave_background) });
+    p.rect_filled(
+        bx,
+        rad,
+        if on {
+            c(th.accent)
+        } else {
+            c(th.wave_background)
+        },
+    );
     if square {
         crate::skin::bevel(p, bx, th, !on);
     } else {
-        let edge = if on || hot { c(th.accent) } else { ca(th.border, 230) };
+        let edge = if on || hot {
+            c(th.accent)
+        } else {
+            ca(th.border, 230)
+        };
         p.rect_stroke(bx, rad, Stroke::new(1.0_f32, edge));
     }
     if on {
-        let ink = if th.dark { lerp(th.background, [0, 0, 0], 0.3) } else { egui::Color32::WHITE };
+        let ink = if th.dark {
+            lerp(th.background, [0, 0, 0], 0.3)
+        } else {
+            egui::Color32::WHITE
+        };
         let s = Stroke::new(2.0_f32, ink);
         let a = pos2(bx.left() + 3.5, bx.center().y);
         let b = pos2(bx.left() + 6.5, bx.bottom() - 4.0);

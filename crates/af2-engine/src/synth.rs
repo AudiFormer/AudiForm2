@@ -87,6 +87,10 @@ pub struct Synth {
     live: bool,
     next_t: f64,
     seek: bool,
+    /// A built-in drum kit (the instrument's `kit`) playing in place of
+    /// the synth; kept once made, so switching back and forth does not
+    /// allocate while playing.
+    drums: Option<Box<crate::drums::DrumPlayer>>,
 }
 
 impl Synth {
@@ -121,6 +125,7 @@ impl Synth {
             live: false,
             next_t: f64::NAN,
             seek: true,
+            drums: None,
         };
         s.set(inst);
         s
@@ -141,6 +146,13 @@ impl Synth {
     }
 
     pub fn set(&mut self, inst: Instrument) {
+        if inst.kit != self.inst.kit || (inst.kit.is_some() && self.drums.is_none()) {
+            self.drums_to(inst.kit);
+        }
+        // AF2 Drums' mix and match: the next hits take it.
+        if let Some(d) = self.drums.as_deref_mut() {
+            d.set_mix(inst.kit_mix);
+        }
         let was = self.classic;
         self.inst = inst;
         self.gain = db_to_gain(inst.gain_db);
@@ -181,14 +193,50 @@ impl Synth {
         }
     }
 
+    /// Into or out of a drum kit: what sounded stops.
+    fn drums_to(&mut self, kit: Option<af2_core::drums::DrumKit>) {
+        if let Some(k) = kit {
+            match &mut self.drums {
+                Some(d) => {
+                    d.set_kit(k);
+                    d.clear();
+                }
+                None => self.drums = Some(Box::new(crate::drums::DrumPlayer::new(k, self.rate as u32))),
+            }
+        } else if let Some(d) = &mut self.drums {
+            d.clear();
+        }
+        if self.live {
+            self.notes.clear();
+            self.eng.clear();
+        }
+        self.seek = true;
+    }
+
+    /// The drum kit playing, if one is.
+    fn kit(&mut self) -> Option<&mut crate::drums::DrumPlayer> {
+        if self.inst.kit.is_some() {
+            self.drums.as_deref_mut()
+        } else {
+            None
+        }
+    }
+
     /// The longest a note sounds after its key comes up.
     pub fn release(&self) -> f64 {
+        if self.inst.kit.is_some() {
+            return crate::drums::TAIL;
+        }
         self.inst.release.max(0.001) as f64
     }
 
     /// A key played by hand at `t`.
     pub fn key_on(&mut self, t: f64, pitch: u8, velocity: u8, pan: f32) {
         let n = note(t, t + 3600.0, pitch, velocity, pan);
+        if let Some(d) = self.kit() {
+            d.key_on(t, pitch, n.vel, n.pl, n.pr);
+            return;
+        }
         if self.classic {
             if self.notes.len() < self.notes.capacity() {
                 self.notes.push(n);
@@ -242,6 +290,11 @@ impl Synth {
             self.jump(t0);
         }
         self.seek = false;
+        if let Some(d) = self.drums.as_deref_mut().filter(|_| self.inst.kit.is_some()) {
+            d.render(t0, dt, l, r, &self.notes, &mut self.note_at);
+            self.next_t = t0 + dt * n as f64;
+            return;
+        }
         self.mods(t0, dt, n);
         if self.classic {
             self.render_classic(t0, dt, l, r);
@@ -291,7 +344,9 @@ impl Synth {
         for n in &mut self.notes {
             n.w_set = false;
         }
-        if !self.classic {
+        if let Some(d) = self.drums.as_deref_mut().filter(|_| self.inst.kit.is_some()) {
+            d.seek(t0, &self.notes, &mut self.note_at);
+        } else if !self.classic {
             self.eng.seek(t0, &self.notes, &mut self.note_at);
         }
     }
@@ -398,6 +453,9 @@ impl Synth {
     }
 
     pub fn reset(&mut self) {
+        if let Some(d) = &mut self.drums {
+            d.clear();
+        }
         self.svf = [Svf::default(); 2];
         self.eng.clear();
         self.seek = true;
@@ -537,6 +595,12 @@ impl Svf {
         let v2 = self.ic2 + self.a2 * self.ic1 + self.a3 * v3;
         self.ic1 = 2.0 * v1 - self.ic1;
         self.ic2 = 2.0 * v2 - self.ic2;
+        // A dying tail flushed to true zero, both together (zeroing one
+        // alone would kick the other): no denormals after a release.
+        if self.ic1.abs() < 1e-20 && self.ic2.abs() < 1e-20 {
+            self.ic1 = 0.0;
+            self.ic2 = 0.0;
+        }
         v2
     }
 }
@@ -845,6 +909,12 @@ mod tests {
                 let v2 = self.ic2 + self.a2 * self.ic1 + self.a3 * v3;
                 self.ic1 = 2.0 * v1 - self.ic1;
                 self.ic2 = 2.0 * v2 - self.ic2;
+                // The same tail flush as the engine (it differs only in
+                // dying denormals, under -400 dB).
+                if self.ic1.abs() < 1e-20 && self.ic2.abs() < 1e-20 {
+                    self.ic1 = 0.0;
+                    self.ic2 = 0.0;
+                }
                 v2
             }
         }
@@ -1098,8 +1168,13 @@ mod tests {
         inst.ext.echo = 1.0;
         inst.ext.echo_time = 0.25;
         inst.ext.echo_feedback = 0.5;
-        let (l, r) = render_all(&mut Synth::new(inst, vec![note(0.0, 0.05, 69, 127, 0.0)], RATE), 4.0);
-        let win = |x: &[f32], a: f64, b: f64| peak(&x[(a * RATE as f64) as usize..(b * RATE as f64) as usize]);
+        let (l, r) = render_all(
+            &mut Synth::new(inst, vec![note(0.0, 0.05, 69, 127, 0.0)], RATE),
+            4.0,
+        );
+        let win = |x: &[f32], a: f64, b: f64| {
+            peak(&x[(a * RATE as f64) as usize..(b * RATE as f64) as usize])
+        };
         // Silent between the note and its first repeat; the first repeat
         // on the left, the second on the right (ping-pong).
         assert!(win(&l, 0.1, 0.24) < 1e-3);
@@ -1121,7 +1196,13 @@ mod tests {
         };
         inst.ext.osc2_wave = Some(Wave::Sine);
         inst.ext.fm_ratio = 4.0;
-        let render = |i: Instrument| render_all(&mut Synth::new(i, vec![note(0.0, 0.5, 69, 100, 0.0)], RATE), 0.4).0;
+        let render = |i: Instrument| {
+            render_all(
+                &mut Synth::new(i, vec![note(0.0, 0.5, 69, 100, 0.0)], RATE),
+                0.4,
+            )
+            .0
+        };
         let plain = render(inst);
         // Oscillator 2 is the same as 1 here: FM 2 alone still changes it.
         let mut fm2 = inst;
@@ -1207,6 +1288,7 @@ mod tests {
             velocity: 100,
             channel: 0,
             pan: 0.0,
+            cents: 0.0,
         }];
         let cc = |at, value| ControlEvent {
             at,

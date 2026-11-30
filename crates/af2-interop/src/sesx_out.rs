@@ -195,6 +195,30 @@ fn by_id(key: &Option<String>) -> bool {
 
 /// Writes a rack. Returns how many of `lanes` (effect lanes) went in.
 #[allow(clippy::too_many_arguments)]
+/// Whether a slot can be written to a `.sesx` rack.
+fn writable(s: &EffectSlot) -> bool {
+    af2_core::plugin::is_plugin(&s.effect)
+        || crate::sesx::is_kept(&s.effect)
+        || crate::sesx::builtin::exports(s)
+}
+
+/// The rack slot number each chain slot is written at by [`rack`]
+/// (None: not written).
+fn slot_numbers(chain: &[EffectSlot]) -> Vec<Option<usize>> {
+    let mut next = 0usize;
+    chain
+        .iter()
+        .map(|s| {
+            if !writable(s) {
+                return None;
+            }
+            let index = s.position.map_or(next, |p| (p as usize).max(next));
+            next = index + 1;
+            Some(index)
+        })
+        .collect()
+}
+
 fn rack(
     out: &mut String,
     g: &mut Guids,
@@ -205,19 +229,14 @@ fn rack(
     rate: f64,
     report: &mut ExportReport,
 ) -> usize {
-    let writable = |s: &EffectSlot| {
-        af2_core::plugin::is_plugin(&s.effect)
-            || crate::sesx::is_kept(&s.effect)
-            || crate::sesx::builtin::exports(s)
-    };
-    let slots: Vec<&EffectSlot> = chain
+    let slots: Vec<(&EffectSlot, usize)> = chain
         .iter()
-        .filter(|s| {
-            let w = writable(s);
-            if !w {
+        .zip(slot_numbers(chain))
+        .filter_map(|(s, n)| {
+            if n.is_none() {
                 report.effects_left_out += 1;
             }
-            w
+            Some((s, n?))
         })
         .collect();
     let plain = *r == Rack::default();
@@ -260,10 +279,7 @@ fn rack(
         param(level(r.output_db), &okeys),
         param((1.0 - r.mix.clamp(0.0, 1.0)) as f64, &mkeys),
     );
-    let mut next = 0usize;
-    for s in slots {
-        let index = s.position.map_or(next, |p| (p as usize).max(next));
-        next = index + 1;
+    for (s, index) in slots {
         let powered = !s.bypass && !r.bypass;
         let mine = slot_lanes(s, lanes, origin, rate);
         let component = if crate::sesx::is_kept(&s.effect) {
@@ -285,7 +301,13 @@ fn rack(
         };
         let _ = write!(
             out,
-            r#"<slot powered="{powered}" slotIndex="{index}">{component}</slot>"#
+            r#"<slot powered="{powered}"{} slotIndex="{index}">{component}</slot>"#,
+            // Keyed by another track (its send names this slot).
+            if s.sidechain.is_some() {
+                r#" sideChainChannels="2""#
+            } else {
+                ""
+            }
         );
     }
     out.push_str("</effectsRack>");
@@ -511,8 +533,31 @@ pub fn to_sesx(s: &Session, dir: Option<&Path>) -> (String, ExportReport) {
             g.next(),
             (t.pan.clamp(-1.0, 1.0) * 100.0) as f64
         );
-        if !t.sends.is_empty() {
+        // The effects this track keys on other tracks: (track, slot).
+        let feeds: Vec<(usize, usize)> = s
+            .tracks
+            .iter()
+            .filter(|d| d.id != t.id)
+            .flat_map(|d| {
+                slot_numbers(&d.chain)
+                    .into_iter()
+                    .zip(&d.chain)
+                    .filter(|(n, e)| n.is_some() && e.sidechain == Some(t.id))
+                    .map(|(n, _)| (xml_id[&d.id], n.unwrap()))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        if !t.sends.is_empty() || !feeds.is_empty() {
             x.push_str("<sendList>");
+            for (k, &(dest, slot)) in feeds.iter().enumerate() {
+                let _ = write!(
+                    x,
+                    r#"<sendSlot destCompIndex="{slot}" preFader="true" sendOutputID="{dest}" slotIndex="{}"><component componentGuid="{}" componentID="Audition.Send" id="sendComponent" powered="true"><parameter index="0" name="Power On/Off" parameterValue="1"/><parameter index="1" name="Level" parameterValue="1"/></component><component componentGuid="{}" componentID="Audition.StereoPanner" id="sendPan" name="StereoPanner" powered="true"><parameter index="0" name="Pan" parameterValue="0"/></component></sendSlot>"#,
+                    t.sends.len() + k,
+                    g.next(),
+                    g.next()
+                );
+            }
             for (k, sd) in t.sends.iter().enumerate() {
                 let Some(dest) = xml_id.get(&sd.bus) else {
                     continue;

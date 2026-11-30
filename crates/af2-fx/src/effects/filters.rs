@@ -29,7 +29,7 @@ use std::f64::consts::PI;
 use realfft::num_complex::Complex64;
 
 use super::{choice, num, toggle, EffectInfo, ParamInfo, Params, Processor};
-use crate::biquad::{butterworth_qs, Coeffs, Fixed, Shape, StereoBiquad};
+use crate::biquad::{butterworth_qs, Coeffs, Fixed, Shape, StereoSvf};
 
 /// A filter's sections, worked out without allocating (Hum Cut has at
 /// most 10, a Precision Filter band 8).
@@ -488,7 +488,7 @@ enum Kind {
 pub struct Series {
     kind: Kind,
     rate: u32,
-    sections: Vec<StereoBiquad>,
+    sections: Vec<StereoSvf>,
 }
 
 impl Series {
@@ -506,7 +506,7 @@ impl Series {
             rate,
             sections: Vec::new(),
         };
-        s.sections = s.coeffs(p).into_iter().map(StereoBiquad::new).collect();
+        s.sections = s.coeffs(p).into_iter().map(StereoSvf::new).collect();
         // (Built off the audio thread; `update` reuses these.)
         s
     }
@@ -527,7 +527,7 @@ impl Processor for Series {
     }
 
     fn reset(&mut self) {
-        self.sections.iter_mut().for_each(StereoBiquad::reset);
+        self.sections.iter_mut().for_each(StereoSvf::reset);
     }
 
     /// New values in place while the number of sections stays the same.
@@ -544,7 +544,7 @@ impl Processor for Series {
 }
 
 #[inline]
-fn run(s: &mut StereoBiquad, c: usize, x: f32) -> f32 {
+fn run(s: &mut StereoSvf, c: usize, x: f32) -> f32 {
     if c == 0 {
         s.l.run(x)
     } else {
@@ -555,15 +555,15 @@ fn run(s: &mut StereoBiquad, c: usize, x: f32) -> f32 {
 /// The Precision Filter.
 pub struct Precision {
     rate: u32,
-    series: Vec<StereoBiquad>,
-    low: Vec<StereoBiquad>,
-    high: Vec<StereoBiquad>,
+    series: Vec<StereoSvf>,
+    low: Vec<StereoSvf>,
+    high: Vec<StereoSvf>,
 }
 
 impl Precision {
     pub fn new(p: &Params, rate: u32) -> Self {
         let plan = precision_plan(p, rate);
-        let make = |v: Sections| v.into_iter().map(StereoBiquad::new).collect();
+        let make = |v: Sections| v.into_iter().map(StereoSvf::new).collect();
         Precision {
             rate,
             series: make(plan.series),

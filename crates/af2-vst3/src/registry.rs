@@ -69,6 +69,20 @@ impl Found {
             .map(str::to_string)
     }
 
+    /// A VST 2 plug-in (see [`crate::vst2`]).
+    pub fn is_vst2(&self) -> bool {
+        self.info.format == "VST2"
+    }
+
+    /// The name for lists: VST 2 plug-ins are marked.
+    pub fn label(&self) -> String {
+        if self.is_vst2() {
+            format!("{} (VST2)", self.info.name)
+        } else {
+            self.info.name.clone()
+        }
+    }
+
     pub fn maker(&self) -> String {
         let v = self.info.vendor.trim();
         if v.is_empty() {
@@ -124,8 +138,95 @@ impl Default for Registry {
     }
 }
 
-/// The standard VST3 folders of this system.
+/// The standard VST3 folders of this system, then (on Windows) the usual
+/// VST 2 folders.
 pub fn standard_folders() -> Vec<PathBuf> {
+    let mut out = vst3_folders();
+    for f in vst2_folders() {
+        if !out.contains(&f) {
+            out.push(f);
+        }
+    }
+    out
+}
+
+/// The usual VST 2 folders on Windows: the ones hosts and installers
+/// default to, and the folder named in the registry (`HKLM\SOFTWARE\VST`,
+/// `VSTPluginsPath`), when they exist. Only 64-bit DLLs in them are used
+/// (32-bit ones are often installed under Program Files (x86) too).
+pub fn vst2_folders() -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    if !cfg!(windows) {
+        return out;
+    }
+    let env = |k: &str, d: &str| {
+        std::env::var_os(k)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(d))
+    };
+    let pf = env("ProgramFiles", r"C:\Program Files");
+    let pf86 = env("ProgramFiles(x86)", r"C:\Program Files (x86)");
+    let common = env("CommonProgramFiles", r"C:\Program Files\Common Files");
+    let mut all = vec![
+        pf.join("VSTPlugins"),
+        pf.join("Steinberg").join("VSTPlugins"),
+        pf.join("Common Files").join("VST2"),
+        common.join("VST2"),
+        common.join("Steinberg").join("VST2"),
+        pf86.join("Steinberg").join("VstPlugins"),
+        pf86.join("VstPlugins"),
+    ];
+    all.extend(registry_vst2_path());
+    for f in all {
+        let known = out.iter().any(|o| {
+            o.to_string_lossy()
+                .eq_ignore_ascii_case(&f.to_string_lossy())
+        });
+        if !known && f.is_dir() {
+            out.push(f);
+        }
+    }
+    out
+}
+
+/// `VSTPluginsPath` under `HKLM\SOFTWARE\VST`, where many installers
+/// put VST 2 plug-ins.
+fn registry_vst2_path() -> Option<PathBuf> {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Registry::{
+            RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ,
+        };
+        let key: Vec<u16> = "SOFTWARE\\VST\0".encode_utf16().collect();
+        let name: Vec<u16> = "VSTPluginsPath\0".encode_utf16().collect();
+        let mut buf = [0u16; 1024];
+        let mut len = (buf.len() * 2) as u32;
+        let r = RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            key.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            buf.as_mut_ptr().cast(),
+            &mut len,
+        );
+        if r != 0 {
+            return None;
+        }
+        let n = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+        let s = String::from_utf16_lossy(&buf[..n]);
+        let s = s.trim();
+        if s.is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(s))
+        }
+    }
+    #[cfg(not(windows))]
+    None
+}
+
+fn vst3_folders() -> Vec<PathBuf> {
     let mut out = Vec::new();
     if cfg!(windows) {
         let common = std::env::var_os("CommonProgramFiles")
@@ -161,7 +262,8 @@ pub fn standard_folders() -> Vec<PathBuf> {
 }
 
 /// Every `.vst3` bundle (folder or file) under `dir`, four levels deep,
-/// sorted.
+/// sorted, and every VST 2 plug-in DLL (64-bit, exporting its entry point;
+/// read from the file, not loaded).
 pub fn find_bundles(dir: &Path) -> Vec<PathBuf> {
     fn walk(d: &Path, depth: usize, out: &mut Vec<PathBuf>) {
         let Ok(rd) = std::fs::read_dir(d) else {
@@ -173,7 +275,7 @@ pub fn find_bundles(dir: &Path) -> Vec<PathBuf> {
             let is_vst3 = p
                 .extension()
                 .is_some_and(|x| x.eq_ignore_ascii_case("vst3"));
-            if is_vst3 {
+            if is_vst3 || (cfg!(windows) && crate::vst2::is_vst2_dll(&p)) {
                 out.push(p);
             } else if p.is_dir() && depth > 0 {
                 walk(&p, depth - 1, out);

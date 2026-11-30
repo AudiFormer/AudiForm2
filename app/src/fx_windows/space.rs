@@ -336,7 +336,13 @@ fn key_w(ui: &egui::Ui, label: &str) -> f32 {
 }
 
 /// A faceplate key: a dark switch, lit in the kind's glow when on.
-pub(super) fn key(ui: &mut egui::Ui, th: &Theme, label: &str, lit: bool, enabled: bool) -> egui::Response {
+pub(super) fn key(
+    ui: &mut egui::Ui,
+    th: &Theme,
+    label: &str,
+    lit: bool,
+    enabled: bool,
+) -> egui::Response {
     let w = key_w(ui, label);
     let sense = if enabled {
         Sense::click()
@@ -516,7 +522,9 @@ pub fn verb(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
                     fx.new_effect = Some((IMPULSE_ID.into(), to_impulse(|k| fx.get(k))));
                 }
                 Some(t) => {
-                    for (k, v) in af2_fx::effects::verb::switch_kind(kind, kind_of(t), |k| fx.get(k)) {
+                    for (k, v) in
+                        af2_fx::effects::verb::switch_kind(kind, kind_of(t), |k| fx.get(k))
+                    {
                         fx.set(k, v);
                     }
                 }

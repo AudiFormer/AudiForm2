@@ -41,6 +41,8 @@ pub const HOST_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 use audiform_separate_client as client;
 
+pub mod multichannel;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Stem {
     pub name: String,
@@ -339,6 +341,9 @@ pub struct Progress {
     pub flag: bool,
     /// (stem name, file) once finished.
     pub outputs: Vec<(String, PathBuf)>,
+    /// Lines worth showing beside the status: the pass under way, and
+    /// once finished what was left out (a silent channel not separated).
+    pub notes: Vec<String>,
 }
 
 pub type Shared = Arc<Mutex<Progress>>;
@@ -373,6 +378,45 @@ pub fn spawn(
     overlap: Option<u32>,
     cancel: Arc<AtomicBool>,
 ) -> Shared {
+    spawn_channels(
+        dirs,
+        model,
+        source,
+        source_name,
+        out_dir,
+        gpu,
+        overlap,
+        cancel,
+        Channels::default(),
+    )
+}
+
+/// Which of the source's channels are separated, and how they are laid
+/// out (see [`multichannel`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Channels {
+    /// The source's WAVE speaker mask, when known.
+    pub mask: Option<u32>,
+    /// `enabled[k]`: channel `k` is separated (missing ones count as on).
+    pub enabled: Vec<bool>,
+}
+
+/// [`spawn`] for the channels `channels` picks: each speaker pair goes
+/// through the model as stereo and each single speaker alone, and every
+/// stem comes back with the source's channels (those not separated
+/// silent).
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_channels(
+    dirs: Dirs,
+    model: Model,
+    source: Arc<AudioBuffer>,
+    source_name: String,
+    out_dir: PathBuf,
+    gpu: bool,
+    overlap: Option<u32>,
+    cancel: Arc<AtomicBool>,
+    channels: Channels,
+) -> Shared {
     let progress: Shared = Arc::new(Mutex::new(Progress {
         status: "Preparing".into(),
         ..Default::default()
@@ -389,6 +433,7 @@ pub fn spawn(
             overlap,
             &cancel,
             &p,
+            &channels,
         );
         set(&p, |g| match r {
             Ok(outs) => {
@@ -417,6 +462,7 @@ fn run(
     overlap: Option<u32>,
     cancel: &AtomicBool,
     p: &Shared,
+    channels: &Channels,
 ) -> Result<Vec<(String, PathBuf)>, String> {
     let engine = dirs
         .engine()
@@ -424,87 +470,156 @@ fn run(
     let ckpt = dirs
         .model(m)
         .ok_or_else(|| format!("{} is not downloaded yet.", m.name))?;
+    let groups =
+        multichannel::channel_groups(source.num_channels(), channels.mask, &channels.enabled);
+    if groups.is_empty() {
+        return Err("No channels are switched on to separate.".into());
+    }
     let work = std::env::temp_dir().join(format!("af2-separate-{}", std::process::id()));
     std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
-    // Stereo models take mono as is; wider files fold to stereo.
-    let channels = source.num_channels().clamp(1, 2);
-    let model_in = af2_dsp::resample::resample(
-        &af2_dsp::resample::remix(source, channels),
-        m.sample_rate(),
-    );
-    let input = work.join("input.wav");
-    af2_io::write_wav(&input, &model_in, af2_io::WavFormat::Float32)?;
-    drop(model_in);
     let names = m.output_names();
-    let raw: Vec<PathBuf> = (0..names.len())
-        .map(|k| work.join(format!("out{k}.wav")))
-        .collect();
-    let outputs: Vec<client::Output> = if m.stems.is_empty() {
-        vec![
-            client::Output::stems(&raw[0], &[0]),
-            client::Output::without(&raw[1], &[0]),
-        ]
-    } else {
-        raw.iter()
-            .enumerate()
-            .map(|(k, f)| client::Output::stems(f, &[k]))
-            .collect()
-    };
-    let result = with_engine(&engine, |eng| {
-        let device = if gpu { "gpu" } else { "cpu" };
-        let ready = eng
-            .loaded()
-            .is_some_and(|l| l.model == m.id && l.device == device);
-        if !ready {
-            set(p, |g| {
-                g.status = "Loading the model".into();
-                g.indeterminate = true;
-            });
-            eng.load(&m.id, &m.spec, &ckpt, gpu)?;
+    let total = groups.len();
+    // Each pass through the model, as stereo; the results come back at
+    // the source's rate.
+    let result = multichannel::separate_grouped(source, &groups, names.len(), |k, input| {
+        if total > 1 {
+            let line = format!("Pass {} of {total}: {}", k + 1, groups[k].label);
+            set(p, |g| g.notes = vec![line]);
         }
-        set(p, |g| {
-            g.status = "Separating".into();
-            g.indeterminate = false;
-        });
-        eng.run(
-            &input,
-            &outputs,
-            overlap.map(|o| o.clamp(1, 8) as usize),
-            |f| set(p, |g| g.fraction = (f.clamp(0.0, 1.0) as f64 * 0.95) as _),
+        let span = (k as f32 / total as f32, (k + 1) as f32 / total as f32);
+        let pass = Pass {
+            engine: &engine,
+            m,
+            ckpt: &ckpt,
+            gpu,
+            overlap,
             cancel,
-        )
+            p,
+            work: &work,
+            names: &names,
+        };
+        let r = pass.run(input, span);
+        if total > 1 {
+            set(p, |g| g.notes.clear());
+        }
+        r
     });
-    match result {
-        Ok(client::RunEnd::Done { .. }) => {}
-        Ok(client::RunEnd::Cancelled) => {
-            let _ = std::fs::remove_dir_all(&work);
-            return Err("Separation cancelled.".into());
-        }
-        Err(client::Error::Gpu(message)) => {
-            set(p, |g| g.gpu_error = true);
-            let _ = std::fs::remove_dir_all(&work);
-            return Err(format!("The graphics card could not be used ({message})."));
-        }
-        Err(e) => {
-            let _ = std::fs::remove_dir_all(&work);
-            return Err(e.to_string());
-        }
-    }
-    set(p, |g| g.status = "Writing results".into());
+    let _ = std::fs::remove_dir_all(&work);
+    let grouped = result?;
+    set(p, |g| {
+        g.status = "Writing results".into();
+        g.notes = grouped
+            .skipped
+            .iter()
+            .map(|l| format!("{l} was silent, so it was not separated (silent in every stem)."))
+            .collect();
+    });
     std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
     let mut outs = Vec::new();
-    for (stem, file) in names.iter().zip(&raw) {
-        let buf = af2_io::decode_file(file)?;
-        let mut back = af2_dsp::resample::resample(&buf, source.rate);
-        for c in &mut back.channels {
-            c.resize(source.frames(), 0.0);
-        }
+    for (stem, buf) in names.iter().zip(&grouped.stems) {
         let dest = unique(out_dir, &format!("{name} ({stem})"));
-        af2_io::write_wav(&dest, &back, af2_io::WavFormat::Float32)?;
+        if buf.num_channels() > 2 {
+            // Kept in the source's speaker layout.
+            let opts = af2_io::export::Options {
+                format: af2_io::export::SampleFormat::F32,
+                dither: false,
+                channel_mask: channels
+                    .mask
+                    .filter(|mk| mk.count_ones() as usize == buf.num_channels()),
+                ..Default::default()
+            };
+            af2_io::export::export_buffer(&dest, buf, &opts, &Default::default())?;
+        } else {
+            af2_io::write_wav(&dest, buf, af2_io::WavFormat::Float32)?;
+        }
         outs.push((stem.clone(), dest));
     }
-    let _ = std::fs::remove_dir_all(&work);
     Ok(outs)
+}
+
+/// What one run of the model needs.
+struct Pass<'a> {
+    engine: &'a Path,
+    m: &'a Model,
+    ckpt: &'a Path,
+    gpu: bool,
+    overlap: Option<u32>,
+    cancel: &'a AtomicBool,
+    p: &'a Shared,
+    work: &'a Path,
+    names: &'a [String],
+}
+
+impl Pass<'_> {
+    /// One run of the model over the stereo `input`: its stems at the
+    /// input's rate and length. Progress moves through `span` of the bar.
+    fn run(&self, input: &AudioBuffer, span: (f32, f32)) -> Result<Vec<AudioBuffer>, String> {
+        let (m, p) = (self.m, self.p);
+        let model_in = af2_dsp::resample::resample(input, m.sample_rate());
+        let input_file = self.work.join("input.wav");
+        af2_io::write_wav(&input_file, &model_in, af2_io::WavFormat::Float32)?;
+        drop(model_in);
+        let raw: Vec<PathBuf> = (0..self.names.len())
+            .map(|k| self.work.join(format!("out{k}.wav")))
+            .collect();
+        let outputs: Vec<client::Output> = if m.stems.is_empty() {
+            vec![
+                client::Output::stems(&raw[0], &[0]),
+                client::Output::without(&raw[1], &[0]),
+            ]
+        } else {
+            raw.iter()
+                .enumerate()
+                .map(|(k, f)| client::Output::stems(f, &[k]))
+                .collect()
+        };
+        let result = with_engine(self.engine, |eng| {
+            let device = if self.gpu { "gpu" } else { "cpu" };
+            let ready = eng
+                .loaded()
+                .is_some_and(|l| l.model == m.id && l.device == device);
+            if !ready {
+                set(p, |g| {
+                    g.status = "Loading the model".into();
+                    g.indeterminate = true;
+                });
+                eng.load(&m.id, &m.spec, self.ckpt, self.gpu)?;
+            }
+            set(p, |g| {
+                g.status = "Separating".into();
+                g.indeterminate = false;
+            });
+            eng.run(
+                &input_file,
+                &outputs,
+                self.overlap.map(|o| o.clamp(1, 8) as usize),
+                |f| {
+                    let f = span.0 + (span.1 - span.0) * f.clamp(0.0, 1.0);
+                    set(p, |g| g.fraction = f * 0.95)
+                },
+                self.cancel,
+            )
+        });
+        match result {
+            Ok(client::RunEnd::Done { .. }) => {}
+            Ok(client::RunEnd::Cancelled) => return Err("Separation cancelled.".into()),
+            Err(client::Error::Gpu(message)) => {
+                set(p, |g| g.gpu_error = true);
+                return Err(format!("The graphics card could not be used ({message})."));
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+        let mut stems = Vec::with_capacity(raw.len());
+        for file in &raw {
+            let buf = af2_io::decode_file(file)?;
+            let mut back = af2_dsp::resample::resample(&buf, input.rate);
+            for c in &mut back.channels {
+                c.resize(input.frames(), 0.0);
+            }
+            stems.push(back);
+        }
+        Ok(stems)
+    }
 }
 
 /// The engine kept for the session (started on first use).

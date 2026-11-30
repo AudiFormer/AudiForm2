@@ -42,6 +42,256 @@ pub struct Mixing {
     live: Vec<(Owner, LaneTarget)>,
     /// Which lane each track shows over its clips (index into its lanes).
     pub shown: HashMap<TrackId, usize>,
+    /// The automation points picked on a track or clip lane.
+    pub points: PointSel,
+}
+
+/// A lane whose points can be picked: track `TrackId`'s lane `usize`,
+/// or clip `ClipId`'s lane `usize` (indexes into their lanes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelLane {
+    Track(TrackId, usize),
+    Clip(af2_core::ClipId, usize),
+}
+
+/// The picked points of one lane (indexes into its points, in order).
+/// A click on a point picks it; Shift+click picks every point from the
+/// last one clicked to this one; Ctrl+click adds or takes away one. A
+/// press anywhere else drops the pick, and so does any change to how
+/// many points the lane has (an undo, a point added or removed).
+#[derive(Debug, Clone, Default)]
+pub struct PointSel {
+    pub lane: Option<SelLane>,
+    pub picked: Vec<usize>,
+    /// The point Shift+click counts from.
+    pub anchor: Option<usize>,
+    /// How many points the lane had when they were picked.
+    n: usize,
+    /// When the pick was made, and the latest and the one before the
+    /// latest press anywhere a lane is drawn (input times).
+    at: f64,
+    last_press: f64,
+    before_press: f64,
+}
+
+impl PointSel {
+    /// Notes a primary press at input time `t` (once per frame, from
+    /// whichever lane sees it first).
+    pub fn note_press(&mut self, t: f64) {
+        if t > self.last_press {
+            self.before_press = self.last_press;
+            self.last_press = t;
+        }
+    }
+
+    /// Picks `picked` of `lane` (which has `n` points) at input time `t`.
+    pub fn set(
+        &mut self,
+        lane: SelLane,
+        picked: Vec<usize>,
+        anchor: Option<usize>,
+        n: usize,
+        t: f64,
+    ) {
+        self.lane = Some(lane);
+        self.picked = picked;
+        self.anchor = anchor;
+        self.n = n;
+        self.at = t;
+    }
+
+    pub fn clear(&mut self) {
+        self.lane = None;
+        self.picked.clear();
+        self.anchor = None;
+    }
+
+    fn of(&self, lane: SelLane, n: usize, since: f64) -> (&[usize], Option<usize>) {
+        if self.lane == Some(lane) && self.n == n && self.at >= since {
+            (&self.picked, self.anchor)
+        } else {
+            (&[], None)
+        }
+    }
+
+    /// The points picked on `lane`, which has `n` points now.
+    pub fn picked(&self, lane: SelLane, n: usize) -> &[usize] {
+        self.of(lane, n, self.last_press).0
+    }
+
+    /// The pick (and its anchor) as it stood before this frame's press.
+    fn before_this_press(&self, lane: SelLane, n: usize) -> (Vec<usize>, Option<usize>) {
+        let (p, a) = self.of(lane, n, self.before_press);
+        (p.to_vec(), a)
+    }
+
+    /// The lane picked, if its pick still stands.
+    fn live_lane(&self) -> Option<SelLane> {
+        self.lane
+            .filter(|_| !self.picked.is_empty() && self.at >= self.last_press)
+    }
+}
+
+/// The points picked after a click on point `i`: just it (plain), every
+/// point from `anchor` (the last one clicked) to it (Shift; with Ctrl
+/// too, added to `sel`), or `sel` with it added or taken away (Ctrl).
+/// Returns the pick, in order, and the new anchor.
+pub fn pick_points(
+    sel: &[usize],
+    anchor: Option<usize>,
+    i: usize,
+    shift: bool,
+    ctrl: bool,
+) -> (Vec<usize>, Option<usize>) {
+    if shift {
+        let a = anchor.unwrap_or(i);
+        let mut out: Vec<usize> = if ctrl { sel.to_vec() } else { Vec::new() };
+        out.extend(a.min(i)..=a.max(i));
+        out.sort_unstable();
+        out.dedup();
+        (out, Some(a))
+    } else if ctrl {
+        let mut out = sel.to_vec();
+        if let Some(k) = out.iter().position(|&x| x == i) {
+            out.remove(k);
+        } else {
+            out.push(i);
+            out.sort_unstable();
+        }
+        (out, Some(i))
+    } else {
+        (vec![i], Some(i))
+    }
+}
+
+/// Moves the points `sel` of `orig` (a lane's points as the drag began)
+/// by `dt` seconds and `dv`: in time as a group, kept inside `t_range`
+/// (the earliest and latest of them stop at its ends), each value kept
+/// inside `v_range`. They pass the points not moving freely: the lane
+/// comes back sorted by time, a moved point landing on a still one's
+/// time going after it when moving later and before it when moving
+/// earlier. Returns the points and, for each point of `orig`, where it
+/// is now.
+pub fn move_points(
+    orig: &[LanePoint],
+    sel: &[usize],
+    dt: f64,
+    dv: f64,
+    t_range: (f64, f64),
+    v_range: (f64, f64),
+) -> (Vec<LanePoint>, Vec<usize>) {
+    let (mut a, mut b) = (f64::INFINITY, f64::NEG_INFINITY);
+    for p in sel.iter().filter_map(|&i| orig.get(i)) {
+        a = a.min(p.time);
+        b = b.max(p.time);
+    }
+    let dt = if a.is_finite() && dt.is_finite() {
+        dt.clamp((t_range.0 - a).min(0.0), (t_range.1 - b).max(0.0))
+    } else {
+        0.0
+    };
+    let dv = if dv.is_finite() { dv } else { 0.0 };
+    let (vlo, vhi) = (v_range.0.min(v_range.1), v_range.0.max(v_range.1));
+    let side = if dt > 0.0 {
+        1
+    } else if dt < 0.0 {
+        -1
+    } else {
+        0
+    };
+    let mut order: Vec<(i32, usize, LanePoint)> = orig
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            if sel.contains(&i) {
+                let q = LanePoint {
+                    time: p.time + dt,
+                    value: (p.value + dv).clamp(vlo, vhi),
+                    curve: p.curve,
+                };
+                (side, i, q)
+            } else {
+                (0, i, *p)
+            }
+        })
+        .collect();
+    order.sort_by(|x, y| {
+        x.2.time
+            .total_cmp(&y.2.time)
+            .then(x.0.cmp(&y.0))
+            .then(x.1.cmp(&y.1))
+    });
+    let mut map = vec![0; orig.len()];
+    for (new, e) in order.iter().enumerate() {
+        map[e.1] = new;
+    }
+    (order.into_iter().map(|e| e.2).collect(), map)
+}
+
+/// Removes the picked points (Delete), as one undo step. False when no
+/// pick stands on a lane that is shown, so Delete does its usual work.
+pub fn delete_picked_points(st: &mut State) -> bool {
+    let Some(lane) = st.mixing.points.live_lane() else {
+        return false;
+    };
+    let mut picked = st.mixing.points.picked.clone();
+    picked.sort_unstable();
+    picked.dedup();
+    let n = st.mixing.points.n;
+    let before = st.session.clone();
+    let label = match lane {
+        SelLane::Track(tid, k) => {
+            let Some(ti) = st.session.track_index(tid) else {
+                return false;
+            };
+            if st.shown_lane(ti) != Some(k) {
+                return false;
+            }
+            let Some(l) = st.session.tracks[ti].lanes.get_mut(k) else {
+                return false;
+            };
+            if l.points.len() != n {
+                return false;
+            }
+            for &i in picked.iter().rev() {
+                if i < l.points.len() {
+                    l.points.remove(i);
+                }
+            }
+            if picked.len() > 1 {
+                "Remove Automation Points"
+            } else {
+                "Remove Automation Point"
+            }
+        }
+        SelLane::Clip(id, k) => {
+            if !crate::clip_lanes::shows_lane(st, id, k) {
+                return false;
+            }
+            let Some((ti, ci)) = st.session.find_clip(id) else {
+                return false;
+            };
+            let Some(l) = st.session.tracks[ti].clips[ci].props.lanes.get_mut(k) else {
+                return false;
+            };
+            if l.points.len() != n {
+                return false;
+            }
+            for &i in picked.iter().rev() {
+                if i < l.points.len() {
+                    l.points.remove(i);
+                }
+            }
+            if picked.len() > 1 {
+                "Remove Clip Automation Points"
+            } else {
+                "Remove Clip Automation Point"
+            }
+        }
+    };
+    st.mixing.points.clear();
+    st.commit_session(label, before);
+    true
 }
 
 impl Mixing {
@@ -260,6 +510,98 @@ impl State {
         self.mixing.shown.insert(id, k);
         self.commit_session("Add Automation Lane", before);
     }
+
+    /// Shows or hides track `ti`'s lanes over its clips. A track with no
+    /// lane yet gets a volume lane, shown.
+    pub fn toggle_lanes(&mut self, ti: usize) {
+        let Some(t) = self.session.tracks.get(ti) else {
+            return;
+        };
+        if t.lanes.is_empty() {
+            self.add_lane(ti, LaneTarget::Volume);
+            return;
+        }
+        let before = self.session.clone();
+        let on = !t.show_lanes;
+        self.session.tracks[ti].show_lanes = on;
+        self.commit_session(if on { "Show Lanes" } else { "Hide Lanes" }, before);
+    }
+
+    /// Whether any track shows its lanes.
+    pub fn any_lanes_shown(&self) -> bool {
+        (0..self.session.tracks.len()).any(|ti| self.shown_lane(ti).is_some())
+    }
+
+    /// Lanes on every track (tracks with none get a volume lane) or off
+    /// on every track, as one step.
+    pub fn set_all_lanes(&mut self, on: bool) {
+        let before = self.session.clone();
+        for t in &mut self.session.tracks {
+            if on && t.lanes.is_empty() {
+                t.lanes.push(Lane::new(LaneTarget::Volume));
+            }
+            t.show_lanes = on;
+        }
+        if self.session.tracks != before.tracks {
+            self.commit_session(
+                if on {
+                    "Show All Lanes"
+                } else {
+                    "Hide All Lanes"
+                },
+                before,
+            );
+        }
+    }
+
+    /// Show/Hide Lanes (L): the selected track's, else every track's.
+    pub fn toggle_selected_lanes(&mut self) {
+        match self
+            .selected_track
+            .and_then(|id| self.session.track_index(id))
+        {
+            Some(ti) => self.toggle_lanes(ti),
+            None => self.toggle_all_lanes(),
+        }
+    }
+
+    /// Show/Hide Lanes on All Tracks (Alt+L): off if any track shows its
+    /// lanes, else on everywhere.
+    pub fn toggle_all_lanes(&mut self) {
+        let on = !self.any_lanes_shown();
+        self.set_all_lanes(on);
+    }
+}
+
+/// The View menu's Multitrack lane items: lanes on the selected track
+/// and on all tracks, and MIDI clips' velocity.
+pub fn view_items(
+    ui: &mut egui::Ui,
+    st: &mut State,
+    km: &crate::keymap::Keymap,
+    cmd: &mut Option<crate::keymap::Cmd>,
+) {
+    use crate::keymap::Cmd;
+    let mt = st.mode == crate::state::Mode::Multitrack;
+    ui.separator();
+    for c in [Cmd::ToggleLanes, Cmd::ToggleAllLanes] {
+        if ui
+            .add_enabled(mt, egui::Button::new(c.label()).shortcut_text(km.text(c)))
+            .clicked()
+        {
+            *cmd = Some(c);
+            ui.close_menu();
+        }
+    }
+    let mut vel = st.prefs.midi_velocity_lines;
+    if ui
+        .checkbox(&mut vel, "MIDI Velocity on Clips")
+        .on_hover_text("Show each MIDI clip's note velocities over it in the Multitrack, to drag (a clip's own lanes menu can still show or hide it)")
+        .changed()
+    {
+        st.prefs.midi_velocity_lines = vel;
+        st.prefs.save();
+    }
 }
 
 /// The value a lane of `target` holds for track `t` now (its control).
@@ -348,10 +690,9 @@ fn effect_param(
         })?;
     if af2_core::plugin::is_plugin(&s.effect) {
         let p = plugin_param(s, *param as u32);
-        let name = p.as_ref().map_or_else(
-            || format!("Control {param}"),
-            |p| p.title.clone(),
-        );
+        let name = p
+            .as_ref()
+            .map_or_else(|| format!("Control {param}"), |p| p.title.clone());
         return Some((name, "", p.map_or(0.0, |p| p.default)));
     }
     if let Some(p) =
@@ -503,9 +844,86 @@ pub fn draw_readout(
     painter.galley(back.min + vec2(3.0, 1.0), galley, Color32::WHITE);
 }
 
-/// Draws track `ti`'s shown lane over its row, and edits it: click adds a
-/// point, drag moves the nearest, right-click removes it. Points being
-/// written show as they are written.
+/// How near (points) the pointer must be to a lane point to grab it.
+/// Points win over everything else under them within this radius (the
+/// clip's title bar, its handles, the row's edges).
+pub const POINT_HIT: f32 = 8.0;
+/// How near (points, up or down) to a lane's line a press adds a point
+/// at the line's value (anywhere along it, over a clip's title bar too);
+/// on empty lane space a press adds one anywhere.
+pub const LINE_HIT: f32 = 6.0;
+
+/// Lane points being dragged: the one pressed (`i`, in `orig`; `cur`,
+/// where it is now), the pointer's offset from it (so it does not jump
+/// to the pointer), whether it moved and whether the press made it; the
+/// lane's points as the press found them, the picked points moving with
+/// it (in `orig`) and the pick's anchor; and whether a plain click on a
+/// point already picked narrows the pick to it on release (not when it
+/// was dragged).
+#[derive(Debug, Clone)]
+pub struct PointGrab {
+    pub i: usize,
+    pub cur: usize,
+    pub off: egui::Vec2,
+    pub moved: bool,
+    pub added: bool,
+    pub orig: Vec<LanePoint>,
+    pub sel: Vec<usize>,
+    pub anchor: Option<usize>,
+    pub narrow: bool,
+}
+
+/// The pointer's Shift and Ctrl (Command on a Mac) for picking points.
+pub fn pick_mods(ui: &egui::Ui) -> (bool, bool) {
+    ui.input(|i| (i.modifiers.shift, i.modifiers.command || i.modifiers.ctrl))
+}
+
+/// What a primary press on point `i` of `lane` (which has `n` points)
+/// picks, given the pick before the press and Shift / Ctrl: the pick,
+/// its anchor, and whether a release without a drag narrows it to `i`
+/// (a plain press on a point already picked keeps the pick, so the
+/// whole pick drags). Stores the pick at input time `t`.
+pub fn press_pick(
+    sel: &mut PointSel,
+    lane: SelLane,
+    n: usize,
+    i: usize,
+    (shift, ctrl): (bool, bool),
+    t: f64,
+) -> (Vec<usize>, Option<usize>, bool) {
+    let (was, anchor) = sel.before_this_press(lane, n);
+    let (picked, anchor, narrow) = if !shift && !ctrl && was.contains(&i) {
+        (was, Some(i), true)
+    } else {
+        let (p, a) = pick_points(&was, anchor, i, shift, ctrl);
+        (p, a, false)
+    };
+    sel.set(lane, picked.clone(), anchor, n, t);
+    (picked, anchor, narrow)
+}
+
+/// The nearest of `pts` (drawn at `at`) within [`POINT_HIT`] of `pos`.
+pub fn nearest_point(
+    pts: &[LanePoint],
+    at: impl Fn(&LanePoint) -> egui::Pos2,
+    pos: egui::Pos2,
+) -> Option<usize> {
+    pts.iter()
+        .enumerate()
+        .map(|(i, p)| (i, at(p).distance(pos)))
+        .filter(|(_, d)| *d <= POINT_HIT)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(i, _)| i)
+}
+
+/// Draws track `ti`'s shown lane over its row, and edits it. A press on
+/// a point grabs it at once and drags it; a press on empty lane space,
+/// or near the line over a clip, adds a point there and keeps dragging
+/// it in the same gesture. Right-click removes a point, double-click
+/// switches it between a ramp and a hold. The clips under the lane stay
+/// movable: by their title bar, and by their body away from the line and
+/// the points. Each gesture is one undo step, taken on release; nothing
+/// is cloned or rebuilt while dragging.
 pub fn lane_overlay(
     ui: &mut egui::Ui,
     st: &mut State,
@@ -518,9 +936,34 @@ pub fn lane_overlay(
         return;
     };
     let th = st.theme.clone();
-    let t = st.session.tracks[ti].clone();
-    let lane = &t.lanes[k];
-    let (lo, hi) = lane_range(&t, &lane.target);
+    // What the lane needs of its track (never the clips themselves).
+    let (lane, slots, shown_value, (lo, hi), tid, auto_label, spans) = {
+        let t = &st.session.tracks[ti];
+        let tempo = &st.session.tempo;
+        let spans: Vec<(f32, f32)> = t
+            .clips
+            .iter()
+            .map(|c| (time_to_x(v, lanes, c.start), time_to_x(v, lanes, c.end())))
+            .chain(t.midi.iter().map(|c| {
+                (
+                    time_to_x(v, lanes, tempo.secs(c.start)),
+                    time_to_x(v, lanes, c.end_secs(tempo)),
+                )
+            }))
+            .collect();
+        let lane = t.lanes[k].clone();
+        let shown = control_value(t, &lane.target);
+        let range = lane_range(t, &lane.target);
+        (
+            lane,
+            lane_slots(t),
+            shown,
+            range,
+            t.id,
+            t.automation.label(),
+            spans,
+        )
+    };
     let area = row.shrink2(vec2(0.0, 6.0));
     // Pan runs left at the top, right at the bottom.
     let flip = drawn_flipped(&lane.target);
@@ -544,9 +987,11 @@ pub fn lane_overlay(
     } else {
         Color32::from_gray(120)
     };
-    painter.rect_filled(area, 0.0, Color32::from_black_alpha(40));
+    // A shade of the theme's own words, not black: black over a pastel
+    // ground turned it brown.
+    painter.rect_filled(area, 0.0, crate::theme::ca(th.text, 24));
     let pts = &lane.points;
-    let shown_value = control_value(&t, &lane.target);
+    let point_at = |p: &LanePoint| pos2(time_to_x(v, lanes, p.time), y_of(p.value));
     let mut line: Vec<egui::Pos2> = Vec::new();
     if pts.is_empty() {
         let y = y_of(shown_value);
@@ -565,11 +1010,10 @@ pub fn lane_overlay(
     }
     painter.add(egui::Shape::line(line, Stroke::new(1.5_f32, col)));
     for p in pts {
-        let at = pos2(time_to_x(v, lanes, p.time), y_of(p.value));
-        painter.circle_filled(at, 3.0, col);
+        draw_point(&painter, point_at(p), p.curve, col);
     }
     // What is being written now.
-    let owner = Owner::Track(t.id);
+    let owner = Owner::Track(tid);
     for (o, tg, draft) in st.mixing.writer.drafts() {
         if o == owner && *tg == lane.target && draft.len() >= 2 {
             let line = draft
@@ -582,127 +1026,297 @@ pub fn lane_overlay(
     painter.text(
         area.left_top() + vec2(4.0, 2.0),
         egui::Align2::LEFT_TOP,
-        format!(
-            "{} ({})",
-            lane_label_in(&lane_slots(&t), &lane.target),
-            t.automation.label()
-        ),
+        format!("{} ({})", lane_label_in(&slots, &lane.target), auto_label),
         egui::FontId::proportional(10.0),
         col,
     );
 
     // Editing.
-    let id = egui::Id::new(("af2-lane", t.id, k));
-    let resp = ui.interact(area.intersect(lanes), id, Sense::click_and_drag());
-    let near = |pos: egui::Pos2| {
-        pts.iter()
-            .enumerate()
-            .map(|(i, p)| {
-                let at = pos2(time_to_x(v, lanes, p.time), y_of(p.value));
-                (i, at.distance(pos))
-            })
-            .filter(|(_, d)| *d < 7.0)
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(i, _)| i)
+    let id = egui::Id::new(("af2-lane", tid, k));
+    let grab_key = id.with("grab");
+    let before_key = id.with("before");
+    let me = SelLane::Track(tid, k);
+    let near = |pos: egui::Pos2| nearest_point(pts, point_at, pos);
+    // Where a press would land: on a point (always), on the line (always,
+    // over a clip's title bar too, so a line run along the top or bottom
+    // of the lane takes points), or anywhere on lane space with no clip;
+    // never on a clip's title bar or its body away from the line (those
+    // move the clip).
+    let edit_rect = lanes.intersect(row);
+    // The line's value under `pos` when `pos` is within reach of it.
+    let on_line = |pos: egui::Pos2| -> Option<f64> {
+        if !edit_rect.contains(pos) {
+            return None;
+        }
+        let t = x_to_time(v, lanes, pos.x);
+        let at = lane.value_at(t).unwrap_or(shown_value).clamp(lo, hi);
+        ((pos.y - y_of(at)).abs() <= LINE_HIT).then_some(at)
     };
-    let drag_key = id.with("drag");
-    let before = st.session.clone();
-    let mut edited = false;
-    if resp.drag_started() {
-        if let Some(pos) = resp.interact_pointer_pos() {
-            let i = near(pos);
-            ui.data_mut(|d| d.insert_temp(drag_key, i.map(|i| (i, before.clone()))));
+    let wants = |pos: egui::Pos2| -> bool {
+        if !edit_rect.contains(pos) {
+            return false;
+        }
+        if near(pos).is_some() || on_line(pos).is_some() {
+            return true;
+        }
+        if !area.contains(pos) {
+            return false;
+        }
+        !spans
+            .iter()
+            .any(|(x0, x1)| pos.x >= *x0 && pos.x <= x1.max(x0 + 2.0))
+    };
+    let mut grab: Option<PointGrab> = ui.data(|d| d.get_temp(grab_key));
+    let (hover, down, origin, latest, primary_pressed, now_t) = ui.input(|i| {
+        (
+            i.pointer.hover_pos(),
+            i.pointer.primary_down(),
+            i.pointer.press_origin(),
+            i.pointer.latest_pos(),
+            i.pointer.primary_pressed(),
+            i.time,
+        )
+    });
+    // A press anywhere drops the pick, unless it lands on a point.
+    if primary_pressed {
+        st.mixing.points.note_press(now_t);
+    }
+    // The picked points, ringed.
+    let sel_col = Color32::from_rgb(th.text[0], th.text[1], th.text[2]);
+    for &i in st.mixing.points.picked(me, pts.len()) {
+        if let Some(p) = pts.get(i) {
+            painter.circle_stroke(point_at(p), 4.5, Stroke::new(1.5_f32, sel_col));
         }
     }
-    let dragging: Option<(usize, Session)> = ui.data(|d| d.get_temp(drag_key)).flatten();
-    if let (Some((i, _)), true, Some(pos)) = (
-        dragging.as_ref(),
-        resp.dragged(),
-        resp.interact_pointer_pos(),
-    ) {
-        let value = drag_value(
-            ui,
-            &lane_slots(&t),
-            &lane.target,
-            val_of(pos.y),
-            area.height() as f64 / (hi - lo).max(1e-9),
-        );
-        let lane = &mut st.session.tracks[ti].lanes[k];
-        if let Some(p) = lane.points.get_mut(*i) {
-            p.time = x_to_time(v, lanes, pos.x).max(0.0);
-            p.value = value;
-        }
-        // Keep it between its neighbours.
-        let (prev, next) = (
-            i.checked_sub(1)
-                .and_then(|j| lane.points.get(j))
-                .map(|p| p.time),
-            lane.points.get(i + 1).map(|p| p.time),
-        );
-        if let Some(p) = lane.points.get_mut(*i) {
-            if let Some(a) = prev {
-                p.time = p.time.max(a);
-            }
-            if let Some(b) = next {
-                p.time = p.time.min(b);
-            }
-        }
+    // The lane takes the pointer only where it edits (and only with the
+    // Move tool), so the clips under it can be grabbed everywhere else.
+    let claim = grab.is_some()
+        || ui.ctx().is_being_dragged(id)
+        || (st.tool == crate::state::Tool::Move && hover.is_some_and(|hp| wants(hp)));
+    if !claim {
+        return;
     }
-    // The value of the point being dragged, beside it.
-    if let (Some((i, _)), true) = (dragging.as_ref(), resp.dragged()) {
-        if let Some(p) = st.session.tracks[ti].lanes[k].points.get(*i) {
-            let at = pos2(time_to_x(v, lanes, p.time), y_of(p.value));
-            draw_readout(
-                &painter,
-                &th,
-                at,
-                lane_value_text_in(&lane_slots(&t), &lane.target, p.value),
-                lanes.intersect(row),
-            );
-        }
-    }
-    if resp.drag_stopped() {
-        if let Some((_, b)) = dragging {
-            st.commit_session("Move Automation Point", b);
-        }
-        ui.data_mut(|d| d.remove::<Option<(usize, Session)>>(drag_key));
-    }
-    if resp.clicked() {
-        if let Some(pos) = resp.interact_pointer_pos() {
-            if near(pos).is_none() {
-                let lane = &mut st.session.tracks[ti].lanes[k];
-                lane.points.push(LanePoint {
-                    time: x_to_time(v, lanes, pos.x).max(0.0),
-                    value: val_of(pos.y),
-                    curve: Curve::Linear,
+    let resp = ui.interact(edit_rect, id, Sense::click_and_drag());
+    // Pressed: pick the point there and grab the pick, or add a point
+    // (picked alone) and grab it.
+    if primary_pressed && resp.is_pointer_button_down_on() && grab.is_none() {
+        if let Some(pos) = origin.or(hover) {
+            let before = st.session.clone();
+            let g = match near(pos) {
+                Some(i) => {
+                    let mods = pick_mods(ui);
+                    let (sel, anchor, narrow) =
+                        press_pick(&mut st.mixing.points, me, pts.len(), i, mods, now_t);
+                    // A Ctrl+click that takes a point away grabs nothing.
+                    sel.contains(&i).then(|| PointGrab {
+                        i,
+                        cur: i,
+                        off: point_at(&pts[i]) - pos,
+                        moved: false,
+                        added: false,
+                        orig: pts.clone(),
+                        sel,
+                        anchor,
+                        narrow,
+                    })
+                }
+                None => {
+                    // On the line: at the line's value (so a press beside a
+                    // line at the top or bottom does not nudge it).
+                    let p = LanePoint {
+                        time: x_to_time(v, lanes, pos.x).max(0.0),
+                        value: on_line(pos).unwrap_or_else(|| val_of(pos.y)),
+                        curve: Curve::Linear,
+                    };
+                    let lane = &mut st.session.tracks[ti].lanes[k];
+                    lane.points.push(p);
+                    lane.sort();
+                    let i = lane
+                        .points
+                        .iter()
+                        .position(|q| q.time == p.time && q.value == p.value)
+                        .unwrap_or(0);
+                    let orig = lane.points.clone();
+                    st.mixing
+                        .points
+                        .set(me, vec![i], Some(i), orig.len(), now_t);
+                    mark_added(ui, id);
+                    Some(PointGrab {
+                        i,
+                        cur: i,
+                        off: egui::Vec2::ZERO,
+                        moved: false,
+                        added: true,
+                        orig,
+                        sel: vec![i],
+                        anchor: Some(i),
+                        narrow: false,
+                    })
+                }
+            };
+            st.selected_track = Some(tid);
+            if let Some(g) = g {
+                ui.data_mut(|d| {
+                    d.insert_temp(before_key, before);
+                    d.insert_temp(grab_key, g.clone());
                 });
-                lane.sort();
-                edited = true;
+                grab = Some(g);
             }
         }
     }
-    if resp.secondary_clicked() {
-        if let Some(i) = resp.interact_pointer_pos().and_then(near) {
-            st.session.tracks[ti].lanes[k].points.remove(i);
-            edited = true;
+    // Held: the pick follows the pointer from its first move, passing
+    // the points not picked.
+    let mut readout: Option<(egui::Pos2, f64)> = None;
+    if let (Some(g), true, Some(pos)) = (grab.as_mut(), down, latest) {
+        if g.moved || origin.is_some_and(|o| o != pos) {
+            g.moved = true;
+            let at = pos + g.off;
+            let value = drag_value(
+                ui,
+                &slots,
+                &lane.target,
+                val_of(at.y),
+                area.height() as f64 / (hi - lo).max(1e-9),
+            );
+            let o = g.orig[g.i];
+            let t = x_to_time(v, lanes, at.x).max(0.0);
+            let (moved, map) = move_points(
+                &g.orig,
+                &g.sel,
+                t - o.time,
+                value - o.value,
+                (0.0, f64::INFINITY),
+                (lo, hi),
+            );
+            g.cur = map[g.i];
+            let p = moved[g.cur];
+            readout = Some((point_at(&p), p.value));
+            let n = moved.len();
+            st.session.tracks[ti].lanes[k].points = moved;
+            let sel = g.sel.iter().map(|&i| map[i]).collect();
+            let anchor = g.anchor.and_then(|a| map.get(a).copied());
+            st.mixing.points.set(me, sel, anchor, n, now_t);
+            ui.data_mut(|d| d.insert_temp(grab_key, g.clone()));
         }
     }
-    if resp.double_clicked() {
-        if let Some(i) = resp.interact_pointer_pos().and_then(near) {
+    // Let go: one undo step for the whole gesture.
+    if let (Some(g), false) = (grab.clone(), down) {
+        ui.data_mut(|d| d.remove::<PointGrab>(grab_key));
+        let before: Option<Session> = ui.data_mut(|d| d.remove_temp(before_key));
+        if g.narrow && !g.moved {
+            let n = st.session.tracks[ti].lanes[k].points.len();
+            st.mixing.points.set(me, vec![g.i], Some(g.i), n, now_t);
+        }
+        if let Some(b) = before {
+            let changed = b.tracks.get(ti).map(|t| &t.lanes) != Some(&st.session.tracks[ti].lanes);
+            if g.added {
+                st.commit_session("Add Automation Point", b);
+            } else if g.moved && changed {
+                st.commit_session(
+                    if g.sel.len() > 1 {
+                        "Move Automation Points"
+                    } else {
+                        "Move Automation Point"
+                    },
+                    b,
+                );
+            }
+        }
+        grab = None;
+    }
+    let now = st.session.tracks[ti].lanes[k].points.clone();
+    let near_now = |pos: egui::Pos2| nearest_point(&now, point_at, pos);
+    let mut removed = false;
+    if grab.is_none() && resp.secondary_clicked() {
+        if let Some(i) = resp.interact_pointer_pos().and_then(near_now) {
+            let before = st.session.clone();
+            st.session.tracks[ti].lanes[k].points.remove(i);
+            st.commit_session("Remove Automation Point", before);
+            removed = true;
+        }
+    }
+    // The second click of a double-click that added a point lands on that
+    // new point: it stays a ramp (only a double-click on a point already
+    // there makes it hold).
+    if !removed && resp.double_clicked() && !just_added(ui, id) {
+        if let Some(i) = resp.interact_pointer_pos().and_then(near_now) {
+            let before = st.session.clone();
             let p = &mut st.session.tracks[ti].lanes[k].points[i];
             p.curve = match p.curve {
                 Curve::Linear => Curve::Hold,
                 _ => Curve::Linear,
             };
-            edited = true;
+            st.commit_session("Edit Automation", before);
         }
     }
-    if edited {
-        st.commit_session("Edit Automation", before);
+    // The point under the pointer (or held), ringed, and a held point's
+    // value beside it.
+    let hot = if removed {
+        None
+    } else {
+        grab.as_ref()
+            .map(|g| g.cur)
+            .or_else(|| hover.and_then(near_now))
+    };
+    if let Some(p) = hot.and_then(|i| now.get(i)) {
+        painter.circle_stroke(point_at(p), 5.5, Stroke::new(1.5_f32, col));
     }
-    resp.on_hover_text(
-        "Click: add a point. Drag: move one (it snaps to the default; hold Alt to move freely). Right-click: remove. Double-click: hold or ramp.",
-    );
+    if let Some((at, value)) = readout {
+        draw_readout(
+            &painter,
+            &th,
+            at,
+            lane_value_text_in(&slots, &lane.target, value),
+            lanes.intersect(row),
+        );
+    }
+    if resp.hovered() || grab.is_some() {
+        ui.ctx().set_cursor_icon(if grab.is_some() {
+            egui::CursorIcon::Grabbing
+        } else if hot.is_some() {
+            egui::CursorIcon::Grab
+        } else {
+            egui::CursorIcon::Crosshair
+        });
+    }
+    if grab.is_none() {
+        resp.on_hover_text(
+            "Press on a point to pick and drag it (it snaps to the default; hold Alt to move \
+             freely). Shift+click picks every point from the last one clicked; Ctrl+click picks \
+             or drops one; dragging a picked point moves them all, and Delete removes them. \
+             Press on the line anywhere, or on empty lane space, to add a point and drag it. \
+             Right-click: remove. Double-click: hold or ramp. Clips move by their title bar or \
+             their body away from the line.",
+        );
+    }
+}
+
+/// How long after a click adds a point a double-click still counts as the
+/// same gesture (seconds).
+const ADD_GESTURE_SECS: f64 = 0.6;
+
+/// Notes that a click on lane `id` has just added a point.
+pub fn mark_added(ui: &egui::Ui, id: egui::Id) {
+    let now = ui.input(|i| i.time);
+    ui.data_mut(|d| d.insert_temp(id.with("added-at"), now));
+}
+
+/// Whether lane `id` added a point in the click just before this one (a
+/// double-click meant to add a point, not to make it hold). Forgets it.
+pub fn just_added(ui: &egui::Ui, id: egui::Id) -> bool {
+    let now = ui.input(|i| i.time);
+    let at: Option<f64> = ui.data_mut(|d| d.remove_temp(id.with("added-at")));
+    at.is_some_and(|t| now - t <= ADD_GESTURE_SECS)
+}
+
+/// A lane point: a dot that ramps to the next point, or a square that
+/// holds its value until the next point (so a hold never hides).
+pub fn draw_point(painter: &egui::Painter, at: egui::Pos2, curve: Curve, col: Color32) {
+    if curve == Curve::Hold {
+        painter.rect_filled(egui::Rect::from_center_size(at, vec2(6.0, 6.0)), 0.0, col);
+    } else {
+        painter.circle_filled(at, 3.0, col);
+    }
 }
 
 /// Menu entries to add and show lanes for track `ti`: volume, pan, and
@@ -735,7 +1349,11 @@ pub fn lanes_menu(ui: &mut egui::Ui, st: &mut State, ti: usize) {
     // A MIDI track's instrument plug-in, then each plug-in in the chain:
     // their own controls, by the names the plug-in gives them.
     if t.kind == TrackKind::Midi {
-        if let Some(s) = t.instrument_plugin.as_ref().filter(|s| is_plugin(&s.effect)) {
+        if let Some(s) = t
+            .instrument_plugin
+            .as_ref()
+            .filter(|s| is_plugin(&s.effect))
+        {
             let title = format!("Instrument: {}", crate::plugins::slot_name(s));
             if let Some(id) = plugin_lane_menu(ui, &title, s, ti, &has) {
                 pick = Some(plugin_target(s, id, PENDING_INSTRUMENT));
@@ -835,7 +1453,10 @@ fn plugin_in<'a>(
 
 /// The plug-in slot with id `slot` on track `t` (chain or instrument).
 fn plugin_slot_of<'a>(t: &'a af2_core::Track, slot: &str) -> Option<&'a af2_core::EffectSlot> {
-    let inst = t.instrument_plugin.iter().filter(|_| t.kind == TrackKind::Midi);
+    let inst = t
+        .instrument_plugin
+        .iter()
+        .filter(|_| t.kind == TrackKind::Midi);
     t.chain
         .iter()
         .chain(inst)
@@ -1090,5 +1711,212 @@ mod plugin_lane_tests {
         assert_eq!(plugin_value_text(Some(&info(3)), 2.0 / 3.0), "Step 3 of 4");
         assert_eq!(plugin_value_text(Some(&info(0)), 0.5), "50.0 %");
         assert_eq!(plugin_value_text(None, 1.5), "100.0 %");
+    }
+}
+
+#[cfg(test)]
+mod automation_tests {
+    use super::*;
+
+    fn one_track() -> (State, TrackId) {
+        let mut st = State::new();
+        st.session = Session::new("t", 48_000, 0);
+        st.mode = crate::state::Mode::Multitrack;
+        let id = st.add_track_kind(TrackKind::Audio);
+        (st, id)
+    }
+
+    #[test]
+    fn lanes_are_added_once_and_the_one_added_shows() {
+        let (mut st, _) = one_track();
+        assert_eq!(st.shown_lane(0), None);
+        st.add_lane(0, LaneTarget::Volume);
+        assert_eq!(st.shown_lane(0), Some(0));
+        st.add_lane(0, LaneTarget::Pan);
+        assert_eq!(st.shown_lane(0), Some(1));
+        // Volume again: shown, not added twice.
+        st.add_lane(0, LaneTarget::Volume);
+        assert_eq!(st.session.tracks[0].lanes.len(), 2);
+        assert_eq!(st.shown_lane(0), Some(0));
+        st.undo();
+        st.undo();
+        assert_eq!(st.session.tracks[0].lanes.len(), 1);
+        // A lane index left from before a lane went: the last one shows.
+        st.mixing.shown.insert(st.session.tracks[0].id, 5);
+        assert_eq!(st.shown_lane(0), Some(0));
+        // Hidden lanes, or a track that is not there.
+        st.session.tracks[0].show_lanes = false;
+        assert_eq!(st.shown_lane(0), None);
+        assert_eq!(st.shown_lane(9), None);
+        st.add_lane(9, LaneTarget::Volume);
+    }
+
+    #[test]
+    fn a_write_pass_goes_into_the_lane_as_one_undo_step() {
+        let (mut st, id) = one_track();
+        st.session.tracks[0].automation = AutomationMode::Write;
+        st.session.tracks[0].volume_db = -3.0;
+        let steps = |st: &State| st.session_history.undo_label().map(str::to_string);
+        let before_label = steps(&st);
+        // Play from 1 s: Write takes every lane from the start.
+        st.auto_start(1.0);
+        assert!(st.mixing.pass_open());
+        // Moves while writing (as the fader would make them).
+        let o = Owner::Track(id);
+        st.mixing.writer.moved(
+            o,
+            LaneTarget::Volume,
+            AutomationMode::Write,
+            -10.0,
+            2.0,
+            0.1,
+        );
+        st.mixing
+            .writer
+            .moved(o, LaneTarget::Volume, AutomationMode::Write, -6.0, 3.0, 0.2);
+        // A fader moved meanwhile joins the pass's step rather than its own.
+        let b = st.session.clone();
+        st.session.tracks[0].pan = 0.5;
+        st.commit_live("Pan", b);
+        assert_eq!(steps(&st), before_label, "no step of its own");
+        st.auto_stop(4.0);
+        assert!(!st.mixing.pass_open());
+        assert_eq!(steps(&st).as_deref(), Some("Write Automation"));
+        let vol = st.session.tracks[0]
+            .lanes
+            .iter()
+            .find(|l| l.target == LaneTarget::Volume)
+            .expect("a volume lane");
+        assert_eq!(vol.value_at(1.0), Some(-3.0));
+        assert!((vol.value_at(2.0).unwrap() + 10.0).abs() < 1e-9);
+        assert!((vol.value_at(3.5).unwrap() + 6.0).abs() < 1e-9);
+        assert!(
+            st.session.tracks[0]
+                .lanes
+                .iter()
+                .any(|l| l.target == LaneTarget::Pan),
+            "Write writes pan too"
+        );
+        st.undo();
+        assert!(
+            st.session.tracks[0].lanes.is_empty(),
+            "one undo takes the pass back"
+        );
+        // Read mode: nothing is written.
+        st.session.tracks[0].automation = AutomationMode::Read;
+        st.auto_start(0.0);
+        assert!(!st.mixing.pass_open());
+        st.auto_stop(2.0);
+        assert!(st.session.tracks[0].lanes.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod point_pick_tests {
+    use super::*;
+
+    fn pts(times: &[f64]) -> Vec<LanePoint> {
+        times
+            .iter()
+            .map(|&t| LanePoint {
+                time: t,
+                value: t * 10.0,
+                curve: Curve::Linear,
+            })
+            .collect()
+    }
+
+    fn times(p: &[LanePoint]) -> Vec<f64> {
+        p.iter().map(|p| p.time).collect()
+    }
+
+    #[test]
+    fn shift_picks_a_run_and_ctrl_picks_or_drops_one() {
+        // A plain click: just that point.
+        let (s, a) = pick_points(&[1, 2], Some(1), 4, false, false);
+        assert_eq!((s, a), (vec![4], Some(4)));
+        // Shift: every point from the last one clicked, both ends in,
+        // either way round; the anchor stays.
+        let (s, a) = pick_points(&[1], Some(1), 4, true, false);
+        assert_eq!((s, a), (vec![1, 2, 3, 4], Some(1)));
+        let (s, a) = pick_points(&[5], Some(5), 2, true, false);
+        assert_eq!((s, a), (vec![2, 3, 4, 5], Some(5)));
+        // Shift again from the same anchor replaces the run.
+        let (s, _) = pick_points(&[1, 2, 3, 4], Some(1), 2, true, false);
+        assert_eq!(s, vec![1, 2]);
+        // Shift with nothing clicked yet: just the point.
+        assert_eq!(pick_points(&[], None, 3, true, false).0, vec![3]);
+        // Ctrl: one more, or one fewer.
+        let (s, a) = pick_points(&[1, 4], Some(4), 2, false, true);
+        assert_eq!((s, a), (vec![1, 2, 4], Some(2)));
+        let (s, _) = pick_points(&[1, 2, 4], Some(2), 2, false, true);
+        assert_eq!(s, vec![1, 4]);
+        // Ctrl+Shift adds the run to the pick.
+        let (s, _) = pick_points(&[0], Some(3), 5, true, true);
+        assert_eq!(s, vec![0, 3, 4, 5]);
+    }
+
+    #[test]
+    fn a_press_on_a_picked_point_keeps_the_pick_to_drag_it() {
+        let mut sel = PointSel::default();
+        let lane = SelLane::Track(1, 0);
+        sel.note_press(1.0);
+        press_pick(&mut sel, lane, 6, 1, (false, false), 1.0);
+        sel.note_press(2.0);
+        let (p, _, narrow) = press_pick(&mut sel, lane, 6, 4, (true, false), 2.0);
+        assert_eq!((p, narrow), (vec![1, 2, 3, 4], false));
+        // A plain press on a picked point keeps them all (narrowed to it
+        // on a release without a drag).
+        sel.note_press(3.0);
+        let (p, a, narrow) = press_pick(&mut sel, lane, 6, 2, (false, false), 3.0);
+        assert_eq!((p, a, narrow), (vec![1, 2, 3, 4], Some(2), true));
+        assert_eq!(sel.picked(lane, 6), &[1, 2, 3, 4]);
+        // A press elsewhere drops the pick, as does a change in how many
+        // points the lane has.
+        assert!(sel.picked(lane, 7).is_empty());
+        sel.note_press(4.0);
+        assert!(sel.picked(lane, 6).is_empty());
+        // And for Shift on the next press on a point.
+        sel.note_press(5.0);
+        let (p, _, _) = press_pick(&mut sel, lane, 6, 5, (true, false), 5.0);
+        assert_eq!(p, vec![5]);
+    }
+
+    #[test]
+    fn dragged_points_pass_still_ones_and_the_lane_stays_sorted() {
+        let orig = pts(&[1.0, 2.0, 3.0, 4.0]);
+        // Point 0 dragged past points 1 and 2.
+        let (p, map) = move_points(&orig, &[0], 2.5, 0.0, (0.0, 10.0), (-100.0, 100.0));
+        assert_eq!(times(&p), vec![2.0, 3.0, 3.5, 4.0]);
+        assert_eq!(map, vec![2, 0, 1, 3]);
+        assert_eq!(p[map[0]].value, 10.0, "the moved point is the one at 3.5");
+        // Dragged back, it lands where it was (from the drag's start).
+        let (p, map) = move_points(&orig, &[0], 0.0, 0.0, (0.0, 10.0), (-100.0, 100.0));
+        assert_eq!((times(&p), map), (times(&orig), vec![0, 1, 2, 3]));
+        // Two picked points move as one, past the one between and after.
+        let (p, map) = move_points(&orig, &[0, 2], 1.6, 5.0, (0.0, 10.0), (-100.0, 100.0));
+        assert_eq!(times(&p), vec![2.0, 2.6, 4.0, 4.6]);
+        assert_eq!((map[0], map[2]), (1, 3));
+        assert_eq!((p[1].value, p[3].value), (15.0, 35.0));
+        // Landing on a still point's time: after it moving later, before
+        // it moving earlier.
+        let (_, map) = move_points(&orig, &[0], 1.0, 0.0, (0.0, 10.0), (-100.0, 100.0));
+        assert_eq!(map[0], 1);
+        let (_, map) = move_points(&orig, &[3], -1.0, 0.0, (0.0, 10.0), (-100.0, 100.0));
+        assert_eq!(map[3], 2);
+    }
+
+    #[test]
+    fn a_dragged_pick_stops_at_the_ends_as_a_group_and_values_stay_in_range() {
+        let orig = pts(&[1.0, 2.0, 3.0, 4.0]);
+        // Earlier than 0 stops with the earliest picked point at 0.
+        let (p, map) = move_points(&orig, &[1, 2], -5.0, 0.0, (0.0, 10.0), (-100.0, 100.0));
+        assert_eq!((p[map[1]].time, p[map[2]].time), (0.0, 1.0));
+        // Later than the end stops with the latest at the end.
+        let (p, map) = move_points(&orig, &[1, 2], 50.0, 0.0, (0.0, 5.0), (-100.0, 100.0));
+        assert_eq!((p[map[1]].time, p[map[2]].time), (4.0, 5.0));
+        // Each value is kept in range by itself.
+        let (p, map) = move_points(&orig, &[0, 3], 0.0, 70.0, (0.0, 10.0), (0.0, 100.0));
+        assert_eq!((p[map[0]].value, p[map[3]].value), (80.0, 100.0));
     }
 }

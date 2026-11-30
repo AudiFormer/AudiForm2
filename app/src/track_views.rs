@@ -42,6 +42,33 @@ pub const MASTER_H: f32 = 76.0;
 
 /// A small lit-arc dial with its value beside it. Drag up/down (or
 /// sideways) to turn, Shift for fine steps, double-click for `default`.
+/// Where `v` sits on a dial's turn, 0 to 1, with `default` at the top (0.5).
+pub fn dial_pos(v: f32, lo: f32, hi: f32, default: f32) -> f32 {
+    let d = default.clamp(lo, hi);
+    if v <= d {
+        if d - lo < 1e-9 {
+            0.5
+        } else {
+            0.5 * ((v - lo) / (d - lo)).clamp(0.0, 1.0)
+        }
+    } else if hi - d < 1e-9 {
+        0.5
+    } else {
+        0.5 + 0.5 * ((v - d) / (hi - d)).clamp(0.0, 1.0)
+    }
+}
+
+/// The value at turn `f` (0 to 1) of a dial: the inverse of [`dial_pos`].
+pub fn dial_value(f: f32, lo: f32, hi: f32, default: f32) -> f32 {
+    let d = default.clamp(lo, hi);
+    let f = f.clamp(0.0, 1.0);
+    if f <= 0.5 {
+        lo + (d - lo) * (f / 0.5)
+    } else {
+        d + (hi - d) * ((f - 0.5) / 0.5)
+    }
+}
+
 pub fn dial(
     ui: &mut egui::Ui,
     value: &mut f32,
@@ -67,9 +94,15 @@ pub fn dial(
         let dv = resp.drag_delta();
         let px = dv.x - dv.y;
         if px != 0.0 {
-            let span = hi - lo;
-            let step = span / if fine { 900.0 } else { 180.0 };
-            let nv = (*value + px * step).clamp(lo, hi);
+            // Dragged along the knob's turn, so each half (below and above
+            // the default) takes the same travel.
+            let step = 1.0 / if fine { 900.0 } else { 180.0 };
+            let nv = dial_value(
+                dial_pos(*value, lo, hi, default) + px * step,
+                lo,
+                hi,
+                default,
+            );
             if nv != *value {
                 *value = nv;
                 resp.mark_changed();
@@ -85,8 +118,10 @@ pub fn dial(
     let rad = d * 0.42;
     let a0 = std::f32::consts::PI * 0.75;
     let sweep = std::f32::consts::PI * 1.5;
-    let f = ((*value - lo) / (hi - lo).max(1e-9)).clamp(0.0, 1.0);
-    let fd = ((default - lo) / (hi - lo).max(1e-9)).clamp(0.0, 1.0);
+    // The default sits at 12 o'clock: below it fills the left half of the
+    // turn, above it the right half.
+    let f = dial_pos(*value, lo, hi, default);
+    let fd = dial_pos(default, lo, hi, default);
     let arc = |from: f32, to: f32| -> Vec<egui::Pos2> {
         let n = 24;
         (0..=n)
@@ -156,7 +191,12 @@ pub fn button_symbol(p: &egui::Painter, r: Rect, label: &str, col: egui::Color32
                 col,
             );
             p.add(egui::Shape::convex_polygon(
-                vec![at(-0.24, -0.16), at(0.02, -0.4), at(0.02, 0.4), at(-0.24, 0.16)],
+                vec![
+                    at(-0.24, -0.16),
+                    at(0.02, -0.4),
+                    at(0.02, 0.4),
+                    at(-0.24, 0.16),
+                ],
                 col,
                 Stroke::NONE,
             ));
@@ -198,6 +238,18 @@ pub fn button_symbol(p: &egui::Painter, r: Rect, label: &str, col: egui::Color32
 }
 
 fn letter(ui: &mut egui::Ui, on: bool, label: &str, col: [u8; 3], tip: &str, th: &Theme) -> bool {
+    letter_resp(ui, on, label, col, tip, th).clicked()
+}
+
+/// [`letter`], giving its response (for a right-click menu on it).
+fn letter_resp(
+    ui: &mut egui::Ui,
+    on: bool,
+    label: &str,
+    col: [u8; 3],
+    tip: &str,
+    th: &Theme,
+) -> Response {
     let w = if label.chars().count() > 1 && !matches!(label, "Mono" | "Mo") {
         22.0
     } else {
@@ -236,15 +288,21 @@ fn letter(ui: &mut egui::Ui, on: bool, label: &str, col: [u8; 3], tip: &str, th:
         c(th.text_dim)
     };
     if !button_symbol(p, r, label, ink) {
-        p.text(r.center(), Align2::CENTER_CENTER, label, FontId::proportional(10.0), ink);
+        p.text(
+            r.center(),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::proportional(10.0),
+            ink,
+        );
     }
-    resp.on_hover_text(tip).clicked()
+    resp.on_hover_text(tip)
 }
 
-/// The pre-render button on a track's header: a little render icon,
-/// outlined while off; filling with amber as the render goes; green with a
-/// tick once the rendered track is what plays. Any change to the track
-/// takes the tick away and the render runs again.
+/// The pre-render button on a track's header, beside polarity: the letter
+/// "R", outlined while off; filling with amber as the render goes; filled
+/// green (pressed) once the rendered track is what plays. Any change to
+/// the track takes the green away and the render runs again.
 fn prerender_key(
     ui: &mut egui::Ui,
     status: Option<crate::prerender::Status>,
@@ -252,11 +310,15 @@ fn prerender_key(
     th: &Theme,
 ) -> bool {
     use crate::prerender::Status;
-    let (r, resp) = ui.allocate_exact_size(vec2(20.0, 16.0), Sense::click());
+    let (r, resp) = ui.allocate_exact_size(vec2(17.0, 16.0), Sense::click());
     let p = ui.painter();
     let hot = resp.hovered();
     let rgb = crate::prerender::status_rgb(status).unwrap_or(th.accent);
-    let round = if th.bevel.is_some() { Rounding::ZERO } else { Rounding::same(2.0) };
+    let round = if th.bevel.is_some() {
+        Rounding::ZERO
+    } else {
+        Rounding::same(2.0)
+    };
     if th.bevel.is_some() {
         p.rect_filled(r, 0.0, c(th.panel_raised));
         crate::skin::bevel(p, r, th, status == Some(Status::Ready));
@@ -274,8 +336,13 @@ fn prerender_key(
             let mut fill = r;
             fill.set_right(r.left() + r.width() * f);
             p.rect_filled(fill, round, ca(rgb, 170));
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
-            if hot { c(th.text) } else { c(rgb) }
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(150));
+            if hot {
+                c(th.text)
+            } else {
+                c(rgb)
+            }
         }
         Some(Status::Waiting) => c(rgb),
         None if hot => c(th.text),
@@ -289,25 +356,16 @@ fn prerender_key(
         };
         p.rect_stroke(r, round, Stroke::new(1.0_f32, edge));
     }
-    if status == Some(Status::Ready) {
-        // A tick.
-        let a = pos2(r.left() + 5.0, r.center().y);
-        let b = pos2(r.left() + 8.5, r.bottom() - 4.0);
-        let e = pos2(r.right() - 5.0, r.top() + 4.0);
-        p.line_segment([a, b], Stroke::new(1.8_f32, ink));
-        p.line_segment([b, e], Stroke::new(1.8_f32, ink));
-    } else {
-        // A wave going into a block: the track rendered to a file.
-        let y = r.center().y;
-        let x0 = r.left() + 3.5;
-        let pts: Vec<egui::Pos2> = (0..=5)
-            .map(|k| pos2(x0 + k as f32 * 1.5, y + if k % 2 == 0 { -3.0 } else { 3.0 }))
-            .collect();
-        p.add(egui::Shape::line(pts, Stroke::new(1.2_f32, ink)));
-        let blk = Rect::from_min_max(pos2(r.right() - 8.0, y - 4.0), pos2(r.right() - 3.5, y + 4.0));
-        p.rect_stroke(blk, 1.0, Stroke::new(1.2_f32, ink));
-    }
-    resp.on_hover_text(prerender_tip(status, progress)).clicked()
+    // The letter (drawn as text: "R" alone is the arm button's dot).
+    p.text(
+        r.center(),
+        Align2::CENTER_CENTER,
+        "R",
+        FontId::proportional(10.0),
+        ink,
+    );
+    resp.on_hover_text(prerender_tip(status, progress))
+        .clicked()
 }
 
 /// The pre-render button's tooltip, in its state.
@@ -408,9 +466,20 @@ fn click_monitor(ui: &egui::Ui, st: &mut State, ti: usize, mods: egui::Modifiers
     } else {
         st.session.tracks[ti].monitor = on;
     }
-    st.commit_live(if on { "Monitor Input On" } else { "Monitor Input Off" }, before);
+    st.commit_live(
+        if on {
+            "Monitor Input On"
+        } else {
+            "Monitor Input Off"
+        },
+        before,
+    );
     let warned = egui::Id::new("monitor-feedback-warned");
-    if on && !ui.ctx().data(|d| d.get_temp::<bool>(warned).unwrap_or(false)) {
+    if on
+        && !ui
+            .ctx()
+            .data(|d| d.get_temp::<bool>(warned).unwrap_or(false))
+    {
         ui.ctx().data_mut(|d| d.insert_temp(warned, true));
         st.toast(
             "Monitoring plays the input straight back out: use headphones, and keep them away \
@@ -549,6 +618,11 @@ enum Glyph {
     Video,
     Snap,
     Stretch,
+}
+
+/// The Snapping magnet, in `r` (as on the Multitrack's strip).
+pub(crate) fn magnet(p: &egui::Painter, r: Rect, col: egui::Color32) {
+    glyph(p, Glyph::Snap, r, col);
 }
 
 fn glyph(p: &egui::Painter, g: Glyph, r: Rect, col: egui::Color32) {
@@ -820,6 +894,7 @@ pub fn header(ui: &mut egui::Ui, st: &mut State, ti: usize, rect: Rect) {
     let kind = st.session.tracks[ti].kind;
     let id = st.session.tracks[ti].id;
     let h = st.session.tracks[ti].height;
+    let mut name_r: Option<Response> = None;
     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(rect), |ui| {
         ui.spacing_mut().item_spacing = vec2(4.0, 3.0);
         // Name and the letters, in every view.
@@ -833,11 +908,9 @@ pub fn header(ui: &mut egui::Ui, st: &mut State, ti: usize, rect: Rect) {
                 },
                 &th,
             );
-            let pre = st.prerender_status(id);
-            let pre_done = st.prerender_progress(id);
             let tr = &mut st.session.tracks[ti];
             // The name gives way to the buttons in a narrow header.
-            let name_w = (ui.available_width() - 104.0).clamp(40.0, 86.0);
+            let name_w = (ui.available_width() - 82.0).clamp(40.0, 108.0);
             let r = ui.add(
                 egui::TextEdit::singleline(&mut tr.name)
                     .desired_width(name_w)
@@ -845,11 +918,16 @@ pub fn header(ui: &mut egui::Ui, st: &mut State, ti: usize, rect: Rect) {
                     .font(egui::TextStyle::Body),
             );
             structural |= r.lost_focus() && before.tracks[ti].name != tr.name;
+            name_r = Some(r);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
-                if kind == TrackKind::Audio && monitor_key(ui, tr.monitor, tr.armed, &th) {
-                    clicked = Some('I');
+                // Audio and MIDI tracks alike: Mute, Solo, Arm and Mono on
+                // the top row, at every header height and in every view
+                // (an audio track's Monitor Input sits by its input).
+                if kind != TrackKind::Bus {
+                    mono_button(ui, st, ti, &th);
                 }
+                let tr = &st.session.tracks[ti];
                 if kind != TrackKind::Bus
                     && letter(
                         ui,
@@ -882,13 +960,14 @@ pub fn header(ui: &mut egui::Ui, st: &mut State, ti: usize, rect: Rect) {
                 ) {
                     clicked = Some('M');
                 }
-                // Pre-render (not on buses: they mix other tracks live).
-                if kind != TrackKind::Bus && prerender_key(ui, pre, pre_done, &th) {
-                    tr.prerender = !tr.prerender;
-                    structural = true;
-                }
+                // (Pre-render sits beside polarity, on the input row.)
             });
         });
+        // A right-click on the name: the track's menu, as on the rest of
+        // the header.
+        if let Some(r) = name_r.take() {
+            r.context_menu(|ui| crate::lane_menu::header_menu(ui, st, ti));
+        }
         // Nothing draws past the header's own rows.
         ui.set_clip_rect(rect.intersect(ui.clip_rect()));
         match st.prefs.header_view {
@@ -991,18 +1070,12 @@ fn strip_options_row(ui: &mut egui::Ui, st: &mut State, ti: usize, th: &Theme) -
     let mut changed = false;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
-        let tr = &mut st.session.tracks[ti];
-        if letter(
-            ui,
-            tr.mono,
-            "Mo",
-            th.accent,
-            "Mono: fold left and right together after the effects",
-            th,
-        ) {
-            tr.mono = !tr.mono;
-            changed = true;
+        // Audio tracks have Mono on their input row, MIDI tracks on the
+        // header's top row.
+        if st.session.tracks[ti].kind == TrackKind::Bus {
+            mono_button(ui, st, ti, th);
         }
+        let tr = &st.session.tracks[ti];
         // Pre-render has its own button on the header's top row.
         let mode = tr.automation;
         let id = tr.id;
@@ -1023,35 +1096,222 @@ fn strip_options_row(ui: &mut egui::Ui, st: &mut State, ti: usize, th: &Theme) -
                  the volume and pan you move while playing.",
             );
         let tr = &st.session.tracks[ti];
-        let shown = tr.show_lanes;
+        let shown = st.shown_lane(ti).is_some();
         let lane_names: Vec<String> = tr.lanes.iter().map(|l| l.target.label()).collect();
         let cur = st.shown_lane(ti);
-        ui.menu_button(
-            RichText::new(if shown { "Lanes on" } else { "Lanes" }).size(10.0),
-            |ui| {
-                if ui
-                    .selectable_label(shown, "Show lanes over the clips")
-                    .clicked()
-                {
-                    st.session.tracks[ti].show_lanes = !shown;
+        // A toggle: the lanes over the clips on or off (a track with none
+        // gets a volume lane); the arrow beside it picks and adds lanes.
+        let toggle = ui
+            .add(
+                egui::Button::new(RichText::new("Lanes").size(10.0))
+                    .selected(shown)
+                    .min_size(vec2(0.0, 16.0)),
+            )
+            .on_hover_text(
+                "Show or hide this track's automation lanes over its clips (L; Alt+L: every \
+                 track). The arrow picks which lane, adds one, or shows them on all tracks.",
+            );
+        if toggle.clicked() {
+            st.toggle_lanes(ti);
+        }
+        ui.menu_button(RichText::new("\u{25BE}").size(10.0), |ui| {
+            // Adding a lane comes first.
+            ui.menu_button("Add Lane", |ui| crate::mixing::lanes_menu(ui, st, ti));
+            ui.separator();
+            if ui
+                .selectable_label(shown, "Show Lanes over the Clips")
+                .clicked()
+            {
+                st.toggle_lanes(ti);
+                ui.close_menu();
+            }
+            let all_on = !st.session.tracks.is_empty()
+                && (0..st.session.tracks.len()).all(|t| st.shown_lane(t).is_some());
+            if ui
+                .selectable_label(all_on, "Show Lanes on All Tracks")
+                .clicked()
+            {
+                st.set_all_lanes(!all_on);
+                ui.close_menu();
+            }
+            if !lane_names.is_empty() {
+                ui.separator();
+            }
+            for (k, name) in lane_names.iter().enumerate() {
+                if ui.selectable_label(cur == Some(k), name).clicked() {
+                    st.mixing.shown.insert(id, k);
+                    st.session.tracks[ti].show_lanes = true;
                     changed = true;
                 }
-                if !lane_names.is_empty() {
-                    ui.separator();
-                }
-                for (k, name) in lane_names.iter().enumerate() {
-                    if ui.selectable_label(cur == Some(k), name).clicked() {
-                        st.mixing.shown.insert(id, k);
-                        st.session.tracks[ti].show_lanes = true;
-                        changed = true;
-                    }
-                }
-                ui.separator();
-                ui.menu_button("Add Lane", |ui| crate::mixing::lanes_menu(ui, st, ti));
-            },
-        );
+            }
+        });
     });
     changed
+}
+
+/// Whether the clips of track `t` that play a two-channel file all play
+/// it summed to the middle (Mono Input): None when it has no such clip.
+pub fn mono_input(s: &af2_core::Session, t: &af2_core::Track) -> Option<bool> {
+    let stereo: Vec<&af2_core::Clip> = t
+        .clips
+        .iter()
+        .filter(|c| s.media(c.media).is_some_and(|m| m.channels == 2))
+        .collect();
+    if stereo.is_empty() {
+        return None;
+    }
+    Some(stereo.iter().all(|c| {
+        c.props
+            .channel_map
+            .as_ref()
+            .is_some_and(|m| m.len() == 2 && m.iter().all(|x| x.left == 0.5 && x.right == 0.5))
+    }))
+}
+
+/// Sets Mono Input on track `ti`: every stereo clip plays both channels
+/// at half to both sides (Source Channels; no audio is rewritten), or,
+/// off, plays as recorded again. True when anything changed.
+pub fn set_mono_input(s: &mut af2_core::Session, ti: usize, on: bool) -> bool {
+    use af2_core::session::ChannelSend;
+    let centre = vec![
+        ChannelSend {
+            left: 0.5,
+            right: 0.5
+        };
+        2
+    ];
+    let stereo: Vec<bool> = s.tracks[ti]
+        .clips
+        .iter()
+        .map(|c| s.media(c.media).is_some_and(|m| m.channels == 2))
+        .collect();
+    let mut changed = false;
+    for (c, two) in s.tracks[ti].clips.iter_mut().zip(stereo) {
+        if !two {
+            continue;
+        }
+        let want = if on {
+            Some(centre.clone())
+        } else if c.props.channel_map.as_ref() == Some(&centre) {
+            None
+        } else {
+            continue;
+        };
+        if c.props.channel_map != want {
+            c.props.channel_map = want;
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// The track's one Mono button ("Mo"). A click switches mono on (folded
+/// after the effects) or, when any mono is on, off. Right-click picks
+/// which: Mono Input (each stereo clip summed before the effects; audio
+/// tracks) and Fold to Mono after Effects (the track's whole signal,
+/// after its effects or instrument, before fader and pan).
+fn mono_button(ui: &mut egui::Ui, st: &mut State, ti: usize, th: &Theme) {
+    let t = &st.session.tracks[ti];
+    let fold = t.mono;
+    let t_mono_input = t.mono_input;
+    let input = mono_input(&st.session, t);
+    let audio = t.kind == TrackKind::Audio;
+    let t_kind = t.kind;
+    // A MIDI track's Mono Input is its own switch (it has no clips to
+    // sum); it lights the button as an audio track's summed clips do.
+    let input_on = if t_kind == TrackKind::Midi {
+        t_mono_input
+    } else {
+        input == Some(true)
+    };
+    let on = fold || input_on;
+    let tip = match (fold, input_on) {
+        (true, true) => "Mono: input summed and folded after the effects. Click: off. Right-click: options",
+        (true, false) => "Mono: folded after the effects. Click: off. Right-click: options",
+        (false, true) => "Mono: input summed (before the effects). Click: off. Right-click: options",
+        (false, false) => "Mono: click to fold left and right together after the effects. Right-click: Mono Input or Fold after Effects",
+    };
+    let r = letter_resp(ui, on, "Mo", th.accent, tip, th);
+    let mut act: Option<(&str, Box<dyn FnOnce(&mut af2_core::Session) -> bool>)> = None;
+    if r.clicked() {
+        act = Some(if on {
+            (
+                "Mono Off",
+                Box::new(move |s: &mut af2_core::Session| {
+                    let a = std::mem::replace(&mut s.tracks[ti].mono, false);
+                    let b = std::mem::replace(&mut s.tracks[ti].mono_input, false);
+                    set_mono_input(s, ti, false) || a || b
+                }),
+            )
+        } else {
+            (
+                "Mono",
+                Box::new(move |s: &mut af2_core::Session| {
+                    s.tracks[ti].mono = true;
+                    true
+                }),
+            )
+        });
+    }
+    r.context_menu(|ui| {
+        ui.set_min_width(240.0);
+        if audio {
+            let (label, enabled) = match input {
+                None => ("Mono Input \u{2014} needs a stereo clip".to_string(), false),
+                Some(_) => ("Mono Input (before Effects)".to_string(), true),
+            };
+            let mut v = input == Some(true);
+            if ui
+                .add_enabled(enabled, egui::Checkbox::new(&mut v, label))
+                .on_hover_text("Each stereo clip plays both its channels, at half, to both sides (Source Channels; no audio is rewritten)")
+                .clicked()
+            {
+                act = Some((
+                    "Mono Input",
+                    Box::new(move |s: &mut af2_core::Session| set_mono_input(s, ti, v)),
+                ));
+                ui.close_menu();
+            }
+        } else if t_kind == TrackKind::Midi {
+            let mut v = t_mono_input;
+            if ui
+                .checkbox(&mut v, "Mono Input (before Effects)")
+                .on_hover_text("The instrument's left and right folded into one centred signal before the track's effects")
+                .clicked()
+            {
+                act = Some((
+                    "Mono Input",
+                    Box::new(move |s: &mut af2_core::Session| {
+                        s.tracks[ti].mono_input = v;
+                        true
+                    }),
+                ));
+                ui.close_menu();
+            }
+        }
+        let mut f = fold;
+        if ui
+            .checkbox(&mut f, "Fold to Mono after Effects")
+            .on_hover_text("Left and right folded into one centred signal after the track's effects (and a MIDI track's instrument), before fader and pan")
+            .clicked()
+        {
+            act = Some((
+                "Fold to Mono",
+                Box::new(move |s: &mut af2_core::Session| {
+                    s.tracks[ti].mono = f;
+                    true
+                }),
+            ));
+            ui.close_menu();
+        }
+    });
+    if let Some((label, f)) = act {
+        let before = st.session.clone();
+        if f(&mut st.session) {
+            st.session_version += 1;
+            st.commit_session(label, before);
+        }
+    }
 }
 
 /// A MIDI track's instrument: the built-in synth, a SoundFont (and its
@@ -1063,16 +1323,31 @@ pub fn instrument_row(ui: &mut egui::Ui, st: &mut State, ti: usize, th: &Theme) 
 }
 
 /// The instrument control: its name (`name_w` wide; a click opens its
-/// settings) and ▾ to pick another, after a ♪ when `glyph`.
-pub fn instrument_control(ui: &mut egui::Ui, st: &mut State, ti: usize, th: &Theme, name_w: f32, glyph: bool) {
+/// settings: the synth's window, AF2 Drums' window, a SoundFont's
+/// presets, a plug-in's own window) and ▾ for the instrument menu, after
+/// a ♪ when `glyph`.
+pub fn instrument_control(
+    ui: &mut egui::Ui,
+    st: &mut State,
+    ti: usize,
+    th: &Theme,
+    name_w: f32,
+    glyph: bool,
+) {
+    use crate::instrument_picker::{Choice, Current};
     let sf = st.session.tracks[ti].soundfont.clone();
     let plug = crate::instruments::slot_of(st, ti).cloned();
-    let stopped = plug.as_ref().and_then(|_| crate::instruments::stopped(st, ti));
+    let kit = st.session.tracks[ti].drum_kit();
+    let model = st.session.tracks[ti].instrument.ext.model;
+    let track_id = st.session.tracks[ti].id;
+    let stopped = plug
+        .as_ref()
+        .and_then(|_| crate::instruments::stopped(st, ti));
     let (shown, hover) = match (&plug, &sf) {
         (Some(p), _) => {
             let n = crate::instruments::name(p);
             let hover = match &stopped {
-                Some(why) => format!("{n}: stopped. {why}"),
+                Some(why) => format!("{n}. Click to start it again with its settings. ({why})"),
                 None => format!("{n}: click to open its window"),
             };
             (n, hover)
@@ -1087,18 +1362,38 @@ pub fn instrument_control(ui: &mut egui::Ui, st: &mut State, ti: usize, th: &The
             };
             (n, "SoundFont: click for its presets".to_string())
         }
-        (None, None) => (
-            "Built-in Synth".to_string(),
-            "Built-in Synth: click for its settings".to_string(),
-        ),
+        (None, None) => match kit {
+            Some(k) => (
+                crate::instruments::drums_label(k, &st.session.tracks[ti].instrument.kit_mix),
+                format!(
+                    "AF2 Drums, {}: {}. Click to open its window (kit, pieces, levels and tuning)",
+                    k.name(),
+                    k.blurb()
+                ),
+            ),
+            None => (
+                if model == af2_core::synth_model::SynthModel::Default {
+                    "Built-in Synth".to_string()
+                } else {
+                    format!("Synth: {}", model.name())
+                },
+                "Built-in Synth: click for its settings".to_string(),
+            ),
+        },
     };
-    let current = plug.as_ref().map(|p| p.effect.clone());
-    let mut builtin = false;
+    let builtin = plug.is_none() && sf.is_none();
+    let cur = Current {
+        model: (builtin && kit.is_none()).then_some(model),
+        kit: kit.filter(|_| builtin),
+        soundfont: sf.is_some() && plug.is_none(),
+        plugin: plug.as_ref().map(|p| p.effect.clone()),
+        stopped: stopped.is_some(),
+        drum_roll: plug.as_ref().map(|p| p.plugin_data().plays_drums()),
+    };
     let mut font = false;
-    let mut picked: Option<String> = None;
     let mut preset: Option<af2_engine::soundfont::Preset> = None;
     let mut settings = false;
-    let mut restart = false;
+    let mut choice: Option<Choice> = None;
     // Its own popup wherever it is drawn (track header, Effects rack).
     let popup = egui::Id::new(("instrument-presets", ti)).with(ui.id());
     ui.horizontal(|ui| {
@@ -1157,48 +1452,8 @@ pub fn instrument_control(ui: &mut egui::Ui, st: &mut State, ti: usize, th: &The
                 },
             );
         }
-        let bar = ui.id();
-        let arrow = ui.menu_button(RichText::new("▾").size(11.0), |ui| {
-            ui.set_min_width(190.0);
-            if ui
-                .selectable_label(sf.is_none() && plug.is_none(), "Built-in Synth")
-                .clicked()
-            {
-                builtin = true;
-                ui.close_menu();
-            }
-            if ui
-                .selectable_label(sf.is_some() && plug.is_none(), "SoundFont (.sf2)...")
-                .clicked()
-            {
-                font = true;
-                ui.close_menu();
-            }
-            ui.separator();
-            picked = crate::instruments::menu_items(ui, current.as_deref(), th);
-            if plug.is_some() {
-                ui.separator();
-                if stopped.is_some() {
-                    if ui.button("Restart Instrument").clicked() {
-                        restart = true;
-                        ui.close_menu();
-                    }
-                } else if ui.button("Show Instrument Window").clicked() {
-                    settings = true;
-                    ui.close_menu();
-                }
-            }
-        });
-        let arrow = arrow.response.on_hover_text("Pick the instrument");
-        // For screenshots (AF2_OPEN=instrument-menu): the menu opens.
-        if crate::instruments::take_shot_open() {
-            let mut bs = egui::menu::BarState::load(ui.ctx(), bar);
-            let mut at = arrow.rect.left_bottom();
-            at.x -= egui::Frame::menu(ui.style()).total_margin().left;
-            at.y += ui.style().spacing.menu_spacing;
-            **bs = Some(egui::menu::MenuRoot::new(at, arrow.id));
-            bs.store(ui.ctx(), bar);
-        }
+        // The instrument menu: built-ins by kind, plug-ins by category.
+        choice = crate::instrument_picker::button(ui, ("instrument-pick", ti), th, &cur);
     });
     if settings {
         match (&plug, &sf) {
@@ -1210,25 +1465,25 @@ pub fn instrument_control(ui: &mut egui::Ui, st: &mut State, ti: usize, th: &The
                     font = true;
                 }
             }
-            (None, None) => st.synth_editor = Some(st.session.tracks[ti].id),
+            (None, None) if kit.is_some() => crate::drums_ui::toggle(track_id),
+            (None, None) => st.synth_editor = Some(track_id),
         }
     }
-    if restart {
-        crate::instruments::restart(st, ti);
-    }
-    if builtin && (sf.is_some() || plug.is_some()) {
-        let before = st.session.clone();
-        st.session.tracks[ti].soundfont = None;
-        crate::instruments::clear(st, ti);
-        st.commit_session("Instrument", before);
+    match choice {
+        Some(Choice::Synth(m)) => crate::instruments::choose_synth(st, ti, m),
+        Some(Choice::Kit(k)) => crate::instruments::choose_kit(st, ti, Some(k)),
+        Some(Choice::SoundFont) => font = true,
+        Some(Choice::Plugin(id)) => crate::instruments::choose(st, ti, &id),
+        Some(Choice::Manager) => crate::plugins::open_manager(),
+        Some(Choice::ShowWindow) => crate::instruments::open_editor(st, ti),
+        Some(Choice::Restart) => crate::instruments::restart(st, ti),
+        Some(Choice::FlipDrumRoll) => crate::instruments::flip_drum_roll(st, ti),
+        None => {}
     }
     if font {
         if let Some(p) = crate::inspector::pick_soundfont() {
             crate::inspector::set_soundfont(st, ti, p);
         }
-    }
-    if let Some(id) = picked {
-        crate::instruments::choose(st, ti, &id);
     }
     if let (Some(p), Some(_)) = (preset, sf) {
         let before = st.session.clone();
@@ -1250,22 +1505,54 @@ fn input_row(ui: &mut egui::Ui, st: &mut State, id: TrackId, th: &Theme) {
             .iter()
             .any(|t| t.id == id && t.kind == TrackKind::Midi);
         if midi {
-            midi_input_pick(ui, st, id);
+            // Pre-render at the row's right, the input picker in the rest.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                prerender_button(ui, st, id, th);
+                // (Mono is on the header's top row.)
+                ui.add_space(2.0);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    midi_input_pick(ui, st, id);
+                });
+            });
         } else {
-            crate::record_input::track_input(ui, &mut st.rec_inputs, id);
-            // Polarity at the input's right, as in the leading editor.
+            crate::record_input::track_input(ui, st, id);
+            // Polarity at the input's right, as in the leading editor,
+            // and pre-render beside it.
             if let Some(ti) = st.session.track_index(id) {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
                     let on = st.session.tracks[ti].polarity;
                     if letter(ui, on, "Ø", th.accent, "Invert polarity", th) {
                         let before = st.session.clone();
                         st.session.tracks[ti].polarity = !on;
                         st.commit_session("Polarity", before);
                     }
+                    prerender_button(ui, st, id, th);
+                    // Monitor Input, beside the input it listens to.
+                    let (on, armed) = (st.session.tracks[ti].monitor, st.session.tracks[ti].armed);
+                    if monitor_key(ui, on, armed, th) {
+                        let mods = ui.input(|i| i.modifiers);
+                        click_monitor(ui, st, ti, mods);
+                    }
                 });
             }
         }
     });
+}
+
+/// The pre-render "R" button of track `id`, switching pre-rendering.
+fn prerender_button(ui: &mut egui::Ui, st: &mut State, id: TrackId, th: &Theme) {
+    let Some(ti) = st.session.track_index(id) else {
+        return;
+    };
+    let (pre, done) = (st.prerender_status(id), st.prerender_progress(id));
+    if prerender_key(ui, pre, done, th) {
+        let before = st.session.clone();
+        let t = &mut st.session.tracks[ti];
+        t.prerender = !t.prerender;
+        st.commit_session("Pre-render", before);
+    }
 }
 
 /// A MIDI track's input: every MIDI input, none, or one by name.
@@ -1748,7 +2035,14 @@ pub fn master_header(ui: &mut egui::Ui, st: &mut State, rect: Rect) {
                 changed = true;
             }
             let mono = st.session.master_mono;
-            if letter(ui, mono, "Mono", th.accent, "Mono: sum the master to mono", &th) {
+            if letter(
+                ui,
+                mono,
+                "Mono",
+                th.accent,
+                "Mono: sum the master to mono",
+                &th,
+            ) {
                 st.session.master_mono = !mono;
                 changed = true;
             }
@@ -1942,6 +2236,30 @@ pub fn metro_bg(th: &Theme) -> egui::Color32 {
     lerp(th.panel, th.text, 0.12)
 }
 
+/// The beat after `b` the metronome row draws a line at: the next beat,
+/// or while beats would crowd under 4 pixels apart, the next bar line
+/// (every second, fourth... bar when bars crowd too), so a view zoomed out
+/// over a long session is lined all the way across.
+fn next_metronome_line(tempo: &af2_core::midi::Tempo, b: f64, to_x: &dyn Fn(f64) -> f32) -> f64 {
+    const MIN_PX: f32 = 4.0;
+    let (bar, _, seg) = tempo.bar_at(b);
+    let x = to_x(tempo.secs(b));
+    let beat = b + seg.unit_beats().max(1e-3);
+    if to_x(tempo.secs(beat)) - x >= MIN_PX {
+        return beat;
+    }
+    let mut k: u32 = 1;
+    while k < 1 << 20 && to_x(tempo.secs(tempo.bar_start(bar.saturating_add(k)))) - x < MIN_PX {
+        k *= 2;
+    }
+    let next = tempo.bar_start(bar.saturating_add(k));
+    if next > b {
+        next
+    } else {
+        beat
+    }
+}
+
 /// The metronome row's lane: bar and beat lines (bars brighter).
 pub fn metronome_lane(
     p: &egui::Painter,
@@ -1966,7 +2284,7 @@ pub fn metronome_lane(
         }
         guard += 1;
         let x = to_x(t);
-        let (_, into, seg) = tempo.bar_at(b);
+        let (_, into, _) = tempo.bar_at(b);
         let bar = into < 1e-6;
         let (top, col, w) = if bar {
             (row.top() + 6.0, ca(th.accent, alpha), 2.0_f32)
@@ -1983,7 +2301,7 @@ pub fn metronome_lane(
                 Stroke::new(w, col),
             );
         }
-        b += seg.unit_beats();
+        b = next_metronome_line(tempo, b, to_x);
     }
     p.line_segment(
         [row.left_bottom(), row.right_bottom()],
@@ -1996,58 +2314,153 @@ fn unused(_: u16) -> u16 {
     MASTER
 }
 
+// ------------------------------------------------------------ track colour
+
+/// Where track `id`'s colour menu is open (opened by a double-click on its
+/// colour bar).
+fn colour_key(id: TrackId) -> egui::Id {
+    egui::Id::new(("af2-track-colour", id))
+}
+
+/// Opens track `id`'s colour menu at `at`.
+pub fn open_colour_menu(ui: &egui::Ui, id: TrackId, at: egui::Pos2) {
+    ui.data_mut(|d| d.insert_temp(colour_key(id), at));
+}
+
+/// Track `ti`'s colour menu, when open: the theme's track colours as
+/// swatches and a custom colour. A pick is one undoable step; a click
+/// outside (or Escape) closes it.
+pub fn colour_menu(ui: &egui::Ui, st: &mut State, ti: usize) {
+    let Some(t) = st.session.tracks.get(ti) else {
+        return;
+    };
+    let id = t.id;
+    let Some(at) = ui.data(|d| d.get_temp::<egui::Pos2>(colour_key(id))) else {
+        return;
+    };
+    let now = t.color;
+    let swatches = st.theme.track_colors.clone();
+    let mut pick: Option<[u8; 3]> = None;
+    let mut close = false;
+    let area = egui::Area::new(colour_key(id).with("area"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(at)
+        .constrain(true)
+        .show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.label(RichText::new("Track Colour").small().strong());
+                let per_row = 6;
+                for row in swatches.chunks(per_row) {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 3.0;
+                        for col in row {
+                            let (r, resp) =
+                                ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
+                            let p = ui.painter();
+                            p.rect_filled(r, Rounding::same(2.0), c(*col));
+                            let edge = if *col == now || resp.hovered() {
+                                Stroke::new(2.0_f32, ui.visuals().strong_text_color())
+                            } else {
+                                Stroke::new(1.0_f32, ui.visuals().weak_text_color())
+                            };
+                            p.rect_stroke(r, Rounding::same(2.0), edge);
+                            if resp.clicked() {
+                                pick = Some(*col);
+                                close = true;
+                            }
+                        }
+                    });
+                }
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Custom").small());
+                    let mut rgb = egui::Color32::from_rgb(now[0], now[1], now[2]);
+                    if ui
+                        .color_edit_button_srgba(&mut rgb)
+                        .on_hover_text("Any colour")
+                        .changed()
+                    {
+                        pick = Some([rgb.r(), rgb.g(), rgb.b()]);
+                    }
+                });
+            });
+        });
+    // A press outside (not in the custom colour's own picker) closes it.
+    let outside = ui.input(|i| {
+        i.pointer.any_pressed()
+            && i.pointer
+                .interact_pos()
+                .is_some_and(|p| !area.response.rect.contains(p))
+    }) && !ui.memory(|m| m.any_popup_open());
+    if outside || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        close = true;
+    }
+    if let Some(col) = pick.filter(|c| *c != now) {
+        let before = st.session.clone();
+        st.session.tracks[ti].color = col;
+        st.commit_session("Track colour", before);
+    }
+    if close {
+        ui.data_mut(|d| d.remove::<egui::Pos2>(colour_key(id)));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn the_metronome_row_stands_apart_from_the_ruler_in_every_theme() {
-        let lum = |c: egui::Color32| 0.2126 * c.r() as f32 + 0.7152 * c.g() as f32 + 0.0722 * c.b() as f32;
+        let lum = |c: egui::Color32| {
+            0.2126 * c.r() as f32 + 0.7152 * c.g() as f32 + 0.0722 * c.b() as f32
+        };
         for th in Theme::builtins() {
             let d = (lum(metro_bg(&th)) - lum(c(th.panel))).abs();
             assert!(d >= 12.0, "{}: only {d:.1} apart", th.name);
         }
     }
 
-    /// Draws track `ti`'s header at a known place for one frame.
-    fn frame(ctx: &egui::Context, st: &mut State, ti: usize, rect: Rect, events: Vec<egui::Event>) {
-        let input = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 400.0))),
-            events,
-            ..Default::default()
-        };
-        let _ = ctx.run(input, |ctx| {
-            egui::CentralPanel::default()
-                .frame(egui::Frame::none())
-                .show(ctx, |ui| header(ui, st, ti, rect));
+    /// The lines the metronome row draws over `secs` seconds in 1000 px.
+    fn metronome_lines(st: &State, secs: f64) -> Vec<f32> {
+        let ctx = egui::Context::default();
+        let row = Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 30.0));
+        let mut xs = Vec::new();
+        let out = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let p = ui.painter().clone();
+                let to_x = |t: f64| (t / secs * 1000.0) as f32;
+                let to_t = |x: f32| f64::from(x) / 1000.0 * secs;
+                metronome_lane(&p, st, row, &to_x, &to_t);
+            });
         });
+        for s in &out.shapes {
+            if let egui::Shape::LineSegment { points, .. } = &s.shape {
+                if points[0].x == points[1].x {
+                    xs.push(points[0].x);
+                }
+            }
+        }
+        xs
     }
 
     #[test]
-    fn the_pre_render_button_is_on_the_top_row_of_every_track_header() {
+    fn the_metronome_row_lines_every_beat_and_thins_out_zoomed_out() {
         let mut st = State::new();
-        let ti = 0;
-        assert_eq!(st.session.tracks[ti].kind, TrackKind::Audio);
-        // A short track: only the top row shows.
-        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(220.0, 24.0));
-        let ctx = egui::Context::default();
-        // Right to left: monitor, R, S, M, then pre-render (20 px wide).
-        let at = pos2(rect.right() - 4.0 * 19.0 - 10.0, rect.top() + 10.0);
-        let click = |pressed| egui::Event::PointerButton {
-            pos: at,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: Default::default(),
-        };
-        frame(&ctx, &mut st, ti, rect, vec![egui::Event::PointerMoved(at)]);
-        frame(&ctx, &mut st, ti, rect, vec![click(true)]);
-        frame(&ctx, &mut st, ti, rect, vec![click(false)]);
-        assert!(st.session.tracks[ti].prerender, "the click turned pre-render on");
-        assert!(!st.session.tracks[ti].mute && !st.session.tracks[ti].solo);
-        // It can be undone like any track setting.
-        st.mode = crate::state::Mode::Multitrack;
-        st.undo();
-        assert!(!st.session.tracks[ti].prerender);
+        st.session.tempo = af2_core::midi::Tempo::default();
+        // 120 BPM in 4/4 over 4 s: 8 beats, the bars at 0 and 2 s (and 4 s).
+        let xs = metronome_lines(&st, 4.0);
+        assert_eq!(xs.len(), 9, "{xs:?}");
+        assert!(xs.iter().any(|x| (x - 500.0).abs() < 0.5));
+        // Four hours in view: lined all the way across, never crowded.
+        let xs = metronome_lines(&st, 4.0 * 3600.0);
+        assert!(xs.len() > 20, "{} lines", xs.len());
+        assert!(
+            xs.iter().cloned().fold(0.0, f32::max) > 950.0,
+            "to the right edge: {:?}",
+            xs.last()
+        );
+        for w in xs.windows(2) {
+            assert!(w[1] - w[0] >= 3.9, "{} {}", w[0], w[1]);
+        }
     }
 
     #[test]
@@ -2056,5 +2469,17 @@ mod tests {
         assert!(prerender_tip(Some(Status::Rendering), Some(0.42)).contains("42%"));
         assert!(prerender_tip(Some(Status::Ready), None).contains("Pre-rendered"));
         assert!(prerender_tip(None, None).starts_with("Pre-render:"));
+    }
+
+    #[test]
+    fn a_dial_puts_its_default_at_twelve_o_clock() {
+        // Track volume: -60 to +12 dB, 0 dB at the top.
+        assert!((super::dial_pos(0.0, -60.0, 12.0, 0.0) - 0.5).abs() < 1e-6);
+        assert_eq!(super::dial_pos(-60.0, -60.0, 12.0, 0.0), 0.0);
+        assert_eq!(super::dial_pos(12.0, -60.0, 12.0, 0.0), 1.0);
+        for v in [-60.0, -30.0, -6.0, 0.0, 3.0, 12.0] {
+            let back = super::dial_value(super::dial_pos(v, -60.0, 12.0, 0.0), -60.0, 12.0, 0.0);
+            assert!((back - v).abs() < 1e-4, "{v} -> {back}");
+        }
     }
 }

@@ -118,8 +118,11 @@ impl Workspace {
             Workspace::FocusedEdit => {
                 let mut d = DockState::new(vec![Editor, Mixer, PianoRoll]);
                 let s = d.main_surface_mut();
-                let [centre, _left] =
-                    s.split_left(NodeIndex::root(), 0.13, vec![Files, Markers, History, Video]);
+                let [centre, _left] = s.split_left(
+                    NodeIndex::root(),
+                    0.13,
+                    vec![Files, Markers, History, Video],
+                );
                 let [_editor, bottom] = s.split_below(centre, 0.88, vec![Levels, Favorites]);
                 let [_levels, _range] = s.split_right(bottom, 0.8, vec![Selection]);
                 d
@@ -199,7 +202,12 @@ mod tests {
         for w in Workspace::ALL {
             let d = w.build();
             let f = d.find_tab(&Tab::Favorites).map(|(s, n, _)| (s, n));
-            assert_eq!(f, d.find_tab(&Tab::Levels).map(|(s, n, _)| (s, n)), "{}", w.name());
+            assert_eq!(
+                f,
+                d.find_tab(&Tab::Levels).map(|(s, n, _)| (s, n)),
+                "{}",
+                w.name()
+            );
         }
     }
 
@@ -223,14 +231,18 @@ mod tests {
         add_behind(&mut old, Tab::History, Tab::Video);
         add_behind(&mut old, Tab::History, Tab::Video);
         let (s, n, _) = old.find_tab(&Tab::Video).unwrap();
-        assert_eq!(Some((s, n)), old.find_tab(&Tab::History).map(|(s, n, _)| (s, n)));
+        assert_eq!(
+            Some((s, n)),
+            old.find_tab(&Tab::History).map(|(s, n, _)| (s, n))
+        );
     }
 
     #[test]
     fn the_spoken_word_tools_stay_out_of_the_other_layouts() {
         for w in Workspace::ALL {
             let d = w.build();
-            let has = d.find_tab(&Tab::Diagnostics).is_some() && d.find_tab(&Tab::Loudness).is_some();
+            let has =
+                d.find_tab(&Tab::Diagnostics).is_some() && d.find_tab(&Tab::Loudness).is_some();
             assert_eq!(has, w == Workspace::SpokenWord, "{}", w.name());
         }
     }

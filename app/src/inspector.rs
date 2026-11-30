@@ -249,8 +249,23 @@ pub fn track_settings(ui: &mut egui::Ui, st: &mut State, ti: usize) {
     // MIDI instrument.
     if kind == TrackKind::Midi {
         instrument_choice(ui, st, ti);
+        // AF2 Drums: the kit's pieces, mix and match, in its window.
+        if st.session.tracks[ti].drum_kit().is_some() {
+            let id = st.session.tracks[ti].id;
+            let open = crate::drums_ui::shown() == Some(id);
+            if ui
+                .add_enabled(!open, egui::Button::new("Open AF2 Drums"))
+                .on_hover_text("The kit, and each piece's kit, level and tuning")
+                .clicked()
+            {
+                crate::drums_ui::open(id);
+            }
+        }
     }
-    if kind == TrackKind::Midi && st.session.tracks[ti].soundfont.is_none() {
+    if kind == TrackKind::Midi
+        && st.session.tracks[ti].soundfont.is_none()
+        && st.session.tracks[ti].drum_kit().is_none()
+    {
         ui.collapsing("Instrument (built-in synth)", |ui| {
             let b2 = st.session.clone();
             let mut ch = false;
@@ -397,47 +412,13 @@ pub fn pick_soundfont() -> Option<std::path::PathBuf> {
 
 fn instrument_choice(ui: &mut egui::Ui, st: &mut State, ti: usize) {
     let th = st.theme.clone();
-    let current = st.session.tracks[ti].soundfont.clone();
-    let plugin = crate::instruments::slot_of(st, ti).map(crate::instruments::name);
-    let mut want_font = false;
-    let mut want_builtin = false;
+    // The same control as the track header's: the name opens the
+    // instrument's window, the arrow its menu.
     ui.horizontal(|ui| {
         ui.label("Instrument");
-        egui::ComboBox::from_id_salt(("instrument", ti))
-            .selected_text(if let Some(p) = &plugin {
-                p.as_str()
-            } else if current.is_some() {
-                "SoundFont (.sf2)"
-            } else {
-                "Built-in synth"
-            })
-            .show_ui(ui, |ui| {
-                if ui
-                    .selectable_label(current.is_none() && plugin.is_none(), "Built-in synth")
-                    .clicked()
-                {
-                    want_builtin = true;
-                }
-                if ui
-                    .selectable_label(current.is_some(), "SoundFont (.sf2)…")
-                    .clicked()
-                {
-                    want_font = true;
-                }
-            });
+        crate::track_views::instrument_control(ui, st, ti, &th, 190.0, false);
     });
-    if want_builtin && (current.is_some() || plugin.is_some()) {
-        let before = st.session.clone();
-        st.session.tracks[ti].soundfont = None;
-        crate::instruments::clear(st, ti);
-        st.commit_session("Instrument", before);
-    }
     let set_file = set_soundfont;
-    if want_font && current.is_none() {
-        if let Some(p) = pick_sf2() {
-            set_file(st, ti, p);
-        }
-    }
     let Some(sf) = st.session.tracks[ti].soundfont.clone() else {
         return;
     };
@@ -459,27 +440,29 @@ fn instrument_choice(ui: &mut egui::Ui, st: &mut State, ti: usize) {
         Ok(font) => {
             let list = af2_engine::soundfont::presets(&font);
             let mut pick = None;
-            egui::ComboBox::from_id_salt(("preset", ti))
-                .selected_text(format!(
-                    "{:03}:{:03} {}",
-                    sf.bank, sf.program, sf.preset_name
-                ))
-                .width(ui.available_width().min(260.0))
-                .height(320.0)
-                .show_ui(ui, |ui| {
-                    for p in &list {
-                        let on = p.bank == sf.bank && p.program == sf.program;
-                        if ui
-                            .selectable_label(
-                                on,
-                                format!("{:03}:{:03} {}", p.bank, p.program, p.name),
-                            )
-                            .clicked()
-                        {
-                            pick = Some(p.clone());
-                        }
-                    }
-                });
+            // Under their banks ("Bank 128" holds the drum kits).
+            let entries: Vec<crate::preset_picker::Entry> = list
+                .iter()
+                .map(|p| {
+                    let group = if p.bank == 128 {
+                        "Bank 128 (drums)".to_string()
+                    } else {
+                        format!("Bank {}", p.bank)
+                    };
+                    crate::preset_picker::Entry::new(format!("{:03} {}", p.program, p.name), group)
+                        .on(p.bank == sf.bank && p.program == sf.program)
+                })
+                .collect();
+            let text = egui::RichText::new(format!(
+                "{:03}:{:03} {}",
+                sf.bank, sf.program, sf.preset_name
+            ));
+            let w = ui.available_width().min(260.0);
+            if let Some(crate::preset_picker::Picked::Pick(k)) =
+                crate::preset_picker::show(ui, ("preset", ti), text, w, &entries, &th)
+            {
+                pick = Some(list[k].clone());
+            }
             if let Some(p) = pick {
                 let before = st.session.clone();
                 if let Some(x) = st.session.tracks[ti].soundfont.as_mut() {

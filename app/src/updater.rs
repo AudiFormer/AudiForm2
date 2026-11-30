@@ -131,7 +131,9 @@ pub fn is_newer(tag: &str, current: &str) -> bool {
 /// The release from GitHub's JSON, if newer than `current`.
 pub fn release_from_json(json: &str, current: &str) -> Result<Option<Release>, String> {
     let v: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
-    let tag = v["tag_name"].as_str().ok_or("The release has no version tag.")?;
+    let tag = v["tag_name"]
+        .as_str()
+        .ok_or("The release has no version tag.")?;
     if v["draft"].as_bool() == Some(true) || v["prerelease"].as_bool() == Some(true) {
         return Ok(None);
     }
@@ -212,7 +214,10 @@ fn fetch_latest() -> Result<Option<Release>, String> {
             format!("Couldn't reach GitHub to check for updates: {why}")
         });
     }
-    release_from_json(&String::from_utf8_lossy(&out.stdout), env!("CARGO_PKG_VERSION"))
+    release_from_json(
+        &String::from_utf8_lossy(&out.stdout),
+        env!("CARGO_PKG_VERSION"),
+    )
 }
 
 fn sha256_file(p: &Path) -> Result<String, String> {
@@ -229,7 +234,9 @@ fn old_path(exe: &Path) -> PathBuf {
 }
 
 fn download_and_swap(url: &str, size: u64, sha: Option<&str>) -> Result<(), String> {
-    if !url.starts_with("https://github.com/") && !url.starts_with("https://objects.githubusercontent.com/") {
+    if !url.starts_with("https://github.com/")
+        && !url.starts_with("https://objects.githubusercontent.com/")
+    {
         return Err("The update isn't from GitHub, so it wasn't downloaded.".into());
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -253,7 +260,9 @@ fn download_and_swap(url: &str, size: u64, sha: Option<&str>) -> Result<(), Stri
     .arg(url)
     .stdin(Stdio::null());
     hidden(&mut cmd);
-    let out = cmd.output().map_err(|e| format!("The download didn't start ({e})."))?;
+    let out = cmd
+        .output()
+        .map_err(|e| format!("The download didn't start ({e})."))?;
     if !out.status.success() {
         let _ = std::fs::remove_file(&part);
         return Err(format!(
@@ -399,11 +408,26 @@ pub fn ui(ctx: &egui::Context, st: &mut State) {
                         if ui.button("Release Notes").clicked() {
                             act = Some("page");
                         }
-                        if ui.button("Skip This Version").clicked() {
+                        if ui
+                            .button("Ignore Once")
+                            .on_hover_text("Asks again the next time AudiForm starts")
+                            .clicked()
+                        {
+                            act = Some("later");
+                        }
+                        if ui
+                            .button("Ignore This Version")
+                            .on_hover_text("Never asks about this version again; a newer one will ask")
+                            .clicked()
+                        {
                             act = Some("skip");
                         }
-                        if ui.button("Later").clicked() {
-                            act = Some("later");
+                        if ui
+                            .button("Stop Asking")
+                            .on_hover_text("No more checks at start-up. Help > Check for Updates still works, and Settings > General turns the checks back on.")
+                            .clicked()
+                        {
+                            act = Some("never");
                         }
                     });
                 }
@@ -435,6 +459,11 @@ pub fn ui(ctx: &egui::Context, st: &mut State) {
             open = false;
         }
         Some("later") => open = false,
+        Some("never") => {
+            st.prefs.check_updates = false;
+            st.prefs.save();
+            open = false;
+        }
         _ => {}
     }
     if !open && !matches!(phase, Phase::Downloading(_)) {
@@ -514,6 +543,9 @@ mod tests {
 
     #[test]
     fn notes_lose_their_markdown_marks() {
-        assert_eq!(notes_text("# Title\n- **Bold** `code`"), "Title\n- Bold code");
+        assert_eq!(
+            notes_text("# Title\n- **Bold** `code`"),
+            "Title\n- Bold code"
+        );
     }
 }

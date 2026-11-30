@@ -102,7 +102,10 @@ impl DcBlock {
     fn run(&mut self, x: f32) -> f32 {
         let y = x - self.x1 + self.r * self.y1;
         self.x1 = x;
-        self.y1 = y;
+        // A memory that has died away is zero: in f32, r * y1 rounds back
+        // to y1 for the smallest denormals, so without this a tail ends
+        // in denormals for ever (and every sample after costs ~100x).
+        self.y1 = if y.abs() < 1e-20 { 0.0 } else { y };
         y
     }
     fn reset(&mut self) {
@@ -237,7 +240,7 @@ impl Opto {
                 None => (f[0] + f[1]) * 0.5,
             };
             let side = self.emph[0].run(heard);
-            self.det = side * side + (self.det - side * side) * self.det_coef;
+            self.det = super::flush(side * side + (self.det - side * side) * self.det_coef);
             let level = 10.0 * self.det.max(1e-12).log10() + 3.0;
             let want = self.target(level);
             if want > self.gr {
@@ -251,9 +254,13 @@ impl Opto {
                 let rel = (-1.0 / (tau * self.rate)).exp();
                 self.gr = want + (self.gr - want) * rel;
             }
+            // Envelopes that have died away are zero, not denormals.
+            self.gr = super::flush(self.gr);
             let busy = if self.gr > 1.0 { 1.0 } else { 0.0 };
-            self.memory +=
-                (busy - self.memory) * if busy > self.memory { mem_up } else { mem_down };
+            self.memory = super::flush(
+                self.memory
+                    + (busy - self.memory) * if busy > self.memory { mem_up } else { mem_down },
+            );
             let g = 10f32.powf(-self.gr / 20.0) * self.makeup;
             for (v, dc) in f.iter_mut().zip(&mut self.dc) {
                 let dry = *v;

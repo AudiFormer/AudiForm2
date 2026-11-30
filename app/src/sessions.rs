@@ -24,6 +24,16 @@
 //! * Session Media: files imported into a saved session are copied into
 //!   its media folder (or not, or after asking), so the folder holds the
 //!   whole show.
+//! * Session audio storage, per session: audio files in the session's
+//!   folder (an `.audfrm` beside an `Audio` folder, as Audiform 1 keeps
+//!   them), or everything in one file (an `.audpack`, see [`pack`]). A
+//!   one-file session's audio is unpacked into a folder of its own under
+//!   AudiForm 2's data folder while it is open (removed when it closes),
+//!   so nothing appears beside the file. A session can switch either way;
+//!   its audio moves at the next save.
+
+#[path = "session_pack.rs"]
+pub mod pack;
 
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
@@ -54,6 +64,197 @@ pub enum MediaPolicy {
     Ask,
     /// Leave it where it is.
     Leave,
+}
+
+/// Where a session keeps its audio.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Storage {
+    /// Audio files in the session's folder (an `.audfrm`).
+    Folder,
+    /// Everything in one session file (an `.audpack`).
+    OneFile,
+}
+
+impl Storage {
+    /// The session file's extension.
+    pub fn ext(self) -> &'static str {
+        match self {
+            Storage::Folder => "audfrm",
+            Storage::OneFile => pack::EXT,
+        }
+    }
+
+    /// How a session saved at `path` keeps its audio, when its file says.
+    pub fn of_path(path: &Path) -> Option<Storage> {
+        let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+        match ext.as_str() {
+            "audfrm" | "altaudio" => Some(Storage::Folder),
+            e if e == pack::EXT => Some(Storage::OneFile),
+            _ => None,
+        }
+    }
+}
+
+/// How new sessions save (Settings > Session Media, "New sessions save
+/// as"): the format Save As starts with. Each session then keeps the way it
+/// was saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum StoragePref {
+    /// Audio in the session's folder (`.audfrm`). Older prefs files that
+    /// said "not chosen yet" or "ask every time" load as this.
+    #[default]
+    #[serde(alias = "Unset", alias = "Ask")]
+    Folder,
+    /// Everything in one file (`.audpack`).
+    OneFile,
+}
+
+impl StoragePref {
+    /// The storage a new session gets: what it was set to itself (Session
+    /// Properties), else this.
+    pub fn for_new(self, chosen: Option<Storage>) -> Storage {
+        chosen.unwrap_or(match self {
+            StoragePref::Folder => Storage::Folder,
+            StoragePref::OneFile => Storage::OneFile,
+        })
+    }
+}
+
+/// Where a session saved at `path` goes when it is to keep its audio as
+/// `want`: the same name with the other extension, numbered when a
+/// different file already has that name (switching never overwrites
+/// another file). Other kinds of file (a model dump) stay as they are.
+pub fn switched_path(path: &Path, want: Storage) -> PathBuf {
+    match Storage::of_path(path) {
+        Some(s) if s != want => {}
+        _ => return path.to_path_buf(),
+    }
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "Session".into());
+    let dir = path.parent().unwrap_or(Path::new("."));
+    (1..10_000)
+        .map(|n| {
+            if n == 1 {
+                dir.join(format!("{stem}.{}", want.ext()))
+            } else {
+                dir.join(format!("{stem} ({n}).{}", want.ext()))
+            }
+        })
+        .find(|p| !p.exists())
+        .unwrap_or_else(|| path.with_extension(want.ext()))
+}
+
+// ------------------------------------------------------- unpacked audio
+
+/// Where one-file sessions are unpacked while they are open.
+pub fn cache_root() -> PathBuf {
+    data_dir().join("open-sessions")
+}
+
+/// Who an unpacked folder belongs to.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CacheOwner {
+    pid: u32,
+    pack: Option<PathBuf>,
+}
+
+const OWNER: &str = "owner.json";
+
+fn write_owner(dir: &Path, pack: Option<&Path>) {
+    let o = CacheOwner {
+        pid: std::process::id(),
+        pack: pack.map(Path::to_path_buf),
+    };
+    if let Ok(s) = serde_json::to_string_pretty(&o) {
+        let _ = std::fs::write(dir.join(OWNER), s);
+    }
+}
+
+/// A new, empty folder for a one-file session's audio.
+pub fn new_cache(pack: Option<&Path>) -> Result<PathBuf, String> {
+    let dir = cache_root().join(format!("{:016x}", new_key()));
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("Could not make a folder for the session's audio: {e}"))?;
+    write_owner(&dir, pack);
+    Ok(dir)
+}
+
+/// Removes an unpacked folder (only ever one under [`cache_root`]).
+pub fn drop_cache(dir: &Path) {
+    let root = cache_root();
+    if inside(dir, &root) && !same_path(dir, &root) {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// Removes unpacked folders left by runs that are over, except those a
+/// recovery copy still needs.
+pub fn sweep_caches(keep: &[Recoverable]) {
+    sweep_caches_in(&cache_root(), keep);
+}
+
+fn sweep_caches_in(root: &Path, keep: &[Recoverable]) {
+    for e in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        let dir = e.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let owner: Option<CacheOwner> = std::fs::read_to_string(dir.join(OWNER))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok());
+        if owner.as_ref().is_some_and(|o| lock_held(o.pid)) {
+            continue;
+        }
+        let wanted = keep.iter().any(|r| {
+            r.note
+                .as_ref()
+                .and_then(|n| n.cache.as_deref())
+                .is_some_and(|c| same_path(c, &dir))
+        });
+        if !wanted && inside(&dir, root) {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+}
+
+/// Removes this run's unpacked folders (a clean exit).
+fn drop_own_caches() {
+    let pid = std::process::id();
+    for e in std::fs::read_dir(cache_root())
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let dir = e.path();
+        let mine = std::fs::read_to_string(dir.join(OWNER))
+            .ok()
+            .and_then(|s| serde_json::from_str::<CacheOwner>(&s).ok())
+            .is_some_and(|o| o.pid == pid);
+        if mine {
+            drop_cache(&dir);
+        }
+    }
+}
+
+/// A media file's name inside an unpacked folder, with forward slashes.
+fn member_name(p: &Path, cache: &Path) -> Option<String> {
+    let rel = if cfg!(any(windows, target_os = "macos")) {
+        let n = cache.components().count();
+        if !inside(p, cache) {
+            return None;
+        }
+        p.components().skip(n).collect::<PathBuf>()
+    } else {
+        p.strip_prefix(cache).ok()?.to_path_buf()
+    };
+    let s = rel
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().to_string())
+        .collect::<Vec<_>>()
+        .join("/");
+    (!s.is_empty()).then_some(s)
 }
 
 // ------------------------------------------------------------------ names
@@ -276,7 +477,10 @@ pub fn expand_paths(paths: &[PathBuf]) -> (Vec<PathBuf>, Vec<PathBuf>) {
 }
 
 pub fn is_session_ext(ext: &str) -> bool {
-    ext.eq_ignore_ascii_case("af2") || ext.eq_ignore_ascii_case("af27") || af2_interop::is_session_ext(ext)
+    ext.eq_ignore_ascii_case("af2")
+        || ext.eq_ignore_ascii_case("af27")
+        || ext.eq_ignore_ascii_case(pack::EXT)
+        || af2_interop::is_session_ext(ext)
 }
 
 /// Opens another app's or Audiform's session file. A 5.1 `.sesx` first
@@ -337,7 +541,10 @@ pub enum NotOpened {
 /// holding effects AudiForm 2 does not have. An Audiform session whose
 /// effects all exist here (AudiForm 2's own saves among them) opens as
 /// before.
-pub fn convert_foreign(path: &Path, session: &mut af2_core::Session) -> Result<Vec<String>, NotOpened> {
+pub fn convert_foreign(
+    path: &Path,
+    session: &mut af2_core::Session,
+) -> Result<Vec<String>, NotOpened> {
     use af2_interop::closest;
     let ext = path
         .extension()
@@ -359,10 +566,12 @@ pub fn convert_foreign(path: &Path, session: &mut af2_core::Session) -> Result<V
     let plan: Vec<String> = census
         .silent
         .iter()
-        .map(|n| match closest::closest(n).and_then(|(id, _)| af2_fx::info(id)) {
-            Some(i) => format!("{n} → {}", i.name),
-            None => format!("{n} → (no close match; stays silent)"),
-        })
+        .map(
+            |n| match closest::closest(n).and_then(|(id, _)| af2_fx::info(id)) {
+                Some(i) => format!("{n} → {}", i.name),
+                None => format!("{n} → (no close match; stays silent)"),
+            },
+        )
         .collect();
     let mut shown: Vec<String> = Vec::new();
     for p in &plan {
@@ -372,7 +581,11 @@ pub fn convert_foreign(path: &Path, session: &mut af2_core::Session) -> Result<V
     }
     let more = shown.len().saturating_sub(8);
     shown.truncate(8);
-    let mut list = shown.iter().map(|l| format!("  • {l}")).collect::<Vec<_>>().join("\n");
+    let mut list = shown
+        .iter()
+        .map(|l| format!("  • {l}"))
+        .collect::<Vec<_>>()
+        .join("\n");
     if more > 0 {
         list += &format!("\n  • …and {more} more");
     }
@@ -433,7 +646,11 @@ pub fn backup_path(path: &Path) -> PathBuf {
     let dir = path.parent().unwrap_or(Path::new("."));
     (1..)
         .map(|n| {
-            let label = if n == 1 { "original".to_string() } else { format!("original {n}") };
+            let label = if n == 1 {
+                "original".to_string()
+            } else {
+                format!("original {n}")
+            };
             dir.join(format!("{stem} ({label}){ext}"))
         })
         .find(|p| !p.exists())
@@ -676,6 +893,10 @@ pub struct Parked {
     pub media_docs: HashMap<MediaId, DocId>,
     pub base: Option<serde_json::Value>,
     pub key: u64,
+    /// A one-file session's unpacked audio.
+    pub cache: Option<PathBuf>,
+    /// How it is to keep its audio from its next save, when set.
+    pub storage: Option<Storage>,
 }
 
 /// Files dropped from the file manager this frame, for the Multitrack to
@@ -728,6 +949,9 @@ pub struct AutosaveNote {
     /// The session's own file, if it had one.
     pub path: Option<PathBuf>,
     pub pid: u32,
+    /// A one-file session's unpacked audio, which the copy points into.
+    #[serde(default)]
+    pub cache: Option<PathBuf>,
 }
 
 /// The Session Properties window's working copy.
@@ -756,6 +980,13 @@ pub struct Sessions {
     /// The session in front was made with New Session (or brought back
     /// from the list), so it is listed in Files even while empty.
     pub made: bool,
+    /// The front session's unpacked audio, when it keeps it in one file.
+    pub cache: Option<PathBuf>,
+    /// How the front session is to keep its audio from its next save
+    /// (None: as its file does, or, never saved, as the setting says).
+    pub storage: Option<Storage>,
+    /// Session Properties' storage choice while it is open.
+    pub props_storage: Option<Storage>,
 }
 
 impl Default for Sessions {
@@ -773,15 +1004,20 @@ impl Default for Sessions {
             recovery: Vec::new(),
             last_lock: None,
             made: false,
+            cache: None,
+            storage: None,
+            props_storage: None,
         }
     }
 }
 
 impl Sessions {
     pub fn load() -> Sessions {
+        let recovery = find_recoverable();
+        sweep_caches(&recovery);
         Sessions {
             recent: load_recent(),
-            recovery: find_recoverable(),
+            recovery,
             ..Default::default()
         }
     }
@@ -872,6 +1108,7 @@ fn write_autosave(
     session: &mut Session,
     base: Option<&serde_json::Value>,
     path: Option<&Path>,
+    cache: Option<&Path>,
 ) {
     let f = autosave_file(key);
     let _ = std::fs::create_dir_all(autosave_dir());
@@ -884,6 +1121,7 @@ fn write_autosave(
             name: session.name.clone(),
             path: path.map(Path::to_path_buf),
             pid: std::process::id(),
+            cache: cache.map(Path::to_path_buf),
         };
         if let Ok(s) = serde_json::to_string_pretty(&note) {
             let _ = std::fs::write(f.with_extension("json"), s);
@@ -913,6 +1151,7 @@ pub fn clean_exit() {
         }
     }
     let _ = std::fs::remove_file(lock_file(pid));
+    drop_own_caches();
 }
 
 // ---------------------------------------------------------------- dialogs
@@ -926,7 +1165,13 @@ pub enum Answer {
 pub fn ask_save(what: &str) -> Answer {
     use crate::file_dialog::{ask, Reply};
     let text = format!("Save changes to {what}?");
-    match ask("AudiForm 2", &text, &["Save", "Don't Save", "Cancel"], true, true) {
+    match ask(
+        "AudiForm 2",
+        &text,
+        &["Save", "Don't Save", "Cancel"],
+        true,
+        true,
+    ) {
         Reply::Yes => Answer::Save,
         Reply::No => Answer::Discard,
         Reply::Cancel => Answer::Cancel,
@@ -1039,7 +1284,10 @@ impl State {
             media_docs: std::mem::take(&mut self.media_docs),
             base: self.session_base.take(),
             key: std::mem::replace(&mut self.sessions.key, new_key()),
+            cache: self.sessions.cache.take(),
+            storage: self.sessions.storage.take(),
         };
+        self.sessions.props_storage = None;
         self.sessions.made = false;
         self.piano_clip = None;
         self.start_marker = None;
@@ -1062,6 +1310,8 @@ impl State {
         self.media_docs = p.media_docs;
         self.session_base = p.base;
         self.sessions.key = p.key;
+        self.sessions.cache = p.cache;
+        self.sessions.storage = p.storage;
         self.sessions.made = true;
         self.piano_clip = None;
         self.start_marker = None;
@@ -1081,7 +1331,14 @@ impl State {
         let mut p = self.take_front();
         if p.dirty {
             let path = p.path.clone();
-            write_autosave(p.key, &mut p.session, p.base.as_ref(), path.as_deref());
+            let cache = p.cache.clone();
+            write_autosave(
+                p.key,
+                &mut p.session,
+                p.base.as_ref(),
+                path.as_deref(),
+                cache.as_deref(),
+            );
         }
         self.sessions.parked.push(p);
     }
@@ -1210,7 +1467,10 @@ impl State {
             self.stop();
         }
         delete_autosave(self.sessions.key);
-        self.take_front();
+        let gone = self.take_front();
+        if let Some(cache) = gone.cache {
+            self.forget_cache(&cache);
+        }
         if let Some(p) = self.sessions.parked.pop() {
             self.put_front(p);
         }
@@ -1253,11 +1513,24 @@ impl State {
     /// a session saved while set aside, which the in-app dialog can't do).
     pub fn save_front_native(&mut self, save_as: bool) -> bool {
         let path = match (&self.session_path, save_as) {
-            (Some(p), false) => Some(p.clone()),
+            // Switched to keep its audio the other way: the file of that kind.
+            (Some(p), false) => Some(switched_path(p, self.storage())),
             _ => {
+                let want = match self.session_path {
+                    Some(_) => self.storage(),
+                    None => self.prefs.session_storage.for_new(self.sessions.storage),
+                };
+                let folder = ("AudiForm session, audio in a folder", "audfrm");
+                let one = ("AudiForm session, everything in one file", pack::EXT);
+                let (a, b) = if want == Storage::OneFile {
+                    (one, folder)
+                } else {
+                    (folder, one)
+                };
                 let mut d = crate::file_dialog::FileDialog::new()
-                    .set_file_name(format!("{}.audfrm", self.session.name))
-                    .add_filter("Audiform session", &["audfrm"])
+                    .set_file_name(format!("{}.{}", self.session.name, want.ext()))
+                    .add_filter(a.0, &[a.1])
+                    .add_filter(b.0, &[b.1])
                     .add_filter("AudiForm 2 model dump", &["af2", "af27"]);
                 // The session's own folder, else where one was last saved.
                 let dir = self
@@ -1390,8 +1663,13 @@ impl State {
 
     // ------------------------------------------------------------- media
 
-    /// The session's media folder, when it has been saved.
+    /// The session's media folder, when it has been saved (none for a
+    /// session that keeps its audio in its file: that is gathered in when
+    /// it is saved).
     pub fn copy_target(&self) -> Option<CopyTo> {
+        if self.storage() == Storage::OneFile {
+            return None;
+        }
         let dir = self.session_path.as_ref()?.parent()?.to_path_buf();
         let folder = self.prefs.media_folder.trim();
         let folder = if folder.is_empty() { "Audio" } else { folder };
@@ -1478,7 +1756,11 @@ impl State {
             .iter()
             .filter(|p| p.is_file())
             .filter(|p| {
-                let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+                let ext = p
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
                 !is_session_ext(&ext) && !af2_io::EXTENSIONS.contains(&ext.as_str())
             })
             .map(|p| file_name(p))
@@ -1697,6 +1979,127 @@ impl State {
         }
     }
 
+    /// On save: audio the session's clips use that has no file of its own
+    /// yet (a recording, a new or generated file, a mixdown put on a
+    /// track) is written into the session's media folder, whatever the
+    /// Session Media setting, so the saved session opens again with all
+    /// its audio. 24-bit FLAC for a 24-bit session (16-bit FLAC for a
+    /// 16-bit one), 32-bit float WAV for a 32-bit session or for audio
+    /// over full scale (FLAC would clip it). A take still waiting in the
+    /// recordings folder counts as unsaved too. Returns how many files
+    /// were written.
+    pub fn write_unsaved_media(&mut self, session_file: &Path) -> usize {
+        let Some(dir) = session_file.parent().map(Path::to_path_buf) else {
+            return 0;
+        };
+        let used: std::collections::HashSet<MediaId> = self
+            .session
+            .tracks
+            .iter()
+            .flat_map(|t| t.clips.iter().map(|c| c.media))
+            .collect();
+        let takes = crate::state::data_dir().join("recordings");
+        // A file whose document got its path after it went on a track
+        // (a take saved in the background): the session takes it too.
+        for m in &mut self.session.media {
+            if m.path.is_none() {
+                let doc_path = self
+                    .media_docs
+                    .get(&m.id)
+                    .and_then(|d| self.docs.iter().find(|x| x.id == *d))
+                    .and_then(|d| d.path.clone());
+                if let Some(p) = doc_path.filter(|p| p.is_file() && !inside(p, &takes)) {
+                    m.path = Some(p);
+                }
+            }
+        }
+        let unsaved: Vec<(MediaId, DocId)> = self
+            .session
+            .media
+            .iter()
+            .filter(|m| used.contains(&m.id) && !self.session.linked.contains_key(&m.id))
+            .filter_map(|m| {
+                let d = *self.media_docs.get(&m.id)?;
+                let doc = self.doc_by_id(d)?;
+                let file = m.path.clone().or_else(|| doc.path.clone());
+                let has_file = file.is_some_and(|p| p.is_file() && !inside(&p, &takes));
+                (!has_file).then_some((m.id, d))
+            })
+            .collect();
+        if unsaved.is_empty() {
+            return 0;
+        }
+        let folder = self.prefs.media_folder.trim();
+        let media_dir = dir.join(if folder.is_empty() { "Audio" } else { folder });
+        if let Err(e) = std::fs::create_dir_all(&media_dir) {
+            self.error(format!("Could not make the session's media folder: {e}"));
+            return 0;
+        }
+        let bits = self.session.bit_depth;
+        let mut written = 0;
+        let mut failed = Vec::new();
+        for (m, d) in unsaved {
+            let Some(doc) = self.doc_by_id(d) else {
+                continue;
+            };
+            let buf = doc.buf.clone();
+            let ext = if bits >= 32 {
+                "wav"
+            } else {
+                crate::new_dialogs::lossless_ext(&buf)
+            };
+            let stem = Path::new(&doc.name)
+                .file_stem()
+                .map(|s| af2_io::export::safe_file_name(&s.to_string_lossy()))
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "Audio".into());
+            let name = format!("{stem}.{ext}");
+            let mut dest = media_dir.join(&name);
+            let mut n = 2;
+            while dest.exists() {
+                dest = media_dir.join(numbered(&name, n));
+                n += 1;
+            }
+            let part = dest.with_extension(format!("{ext}.part"));
+            let res = crate::new_dialogs::write_lossless(&part, &buf, bits.min(24))
+                .and_then(|_| std::fs::rename(&part, &dest).map_err(|e| e.to_string()));
+            match res {
+                Ok(()) => {
+                    written += 1;
+                    if let Some(item) = self.session.media.iter_mut().find(|i| i.id == m) {
+                        item.path = Some(dest.clone());
+                        item.duration = buf.duration_secs();
+                        item.rate = buf.rate;
+                        item.channels = buf.num_channels() as u16;
+                    }
+                    if let Some(doc) = self.docs.iter_mut().find(|x| x.id == d) {
+                        doc.path = Some(dest.clone());
+                        doc.dirty = false;
+                    }
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_file(&part);
+                    failed.push(format!("{stem}: {e}"));
+                }
+            }
+        }
+        // (Into a one-file session's unpacked folder: it is just saved.)
+        if written > 0 && !inside(&dir, &cache_root()) {
+            self.toast(format!(
+                "Saved {written} new audio file{} into {}",
+                if written == 1 { "" } else { "s" },
+                media_dir.file_name().unwrap_or_default().to_string_lossy()
+            ));
+        }
+        if !failed.is_empty() {
+            self.error(format!(
+                "Some new audio could not be saved with the session: {}",
+                failed.join("; ")
+            ));
+        }
+        written
+    }
+
     /// Points media `id`, and the Files panel's document for `from`, at
     /// `dest`.
     fn repath(&mut self, id: MediaId, from: &Path, dest: PathBuf) {
@@ -1794,6 +2197,10 @@ impl State {
     /// into its media folder, as one undoable step (Undo points the
     /// session back at the originals; the copies stay).
     pub fn collect_media(&mut self) {
+        if self.storage() == Storage::OneFile {
+            self.toast("This session keeps its audio in its file: everything it uses goes in each time it is saved.");
+            return;
+        }
         let Some(to) = self.copy_target() else {
             self.error("Save the session first: its media folder sits beside the session file.");
             return;
@@ -1900,17 +2307,26 @@ impl State {
         if self.session_dirty && !self.front_is_blank() {
             let base = self.session_base.clone();
             let path = self.session_path.clone();
+            let cache = self.sessions.cache.clone();
             write_autosave(
                 self.sessions.key,
                 &mut self.session,
                 base.as_ref(),
                 path.as_deref(),
+                cache.as_deref(),
             );
         }
         for p in &mut self.sessions.parked {
             if p.dirty {
                 let path = p.path.clone();
-                write_autosave(p.key, &mut p.session, p.base.as_ref(), path.as_deref());
+                let cache = p.cache.clone();
+                write_autosave(
+                    p.key,
+                    &mut p.session,
+                    p.base.as_ref(),
+                    path.as_deref(),
+                    cache.as_deref(),
+                );
             }
         }
     }
@@ -1938,6 +2354,15 @@ impl State {
                 self.session = i.session;
                 self.session_base = i.base;
                 self.session_path = r.note.as_ref().and_then(|n| n.path.clone());
+                // A one-file session's audio is still where it was unpacked.
+                self.sessions.cache = r
+                    .note
+                    .as_ref()
+                    .and_then(|n| n.cache.clone())
+                    .filter(|c| c.is_dir());
+                if let Some(c) = &self.sessions.cache {
+                    write_owner(c, self.session_path.as_deref());
+                }
                 self.session_dirty = true;
                 self.session_version += 1;
                 self.session_view = View::fit(self.session.duration().max(30.0));
@@ -1968,9 +2393,275 @@ impl State {
     }
 }
 
+// ------------------------------------------------------- session storage
+
+impl State {
+    /// How the session in front keeps its audio (or will, from its next
+    /// save).
+    pub fn storage(&self) -> Storage {
+        if let Some(s) = self.sessions.storage {
+            return s;
+        }
+        match self.session_path.as_deref() {
+            Some(p) => Storage::of_path(p).unwrap_or(Storage::Folder),
+            None => self.prefs.session_storage.for_new(None),
+        }
+    }
+
+    /// Sets how the session in front keeps its audio. A saved session
+    /// changes at its next save (so it counts as changed now).
+    pub fn set_storage(&mut self, s: Storage) {
+        let file = self.session_path.as_deref().and_then(Storage::of_path);
+        let was = self.storage();
+        self.sessions.storage = if file == Some(s) { None } else { Some(s) };
+        if self.session_path.is_some() && was != s {
+            self.session_dirty = true;
+        }
+    }
+
+    /// The media subfolder's name.
+    pub(crate) fn media_folder_name(&self) -> String {
+        let f = self.prefs.media_folder.trim();
+        if f.is_empty() {
+            "Audio".into()
+        } else {
+            f.to_string()
+        }
+    }
+
+    /// Copies every file the session uses that is outside `cache` into it
+    /// (the files themselves, not re-encoded), the session following.
+    fn gather_media_into(&mut self, cache: &Path) {
+        let to = cache.join(self.media_folder_name());
+        let moves: Vec<(MediaId, PathBuf)> = self
+            .session
+            .media
+            .iter()
+            .filter_map(|m| {
+                m.path
+                    .clone()
+                    .filter(|p| p.is_file() && !inside(p, cache))
+                    .map(|p| (m.id, p))
+            })
+            .collect();
+        let mut failed = Vec::new();
+        for (id, from) in moves {
+            match copy_in(&from, &to) {
+                Ok(dest) => self.repath(id, &from, dest),
+                Err(e) => failed.push(e),
+            }
+        }
+        if !failed.is_empty() {
+            self.error(format!(
+                "Some audio could not go into the session file: {}",
+                failed.join("; ")
+            ));
+        }
+    }
+
+    /// Saves the session in front as one file at `path`: unsaved audio is
+    /// written and every file it uses gathered into its unpacked folder,
+    /// then the session and that audio go into the file (through a
+    /// temporary file renamed into place).
+    pub fn save_pack_to(&mut self, path: PathBuf) {
+        self.keep_playhead();
+        crate::plugins::capture_all(self);
+        let new_file = !self
+            .session_path
+            .as_deref()
+            .is_some_and(|p| same_path(p, &path));
+        if new_file {
+            if let Some(stem) = path.file_stem() {
+                self.session.name = stem.to_string_lossy().to_string();
+            }
+        }
+        let cache = match self.sessions.cache.clone().filter(|d| d.is_dir()) {
+            Some(d) => d,
+            None => match new_cache(Some(&path)) {
+                Ok(d) => d,
+                Err(e) => {
+                    self.error(e);
+                    return;
+                }
+            },
+        };
+        self.sessions.cache = Some(cache.clone());
+        let home = cache.join(pack::SESSION);
+        self.keep_waveform_edits(&home);
+        self.write_unsaved_media(&home);
+        self.gather_media_into(&cache);
+        self.prune_unsaved_media();
+        let mut doc = af2_interop::audfrm::export(&mut self.session, self.session_base.as_ref());
+        let members = pack_members(&mut doc, &cache);
+        let text = match serde_json::to_string_pretty(&doc) {
+            Ok(t) => t + "\n",
+            Err(e) => {
+                self.error(format!("Could not save the session: {e}"));
+                return;
+            }
+        };
+        match pack::write(&path, &text, &members) {
+            Ok(_) => {
+                self.session_base = Some(doc);
+                self.session_path = Some(path.clone());
+                self.sessions.source = Some(path.clone());
+                self.sessions.storage = None;
+                self.session_dirty = false;
+                write_owner(&cache, Some(&path));
+                delete_autosave(self.sessions.key);
+                self.remember_recent(&path);
+                self.toast(format!("Saved {}", path.display()));
+            }
+            Err(e) => self.error(format!("Could not save the session: {e}")),
+        }
+    }
+
+    /// Before a one-file session is saved as a session with a folder: its
+    /// audio comes out of its unpacked folder into the media folder beside
+    /// `session_file`, and the unpacked folder goes.
+    pub fn leave_pack_cache(&mut self, session_file: &Path) {
+        let Some(cache) = self.sessions.cache.clone() else {
+            return;
+        };
+        let Some(dir) = session_file.parent() else {
+            return;
+        };
+        let to = dir.join(self.media_folder_name());
+        let moves: Vec<(MediaId, PathBuf)> = self
+            .session
+            .media
+            .iter()
+            .filter_map(|m| {
+                m.path
+                    .clone()
+                    .filter(|p| p.is_file() && inside(p, &cache))
+                    .map(|p| (m.id, p))
+            })
+            .collect();
+        let mut failed = Vec::new();
+        for (id, from) in moves {
+            match copy_in(&from, &to) {
+                Ok(dest) => self.repath(id, &from, dest),
+                Err(e) => failed.push(e),
+            }
+        }
+        if failed.is_empty() {
+            self.sessions.cache = None;
+            self.forget_cache(&cache);
+        } else {
+            self.error(format!(
+                "Some audio could not be copied out of the session file: {}",
+                failed.join("; ")
+            ));
+        }
+    }
+
+    /// A closed (or switched) one-file session's unpacked folder goes:
+    /// files open from it close, unless they have edits or another open
+    /// session uses them (those stay open, with no file, and are written
+    /// out when saved).
+    pub fn forget_cache(&mut self, cache: &Path) {
+        let ids: Vec<DocId> = self
+            .docs
+            .iter()
+            .filter(|d| d.path.as_deref().is_some_and(|p| inside(p, cache)))
+            .map(|d| d.id)
+            .collect();
+        for id in ids {
+            let keep = self.doc_used(id) || self.doc_by_id(id).is_some_and(|d| d.dirty);
+            if keep {
+                if let Some(d) = self.docs.iter_mut().find(|d| d.id == id) {
+                    d.path = None;
+                }
+            } else {
+                self.close_doc(id);
+            }
+        }
+        drop_cache(cache);
+    }
+
+    /// Opens a one-file session: its audio is unpacked into a folder of
+    /// its own under AudiForm 2's data folder, and it opens from there.
+    pub fn open_pack(&mut self, path: &Path) {
+        let cache = match new_cache(Some(path)) {
+            Ok(c) => c,
+            Err(e) => {
+                self.error(e);
+                return;
+            }
+        };
+        let imported =
+            pack::read(path, &cache).and_then(|t| af2_interop::audfrm::import(&t, &cache));
+        let imp = match imported {
+            Ok(i) => i,
+            Err(e) => {
+                drop_cache(&cache);
+                self.error(e);
+                return;
+            }
+        };
+        self.park_front();
+        self.session = imp.session;
+        self.session_base = imp.base;
+        self.session_history.clear();
+        self.session_path = Some(path.to_path_buf());
+        self.sessions.source = Some(path.to_path_buf());
+        self.sessions.cache = Some(cache);
+        self.sessions.storage = None;
+        self.session_dirty = false;
+        self.session_version += 1;
+        self.media_docs.clear();
+        self.selected_clip = None;
+        self.session_view = View::fit(self.session.duration().max(30.0));
+        self.session_cursor = self.session.playhead.max(0.0);
+        self.mode = Mode::Multitrack;
+        let missing = self.link_session_media();
+        self.remember_recent(path);
+        self.toast(format!("Opened {}", file_name(path)));
+        if missing > 0 {
+            self.error(format!("{missing} media file(s) could not be found."));
+        }
+        for n in imp.notices {
+            self.toast(n);
+        }
+    }
+}
+
+/// The session document's media paths inside `cache` become the names of
+/// the pack's members (absolute and relative alike, so the document names
+/// nothing on this computer); returns the members.
+fn pack_members(doc: &mut serde_json::Value, cache: &Path) -> Vec<pack::Member> {
+    let mut members = Vec::new();
+    let Some(list) = doc.get_mut("media").and_then(|m| m.as_array_mut()) else {
+        return members;
+    };
+    for m in list {
+        let Some(p) = m["path"]
+            .as_str()
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from)
+        else {
+            continue;
+        };
+        if !p.is_file() {
+            continue;
+        }
+        let Some(name) = member_name(&p, cache) else {
+            continue;
+        };
+        m["path"] = serde_json::json!(name);
+        m["relative_path"] = serde_json::json!(name);
+        members.push(pack::Member { name, src: p });
+    }
+    members
+}
+
 pub fn discard_recovery(r: &Recoverable) {
     let _ = std::fs::remove_file(&r.file);
     let _ = std::fs::remove_file(r.file.with_extension("json"));
+    if let Some(c) = r.note.as_ref().and_then(|n| n.cache.as_deref()) {
+        drop_cache(c);
+    }
 }
 
 // ---------------------------------------------------------------- windows
@@ -2033,6 +2724,8 @@ pub fn windows(ctx: &egui::Context, st: &mut State) {
         let mut open = true;
         let mut done = false;
         let mut cancel = false;
+        let now = st.storage();
+        let mut storage = st.sessions.props_storage.unwrap_or(now);
         crate::ui::popup(
             ctx,
             egui::Id::new(("af2-popup", "sessions.rs", 1)),
@@ -2055,7 +2748,8 @@ pub fn windows(ctx: &egui::Context, st: &mut State) {
                         .selected_text(format!("{} Hz", d.rate))
                         .show_ui(ui, |ui| {
                             for r in [
-                                22_050, 32_000, 44_100, 48_000, 64_000, 88_200, 96_000, 176_400, 192_000,
+                                22_050, 32_000, 44_100, 48_000, 64_000, 88_200, 96_000, 176_400,
+                                192_000,
                             ] {
                                 ui.selectable_value(&mut d.rate, r, format!("{r} Hz"));
                             }
@@ -2109,6 +2803,34 @@ pub fn windows(ctx: &egui::Context, st: &mut State) {
                         saved
                     });
                     ui.end_row();
+                    ui.label("Audio");
+                    ui.vertical(|ui| {
+                        ui.radio_value(
+                            &mut storage,
+                            Storage::Folder,
+                            "Audio files in the session's folder (.audfrm)",
+                        )
+                        .on_hover_text("The session file sits beside an Audio folder holding its recordings and imported files. Audiform 1 opens it too.");
+                        ui.radio_value(
+                            &mut storage,
+                            Storage::OneFile,
+                            "Everything in one session file (.audpack)",
+                        )
+                        .on_hover_text("The recordings and imported files go inside the session file, so one file holds the whole session. Audiform 1 can't open it.");
+                        if storage != now {
+                            if let Some(p) = st.session_path.as_deref() {
+                                let to = switched_path(p, storage);
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "The audio moves at the next save, to {}.",
+                                        file_name(&to)
+                                    ))
+                                    .small(),
+                                );
+                            }
+                        }
+                    });
+                    ui.end_row();
                 });
             ui.separator();
             ui.horizontal(|ui| {
@@ -2122,8 +2844,15 @@ pub fn windows(ctx: &egui::Context, st: &mut State) {
         });
         if done {
             st.apply_props(&d);
+            if storage != now {
+                st.set_storage(storage);
+            }
+            st.sessions.props_storage = None;
         } else if open && !cancel {
             st.sessions.props = Some(d);
+            st.sessions.props_storage = Some(storage);
+        } else {
+            st.sessions.props_storage = None;
         }
     }
 }
@@ -2325,7 +3054,10 @@ mod tests {
         // AudiForm 2's own .audfrm (every effect runs here): no question.
         let mut s = af2_core::Session::new("s", 48_000, 0);
         let t = s.add_track_of(af2_core::TrackKind::Audio);
-        s.track_mut(t).unwrap().chain.push(crate::rack::new_slot("af.dynamics"));
+        s.track_mut(t)
+            .unwrap()
+            .chain
+            .push(crate::rack::new_slot("af.dynamics"));
         let notes = convert_foreign(Path::new("/nowhere/Mine.audfrm"), &mut s);
         assert!(matches!(notes, Ok(ref n) if n.is_empty()));
         // A .sesx with no effects: nothing to ask either.
@@ -2443,5 +3175,397 @@ mod untitled_tests {
             "Untitled Session 2".to_string(),
         ];
         assert_eq!(super::untitled_name(&t), "Untitled Session 3");
+    }
+}
+
+#[cfg(test)]
+mod unsaved_media_tests {
+    use crate::state::State;
+    use af2_core::AudioBuffer;
+
+    fn tone(frames: usize) -> AudioBuffer {
+        let mut b = AudioBuffer::new(48_000, 2, frames);
+        for ch in &mut b.channels {
+            for (i, s) in ch.iter_mut().enumerate() {
+                *s = (i as f32 * 0.01).sin() * 0.5;
+            }
+        }
+        b
+    }
+
+    /// A take on a track with no file of its own, saved with the session
+    /// at `bits`: the new file's extension, and that it opens again.
+    fn save_with_take(bits: u16, test: &str) -> String {
+        let dir = crate::feature_tests::folder(test);
+        let mut st = State::new();
+        st.prefs.backups = false;
+        // Even with Session Media set to leave files where they are.
+        st.prefs.media_policy = super::MediaPolicy::Leave;
+        st.session.bit_depth = bits;
+        st.session.rate = 48_000;
+        let t = st.add_track_kind(af2_core::TrackKind::Audio);
+        let doc = st.add_doc("Recording 1".into(), None, tone(4_800));
+        st.place_doc(doc, t, 0.0);
+        let path = dir.join("Take.audfrm");
+        st.save_session_to(path.clone());
+        let media = st.session.media[0]
+            .path
+            .clone()
+            .expect("the take got a file");
+        assert!(media.is_file(), "{media:?}");
+        assert!(
+            media.starts_with(dir.join("Audio")),
+            "in the media folder: {media:?}"
+        );
+        assert_eq!(
+            st.doc_by_id(doc).unwrap().path.as_deref(),
+            Some(media.as_path())
+        );
+        // The saved session points at it, and it reads back.
+        let text = std::fs::read_to_string(&path).unwrap();
+        let imp = af2_interop::audfrm::import(&text, &dir).unwrap();
+        let back = imp.session.media[0].path.clone().unwrap();
+        assert!(
+            crate::sessions::same_path(&back, &media),
+            "{back:?} vs {media:?}"
+        );
+        let buf = af2_io::decode_file(&back).unwrap();
+        assert_eq!(buf.frames(), 4_800);
+        assert_eq!(buf.num_channels(), 2);
+        // Saving again writes nothing more.
+        assert_eq!(st.write_unsaved_media(&path), 0);
+        let ext = media.extension().unwrap().to_string_lossy().to_string();
+        let _ = std::fs::remove_dir_all(&dir);
+        ext
+    }
+
+    #[test]
+    fn saving_a_session_writes_new_audio_into_its_media_folder() {
+        crate::feature_tests::with_data_file("prefs.json", || {
+            assert_eq!(save_with_take(24, "unsaved-media-24"), "flac");
+            assert_eq!(save_with_take(16, "unsaved-media-16"), "flac");
+            assert_eq!(save_with_take(32, "unsaved-media-32"), "wav");
+        });
+    }
+}
+
+#[cfg(test)]
+mod storage_tests {
+    use super::*;
+    use af2_core::AudioBuffer;
+
+    fn tone(frames: usize, ch: usize) -> AudioBuffer {
+        let mut b = AudioBuffer::new(48_000, ch, frames);
+        for (c, chan) in b.channels.iter_mut().enumerate() {
+            for (i, s) in chan.iter_mut().enumerate() {
+                *s = ((i as f32 * 0.01) + c as f32).sin() * 0.5;
+            }
+        }
+        b
+    }
+
+    fn wait(st: &mut State) {
+        for _ in 0..4000 {
+            st.poll_jobs();
+            if st.jobs.is_empty() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        panic!("the session's audio never loaded");
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// A session with a take that has no file and an imported WAV that
+    /// lives outside the session's folder.
+    fn session(dir: &Path) -> (State, PathBuf) {
+        let mut st = State::new();
+        st.prefs.backups = false;
+        st.session.rate = 48_000;
+        st.session.bit_depth = 24;
+        let elsewhere = dir.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let wav = elsewhere.join("guest.wav");
+        af2_io::write_wav(&wav, &tone(9_600, 1), af2_io::WavFormat::Float32).unwrap();
+        let t1 = st.add_track_kind(TrackKind::Audio);
+        let t2 = st.add_track_kind(TrackKind::Audio);
+        let take = st.add_doc("Recording 1".into(), None, tone(4_800, 2));
+        st.place_doc(take, t1, 0.0);
+        let imported = st.add_doc("guest.wav".into(), Some(wav.clone()), tone(9_600, 1));
+        st.place_doc(imported, t2, 0.5);
+        (st, wav)
+    }
+
+    /// Frames and channels of each media item's loaded audio, by name.
+    fn loaded(st: &State) -> Vec<(String, usize, usize)> {
+        let mut v: Vec<(String, usize, usize)> = st
+            .session
+            .media
+            .iter()
+            .filter_map(|m| {
+                let b = st.media_buffer(m.id)?;
+                Some((
+                    Path::new(&m.name)
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().to_string())
+                        .unwrap_or_default(),
+                    b.frames(),
+                    b.num_channels(),
+                ))
+            })
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn new_sessions_go_by_the_setting_unless_set_themselves() {
+        assert_eq!(StoragePref::Folder.for_new(None), Storage::Folder);
+        assert_eq!(StoragePref::OneFile.for_new(None), Storage::OneFile);
+        // Set for the session itself (Session Properties): that.
+        assert_eq!(
+            StoragePref::Folder.for_new(Some(Storage::OneFile)),
+            Storage::OneFile
+        );
+        assert_eq!(
+            StoragePref::OneFile.for_new(Some(Storage::Folder)),
+            Storage::Folder
+        );
+    }
+
+    #[test]
+    fn old_storage_prefs_migrate_ask_and_unset_to_the_folder() {
+        let load = |v: &str| -> StoragePref {
+            let p: crate::settings::Prefs =
+                serde_json::from_str(&format!(r#"{{"session_storage":"{v}"}}"#)).unwrap();
+            p.session_storage
+        };
+        // "Ask every time" and "not chosen yet" are gone: the folder.
+        assert_eq!(load("Ask"), StoragePref::Folder);
+        assert_eq!(load("Unset"), StoragePref::Folder);
+        // A real choice is kept.
+        assert_eq!(load("OneFile"), StoragePref::OneFile);
+        assert_eq!(load("Folder"), StoragePref::Folder);
+        // Prefs from before the setting existed: the folder.
+        let p: crate::settings::Prefs = serde_json::from_str("{}").unwrap();
+        assert_eq!(p.session_storage, StoragePref::Folder);
+        // And it saves back as the new name.
+        let back = serde_json::to_value(&p).unwrap();
+        assert_eq!(back["session_storage"], "Folder");
+    }
+
+    #[test]
+    fn switching_names_the_other_kind_of_file_and_never_overwrites() {
+        let dir = crate::feature_tests::folder("storage-switch-names");
+        let f = dir.join("Show.audfrm");
+        assert_eq!(switched_path(&f, Storage::Folder), f);
+        assert_eq!(
+            switched_path(&f, Storage::OneFile),
+            dir.join("Show.audpack")
+        );
+        std::fs::write(dir.join("Show.audpack"), b"other").unwrap();
+        assert_eq!(
+            switched_path(&f, Storage::OneFile),
+            dir.join("Show (2).audpack")
+        );
+        let dump = dir.join("Show.af2");
+        assert_eq!(switched_path(&dump, Storage::OneFile), dump);
+        assert_eq!(
+            Storage::of_path(Path::new("x.AUDPACK")),
+            Some(Storage::OneFile)
+        );
+        assert_eq!(
+            Storage::of_path(Path::new("x.altaudio")),
+            Some(Storage::Folder)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_one_file_session_saves_opens_and_saves_again() {
+        crate::feature_tests::with_data_file("recent-sessions.json", || {
+            let dir = crate::feature_tests::folder("storage-pack-round-trip");
+            let (mut st, wav) = session(&dir);
+            let show = dir.join("show");
+            std::fs::create_dir_all(&show).unwrap();
+            let path = show.join("Show.audpack");
+            st.save_session_to(path.clone());
+            assert!(!st.session_dirty, "saved");
+            assert_eq!(names(&show), ["Show.audpack"], "nothing beside the file");
+            assert!(wav.is_file(), "the original is left alone");
+            let cache = st.sessions.cache.clone().expect("unpacked folder");
+            assert!(inside(&cache, &cache_root()));
+            assert_eq!(st.storage(), Storage::OneFile);
+            let before = loaded(&st);
+            assert_eq!(before.len(), 2);
+            // The document inside names members, not this computer's paths.
+            let text = pack::read(&path, &dir.join("peek")).unwrap();
+            assert!(!text.contains("elsewhere"), "{text}");
+            assert!(
+                text.contains("\"relative_path\": \"Audio/guest.wav\""),
+                "{text}"
+            );
+            // Closing removes the unpacked folder.
+            assert!(st.close_front());
+            assert!(!cache.exists(), "the unpacked folder is gone");
+
+            // Opened again, in a fresh app: the audio plays from a folder of
+            // its own under the data folder.
+            let mut st = State::new();
+            st.prefs.backups = false;
+            st.open_session(&path);
+            wait(&mut st);
+            assert_eq!(st.session_path.as_deref(), Some(path.as_path()));
+            let cache = st.sessions.cache.clone().expect("unpacked");
+            assert_eq!(loaded(&st), before, "every file is back, the same length");
+            for m in &st.session.media {
+                assert!(inside(m.path.as_ref().unwrap(), &cache), "{:?}", m.path);
+            }
+            assert_eq!(names(&show), ["Show.audpack"]);
+            // An edit, and Ctrl+S: the file is rewritten in place.
+            let t = st.add_track_kind(TrackKind::Audio);
+            let more = st.add_doc("Recording 2".into(), None, tone(2_400, 2));
+            st.place_doc(more, t, 1.0);
+            assert!(st.save_front(false));
+            assert_eq!(names(&show), ["Show.audpack"]);
+            let peek = dir.join("peek2");
+            let text = pack::read(&path, &peek).unwrap();
+            let back = af2_interop::audfrm::import(&text, &peek).unwrap();
+            assert_eq!(back.session.media.len(), 3);
+            for m in &back.session.media {
+                assert!(m.path.as_ref().unwrap().is_file(), "{:?}", m.path);
+            }
+            assert!(st.close_front());
+            assert!(!cache.exists());
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
+
+    #[test]
+    fn a_folder_session_still_saves_as_audiform_1_reads_it() {
+        crate::feature_tests::with_data_file("recent-sessions.json", || {
+            let dir = crate::feature_tests::folder("storage-folder-round-trip");
+            let (mut st, _) = session(&dir);
+            let path = dir.join("Show.audfrm");
+            st.save_session_to(path.clone());
+            assert!(st.sessions.cache.is_none());
+            assert_eq!(st.storage(), Storage::Folder);
+            // Plain JSON beside its Audio folder.
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(text.trim_start().starts_with('{'));
+            // The take is written there; the WAV, already inside the
+            // session's folder, stays where it is.
+            assert_eq!(names(&dir.join("Audio")), ["Recording 1.flac"]);
+            let before = loaded(&st);
+            assert!(st.close_front());
+            let mut st = State::new();
+            st.open_session(&path);
+            wait(&mut st);
+            assert_eq!(loaded(&st), before);
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
+
+    #[test]
+    fn a_session_switches_either_way_at_its_next_save() {
+        crate::feature_tests::with_data_files(&["prefs.json", "recent-sessions.json"], || {
+            let dir = crate::feature_tests::folder("storage-switching");
+            let (mut st, _) = session(&dir);
+            let folder_file = dir.join("Show.audfrm");
+            st.save_session_to(folder_file.clone());
+            let before = loaded(&st);
+            // To one file: changed now, moved at the next save.
+            st.set_storage(Storage::OneFile);
+            assert!(st.session_dirty);
+            assert_eq!(st.storage(), Storage::OneFile);
+            assert!(st.save_front(false));
+            let pack_file = dir.join("Show.audpack");
+            assert_eq!(st.session_path.as_deref(), Some(pack_file.as_path()));
+            assert!(folder_file.is_file(), "the old file is left as it was");
+            let cache = st.sessions.cache.clone().expect("unpacked");
+            for m in &st.session.media {
+                assert!(inside(m.path.as_ref().unwrap(), &cache));
+            }
+            let text = pack::read(&pack_file, &dir.join("peek")).unwrap();
+            let back = af2_interop::audfrm::import(&text, &dir.join("peek")).unwrap();
+            assert_eq!(back.session.media.len(), 2);
+            // Switching back and forth before saving changes nothing.
+            st.set_storage(Storage::Folder);
+            st.set_storage(Storage::OneFile);
+            assert_eq!(st.sessions.storage, None);
+            // Back to a folder: Show.audfrm is taken, so "Show (2)".
+            st.set_storage(Storage::Folder);
+            assert!(st.save_front(false));
+            let again = dir.join("Show (2).audfrm");
+            assert_eq!(st.session_path.as_deref(), Some(again.as_path()));
+            assert!(st.sessions.cache.is_none());
+            assert!(!cache.exists(), "the unpacked folder went with the switch");
+            for m in &st.session.media {
+                let p = m.path.as_ref().unwrap();
+                assert!(inside(p, &dir.join("Audio")), "{p:?}");
+                assert!(p.is_file());
+            }
+            assert_eq!(loaded(&st), before, "the audio is still loaded");
+            assert!(st.close_front());
+            let mut st = State::new();
+            st.open_session(&again);
+            wait(&mut st);
+            assert_eq!(loaded(&st), before);
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
+
+    #[test]
+    fn unpacked_folders_of_finished_runs_are_swept_unless_a_recovery_needs_them() {
+        // A root of its own: other tests' apps sweep the real one.
+        let root = std::env::temp_dir().join(format!("af2-sweep-{}", new_key()));
+        let stale = root.join("00000000deadbeef");
+        let kept = root.join("00000000feedface");
+        let mine = root.join("00000000abcdabcd");
+        std::fs::create_dir_all(&mine).unwrap();
+        write_owner(&mine, None);
+        for d in [&stale, &kept] {
+            std::fs::create_dir_all(d).unwrap();
+            // A process that is long gone.
+            std::fs::write(
+                d.join(OWNER),
+                serde_json::json!({"pid": 4_000_000_000u32, "pack": null}).to_string(),
+            )
+            .unwrap();
+        }
+        let r = Recoverable {
+            file: PathBuf::from("x.audfrm"),
+            note: Some(AutosaveNote {
+                key: 1,
+                name: "x".into(),
+                path: None,
+                pid: 4_000_000_000,
+                cache: Some(kept.clone()),
+            }),
+        };
+        sweep_caches_in(&root, &[r]);
+        assert!(!stale.exists());
+        assert!(kept.exists());
+        assert!(mine.exists(), "this run's own stays");
+        let _ = std::fs::remove_dir_all(&root);
+        let mine = new_cache(None).unwrap();
+        assert!(inside(&mine, &cache_root()));
+        drop_cache(&mine);
+        assert!(!mine.exists());
+        // Never anything outside the unpacked folders.
+        let outside = std::env::temp_dir().join(format!("af2-keep-{}", new_key()));
+        std::fs::create_dir_all(&outside).unwrap();
+        drop_cache(&outside);
+        assert!(outside.exists());
+        let _ = std::fs::remove_dir_all(&outside);
     }
 }

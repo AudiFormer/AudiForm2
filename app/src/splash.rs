@@ -383,7 +383,11 @@ fn water_mask(name: &str) -> Option<Mask> {
         let img = image::load_from_memory(b).ok()?.to_luma8();
         let (w, h) = (img.width() as usize, img.height() as usize);
         let px: Vec<f32> = img.pixels().map(|p| p.0[0] as f32 / 255.0).collect();
-        Some(Mask { w, h, px: Box::leak(px.into_boxed_slice()) })
+        Some(Mask {
+            w,
+            h,
+            px: Box::leak(px.into_boxed_slice()),
+        })
     })
 }
 
@@ -408,7 +412,17 @@ impl Mask {
 /// that drifts along the word; the shadow is cut away under the letters,
 /// which are see-through. Drawn into `r`.
 #[allow(clippy::too_many_arguments)]
-fn water_title(p: &Painter, screen: Rect, r: Rect, t: f32, bend: f32, m: Mask, fill: Rgb, alpha: f32, water: Option<&Pixels>) {
+fn water_title(
+    p: &Painter,
+    screen: Rect,
+    r: Rect,
+    t: f32,
+    bend: f32,
+    m: Mask,
+    fill: Rgb,
+    alpha: f32,
+    water: Option<&Pixels>,
+) {
     let started = std::time::Instant::now();
     let aspect = screen.width() / screen.height().max(1.0);
     let centre = screen.center();
@@ -448,8 +462,12 @@ fn water_title(p: &Painter, screen: Rect, r: Rect, t: f32, bend: f32, m: Mask, f
         let push_y = r.height() * 0.028 * (1.0 + 0.8 * (u * 3.7 + v * 2.0 + 1.3 - t * 0.3).cos());
         let fine = r.height() * 0.004;
         let (wx2, wy2) = logo_waves(u * r.width(), v * r.height(), letter_h, t, 2.3);
-        let sx = push_x - RIDE * s2 / 0.86 * sw * 1.3 + fine * (v * 23.0 + u * 9.0 + t * 3.1).sin() + wx2 * 1.1;
-        let sy = push_y - RIDE * s2 * 0.7 / 0.86 * sh * 1.3 + fine * (u * 19.0 - v * 7.0 + t * 2.7).cos() + wy2 * 1.1;
+        let sx = push_x - RIDE * s2 / 0.86 * sw * 1.3
+            + fine * (v * 23.0 + u * 9.0 + t * 3.1).sin()
+            + wx2 * 1.1;
+        let sy = push_y - RIDE * s2 * 0.7 / 0.86 * sh * 1.3
+            + fine * (u * 19.0 - v * 7.0 + t * 2.7).cos()
+            + wy2 * 1.1;
         // The water under it, and how dark the depth makes it there.
         let (wu, wv) = water_uv(su, sv, t, aspect);
         let d = ((x - centre.x).powi(2) + (y - centre.y).powi(2)).sqrt() / reach;
@@ -464,7 +482,9 @@ fn water_title(p: &Painter, screen: Rect, r: Rect, t: f32, bend: f32, m: Mask, f
     }
     let mut out = vec![Color32::TRANSPARENT; ow * oh];
     // The pixels, a band of rows to each core.
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8);
+    let threads = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .clamp(1, 8);
     let band = oh.div_ceil(threads).max(1);
     std::thread::scope(|scope| {
         for (bi, rows) in out.chunks_mut(band * ow).enumerate() {
@@ -480,7 +500,8 @@ fn water_title(p: &Painter, screen: Rect, r: Rect, t: f32, bend: f32, m: Mask, f
                         let gx = ox / GRID;
                         let fx = (ox % GRID) as f32 / GRID as f32;
                         let (n00, n10) = (&nodes[gy * gw + gx], &nodes[gy * gw + gx + 1]);
-                        let (n01, n11) = (&nodes[(gy + 1) * gw + gx], &nodes[(gy + 1) * gw + gx + 1]);
+                        let (n01, n11) =
+                            (&nodes[(gy + 1) * gw + gx], &nodes[(gy + 1) * gw + gx + 1]);
                         let mut q = [0.0f32; 7];
                         for k in 0..7 {
                             let top = n00[k] + (n10[k] - n00[k]) * fx;
@@ -494,7 +515,8 @@ fn water_title(p: &Painter, screen: Rect, r: Rect, t: f32, bend: f32, m: Mask, f
                         let tu = 0.5 + (ox_ * tilt_c - oy_ * tilt_s) / r.width();
                         let tv = 0.5 + (ox_ * tilt_s + oy_ * tilt_c) / r.height();
                         let a_l = m.at((tu - lx / r.width()) * mw, (tv - ly / r.height()) * mh);
-                        let a_s = m.at((tu - sx / r.width()) * mw, (tv - sy / r.height()) * mh) * (1.0 - a_l);
+                        let a_s = m.at((tu - sx / r.width()) * mw, (tv - sy / r.height()) * mh)
+                            * (1.0 - a_l);
                         let lit = a_l * alpha;
                         let as_ = a_s * 0.62 * alpha;
                         if lit + as_ <= 0.002 {
@@ -506,21 +528,34 @@ fn water_title(p: &Painter, screen: Rect, r: Rect, t: f32, bend: f32, m: Mask, f
                         let under = match water {
                             Some(w) => {
                                 let c = w.at(wu, wv);
-                                [c[0] * depth * 255.0, c[1] * depth * 255.0, c[2] * depth * 255.0]
+                                [
+                                    c[0] * depth * 255.0,
+                                    c[1] * depth * 255.0,
+                                    c[2] * depth * 255.0,
+                                ]
                             }
                             None => [0.0; 3],
                         };
                         let a = a_l * COVER * alpha + as_;
                         let ch = |k: usize| {
-                            (under[k] * EXPOSE * lit + fill[k] * LIFT * lit + dark[k] * as_).clamp(0.0, 255.0) as u8
+                            (under[k] * EXPOSE * lit + fill[k] * LIFT * lit + dark[k] * as_)
+                                .clamp(0.0, 255.0) as u8
                         };
-                        *px = Color32::from_rgba_premultiplied(ch(0), ch(1), ch(2), (a * 255.0).clamp(0.0, 255.0) as u8);
+                        *px = Color32::from_rgba_premultiplied(
+                            ch(0),
+                            ch(1),
+                            ch(2),
+                            (a * 255.0).clamp(0.0, 255.0) as u8,
+                        );
                     }
                 }
             });
         }
     });
-    let img = egui::ColorImage { size: [ow, oh], pixels: out };
+    let img = egui::ColorImage {
+        size: [ow, oh],
+        pixels: out,
+    };
     let id = egui::Id::new("af2-water-title");
     let ctx = p.ctx();
     let tex = match ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
@@ -536,7 +571,10 @@ fn water_title(p: &Painter, screen: Rect, r: Rect, t: f32, bend: f32, m: Mask, f
     };
     p.image(tex.id(), r, FULL, Color32::WHITE);
     if std::env::var_os("AF2_TRACE_SPLASH").is_some() {
-        eprintln!("water title {ow}x{oh}: {:.1} ms", started.elapsed().as_secs_f64() * 1e3);
+        eprintln!(
+            "water title {ow}x{oh}: {:.1} ms",
+            started.elapsed().as_secs_f64() * 1e3
+        );
     }
 }
 
@@ -553,8 +591,10 @@ fn logo_waves(x: f32, y: f32, lh: f32, t: f32, ph: f32) -> (f32, f32) {
     let fine = lh * 0.022;
     let swell = lh * 0.055;
     let n = |sx: f32, sy: f32, k: u32| value_noise(sx, sy, seed.wrapping_add(k));
-    let dx = fine * n(u * 4.0 + t * 0.35, v * 4.0 - t * 0.2, 1) + swell * n(u * 1.0 - t * 0.12, v * 1.0 + t * 0.08, 2);
-    let dy = fine * n(u * 4.0 - t * 0.3, v * 4.0 + t * 0.25, 3) + swell * 1.3 * n(u * 1.0 + t * 0.1, v * 1.0 - t * 0.1, 4);
+    let dx = fine * n(u * 4.0 + t * 0.35, v * 4.0 - t * 0.2, 1)
+        + swell * n(u * 1.0 - t * 0.12, v * 1.0 + t * 0.08, 2);
+    let dy = fine * n(u * 4.0 - t * 0.3, v * 4.0 + t * 0.25, 3)
+        + swell * 1.3 * n(u * 1.0 + t * 0.1, v * 1.0 - t * 0.1, 4);
     (dx, dy)
 }
 
@@ -566,7 +606,9 @@ pub fn value_noise(x: f32, y: f32, seed: u32) -> f32 {
     let s = |t: f32| t * t * (3.0 - 2.0 * t);
     let (sx, sy) = (s(fx), s(fy));
     let g = |i: i32, j: i32| {
-        let k = (i as u32).wrapping_mul(0x8DA6_B343) ^ (j as u32).wrapping_mul(0xD816_3841) ^ seed.wrapping_mul(0xCB1A_B31F);
+        let k = (i as u32).wrapping_mul(0x8DA6_B343)
+            ^ (j as u32).wrapping_mul(0xD816_3841)
+            ^ seed.wrapping_mul(0xCB1A_B31F);
         h(k) * 2.0 - 1.0
     };
     let (i, j) = (x0 as i32, y0 as i32);
@@ -628,7 +670,8 @@ fn flare_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
             let f = 0.5 + 0.5 * value_noise(u * 1.6 + 3.5 * r2.0, v * 1.6 + 3.5 * r2.1, 15);
             // Fine ripples along the streaks.
             let f = f + 0.012 * value_noise(u * 40.0, v * 40.0, 16);
-            let patch = (value_noise(u * 0.7 + 4.0, v * 0.7 + 7.0, 17) * 1.4 - 0.15).clamp(0.0, 1.0);
+            let patch =
+                (value_noise(u * 0.7 + 4.0, v * 0.7 + 7.0, 17) * 1.4 - 0.15).clamp(0.0, 1.0);
             let mut c = [0.0f32; 3];
             for (centre, width, col) in bands {
                 let d = (f - centre) / width;
@@ -637,10 +680,17 @@ fn flare_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
                     c[i] += col[i] * k;
                 }
             }
-            px[y * w + x] = Color32::from_rgb(c[0].min(255.0) as u8, c[1].min(255.0) as u8, c[2].min(255.0) as u8);
+            px[y * w + x] = Color32::from_rgb(
+                c[0].min(255.0) as u8,
+                c[1].min(255.0) as u8,
+                c[2].min(255.0) as u8,
+            );
         }
     }
-    let img = egui::ColorImage { size: [w, h], pixels: px };
+    let img = egui::ColorImage {
+        size: [w, h],
+        pixels: px,
+    };
     let t = ctx.load_texture("splash-flares", img, egui::TextureOptions::LINEAR);
     ctx.data_mut(|d| d.insert_temp(id, t.clone()));
     Some(t)
@@ -656,7 +706,10 @@ fn water_uv(u: f32, v: f32, t: f32, aspect: f32) -> (f32, f32) {
     let (s_, c_) = ang.sin_cos();
     let (rx, ry) = (dx * c_ - dy * s_, dx * s_ + dy * c_);
     let swell = water_swell(u, v, t) + water_ripple(u * aspect, v, t) * 0.0035;
-    (0.5 + rx / aspect * 0.86 + swell, 0.5 + ry * 0.86 + swell * 0.7)
+    (
+        0.5 + rx / aspect * 0.86 + swell,
+        0.5 + ry * 0.86 + swell * 0.7,
+    )
 }
 
 /// A picture's pixels on the CPU (RGB, 0..1), decoded once at about
@@ -675,12 +728,24 @@ fn cpu_picture(name: &str, w: u32) -> Option<&'static Pixels> {
     let mut c = cache.lock().ok()?;
     *c.entry(name.to_string()).or_insert_with(|| {
         let img = image::load_from_memory(crate::pictures::bytes(name)?).ok()?;
-        let img = img.resize(w, u32::MAX, image::imageops::FilterType::Triangle).to_rgb8();
+        let img = img
+            .resize(w, u32::MAX, image::imageops::FilterType::Triangle)
+            .to_rgb8();
         let px: Vec<[f32; 3]> = img
             .pixels()
-            .map(|p| [p.0[0] as f32 / 255.0, p.0[1] as f32 / 255.0, p.0[2] as f32 / 255.0])
+            .map(|p| {
+                [
+                    p.0[0] as f32 / 255.0,
+                    p.0[1] as f32 / 255.0,
+                    p.0[2] as f32 / 255.0,
+                ]
+            })
             .collect();
-        let out = Pixels { w: img.width() as usize, h: img.height() as usize, px: Box::leak(px.into_boxed_slice()) };
+        let out = Pixels {
+            w: img.width() as usize,
+            h: img.height() as usize,
+            px: Box::leak(px.into_boxed_slice()),
+        };
         Some(&*Box::leak(Box::new(out)))
     })
 }
@@ -755,9 +820,15 @@ pub fn undercurrent(p: &Painter, screen: Rect, th: &Theme, t: f32, fade: f32) {
         let k = (a * 120.0) as u8;
         let tint = Color32::from_rgba_premultiplied(k, k, k, 0);
         warped(p, tex.id(), screen, 96, 60, |u, v| {
-            let pos = Pos2::new(screen.left() + u * screen.width(), screen.top() + v * screen.height());
+            let pos = Pos2::new(
+                screen.left() + u * screen.width(),
+                screen.top() + v * screen.height(),
+            );
             let s = water_swell(u, v, t) + water_ripple(u * aspect, v, t + 3.0) * 0.004;
-            let uv = Pos2::new(0.08 + u * 0.84 + s * 1.6 + t * 0.012, 0.08 + v * 0.84 + s * 1.1 - t * 0.008);
+            let uv = Pos2::new(
+                0.08 + u * 0.84 + s * 1.6 + t * 0.012,
+                0.08 + v * 0.84 + s * 1.1 - t * 0.008,
+            );
             (pos, uv, tint)
         });
     }
@@ -801,7 +872,17 @@ pub fn undercurrent(p: &Painter, screen: Rect, th: &Theme, t: f32, fade: f32) {
         if let Some(m) = mask {
             // Pale cyan light, as the cover's letters.
             let water = cpu_picture(&th.picture, 960);
-            water_title(p, screen, r, t, bend, m, mix(col, [150, 215, 240], 0.55), alpha, water);
+            water_title(
+                p,
+                screen,
+                r,
+                t,
+                bend,
+                m,
+                mix(col, [150, 215, 240], 0.55),
+                alpha,
+                water,
+            );
             return;
         }
         warped(p, tex.id(), r, 60, 20, |u, v| {
@@ -847,7 +928,9 @@ fn letter_centre(name: &str) -> Pos2 {
         let img = crate::pictures::bytes(name)
             .and_then(|b| image::load_from_memory(b).ok())
             .map(|i| i.to_rgba8());
-        let Some(img) = img else { return Pos2::new(0.5, 0.5) };
+        let Some(img) = img else {
+            return Pos2::new(0.5, 0.5);
+        };
         let (w, hh) = img.dimensions();
         let (mut x0, mut y0, mut x1, mut y1) = (w, hh, 0, 0);
         for (x, y, px) in img.enumerate_pixels() {
@@ -885,16 +968,34 @@ fn pop_scale(s: f32, d: f32) -> f32 {
 /// A splash that blows up a theme's lettering one letter at a time
 /// (`splash: "pop:<name>"`, letters in `<name>-1.png`... beside the theme)
 /// over its backdrop picture, each with a little bubble-burst ring.
-pub fn pop(p: &Painter, screen: Rect, th: &Theme, t: f32, fade: f32, prefix: &str) {
+///
+/// `scribble` (`splash: "scribble:<name>"`) is for hand-drawn lettering:
+/// no bursts and no shine; instead every letter "boils", as lines do in
+/// drawn animation, bent a little differently 8 times a second as if each
+/// frame were traced again.
+pub fn pop(p: &Painter, screen: Rect, th: &Theme, t: f32, fade: f32, prefix: &str, scribble: bool) {
     let a = fade;
     p.rect_filled(screen, 0.0, rgba(th.backdrop_bottom, a));
     let ppp = p.ctx().pixels_per_point();
-    // The theme's picture, covering the window and creeping closer.
-    if let Some(tex) = crate::pictures::texture(p.ctx(), &th.picture, screen.width() * ppp) {
+    // The theme's picture, covering the window and creeping closer. A
+    // scribble splash cycles its drawn frames (`name~2.jpg`...) if it has
+    // them.
+    let backdrop = if scribble {
+        cel(&th.picture, t)
+    } else {
+        th.picture.clone()
+    };
+    let backdrop_tex = crate::pictures::texture(p.ctx(), &backdrop, screen.width() * ppp)
+        .or_else(|| crate::pictures::texture(p.ctx(), &th.picture, screen.width() * ppp));
+    if let Some(tex) = backdrop_tex {
         let [tw, tht] = tex.size_vec2().into();
         let (ra, pa) = (screen.width() / screen.height().max(1.0), tw / tht.max(1.0));
         let zoom = 1.0 / (1.0 + 0.04 * ease(t / LEN));
-        let (mut uw, mut vh) = if ra > pa { (1.0, pa / ra) } else { (ra / pa, 1.0) };
+        let (mut uw, mut vh) = if ra > pa {
+            (1.0, pa / ra)
+        } else {
+            (ra / pa, 1.0)
+        };
         uw *= zoom;
         vh *= zoom;
         let uv = Rect::from_center_size(Pos2::new(0.5, 0.5), Vec2::new(uw, vh));
@@ -918,7 +1019,8 @@ pub fn pop(p: &Painter, screen: Rect, th: &Theme, t: f32, fade: f32, prefix: &st
         return;
     };
     let [lw, lh] = first.size_vec2().into();
-    let w = (screen.width() * 0.62).min(screen.height() * 0.78 * lw / lh.max(1.0));
+    let (share, tall) = if scribble { (0.46, 0.6) } else { (0.62, 0.78) };
+    let w = (screen.width() * share).min(screen.height() * tall * lw / lh.max(1.0));
     let word = Rect::from_center_size(screen.center(), Vec2::new(w, w * lh / lw.max(1.0)));
     let (start, step, dur) = (0.25, 0.12, 0.55);
     for (i, name) in letters.iter().enumerate() {
@@ -927,7 +1029,10 @@ pub fn pop(p: &Painter, screen: Rect, th: &Theme, t: f32, fade: f32, prefix: &st
         if k <= 0.0 {
             continue;
         }
-        let Some(tex) = crate::pictures::texture(p.ctx(), name, f32::MAX) else {
+        let drawn = if scribble { cel(name, t) } else { name.clone() };
+        let Some(tex) = crate::pictures::texture(p.ctx(), &drawn, f32::MAX)
+            .or_else(|| crate::pictures::texture(p.ctx(), name, f32::MAX))
+        else {
             continue;
         };
         let c = letter_centre(name);
@@ -940,7 +1045,19 @@ pub fn pop(p: &Painter, screen: Rect, th: &Theme, t: f32, fade: f32, prefix: &st
             pivot + (word.max - pivot) * k,
         );
         let alpha = (s / 0.08).clamp(0.0, 1.0) * a;
-        p.image(tex.id(), r, FULL, Color32::from_white_alpha((alpha * 255.0) as u8));
+        let tint = Color32::from_white_alpha((alpha * 255.0) as u8);
+        if scribble {
+            boil(
+                p,
+                tex.id(),
+                r,
+                (t * 8.0) as u32 * 31 + i as u32 * 7,
+                word.width() * 0.0035,
+                tint,
+            );
+            continue;
+        }
+        p.image(tex.id(), r, FULL, tint);
         // The bubble bursting: specks fly out and fade.
         let burst = s / 0.35;
         if (0.0..1.0).contains(&burst) {
@@ -956,6 +1073,9 @@ pub fn pop(p: &Painter, screen: Rect, th: &Theme, t: f32, fade: f32, prefix: &st
             }
         }
     }
+    if scribble {
+        return;
+    }
     // Once the word is whole, a shine sweeps across it.
     let whole = start + step * (letters.len() as f32 - 1.0) + dur;
     // An even sweep from wholly off the left edge to wholly off the right.
@@ -967,6 +1087,46 @@ pub fn pop(p: &Painter, screen: Rect, th: &Theme, t: f32, fade: f32, prefix: &st
     }
 }
 
+/// Which drawn frame of picture `name` shows at `t` (8 a second): `name`
+/// itself, then `name~2.png`, `name~3.png`... as far as they exist.
+fn cel(name: &str, t: f32) -> String {
+    let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
+    let frame = |k: usize| {
+        if k == 0 {
+            name.to_string()
+        } else {
+            format!("{stem}~{}.{ext}", k + 1)
+        }
+    };
+    let n = (1..8)
+        .take_while(|&k| crate::pictures::bytes(&frame(k)).is_some())
+        .count()
+        + 1;
+    frame((t * 8.0) as usize % n)
+}
+
+/// A picture drawn as one frame of hand-drawn "boil": bent by a few slow
+/// waves whose phases come from `frame`, up to `amp` points.
+fn boil(p: &Painter, tex: egui::TextureId, r: Rect, frame: u32, amp: f32, tint: Color32) {
+    let ph = |k: u32| h(frame.wrapping_mul(97).wrapping_add(k)) * std::f32::consts::TAU;
+    let (a0, a1, a2, a3) = (ph(1), ph(2), ph(3), ph(4));
+    let aspect = r.width() / r.height().max(1.0);
+    warped(p, tex, r, 40, 10, |u, v| {
+        let x = u * aspect;
+        let dx =
+            ((x * 9.0 + a0).sin() + (v * 7.0 + a1).sin() * 0.7 + ((x + v) * 17.0 + a2).sin() * 0.4)
+                / 2.1;
+        let dy =
+            ((x * 8.0 + a2).sin() + (v * 6.0 + a3).sin() * 0.7 + ((x - v) * 15.0 + a0).sin() * 0.4)
+                / 2.1;
+        let pos = Pos2::new(
+            r.left() + u * r.width() + dx * amp,
+            r.top() + v * r.height() + dy * amp,
+        );
+        (pos, Pos2::new(u, v), tint)
+    });
+}
+
 /// The letters together, all white (their own shapes), for the shine.
 fn white_word(ctx: &egui::Context, letters: &[String]) -> Option<egui::TextureHandle> {
     let id = egui::Id::new(("af2-pop-white", letters.first()?.clone()));
@@ -975,12 +1135,17 @@ fn white_word(ctx: &egui::Context, letters: &[String]) -> Option<egui::TextureHa
     }
     let mut out: Option<image::RgbaImage> = None;
     for name in letters {
-        let Some(img) = crate::pictures::bytes(name).and_then(|b| image::load_from_memory(b).ok()) else {
+        let Some(img) = crate::pictures::bytes(name).and_then(|b| image::load_from_memory(b).ok())
+        else {
             continue;
         };
         // Half size is plenty for a soft shine.
         let img = img
-            .resize(img.width() / 2, img.height() / 2, image::imageops::FilterType::Triangle)
+            .resize(
+                img.width() / 2,
+                img.height() / 2,
+                image::imageops::FilterType::Triangle,
+            )
             .to_rgba8();
         let o = out.get_or_insert_with(|| image::RgbaImage::new(img.width(), img.height()));
         if o.dimensions() != img.dimensions() {

@@ -231,6 +231,8 @@ struct Voice {
     dark2: f32,
     noise_lp: f32,
     seed: u32,
+    /// The seed it starts from (again after a reset).
+    seed0: u32,
     /// This frame's repeat.
     rep: f32,
     /// Simple: -1 a left-hand speaker, 1 a right-hand one, 0 neither.
@@ -250,6 +252,7 @@ impl Voice {
             dark2: 0.0,
             noise_lp: 0.0,
             seed: 0x9e37_79b9 ^ (k as u32 + 1).wrapping_mul(0x85eb_ca6b),
+            seed0: 0x9e37_79b9 ^ (k as u32 + 1).wrapping_mul(0x85eb_ca6b),
             rep: 0.0,
             side,
             phase_off: k as f64 / n.max(1) as f64,
@@ -265,7 +268,11 @@ impl Voice {
         let t = (p - i) as f32;
         let i = i as usize;
         let at = |k: usize| self.line[k % len];
-        if dist < 2.0 {
+        if t == 0.0 {
+            // On a sample: that sample. (Its neighbour one on would be
+            // the oldest in the ring when `dist` is 0, taken times 0.)
+            at(i)
+        } else if dist < 2.0 {
             at(i) + (at(i + 1) - at(i)) * t
         } else {
             hermite(at(i + len - 1), at(i), at(i + 1), at(i + 2), t)
@@ -291,6 +298,7 @@ impl Voice {
         self.dark2 = 0.0;
         self.noise_lp = 0.0;
         self.rep = 0.0;
+        self.seed = self.seed0;
     }
 }
 
@@ -341,6 +349,8 @@ pub struct Echo {
     spread: Smooth,
     sides: [Side; 2],
     lfo: f64,
+    /// Where the sweep starts (again after a reset; see `vary`).
+    lfo0: f64,
     lfo_step: f64,
     flutter_ph: f64,
     hum_ph: f64,
@@ -428,6 +438,7 @@ impl Echo {
             spread: Smooth::default(),
             sides: [Side::default(); 2],
             lfo: 0.0,
+            lfo0: 0.0,
             lfo_step: 0.0,
             flutter_ph: 0.0,
             hum_ph: 0.0,
@@ -599,14 +610,20 @@ impl Echo {
         let tau = std::f64::consts::TAU;
         // Each line's repeat, read through its wobble and its filters.
         for v in &mut self.voices {
-            let ph = (self.lfo + v.phase_off).fract();
-            let wob = if bbd {
-                // A triangle, as a bucket brigade's clock sweep.
-                (4.0 * (ph - 0.5).abs() - 1.0) as f32
+            // No modulation (the default): no sine to take; 0 times it
+            // would be 0 all the same.
+            let mut m = if depth == 0.0 {
+                0.0
             } else {
-                (tau * ph).sin() as f32
+                let ph = (self.lfo + v.phase_off).fract();
+                let wob = if bbd {
+                    // A triangle, as a bucket brigade's clock sweep.
+                    (4.0 * (ph - 0.5).abs() - 1.0) as f32
+                } else {
+                    (tau * ph).sin() as f32
+                };
+                depth * wob
             };
-            let mut m = depth * wob;
             if flutter > 0.0 {
                 m += flutter * (tau * (self.flutter_ph + v.phase_off * 0.37)).sin() as f32;
             }
@@ -708,6 +725,11 @@ impl Processor for Echo {
         }
         self.pass.fill(0.0);
         self.snap();
+        // The wobble, flutter and hum start again where a new copy's do,
+        // so playing from a point sounds the same every time.
+        self.lfo = self.lfo0;
+        self.flutter_ph = 0.0;
+        self.hum_ph = 0.0;
     }
 
     fn update(&mut self, p: &Params) -> bool {
@@ -719,8 +741,10 @@ impl Processor for Echo {
 
     fn vary(&mut self, k: usize) {
         self.lfo = (k as f64 * 0.382).fract();
+        self.lfo0 = self.lfo;
         for (c, v) in self.voices.iter_mut().enumerate() {
             v.seed = 0x51ed_270b ^ ((k * 8 + c) as u32 + 1).wrapping_mul(0x2545_f491);
+            v.seed0 = v.seed;
         }
     }
 }

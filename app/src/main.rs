@@ -4,29 +4,29 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod af1_import;
-mod window_memory;
-mod wind;
-mod session_save;
-mod quit_flow;
 mod app_icon;
 mod archive;
-mod linked;
+mod backlit;
 mod caustics;
 mod chapters;
 mod classic_themes;
-mod clip_ops;
 mod clip_lanes;
+mod clip_ops;
 mod clip_props;
 mod corners;
 mod desktop_entry;
 mod diagnostics;
 mod dir_cache;
+mod drum_roll;
+mod drums_ui;
 mod eq_editor;
 mod export;
+mod favorites;
+#[cfg(test)]
+mod feature_tests;
 mod file_dialog;
 mod files_panel;
 mod fx;
-mod favorites;
 mod fx_menu;
 mod fx_windows;
 mod generate_ui;
@@ -34,11 +34,17 @@ mod graph;
 mod hud;
 mod hwcursor;
 mod inspector;
+mod instrument_picker;
 mod instruments;
+mod jingles;
 mod keymap;
 mod lane_menu;
+mod level_hud;
+mod linked;
 mod linux_desktop;
 mod loudness_meter;
+mod mall_life;
+mod marker;
 mod memstat;
 mod meters;
 mod midi_in;
@@ -47,17 +53,22 @@ mod mixing;
 mod multitrack;
 mod new_dialogs;
 mod noise_print;
-mod spatialize_ui;
 mod overlap;
 mod overview;
 mod panels;
 mod phasewheel;
+mod piano_snap;
+mod piano_tune;
 mod pianoroll;
 mod pictures;
+mod plugin_manager;
+mod plugin_view;
 mod plugins;
+mod preset_picker;
 mod podcast_tools;
 mod pointers;
 mod prerender;
+mod quit_flow;
 mod rack;
 mod rack_builtins;
 mod record_input;
@@ -65,17 +76,19 @@ mod retro;
 mod ruler;
 mod selfshot;
 mod separation;
+mod session_save;
 mod sessions;
 mod settings;
 mod skin;
-mod system_look;
 mod space;
 mod space_export;
+mod spatialize_ui;
 mod spectral_select;
 mod splash;
-mod backlit;
-mod synth_ui;
 mod state;
+mod sun;
+mod synth_ui;
+mod system_look;
 mod tempo;
 mod theme;
 mod track_views;
@@ -89,6 +102,8 @@ mod wave_channels;
 mod waveform;
 mod wayland_dnd;
 mod widgets;
+mod wind;
+mod window_memory;
 mod workspace;
 mod zoom;
 mod zoom_bench;
@@ -130,7 +145,11 @@ fn main() -> eframe::Result<()> {
     r
 }
 
-fn run_any(first: eframe::Renderer, glow_first: bool, files: Vec<std::path::PathBuf>) -> eframe::Result<()> {
+fn run_any(
+    first: eframe::Renderer,
+    glow_first: bool,
+    files: Vec<std::path::PathBuf>,
+) -> eframe::Result<()> {
     match run(first, files.clone()) {
         // A machine whose graphics driver has no DirectX 12 / Vulkan (old
         // or virtual machines) still gets a window, through OpenGL.

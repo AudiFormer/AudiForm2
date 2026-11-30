@@ -19,7 +19,8 @@ use crate::state::{data_dir, State};
 
 const ID: &str = "io.github.audiformer.AudiForm2";
 /// The packaging's own desktop entry, with `Exec` replaced here.
-const TEMPLATE: &str = include_str!("../../packaging/flatpak/io.github.audiformer.AudiForm2.desktop");
+const TEMPLATE: &str =
+    include_str!("../../packaging/flatpak/io.github.audiformer.AudiForm2.desktop");
 /// Marks an entry as this one's, so nothing else's is changed or removed.
 const MARK: &str = "X-AudiForm2-AppImage=true";
 /// The first start's question has been answered.
@@ -53,7 +54,11 @@ fn other_install() -> Option<PathBuf> {
         .ok()
         .filter(|d| !d.is_empty())
         .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
-    let mut found: Vec<PathBuf> = dirs.split(':').filter(|d| !d.is_empty()).map(PathBuf::from).collect();
+    let mut found: Vec<PathBuf> = dirs
+        .split(':')
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+        .collect();
     found.push(PathBuf::from("/var/lib/flatpak/exports/share"));
     if let Some(h) = home {
         found.push(h.join(".local/share/flatpak/exports/share"));
@@ -72,11 +77,19 @@ fn data_home() -> Option<PathBuf> {
 }
 
 fn entry_path() -> Option<PathBuf> {
-    Some(data_home()?.join("applications").join(format!("{ID}.desktop")))
+    Some(
+        data_home()?
+            .join("applications")
+            .join(format!("{ID}.desktop")),
+    )
 }
 
 fn icon_path() -> Option<PathBuf> {
-    Some(data_home()?.join("icons/hicolor/256x256/apps").join(format!("{ID}.png")))
+    Some(
+        data_home()?
+            .join("icons/hicolor/256x256/apps")
+            .join(format!("{ID}.png")),
+    )
 }
 
 /// This program's entry, if one is there.
@@ -91,7 +104,9 @@ pub fn installed() -> bool {
 
 /// A desktop entry string value: backslashes and line breaks escaped.
 fn value(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('\n', "\\n").replace('\t', "\\t")
+    s.replace('\\', "\\\\")
+        .replace('\n', "\\n")
+        .replace('\t', "\\t")
 }
 
 /// The AppImage as the program of an `Exec` line: quoted, with the
@@ -151,7 +166,8 @@ pub fn add(app: &Path) -> Result<(), String> {
     }
     let write = |p: &Path, b: &[u8]| -> Result<(), String> {
         if let Some(d) = p.parent() {
-            std::fs::create_dir_all(d).map_err(|e| format!("Couldn't make {}: {e}", d.display()))?;
+            std::fs::create_dir_all(d)
+                .map_err(|e| format!("Couldn't make {}: {e}", d.display()))?;
         }
         std::fs::write(p, b).map_err(|e| format!("Couldn't write {}: {e}", p.display()))
     };
@@ -204,7 +220,8 @@ pub fn remove() -> Result<(), String> {
         return Ok(());
     }
     let entry = entry_path().ok_or("No home folder.")?;
-    std::fs::remove_file(&entry).map_err(|e| format!("Couldn't remove {}: {e}", entry.display()))?;
+    std::fs::remove_file(&entry)
+        .map_err(|e| format!("Couldn't remove {}: {e}", entry.display()))?;
     if let Some(icon) = icon_path() {
         let _ = std::fs::remove_file(icon);
     }
@@ -289,15 +306,19 @@ pub fn ui(ctx: &egui::Context, st: &mut State) {
     if let Some(msg) = st.desktop_entry.result.clone() {
         let mut open = true;
         let mut ok = false;
-        crate::ui::popup(ctx, egui::Id::new("af2-desktop-entry-result"), "Applications Menu")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .default_width(360.0)
-            .show(ctx, |ui| {
-                ui.label(msg);
-                ok = ui.button("OK").clicked();
-            });
+        crate::ui::popup(
+            ctx,
+            egui::Id::new("af2-desktop-entry-result"),
+            "Applications Menu",
+        )
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .default_width(360.0)
+        .show(ctx, |ui| {
+            ui.label(msg);
+            ok = ui.button("OK").clicked();
+        });
         if !open || ok {
             st.desktop_entry.result = None;
         }

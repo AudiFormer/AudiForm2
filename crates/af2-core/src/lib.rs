@@ -6,6 +6,7 @@
 
 pub mod automation;
 pub mod buffer;
+pub mod drums;
 mod edit_ops;
 pub mod history;
 pub mod midi;

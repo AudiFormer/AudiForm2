@@ -92,7 +92,10 @@ fn folder(st: &State) -> PathBuf {
 /// time it's rendered again.
 fn file_for(dir: &Path, session: &Path) -> PathBuf {
     use std::hash::{Hash, Hasher};
-    let stem = session.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Session".into());
+    let stem = session
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "Session".into());
     let mut h = std::collections::hash_map::DefaultHasher::new();
     af2_interop::paths::normalize(session).hash(&mut h);
     let name = af2_io::export::safe_file_name(&stem);
@@ -101,16 +104,25 @@ fn file_for(dir: &Path, session: &Path) -> PathBuf {
 
 /// A session loaded from its file, with the audio it plays.
 fn load(path: &Path) -> Result<(Session, HashMap<MediaId, Arc<AudioBuffer>>, Vec<String>), String> {
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
     let session = if ext == "af2" || ext == "af27" {
-        let t = std::fs::read_to_string(path).map_err(|e| format!("Could not read {}: {e}", path.display()))?;
+        let t = std::fs::read_to_string(path)
+            .map_err(|e| format!("Could not read {}: {e}", path.display()))?;
         Session::from_json(&t)?
     } else {
         af2_interop::import_with(path, af2_interop::sesx::Surrounds::Behind)?.session
     };
     let mut media = HashMap::new();
     let mut missing = Vec::new();
-    let used: HashSet<MediaId> = session.tracks.iter().flat_map(|t| t.clips.iter().map(|c| c.media)).collect();
+    let used: HashSet<MediaId> = session
+        .tracks
+        .iter()
+        .flat_map(|t| t.clips.iter().map(|c| c.media))
+        .collect();
     for m in session.media.iter().filter(|m| used.contains(&m.id)) {
         match m.path.as_ref().map(|p| af2_io::decode_file(p)) {
             Some(Ok(b)) => {
@@ -122,7 +134,11 @@ fn load(path: &Path) -> Result<(Session, HashMap<MediaId, Arc<AudioBuffer>>, Vec
     let notes = if missing.is_empty() {
         Vec::new()
     } else {
-        vec![format!("{} files of that session could not be found and are silent in its mix: {}", missing.len(), missing.join(", "))]
+        vec![format!(
+            "{} files of that session could not be found and are silent in its mix: {}",
+            missing.len(),
+            missing.join(", ")
+        )]
     };
     Ok((session, media, notes))
 }
@@ -145,12 +161,19 @@ fn render(
 }
 
 fn display_name(path: &Path) -> String {
-    path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Session".into())
+    path.file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "Session".into())
 }
 
 /// Starts rendering `session` (from its file, or from `open`: a session
 /// open here with its audio, as it is) for `then`.
-fn spawn(st: &mut State, session: PathBuf, then: Then, open: Option<(Session, HashMap<MediaId, Arc<AudioBuffer>>)>) {
+fn spawn(
+    st: &mut State,
+    session: PathBuf,
+    then: Then,
+    open: Option<(Session, HashMap<MediaId, Arc<AudioBuffer>>)>,
+) {
     if st.linked.jobs.iter().any(|j| same(&j.session, &session)) {
         return;
     }
@@ -165,12 +188,21 @@ fn spawn(st: &mut State, session: PathBuf, then: Then, open: Option<(Session, Ha
                 None => load(&path)?,
             };
             let buf = render(&s, &media, &file)?;
-            Ok(Rendered { buf, file, stamp, name: display_name(&path), notes })
+            Ok(Rendered {
+                buf,
+                file,
+                stamp,
+                name: display_name(&path),
+                notes,
+            })
         })();
         let _ = tx.send(r);
     });
     st.linked.jobs.push(Job { session, then, rx });
-    st.toast(format!("Rendering {}...", display_name(&st.linked.jobs.last().unwrap().session)));
+    st.toast(format!(
+        "Rendering {}...",
+        display_name(&st.linked.jobs.last().unwrap().session)
+    ));
 }
 
 /// Multitrack > Insert Session as Clip, or a session dropped on a track:
@@ -184,7 +216,12 @@ pub fn insert(st: &mut State, path: &Path, track: Option<TrackId>, at: f64) {
         st.error("A session can't hold its own mix. Bring the other session to the front, then put this one in it.");
         return;
     }
-    let track = track.filter(|t| st.session.tracks.iter().any(|x| x.id == *t && x.kind == TrackKind::Audio));
+    let track = track.filter(|t| {
+        st.session
+            .tracks
+            .iter()
+            .any(|x| x.id == *t && x.kind == TrackKind::Audio)
+    });
     spawn(st, path.to_path_buf(), Then::Place { track, at }, None);
 }
 
@@ -192,7 +229,9 @@ pub fn insert(st: &mut State, path: &Path, track: Option<TrackId>, at: f64) {
 /// track: its mix as it is now (unsaved edits included) goes in, linked to
 /// its file so it renders again when that is saved.
 pub fn insert_parked(st: &mut State, i: usize, track: Option<TrackId>, at: f64) {
-    let Some(parked) = st.sessions.parked.get(i) else { return };
+    let Some(parked) = st.sessions.parked.get(i) else {
+        return;
+    };
     let Some(path) = parked.path.clone().or_else(|| parked.source.clone()) else {
         st.error("Save that session first: a session clip follows its session's file.");
         return;
@@ -203,7 +242,12 @@ pub fn insert_parked(st: &mut State, i: usize, track: Option<TrackId>, at: f64) 
         .iter()
         .filter_map(|(m, d)| st.doc_by_id(*d).map(|d| (*m, d.buf.clone())))
         .collect();
-    let track = track.filter(|t| st.session.tracks.iter().any(|x| x.id == *t && x.kind == TrackKind::Audio));
+    let track = track.filter(|t| {
+        st.session
+            .tracks
+            .iter()
+            .any(|x| x.id == *t && x.kind == TrackKind::Audio)
+    });
     spawn(st, path, Then::Place { track, at }, Some((s, bufs)));
 }
 
@@ -228,9 +272,14 @@ pub fn session_of(st: &State, media: MediaId) -> Option<PathBuf> {
 
 /// Opens (brings up) the session a session clip stands in for.
 pub fn open(st: &mut State, media: MediaId) {
-    let Some(p) = session_of(st, media) else { return };
+    let Some(p) = session_of(st, media) else {
+        return;
+    };
     if !p.is_file() {
-        st.error(format!("{} could not be found; the clip keeps its last mix.", p.display()));
+        st.error(format!(
+            "{} could not be found; the clip keeps its last mix.",
+            p.display()
+        ));
         return;
     }
     st.open_session(&p);
@@ -239,7 +288,9 @@ pub fn open(st: &mut State, media: MediaId) {
 /// Renders a session clip's session again now: as it is when it's open
 /// here (unsaved edits included), else from its file.
 pub fn render_again(st: &mut State, media: MediaId) {
-    let Some(p) = session_of(st, media) else { return };
+    let Some(p) = session_of(st, media) else {
+        return;
+    };
     let open = match st.find_open(&p) {
         Some(Some(i)) => {
             let parked = &st.sessions.parked[i];
@@ -254,7 +305,10 @@ pub fn render_again(st: &mut State, media: MediaId) {
         _ => None,
     };
     if open.is_none() && !p.is_file() {
-        st.error(format!("{} could not be found; the clip keeps its last mix.", p.display()));
+        st.error(format!(
+            "{} could not be found; the clip keeps its last mix.",
+            p.display()
+        ));
         return;
     }
     spawn(st, p, Then::Update(media), open);
@@ -280,7 +334,10 @@ pub fn check(st: &mut State) {
         .filter(|p| !st.linked.told_missing.contains(p))
         .collect();
     for p in missing {
-        st.toast(format!("{} could not be found; its clip keeps the last mix.", p.display()));
+        st.toast(format!(
+            "{} could not be found; its clip keeps the last mix.",
+            p.display()
+        ));
         st.linked.told_missing.insert(p);
     }
     for (m, p) in stale {
@@ -326,7 +383,10 @@ fn finish(st: &mut State, job: Job, r: Rendered) {
     for n in &r.notes {
         st.toast(n.clone());
     }
-    let link = LinkedSession { path: job.session.clone(), stamp: r.stamp.clone() };
+    let link = LinkedSession {
+        path: job.session.clone(),
+        stamp: r.stamp.clone(),
+    };
     match job.then {
         Then::Place { track, at } => {
             let before = st.session.clone();
@@ -341,7 +401,9 @@ fn finish(st: &mut State, job: Job, r: Rendered) {
                     t
                 }
             };
-            let Some(m) = st.media_for_doc(doc) else { return };
+            let Some(m) = st.media_for_doc(doc) else {
+                return;
+            };
             st.session.linked.insert(m, link);
             if let Some(c) = st.session.add_clip(track, m, at) {
                 if let Some((ti, ci)) = st.session.find_clip(c) {
@@ -359,6 +421,9 @@ fn finish(st: &mut State, job: Job, r: Rendered) {
             }
             let before = st.session.clone();
             let new_len = r.buf.frames() as f64 / r.buf.rate.max(1) as f64;
+            // The mix is at the other session's rate, which may not be this one's.
+            let new_rate = r.buf.rate;
+            let channels = r.buf.num_channels() as u16;
             let old_len = st.session.media(m).map_or(new_len, |x| x.duration);
             if let Some(d) = st.media_docs.get(&m).copied() {
                 if let Some(doc) = st.docs.iter_mut().find(|x| x.id == d) {
@@ -368,7 +433,8 @@ fn finish(st: &mut State, job: Job, r: Rendered) {
             }
             if let Some(item) = st.session.media.iter_mut().find(|x| x.id == m) {
                 item.duration = new_len;
-                item.rate = st.session.rate;
+                item.rate = new_rate;
+                item.channels = channels;
             }
             follow(&mut st.session, m, old_len, new_len);
             st.session.linked.insert(m, link);
@@ -397,8 +463,15 @@ pub fn follow(s: &mut Session, m: MediaId, old: f64, new: f64) {
 
 /// Session files among dropped paths go in as session clips at `(track,
 /// at)`; what's left is returned.
-pub fn take_dropped(st: &mut State, paths: Vec<PathBuf>, track: Option<TrackId>, at: f64) -> Vec<PathBuf> {
-    let (sessions, rest): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| p.is_file() && is_session_file(p));
+pub fn take_dropped(
+    st: &mut State,
+    paths: Vec<PathBuf>,
+    track: Option<TrackId>,
+    at: f64,
+) -> Vec<PathBuf> {
+    let (sessions, rest): (Vec<PathBuf>, Vec<PathBuf>) = paths
+        .into_iter()
+        .partition(|p| p.is_file() && is_session_file(p));
     for (k, p) in sessions.iter().enumerate() {
         // Several at once: each on its own new track after the first.
         insert(st, p, if k == 0 { track } else { None }, at);
@@ -415,7 +488,15 @@ mod tests {
     fn clips_follow_a_longer_or_shorter_mix() {
         let mut s = Session::new("t", 48_000, 0);
         let m = s.alloc_id();
-        s.media.push(MediaItem { id: m, name: "mix".into(), path: None, duration: 60.0, rate: 48_000, channels: 2, ext_id: None });
+        s.media.push(MediaItem {
+            id: m,
+            name: "mix".into(),
+            path: None,
+            duration: 60.0,
+            rate: 48_000,
+            channels: 2,
+            ext_id: None,
+        });
         let t = s.add_track_of(TrackKind::Audio);
         let whole = s.add_clip(t, m, 0.0).unwrap();
         let early = s.add_clip(t, m, 70.0).unwrap();
@@ -430,7 +511,11 @@ mod tests {
         let mut longer = s.clone();
         follow(&mut longer, m, 60.0, 75.0);
         let len = |s: &Session, c| s.find_clip(c).map(|(ti, ci)| s.tracks[ti].clips[ci].length);
-        assert_eq!(len(&longer, whole), Some(75.0), "ran to the end: runs to the new end");
+        assert_eq!(
+            len(&longer, whole),
+            Some(75.0),
+            "ran to the end: runs to the new end"
+        );
         assert_eq!(len(&longer, early), Some(20.0), "a piece inside stays");
         assert_eq!(len(&longer, late), Some(25.0));
         let mut shorter = s.clone();
@@ -456,7 +541,15 @@ mod tests {
         af2_io::write_wav(&wav, &b, af2_io::WavFormat::Float32).unwrap();
         let mut inner = Session::new("Inner", rate, 0);
         let m = inner.alloc_id();
-        inner.media.push(MediaItem { id: m, name: "tone".into(), path: Some(wav), duration: 2.0, rate, channels: 2, ext_id: None });
+        inner.media.push(MediaItem {
+            id: m,
+            name: "tone".into(),
+            path: Some(wav),
+            duration: 2.0,
+            rate,
+            channels: 2,
+            ext_id: None,
+        });
         let t = inner.add_track_of(TrackKind::Audio);
         inner.add_clip(t, m, 1.0);
         inner.track_mut(t).unwrap().volume_db = -6.0;
@@ -469,17 +562,38 @@ mod tests {
         let out = file_for(&dir.join(FOLDER), &file);
         let mix = render(&s, &media, &out).unwrap();
         assert!(out.is_file());
-        assert!((mix.frames() as f64 / rate as f64 - 3.0).abs() < 0.01, "the whole session: 1 s in, 2 s of tone");
+        assert!(
+            (mix.frames() as f64 / rate as f64 - 3.0).abs() < 0.01,
+            "the whole session: 1 s in, 2 s of tone"
+        );
         // Silent before the clip, the tone at -6 dB after.
-        let peak = |a: usize, b: usize| mix.channels[0][a..b].iter().fold(0.0f32, |m, x| m.max(x.abs()));
+        let peak = |a: usize, b: usize| {
+            mix.channels[0][a..b]
+                .iter()
+                .fold(0.0f32, |m, x| m.max(x.abs()))
+        };
         assert!(peak(0, rate as usize - 100) < 1e-6);
         let p = peak(rate as usize + 1000, rate as usize * 2);
         assert!(p > 0.1 && p < 0.2, "{p}");
         // Saved with its link and read back.
         let mut host = Session::new("Host", rate, 0);
         let hm = host.alloc_id();
-        host.media.push(MediaItem { id: hm, name: "Inner".into(), path: Some(out.clone()), duration: 3.0, rate, channels: 2, ext_id: None });
-        host.linked.insert(hm, LinkedSession { path: file.clone(), stamp: st1.clone() });
+        host.media.push(MediaItem {
+            id: hm,
+            name: "Inner".into(),
+            path: Some(out.clone()),
+            duration: 3.0,
+            rate,
+            channels: 2,
+            ext_id: None,
+        });
+        host.linked.insert(
+            hm,
+            LinkedSession {
+                path: file.clone(),
+                stamp: st1.clone(),
+            },
+        );
         let ht = host.add_track_of(TrackKind::Audio);
         host.add_clip(ht, hm, 0.0);
         let hf = dir.join("Host.audfrm");

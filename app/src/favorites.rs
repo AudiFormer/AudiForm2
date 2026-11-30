@@ -42,7 +42,10 @@ fn toggle_in(list: &mut Vec<Favorite>, item: &Item) {
     if let Some(i) = list.iter().position(|f| f.key == key) {
         list.remove(i);
     } else {
-        list.push(Favorite { key, name: item.name().trim_end_matches("...").to_string() });
+        list.push(Favorite {
+            key,
+            name: item.name().trim_end_matches("...").to_string(),
+        });
     }
 }
 
@@ -54,7 +57,11 @@ fn shift(st: &mut State, i: usize, earlier: bool) {
 }
 
 fn shift_in(list: &mut [Favorite], i: usize, earlier: bool) -> bool {
-    let j = if earlier { i.checked_sub(1) } else { (i + 1 < list.len()).then_some(i + 1) };
+    let j = if earlier {
+        i.checked_sub(1)
+    } else {
+        (i + 1 < list.len()).then_some(i + 1)
+    };
     if let Some(j) = j {
         list.swap(i, j);
     }
@@ -72,7 +79,15 @@ fn items(st: &State) -> Vec<(usize, Option<Item>, String)> {
 }
 
 /// One favorite's button, with Remove and Move on a right-click.
-fn button(ui: &mut egui::Ui, st: &mut State, at: usize, item: Option<Item>, name: &str, n: usize, asked: &mut Asked) {
+fn button(
+    ui: &mut egui::Ui,
+    st: &mut State,
+    at: usize,
+    item: Option<Item>,
+    name: &str,
+    n: usize,
+    asked: &mut Asked,
+) {
     let r = match &item {
         Some(_) => ui.button(name),
         None => ui
@@ -91,11 +106,17 @@ fn button(ui: &mut egui::Ui, st: &mut State, at: usize, item: Option<Item>, name
             st.prefs.save();
             ui.close_menu();
         }
-        if ui.add_enabled(at > 0, egui::Button::new("Move Earlier")).clicked() {
+        if ui
+            .add_enabled(at > 0, egui::Button::new("Move Earlier"))
+            .clicked()
+        {
             shift(st, at, true);
             ui.close_menu();
         }
-        if ui.add_enabled(at + 1 < n, egui::Button::new("Move Later")).clicked() {
+        if ui
+            .add_enabled(at + 1 < n, egui::Button::new("Move Later"))
+            .clicked()
+        {
             shift(st, at, false);
             ui.close_menu();
         }
@@ -118,7 +139,11 @@ pub fn menu(ui: &mut egui::Ui, st: &mut State, asked: &mut Asked) {
         }
     }
     ui.separator();
-    if ui.button("Show Favorites Bar").on_hover_text("Add and remove favorites there").clicked() {
+    if ui
+        .button("Show Favorites Bar")
+        .on_hover_text("Add and remove favorites there")
+        .clicked()
+    {
         asked.tab = Some(Tab::Favorites);
         ui.close_menu();
     }
@@ -159,7 +184,12 @@ fn add_menu(ui: &mut egui::Ui, st: &mut State) {
         }
     };
     ui.menu_button("Basic", |ui| {
-        for e in [af2_dsp::Effect::Invert, af2_dsp::Effect::Reverse, af2_dsp::Effect::Silence, af2_dsp::Effect::MatchLoudness] {
+        for e in [
+            af2_dsp::Effect::Invert,
+            af2_dsp::Effect::Reverse,
+            af2_dsp::Effect::Silence,
+            af2_dsp::Effect::MatchLoudness,
+        ] {
             row(ui, st, Item::Builtin(e));
         }
     });

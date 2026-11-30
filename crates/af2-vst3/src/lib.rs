@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) The Audiform2 contributors.
 
-//! VST3 plug-in hosting for AudiForm 2.
+//! VST3 and VST 2 plug-in hosting for AudiForm 2.
 //!
 //! Plug-ins never run inside the app. Each runs in a host process (the
 //! app's own executable started again with `--plugin-host`), by default
@@ -23,6 +23,7 @@ pub mod presets;
 pub mod protocol;
 pub mod registry;
 pub mod stable;
+pub mod vst2;
 
 pub use live::{build_instrument, build_live, manager, Manager, PIPELINE_DEFAULT};
 pub use registry::{Found, Registry};

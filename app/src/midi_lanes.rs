@@ -4,9 +4,9 @@
 //! A MIDI clip's velocity and controller lanes, drawn over the clip in the
 //! Multitrack the way an audio clip's volume and pan lines are. Each MIDI
 //! clip shows the lanes picked in the small menu at the right of its title
-//! bar: its notes' velocities (on unless switched off, with Volume and Pan
-//! Lines on All Clips) and any controller (those the clip already moves
-//! show by default). Which lanes show is not saved.
+//! bar: its notes' velocities (off unless View > MIDI Velocity on Clips is
+//! on, or picked for the clip) and any controller (those the clip already
+//! moves show by default). Which lanes show is not saved.
 //!
 //! Velocity: each note is a stem from the clip's foot with a dot at its
 //! velocity; drag a dot up or down (notes starting together at the same
@@ -36,11 +36,11 @@ fn shown_key(id: ClipId) -> egui::Id {
     egui::Id::new(("af2-midi-lines", id))
 }
 
-/// The lanes clip `c` shows by default: velocity (while Volume and Pan
-/// Lines on All Clips is on) and every controller it moves.
-pub fn default_lines(c: &MidiClip, clip_lines: bool) -> Vec<MidiLine> {
+/// The lanes clip `c` shows by default: velocity (while `velocity`, View >
+/// MIDI Velocity on Clips, is on) and every controller it moves.
+pub fn default_lines(c: &MidiClip, velocity: bool) -> Vec<MidiLine> {
     let mut v = Vec::new();
-    if clip_lines {
+    if velocity {
         v.push(MidiLine::Velocity);
     }
     for e in &c.controls {
@@ -55,7 +55,7 @@ pub fn default_lines(c: &MidiClip, clip_lines: bool) -> Vec<MidiLine> {
 /// The lanes clip `c` shows: as picked, or [`default_lines`].
 pub fn lines_shown(ctx: &egui::Context, st: &State, c: &MidiClip) -> Vec<MidiLine> {
     ctx.data(|d| d.get_temp::<Vec<MidiLine>>(shown_key(c.id)))
-        .unwrap_or_else(|| default_lines(c, st.prefs.clip_lines))
+        .unwrap_or_else(|| default_lines(c, st.prefs.midi_velocity_lines))
 }
 
 /// `shown` with `line` switched on or off.
@@ -172,7 +172,10 @@ pub fn overlay(
     }
     let len = mc.length;
     let x_of = |b: f64| time_to_x(v, lanes, mc.secs_at(b, &tempo));
-    let b_of = |x: f32| mc.local_at(tempo.beats(x_to_time(v, lanes, x)), &tempo).clamp(0.0, len);
+    let b_of = |x: f32| {
+        mc.local_at(tempo.beats(x_to_time(v, lanes, x)), &tempo)
+            .clamp(0.0, len)
+    };
     let frac_of = |y: f32| (body.bottom() - y) / body.height().max(1.0);
     let y_of = |f: f32| body.bottom() - f.clamp(0.0, 1.0) * body.height();
     let painter = ui.painter_at(lanes.intersect(body.expand(5.0)));
@@ -243,10 +246,8 @@ pub fn overlay(
                             }
                             st.session_version += 1;
                         }
-                        readout = Some((
-                            pos2(x, y_of(vel as f32 / 127.0)),
-                            format!("Velocity {vel}"),
-                        ));
+                        readout =
+                            Some((pos2(x, y_of(vel as f32 / 127.0)), format!("Velocity {vel}")));
                     }
                     if r.drag_stopped() {
                         if let Some(b) = ui.data_mut(|d| d.remove_temp::<Session>(drag_key)) {
@@ -337,8 +338,7 @@ pub fn overlay(
                         if let Some(p) = r.interact_pointer_pos() {
                             let lo_t = pos.checked_sub(1).map_or(0.0, |j| moves[j].1.at.max(0.0));
                             let hi_t = moves.get(pos + 1).map_or(len, |m| m.1.at.min(len));
-                            let value =
-                                crate::pianoroll::shape_control(controller, frac_of(p.y));
+                            let value = crate::pianoroll::shape_control(controller, frac_of(p.y));
                             let ev = &mut st.session.tracks[ti].midi[ci].controls[i];
                             ev.at = b_of(p.x).clamp(lo_t, hi_t.max(lo_t));
                             ev.value = value;
@@ -509,7 +509,11 @@ fn menu(ui: &mut egui::Ui, st: &mut State, mc: &MidiClip) {
         // A dot marks a controller the clip already moves.
         let used = mc.controls.iter().any(|e| e.controller == c);
         let mark = if used { " \u{2022}" } else { "" };
-        tick(ui, MidiLine::Control(c), format!("{}{mark}", ControlEvent::name(c)));
+        tick(
+            ui,
+            MidiLine::Control(c),
+            format!("{}{mark}", ControlEvent::name(c)),
+        );
     }
     if let Some(l) = toggle {
         let v = toggled(shown.clone(), l);
@@ -517,11 +521,11 @@ fn menu(ui: &mut egui::Ui, st: &mut State, mc: &MidiClip) {
     }
     ui.separator();
     if ui
-        .selectable_label(st.prefs.clip_lines, "Volume and Pan Lines on All Clips")
-        .on_hover_text("Whether clips show their volume and pan lines (MIDI clips: velocity) unless picked otherwise")
+        .selectable_label(st.prefs.midi_velocity_lines, "Velocity on All MIDI Clips")
+        .on_hover_text("Whether MIDI clips show their velocities unless picked otherwise (also View > MIDI Velocity on Clips)")
         .clicked()
     {
-        st.prefs.clip_lines = !st.prefs.clip_lines;
+        st.prefs.midi_velocity_lines = !st.prefs.midi_velocity_lines;
         st.prefs.save();
         ui.close_menu();
     }
@@ -533,7 +537,15 @@ mod tests {
     use af2_core::midi::MidiNote;
 
     fn note(start: f64, pitch: u8, velocity: u8) -> MidiNote {
-        MidiNote { pitch, start, length: 1.0, velocity, channel: 0, pan: 0.0 }
+        MidiNote {
+            pitch,
+            start,
+            length: 1.0,
+            velocity,
+            channel: 0,
+            pan: 0.0,
+            cents: 0.0,
+        }
     }
 
     #[test]
@@ -541,19 +553,44 @@ mod tests {
         let mut c = MidiClip::new(5, "m", 0.0, 8.0);
         assert_eq!(default_lines(&c, true), vec![MidiLine::Velocity]);
         assert!(default_lines(&c, false).is_empty());
-        c.controls.push(ControlEvent { at: 1.0, controller: 64, value: 1.0, channel: 0 });
-        c.controls.push(ControlEvent { at: 2.0, controller: 64, value: 0.0, channel: 0 });
-        assert_eq!(default_lines(&c, true), vec![MidiLine::Velocity, MidiLine::Control(64)]);
+        c.controls.push(ControlEvent {
+            at: 1.0,
+            controller: 64,
+            value: 1.0,
+            channel: 0,
+        });
+        c.controls.push(ControlEvent {
+            at: 2.0,
+            controller: 64,
+            value: 0.0,
+            channel: 0,
+        });
+        assert_eq!(
+            default_lines(&c, true),
+            vec![MidiLine::Velocity, MidiLine::Control(64)]
+        );
         let v = toggled(default_lines(&c, true), MidiLine::Velocity);
         assert_eq!(v, vec![MidiLine::Control(64)]);
-        assert_eq!(toggled(v, MidiLine::Control(1)), vec![MidiLine::Control(64), MidiLine::Control(1)]);
-        assert_eq!(button_label(&[MidiLine::Velocity, MidiLine::Control(64)]), "Vel/Sustain.");
+        assert_eq!(
+            toggled(v, MidiLine::Control(1)),
+            vec![MidiLine::Control(64), MidiLine::Control(1)]
+        );
+        assert_eq!(
+            button_label(&[MidiLine::Velocity, MidiLine::Control(64)]),
+            "Vel/Sustain."
+        );
     }
 
     #[test]
     fn chords_at_one_velocity_are_one_dot() {
         let mut c = MidiClip::new(5, "m", 0.0, 4.0);
-        c.notes = vec![note(0.0, 60, 100), note(0.0, 64, 100), note(0.0, 67, 80), note(1.0, 60, 100), note(5.0, 60, 100)];
+        c.notes = vec![
+            note(0.0, 60, 100),
+            note(0.0, 64, 100),
+            note(0.0, 67, 80),
+            note(1.0, 60, 100),
+            note(5.0, 60, 100),
+        ];
         // The note past the clip's end is not drawn.
         assert_eq!(velocity_dots(&c), vec![vec![0, 1], vec![2], vec![3]]);
         assert_eq!(velocity_of(0.0), 1);
@@ -563,7 +600,12 @@ mod tests {
 
     #[test]
     fn a_controller_holds_its_last_move() {
-        let ev = |at, value| ControlEvent { at, controller: 1, value, channel: 0 };
+        let ev = |at, value| ControlEvent {
+            at,
+            controller: 1,
+            value,
+            channel: 0,
+        };
         let c = vec![ev(1.0, 0.25), ev(3.0, 0.75)];
         assert_eq!(control_at(&c, 1, 0.5), 0.0);
         assert_eq!(control_at(&c, 1, 1.0), 0.25);
@@ -574,7 +616,12 @@ mod tests {
     }
 
     /// Runs the Multitrack for one frame, 1600 x 900.
-    fn frame(ctx: &egui::Context, st: &mut State, caches: &mut crate::ui::Caches, events: Vec<egui::Event>) {
+    fn frame(
+        ctx: &egui::Context,
+        st: &mut State,
+        caches: &mut crate::ui::Caches,
+        events: Vec<egui::Event>,
+    ) {
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1600.0, 900.0))),
             events,
@@ -592,7 +639,7 @@ mod tests {
         use egui::{Event, PointerButton};
         let mut st = State::new();
         st.mode = crate::state::Mode::Multitrack;
-        st.prefs.clip_lines = true;
+        st.prefs.midi_velocity_lines = true;
         let t = st.add_track_kind(af2_core::TrackKind::Midi);
         // Only the MIDI track, so its row is in view.
         st.session.tracks.retain(|x| x.id == t);
@@ -601,23 +648,39 @@ mod tests {
         let mut clip = MidiClip::new(77, "m", 4.0, 8.0);
         clip.notes = vec![note(2.0, 60, 64), note(2.0, 64, 64), note(5.0, 67, 100)];
         st.session.tracks[ti].midi.push(clip);
-        st.session_view = View { start: 0.0, len: 20.0 };
+        st.session_view = View {
+            start: 0.0,
+            len: 20.0,
+        };
         let ctx = egui::Context::default();
         let mut caches = crate::ui::Caches::default();
         frame(&ctx, &mut st, &mut caches, vec![]);
         frame(&ctx, &mut st, &mut caches, vec![]);
         let tempo = st.session.tempo.clone();
         // The lanes' geometry, as the editor lays them out.
-        let metro = if st.session.tempo.metronome { crate::track_views::METRO_H } else { 0.0 };
+        let metro = if st.session.tempo.metronome {
+            crate::track_views::METRO_H
+        } else {
+            0.0
+        };
         let (left, top) = (st.prefs.header_w, crate::overview::STRIP_H + 22.0 + metro);
         let width = 1600.0 - left - 12.0;
         let x_of = |secs: f64| left + width * (secs / 20.0) as f32;
-        let row_top = top + st.session.tracks[..ti].iter().map(|t| t.height).sum::<f32>();
+        let row_top = top
+            + st.session.tracks[..ti]
+                .iter()
+                .map(|t| t.height)
+                .sum::<f32>();
         let (body_top, body_bottom) = (row_top + 21.0, row_top + 120.0 - 7.0);
         let y_of = |vel: f32| body_bottom - vel / 127.0 * (body_bottom - body_top);
         let from = pos2(x_of(tempo.secs(6.0)), y_of(64.0));
         let to = pos2(from.x, y_of(120.0));
-        let press = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+        let press = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
         frame(&ctx, &mut st, &mut caches, vec![Event::PointerMoved(from)]);
         frame(&ctx, &mut st, &mut caches, vec![press(from, true)]);
         for k in 1..=10 {
@@ -628,7 +691,11 @@ mod tests {
         frame(&ctx, &mut st, &mut caches, vec![]);
         let c = &st.session.tracks[ti].midi[0];
         // The chord moves as one; the clip stays put; the other note is untouched.
-        assert!((118..=122).contains(&c.notes[0].velocity), "velocity {}", c.notes[0].velocity);
+        assert!(
+            (118..=122).contains(&c.notes[0].velocity),
+            "velocity {}",
+            c.notes[0].velocity
+        );
         assert_eq!(c.notes[0].velocity, c.notes[1].velocity);
         assert_eq!(c.notes[2].velocity, 100);
         assert_eq!(c.start, 4.0);

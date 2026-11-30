@@ -28,16 +28,19 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
+#[cfg(test)]
 use af2_core::automation::LaneTarget;
 use af2_core::{AudioBuffer, Clip, ClipId, MediaId, MediaItem, Session, TrackId, TrackKind};
 
 use crate::state::State;
 
-/// Seconds rendered past the track's last sound, for effect tails.
+/// Seconds of effect tail the progress bar counts on past the track's
+/// last sound (the render itself goes on until the tail has died away;
+/// see [`af2_engine::Tail::MIXDOWN`]).
 const TAIL: f64 = 6.0;
 /// How many renders the cache folder keeps at least, newest first...
 const KEEP: usize = 24;
@@ -181,8 +184,7 @@ fn alone(s: &Session, id: TrackId) -> Session {
         t.prerender = false;
         t.output = None;
         t.sends.clear();
-        t.lanes
-            .retain(|l| matches!(l.target, LaneTarget::Effect { .. }));
+        t.lanes.retain(|l| l.target.in_rack());
     }
     out.master_db = 0.0;
     out.master_pan = 0.0;
@@ -216,11 +218,7 @@ fn fingerprint(
     {
         used.push((m, file(m.id)?));
     }
-    let lanes: Vec<_> = t
-        .lanes
-        .iter()
-        .filter(|l| matches!(l.target, LaneTarget::Effect { .. }))
-        .collect();
+    let lanes: Vec<_> = t.lanes.iter().filter(|l| l.target.in_rack()).collect();
     let text = serde_json::to_string(&(
         &t.kind,
         &t.clips,
@@ -301,8 +299,7 @@ impl State {
             t.kind = TrackKind::Audio;
             t.chain.clear();
             t.rack = Default::default();
-            t.lanes
-                .retain(|l| !matches!(l.target, LaneTarget::Effect { .. }));
+            t.lanes.retain(|l| !l.target.in_rack());
             let name = format!("{} (pre-rendered)", t.name);
             out.media.push(MediaItem {
                 id: media,
@@ -507,19 +504,21 @@ fn render(
 ) -> Result<Ready, String> {
     let rate = job.rate;
     let program = af2_engine::mix_program(job, &|m| media.get(&m).cloned(), rate);
-    let to = job.duration() + TAIL;
-    let total = ((to * rate as f64).round() as usize).max(1);
+    let end = job.duration();
+    let total = (((end + TAIL) * rate as f64).round() as usize).max(1);
     let mut inter = Vec::with_capacity(total * 2);
-    af2_engine::render_each(program, rate, 0.0, to, false, |b| {
+    // Effect tails ring on until they fall under about -90 dBFS (at most
+    // 30 s), as in a mixdown: a long reverb is never cut short.
+    let tail = Some(af2_engine::Tail::MIXDOWN);
+    af2_engine::render_each_tail(program, rate, 0.0, end, false, tail, |b| {
         inter.extend_from_slice(b);
         let done = (inter.len() / 2) as u64 * 1000 / total as u64;
         progress.store(done.min(999) as u32, Ordering::Relaxed);
         true
     });
-    let buf = AudioBuffer::from_interleaved(rate, 2, &inter);
+    // Stored straight from the render (no second copy in memory).
+    af2_io::chunked::write_interleaved(path, rate, 2, &inter, CHUNK)?;
     drop(inter);
-    af2_io::chunked::write(path, &buf, CHUNK)?;
-    drop(buf);
     open_render(path)
 }
 
@@ -536,7 +535,9 @@ fn render_turn() -> impl Drop {
     use std::sync::{Condvar, Mutex, OnceLock};
     static GATE: OnceLock<(Mutex<usize>, Condvar)> = OnceLock::new();
     let gate = GATE.get_or_init(|| (Mutex::new(0), Condvar::new()));
-    let most = std::thread::available_parallelism().map_or(2, |n| n.get() / 2).clamp(1, 4);
+    let most = std::thread::available_parallelism()
+        .map_or(2, |n| n.get() / 2)
+        .clamp(1, 4);
     let mut busy = gate.0.lock().unwrap_or_else(|e| e.into_inner());
     while *busy >= most {
         busy = gate.1.wait(busy).unwrap_or_else(|e| e.into_inner());
@@ -591,6 +592,131 @@ fn prune(dir: &Path) {
 mod tests {
     use super::*;
 
+    /// Pre-renders every track of a real session with Pre-render on, as
+    /// the app does when it opens (the cache goes in the scratch data
+    /// folder), times it, then mixes the session with the renders
+    /// standing in and compares that with the live mix:
+    ///
+    /// `AF2_REAL_SESSION=<file> AF2_REAL_OUT=<scratch folder> cargo test
+    /// --release -p audiform2 -- --ignored prerender_a_real_session --nocapture`
+    #[test]
+    #[ignore]
+    fn prerender_a_real_session() {
+        use std::time::Instant;
+        let _ = crate::export::real::scratch();
+        let path =
+            std::path::PathBuf::from(std::env::var("AF2_REAL_SESSION").expect("AF2_REAL_SESSION"));
+        let mut st = crate::export::real::open(&path);
+        let on: Vec<TrackId> = st
+            .session
+            .tracks
+            .iter()
+            .filter(|t| t.prerender)
+            .map(|t| t.id)
+            .collect();
+        let t0 = Instant::now();
+        st.prerender_poll();
+        let mut done = Vec::new();
+        loop {
+            for &id in &on {
+                if !done.contains(&id) && st.prerender_status(id) != Some(Status::Rendering) {
+                    done.push(id);
+                    let t = st.session.tracks.iter().find(|t| t.id == id).unwrap();
+                    eprintln!(
+                        "  {:<24} {:?} at {:.2} s",
+                        t.name,
+                        st.prerender_status(id),
+                        t0.elapsed().as_secs_f64()
+                    );
+                }
+            }
+            if done.len() == on.len() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            st.prerender_poll();
+        }
+        let ready = on
+            .iter()
+            .filter(|&&id| st.prerender_status(id) == Some(Status::Ready))
+            .count();
+        let bytes: u64 = std::fs::read_dir(cache_dir())
+            .map(|r| {
+                r.flatten()
+                    .filter_map(|e| e.metadata().ok())
+                    .map(|m| m.len())
+                    .sum()
+            })
+            .unwrap_or(0);
+        eprintln!(
+            "pre-rendered {ready} of {} tracks in {:.2} s ({:.0} MB of cache, {:.0} MB held in memory)",
+            on.len(),
+            t0.elapsed().as_secs_f64(),
+            bytes as f64 / 1e6,
+            st.prerender_bytes() as f64 / 1e6
+        );
+        // The mix as playback hears it (renders in place of the clips and
+        // effects) against the live mix.
+        let rate = st.session.rate;
+        let to = st.session.duration();
+        let mix = |s: &Session, f: &dyn Fn(MediaId) -> Option<Arc<AudioBuffer>>| {
+            let t = Instant::now();
+            let b = af2_engine::render(af2_engine::mix_program(s, f, rate), rate, 0.0, to);
+            (b, t.elapsed().as_secs_f64())
+        };
+        let (live, tl) = mix(&st.session, &|m| st.media_buffer(m));
+        let heard = st.heard_session().into_owned();
+        let (pre, tp) = mix(&heard, &|m| st.heard_media(m));
+        let mut diff = 0f64;
+        let mut energy = 0f64;
+        for (a, b) in live.channels.iter().zip(&pre.channels) {
+            for (x, y) in a.iter().zip(b) {
+                diff += ((x - y) as f64).powi(2);
+                energy += (*x as f64).powi(2);
+            }
+        }
+        eprintln!(
+            "live mix {tl:.2} s, with the renders {tp:.2} s; difference {:.1} dB below the mix",
+            10.0 * (energy / diff.max(1e-30)).log10()
+        );
+        // Track by track (`AF2_REAL_EACH`): its render against it live.
+        if std::env::var("AF2_REAL_EACH").is_ok() {
+            for (ti, t) in st
+                .session
+                .tracks
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| t.prerender)
+            {
+                let a = crate::export::only_track(&st.session, ti);
+                let b = crate::export::only_track(&heard, ti);
+                let (x, _) = mix(&a, &|m| st.media_buffer(m));
+                let (y, _) = mix(&b, &|m| st.heard_media(m));
+                let (mut d, mut e) = (0f64, 0f64);
+                for (p, q) in x.channels.iter().zip(&y.channels) {
+                    for (u, v) in p.iter().zip(q) {
+                        d += ((u - v) as f64).powi(2);
+                        e += (*u as f64).powi(2);
+                    }
+                }
+                let kinds: Vec<String> =
+                    t.lanes.iter().map(|l| format!("{:?}", l.target)).collect();
+                eprintln!(
+                    "  {:<24} {:.1} dB; out {:?} sends {} rack {:?} lanes {kinds:?} clip lanes {}",
+                    t.name,
+                    10.0 * (e / d.max(1e-30)).log10(),
+                    t.output,
+                    t.sends.len(),
+                    t.rack,
+                    t.clips
+                        .iter()
+                        .map(|c| c.props.lanes.len() + c.props.chain.len())
+                        .sum::<usize>()
+                );
+            }
+        }
+    }
+
     fn session() -> (Session, TrackId) {
         let mut s = Session::new("s", 48_000, 0);
         let id = s.add_track_of(TrackKind::Audio);
@@ -599,6 +725,40 @@ mod tests {
         t.volume_db = -6.0;
         t.pan = 0.5;
         (s, id)
+    }
+
+    #[test]
+    fn rack_level_lines_go_into_the_render_not_after_it() {
+        // As in a real session: the rack output held at -120 dB, a drawn
+        // line bringing it up. The render must hear the line (it was left
+        // out, so the render was silent), and playback must not apply it
+        // again after the render.
+        use af2_core::automation::{Lane, LanePoint, RackParam};
+        let (mut s, id) = session();
+        let t = s.track_mut(id).unwrap();
+        t.rack.output_db = -120.0;
+        let mut l = Lane::new(LaneTarget::Rack(RackParam::Output));
+        l.points = vec![LanePoint {
+            time: 0.0,
+            value: 0.0,
+            curve: Default::default(),
+        }];
+        t.lanes.push(l.clone());
+        t.lanes.push(Lane::new(LaneTarget::Volume));
+        let solo = alone(&s, id);
+        assert_eq!(solo.tracks[0].lanes.len(), 1);
+        assert_eq!(
+            solo.tracks[0].lanes[0].target,
+            LaneTarget::Rack(RackParam::Output)
+        );
+        let none = |_: MediaId| None;
+        let a = fingerprint(&s, id, &none).unwrap();
+        s.track_mut(id).unwrap().lanes[0].points[0].value = -6.0;
+        assert_ne!(
+            fingerprint(&s, id, &none),
+            Some(a),
+            "the line shapes the render"
+        );
     }
 
     #[test]
@@ -679,7 +839,9 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .subsec_nanos();
-        st.session.add_clip(id, m, 0.25 + nanos as f64 * 1e-10).unwrap();
+        st.session
+            .add_clip(id, m, 0.25 + nanos as f64 * 1e-10)
+            .unwrap();
         st.session.track_mut(id).unwrap().prerender = true;
         st.session_version += 1;
         let wait = |st: &mut State| {
@@ -694,7 +856,10 @@ mod tests {
         };
         st.prerender_poll();
         let s = st.prerender_status(id);
-        assert!(matches!(s, Some(Status::Rendering) | Some(Status::Ready)), "{s:?}");
+        assert!(
+            matches!(s, Some(Status::Rendering) | Some(Status::Ready)),
+            "{s:?}"
+        );
         if s == Some(Status::Rendering) {
             let f = st.prerender_progress(id).expect("progress while rendering");
             assert!((0.0..=1.0).contains(&f));
@@ -717,6 +882,80 @@ mod tests {
         st.prerender_poll();
         assert_eq!(st.prerender_status(id), None);
         assert_eq!(st.prerender_progress(id), None);
+    }
+
+    #[test]
+    fn a_long_reverb_tail_is_rendered_until_it_dies_away() {
+        // Studio Reverbs at their longest decay, fully wet: the tail lasts
+        // past the old fixed 6 s, and the render keeps all of it.
+        crate::fx::register();
+        let rate = 48_000;
+        let mut s = Session::new("s", rate, 0);
+        let id = s.add_track_of(TrackKind::Audio);
+        let n = rate as usize / 2;
+        let sig: Vec<f32> = (0..n)
+            .map(|i| (((i as f32 * 12.9898).sin() * 43758.547).fract() - 0.5) * 0.9)
+            .collect();
+        let m = s.alloc_id();
+        s.media.push(MediaItem {
+            id: m,
+            name: "m".into(),
+            path: None,
+            duration: n as f64 / rate as f64,
+            rate,
+            channels: 2,
+            ext_id: None,
+        });
+        s.add_clip(id, m, 0.0).unwrap();
+        let mut verb = crate::rack::new_slot(af2_fx::effects::studio::ID);
+        verb.values = vec![
+            100.0, 10_000.0, 20.0, 100.0, 20_000.0, 20.0, 0.0, 50.0, 100.0, 100.0,
+        ];
+        // Two in a row: a tail longer than the old fixed 6 s.
+        s.track_mut(id).unwrap().chain.push(verb.clone());
+        s.track_mut(id).unwrap().chain.push(verb);
+        let mut media = HashMap::new();
+        media.insert(
+            m,
+            Arc::new(AudioBuffer {
+                rate,
+                channels: vec![sig.clone(), sig],
+            }),
+        );
+        let dir = std::env::temp_dir().join(format!("af2-prerender-tail-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tail.afr");
+        // Where the sound really falls under the floor (about -90 dBFS):
+        // a plain render on to the 30 s cap.
+        let floor = af2_engine::Tail::MIXDOWN.floor;
+        let last = {
+            let mm = media.clone();
+            let p = af2_engine::mix_program(&s, &move |x| mm.get(&x).cloned(), rate);
+            let mut out = Vec::new();
+            af2_engine::render_each(p, rate, 0.0, 30.0, false, |b| {
+                out.extend_from_slice(b);
+                true
+            });
+            out.chunks(2)
+                .rposition(|f| f.iter().any(|x| x.abs() > floor))
+                .map_or(0, |i| i + 1)
+        };
+        let r = render(&s, &media, &path, &AtomicU32::new(0)).unwrap();
+        let r_frames = r.frames;
+        let secs = r_frames as f64 / rate as f64;
+        let end = s.duration();
+        drop(r);
+        let _ = std::fs::remove_dir_all(&dir);
+        let rings = last as f64 / rate as f64;
+        assert!(rings > end + TAIL + 0.5, "a long tail: {rings}");
+        assert!(
+            r_frames + 1 >= last,
+            "rendered to {secs} s, the sound lasts to {rings} s"
+        );
+        assert!(
+            secs < end + af2_engine::Tail::MIXDOWN.max,
+            "and ends: {secs}"
+        );
     }
 
     #[test]

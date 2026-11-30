@@ -46,9 +46,24 @@ const TIPS: [&str; 4] = [
 
 /// The shared settings each kind starts from when its tab is picked.
 const START: [&[(&str, f64)]; 4] = [
-    &[("rate", 0.6), ("depth", 50.0), ("feedback", 0.0), ("wet", 50.0)],
-    &[("rate", 0.25), ("depth", 70.0), ("feedback", 50.0), ("wet", 50.0)],
-    &[("rate", 0.4), ("depth", 60.0), ("feedback", 30.0), ("wet", 100.0)],
+    &[
+        ("rate", 0.6),
+        ("depth", 50.0),
+        ("feedback", 0.0),
+        ("wet", 50.0),
+    ],
+    &[
+        ("rate", 0.25),
+        ("depth", 70.0),
+        ("feedback", 50.0),
+        ("wet", 50.0),
+    ],
+    &[
+        ("rate", 0.4),
+        ("depth", 60.0),
+        ("feedback", 30.0),
+        ("wet", 100.0),
+    ],
     &[("adt_offset", 12.0), ("lfo_range", 1.0), ("lfo_rate", 0.4)],
 ];
 
@@ -410,7 +425,11 @@ fn double_track(ui: &mut egui::Ui, fx: &mut Fx, th: &Theme) {
             let iw = ui.available_width();
             for (part, label) in [("pan", "Pan"), ("drive", "Drive"), ("level", "Level")] {
                 let key = format!("{k}_{part}");
-                let marks: &[f64] = if part == "pan" { &[-100.0, 0.0, 100.0] } else { &[] };
+                let marks: &[f64] = if part == "pan" {
+                    &[-100.0, 0.0, 100.0]
+                } else {
+                    &[]
+                };
                 layout::centred(ui, iw, |ui| dial(ui, fx, &key, KNOB, label, marks));
                 ui.add_space(GAP_S / 2.0);
             }
@@ -491,7 +510,14 @@ fn centre(ui: &mut egui::Ui, fx: &mut Fx, th: &Theme) {
     );
     ui.add_space(GAP_S);
     layout::centred(ui, CENTRE_W, |ui| {
-        dial(ui, fx, "adt_offset", 96.0, "Offset", &[-ADT_MS, 0.0, ADT_MS]);
+        dial(
+            ui,
+            fx,
+            "adt_offset",
+            96.0,
+            "Offset",
+            &[-ADT_MS, 0.0, ADT_MS],
+        );
     });
     ui.add_space(GAP_S);
     layout::groups(ui, th, CENTRE_W, &[("LFO", 1.0)], |ui, _| {
@@ -533,7 +559,10 @@ mod tests {
                 assert!(has(&format!("{s}_{part}")), "no {s}_{part}");
             }
         }
-        for k in ["kind", "rate", "depth", "adt_input", "adt_mono"].iter().chain(&STEPPED) {
+        for k in ["kind", "rate", "depth", "adt_input", "adt_mono"]
+            .iter()
+            .chain(&STEPPED)
+        {
             assert!(has(k), "no {k}");
         }
         // Each kind's start is within its controls' ranges.

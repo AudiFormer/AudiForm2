@@ -29,6 +29,8 @@ pub struct FormatPrefs {
     pub format: SampleFormat,
     pub dither: bool,
     pub flac_level: u8,
+    /// MP3 only: CBR or VBR, and the bitrate or quality.
+    pub mp3: ex::mp3::Mp3Settings,
 }
 
 impl Default for FormatPrefs {
@@ -40,6 +42,7 @@ impl Default for FormatPrefs {
             dither: true,
             // The smallest files: every level is lossless.
             flac_level: 8,
+            mp3: ex::mp3::Mp3Settings::default(),
         }
     }
 }
@@ -68,6 +71,7 @@ pub struct ExportPrefs {
     pub container: Container,
     pub wav: FormatPrefs,
     pub flac: FormatPrefs,
+    pub mp3: FormatPrefs,
     pub loudness: Loudness,
     pub custom: LoudnessTarget,
     pub range: MixRange,
@@ -88,6 +92,11 @@ impl Default for ExportPrefs {
                 format: SampleFormat::I16,
                 ..FormatPrefs::default()
             },
+            mp3: FormatPrefs {
+                format: SampleFormat::I16,
+                dither: false,
+                ..FormatPrefs::default()
+            },
             loudness: Loudness::Off,
             custom: LoudnessTarget {
                 lufs: -16.0,
@@ -103,8 +112,14 @@ impl Default for ExportPrefs {
 impl ExportPrefs {
     /// Save As and Save keep their own settings (saveas.json), apart from
     /// the exports' (export.json).
-    fn path(save: bool) -> PathBuf {
-        data_dir().join(if save { "saveas.json" } else { "export.json" })
+    pub(crate) fn path(save: bool) -> PathBuf {
+        let name = if save { "saveas.json" } else { "export.json" };
+        // Tests run side by side: each test thread keeps its own copy, so
+        // one test saving never changes what another reads back.
+        #[cfg(test)]
+        let name = format!("{:?}-{name}", std::thread::current().id())
+            .replace(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '-', "");
+        data_dir().join(name)
     }
 
     fn read(save: bool) -> Option<ExportPrefs> {
@@ -142,6 +157,7 @@ impl ExportPrefs {
         match c {
             Container::Wav => &self.wav,
             Container::Flac => &self.flac,
+            Container::Mp3 => &self.mp3,
         }
     }
 
@@ -149,6 +165,7 @@ impl ExportPrefs {
         match c {
             Container::Wav => &mut self.wav,
             Container::Flac => &mut self.flac,
+            Container::Mp3 => &mut self.mp3,
         }
     }
 
@@ -169,6 +186,7 @@ impl ExportPrefs {
             format: f.format,
             dither: f.dither,
             flac_level: f.flac_level,
+            mp3: f.mp3,
             loudness: self.loudness_target(),
             channel_mask: None,
         }
@@ -188,11 +206,17 @@ pub enum Purpose {
 
 /// What happens when a job is done.
 enum Then {
-    SaveDoc { doc: DocId, path: PathBuf },
+    SaveDoc {
+        doc: DocId,
+        path: PathBuf,
+    },
     Files,
     /// A mixdown: when written, it opens in the Waveform editor.
     Mixdown(PathBuf),
-    Bounce { name: String, at: f64 },
+    Bounce {
+        name: String,
+        at: f64,
+    },
     /// A session archive; `note` says what went in.
     Archive(PathBuf),
 }
@@ -362,7 +386,7 @@ pub fn open_save_as(st: &mut State) {
             .and_then(|p| p.parent().map(Path::to_path_buf)),
     );
     let remembered = open_with(st, Purpose::SaveDoc(id), name, folder);
-    // A file already in FLAC or WAV keeps its format; one never saved
+    // A file already in FLAC, WAV or MP3 keeps its format; one never saved
     // starts with the format last saved in, or else as FLAC (lossless and
     // compressed) at the depth it was made.
     let (ext, new_bits) = st.doc().map_or((None, None), |d| {
@@ -383,6 +407,14 @@ pub fn open_save_as(st: &mut State) {
         }
         st.export.name = with_ext(&st.export.name, c);
     }
+}
+
+/// For screenshots: the open dialog set to format `c`.
+pub fn shot_format(st: &mut State, c: Container) {
+    if let Some(p) = st.export.prefs.as_mut() {
+        p.container = c;
+    }
+    st.export.name = with_ext(&st.export.name, c);
 }
 
 /// File > Save Selection As (Ctrl+Alt+S): just the selected part of the
@@ -447,16 +479,29 @@ pub fn open_stems(st: &mut State) {
     let _ = open_with(st, Purpose::Stems, name, folder);
 }
 
-/// File > Save in the Waveform editor: a WAV or FLAC saves in place with
-/// that format's remembered depth (rate and channels kept); anything else
-/// goes through Save Audio As.
+/// File > Save in the Waveform editor: writes over the file as it was
+/// written: its format, its sample format (WAV's 8-bit, 16, 24 or float;
+/// FLAC's depth) or MP3's mode and bitrate, read from the file itself, at
+/// its rate and with its channels. A file AudiForm 2 has no writer for
+/// (Ogg, AAC and the like), or one never saved, goes through Save Audio As.
 pub fn save_in_place(st: &mut State) {
     let Some(d) = st.doc() else { return };
-    let Some((path, c)) = d
-        .path
-        .clone()
-        .and_then(|p| Container::from_path(&p).map(|c| (p, c)))
+    let Some(path) = d.path.clone() else {
+        open_save_as(st);
+        return;
+    };
+    let source = af2_io::export::source::source(&path);
+    let Some(c) = source
+        .map(|s| s.container)
+        .or_else(|| Container::from_path(&path))
     else {
+        let ext = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_uppercase())
+            .unwrap_or_default();
+        st.toast(&format!(
+            "AudiForm 2 can't write {ext} files yet: choose a format to save in."
+        ));
         open_save_as(st);
         return;
     };
@@ -474,12 +519,15 @@ pub fn save_in_place(st: &mut State) {
     let f = prefs.fmt(c);
     let opts = Options {
         container: c,
-        format: f.format,
+        format: source.map_or(f.format, |s| s.format),
         dither: f.dither,
         flac_level: f.flac_level,
+        mp3: source.and_then(|s| s.mp3).unwrap_or(f.mp3),
         ..Options::default()
     };
-    let id = d.id;
+    let Some(id) = st.doc().map(|d| d.id) else {
+        return;
+    };
     start_save_doc(st, id, path, opts);
 }
 
@@ -575,10 +623,26 @@ fn mix_source(st: &State, range: MixRange) -> (Session, f64, f64) {
     (st.session.clone(), 0.0, st.session.duration())
 }
 
+/// Whether a mixdown of `range` rings on past its end: the whole session
+/// (or the selected clips) lets reverb, echo and instrument tails finish,
+/// as professional editors do; a time selection is exported exactly.
+fn rings_on(st: &State, range: MixRange) -> bool {
+    match range {
+        MixRange::Selection => st.session_sel.is_none(),
+        MixRange::SelectedClips | MixRange::Session => true,
+    }
+}
+
+/// The tail a mixdown gets when it rings on.
+fn tail_if(on: bool) -> Option<af2_engine::Tail> {
+    on.then_some(af2_engine::Tail::MIXDOWN)
+}
+
 // ------------------------------------------------------------ jobs
 
 /// Renders `program` from `from` to `to` into a file. Written as it
-/// renders unless the options need the whole mix first.
+/// renders unless the options need the whole mix first. With a `tail`
+/// the render goes on past `to` until the effects have rung out.
 #[allow(clippy::too_many_arguments)]
 fn render_to_file(
     program: af2_engine::Program,
@@ -586,6 +650,7 @@ fn render_to_file(
     from: f64,
     to: f64,
     bed: bool,
+    tail: Option<af2_engine::Tail>,
     path: &Path,
     opts: &Options,
     meta: &Meta,
@@ -596,7 +661,7 @@ fn render_to_file(
     let stopped = || "Cancelled.".to_string();
     if opts.needs_whole(rate) || opts.channels.count(ch) != ch {
         let mut inter = Vec::new();
-        af2_engine::render_each(program, rate, from, to, bed, |b| {
+        af2_engine::render_each_tail(program, rate, from, to, bed, tail, |b| {
             inter.extend_from_slice(b);
             done.fetch_add((b.len() / ch) as u64 / 2, Ordering::Relaxed);
             !cancel.load(Ordering::Relaxed)
@@ -620,7 +685,7 @@ fn render_to_file(
         meta,
     )?;
     let mut err = None;
-    af2_engine::render_each(program, rate, from, to, bed, |b| {
+    af2_engine::render_each_tail(program, rate, from, to, bed, tail, |b| {
         if let Err(e) = w.push(b) {
             err = Some(e);
             return false;
@@ -679,7 +744,9 @@ pub fn spawn_archive(
     st: &mut State,
     total: u64,
     out: PathBuf,
-    work: impl FnOnce(&AtomicU64, &AtomicBool) -> Result<crate::archive::Summary, String> + Send + 'static,
+    work: impl FnOnce(&AtomicU64, &AtomicBool) -> Result<crate::archive::Summary, String>
+        + Send
+        + 'static,
 ) {
     let name = prefs_name(&out);
     spawn(
@@ -690,9 +757,16 @@ pub fn spawn_archive(
         false,
         move |d, c| {
             let s = work(d, c)?;
-            let mut note = format!("Archived to {} ({}", out.display(), ex::human_bytes(s.bytes));
+            let mut note = format!(
+                "Archived to {} ({}",
+                out.display(),
+                ex::human_bytes(s.bytes)
+            );
             if s.source_bytes > 0 {
-                note.push_str(&format!(", from {} of audio", ex::human_bytes(s.source_bytes)));
+                note.push_str(&format!(
+                    ", from {} of audio",
+                    ex::human_bytes(s.source_bytes)
+                ));
             }
             note.push(')');
             if s.committed > 0 {
@@ -702,7 +776,11 @@ pub fn spawn_archive(
                 note.push_str(&format!("; {} buses bounced", s.bounced));
             }
             let _ = s.files;
-            Ok(Done { reports: Vec::new(), reload: None, note: Some(note) })
+            Ok(Done {
+                reports: Vec::new(),
+                reload: None,
+                note: Some(note),
+            })
         },
         Vec::new(),
     );
@@ -736,8 +814,8 @@ fn start_save_doc(st: &mut State, id: DocId, path: PathBuf, mut opts: Options) {
         )),
     };
     let changes = opts.loudness.is_some()
-        || opts.rate.is_some_and(|r| r != buf.rate)
-        || opts.channels.count(buf.num_channels()) != buf.num_channels();
+        || opts.out_rate(buf.rate) != buf.rate
+        || opts.out_channels(buf.num_channels()) != buf.num_channels();
     let total = buf.frames() as u64;
     let p2 = path.clone();
     let float = opts.effective_format() == SampleFormat::F32;
@@ -851,6 +929,7 @@ pub fn bounce_track(st: &mut State) {
     if to - from <= 0.0 {
         return;
     }
+    let tail = tail_if(st.session_sel.is_none());
     let s = only_track(&st.session, ti);
     let rate = st.session.rate;
     let program = af2_engine::mix_program(&s, &|m| st.media_buffer(m), rate);
@@ -881,6 +960,7 @@ pub fn bounce_track(st: &mut State) {
                 from,
                 to,
                 false,
+                tail,
                 &p2,
                 &opts,
                 &Meta::default(),
@@ -917,6 +997,11 @@ fn start(st: &mut State, paths: Vec<PathBuf>) {
         }
         Purpose::Mixdown | Purpose::Bed => {
             let bed = purpose == Purpose::Bed;
+            let tail = tail_if(if bed {
+                st.session_sel.is_none()
+            } else {
+                rings_on(st, prefs.range)
+            });
             let (mut s, from, to) =
                 mix_source(st, if bed { MixRange::Session } else { prefs.range });
             let (from, to) = if bed {
@@ -968,7 +1053,7 @@ fn start(st: &mut State, paths: Vec<PathBuf>) {
                 float,
                 move |done, cancel| {
                     let r = render_to_file(
-                        program, rate, from, to, bed, &p2, &opts, &meta, done, cancel,
+                        program, rate, from, to, bed, tail, &p2, &opts, &meta, done, cancel,
                     )?;
                     let reload = if read_back {
                         Some(af2_io::open_file(&p2)?.buf)
@@ -995,6 +1080,8 @@ fn start(st: &mut State, paths: Vec<PathBuf>) {
                 jobs.push((program, path.clone(), meta));
             }
             let total = (to * rate as f64) as u64 * jobs.len() as u64;
+            // Each stem rings out on its own, like a whole-session mix.
+            let tail = tail_if(true);
             spawn(
                 st,
                 format!("Exporting {} stems", jobs.len()),
@@ -1005,7 +1092,7 @@ fn start(st: &mut State, paths: Vec<PathBuf>) {
                     let mut reports = Vec::new();
                     for (program, path, meta) in jobs {
                         reports.push(render_to_file(
-                            program, rate, 0.0, to, false, &path, &opts, &meta, done, cancel,
+                            program, rate, 0.0, to, false, tail, &path, &opts, &meta, done, cancel,
                         )?);
                     }
                     Ok(Done {
@@ -1112,12 +1199,20 @@ pub fn poll(st: &mut State, ctx: &egui::Context) {
                     st.current = Some(id);
                 }
                 (Some(id), None) => st.current = Some(id),
-                (None, _) => st.load_file(path, None),
+                (None, _) => {
+                    // The editor shows the mixdown once it's read, not
+                    // whichever file was open (or loads in the meantime).
+                    st.focus_on_load = Some(path.clone());
+                    st.current = None;
+                    st.load_file(path, None);
+                }
             }
             st.mode = Mode::Waveform;
         }
         Then::Archive(path) => {
-            let text = done.note.unwrap_or_else(|| format!("Archived to {}", path.display()));
+            let text = done
+                .note
+                .unwrap_or_else(|| format!("Archived to {}", path.display()));
             crate::linux_desktop::job_done(&text);
             st.toast_file(text, path);
         }
@@ -1185,7 +1280,12 @@ fn source_shape(st: &State, purpose: Purpose, range: MixRange) -> (f64, usize, u
         }),
         Purpose::SaveSelection(id, a, b) => st.doc_by_id(id).map_or((0.0, 2, 48_000, 1), |d| {
             let rate = d.buf.rate.max(1);
-            (b.saturating_sub(a) as f64 / rate as f64, d.buf.num_channels(), rate, 1)
+            (
+                b.saturating_sub(a) as f64 / rate as f64,
+                d.buf.num_channels(),
+                rate,
+                1,
+            )
         }),
         Purpose::Mixdown => {
             let (_, a, b) = mix_source(st, range);
@@ -1204,6 +1304,10 @@ fn source_shape(st: &State, purpose: Purpose, range: MixRange) -> (f64, usize, u
         ),
     }
 }
+
+/// The rates offered for MP3 (Keep turns a higher rate into the nearest
+/// one MP3 holds).
+const MP3_RATES: [Option<u32>; 4] = [None, Some(32_000), Some(44_100), Some(48_000)];
 
 fn rate_label(r: Option<u32>) -> String {
     match r {
@@ -1263,7 +1367,11 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
             .and_then(|d| d.path.as_deref())
             .and_then(Path::parent)
             .map(Path::to_path_buf),
-        _ => st.session_path.as_deref().and_then(Path::parent).map(Path::to_path_buf),
+        _ => st
+            .session_path
+            .as_deref()
+            .and_then(Path::parent)
+            .map(Path::to_path_buf),
     };
     crate::ui::popup(ctx, egui::Id::new(("af2-popup", "export.rs", 1)), title(purpose))
         .open(&mut open)
@@ -1327,6 +1435,7 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
                                 .set_file_name(&ex_ui.name)
                                 .add_filter("WAV", &["wav"])
                                 .add_filter("FLAC", &["flac"])
+                                .add_filter("MP3", &["mp3"])
                                 .save_file()
                             {
                                 if let Some(c) = Container::from_path(&p) {
@@ -1347,12 +1456,11 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
                         .selected_text(prefs.container.label())
                         .show_ui(ui, |ui| {
                             for c in Container::ALL {
-                                ui.selectable_value(&mut prefs.container, c, c.label());
+                                let r = ui.selectable_value(&mut prefs.container, c, c.label());
+                                if c == Container::Mp3 {
+                                    r.on_hover_text("Lossy, made with the LAME encoder. Keep a WAV or FLAC master.");
+                                }
                             }
-                            ui.add_enabled(false, egui::SelectableLabel::new(false, "MP3 (needs a licence decision)"))
-                                .on_disabled_hover_text(
-                                    "MP3 needs an encoder whose licence fits AudiForm 2's. The usual one (LAME) is LGPL, so MP3 waits for a decision.",
-                                );
                         });
                     if prefs.container != before {
                         ex_ui.name = with_ext(&ex_ui.name, prefs.container);
@@ -1380,14 +1488,24 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
 
                     let container = prefs.container;
                     let f = prefs.fmt_mut(container);
+                    let mp3 = container == Container::Mp3;
+                    // MP3 holds 48 kHz at most: its own short list.
+                    let rates: &[Option<u32>] = if mp3 { &MP3_RATES } else { &ex::RATES };
+                    if !rates.contains(&f.rate) {
+                        f.rate = None;
+                    }
                     ui.label("Sample rate");
-                    egui::ComboBox::from_id_salt("export-rate")
+                    let r = egui::ComboBox::from_id_salt("export-rate")
                         .selected_text(rate_label(f.rate))
                         .show_ui(ui, |ui| {
-                            for r in ex::RATES {
-                                ui.selectable_value(&mut f.rate, r, rate_label(r));
+                            for r in rates {
+                                ui.selectable_value(&mut f.rate, *r, rate_label(*r));
                             }
-                        });
+                        })
+                        .response;
+                    if mp3 {
+                        r.on_hover_text("MP3 holds up to 48 kHz: Keep converts higher rates to 44.1 or 48 kHz.");
+                    }
                     ui.end_row();
                     ui.label("Channels");
                     egui::ComboBox::from_id_salt("export-ch")
@@ -1401,19 +1519,58 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
                     if !container.formats().contains(&f.format) {
                         f.format = SampleFormat::I16;
                     }
-                    ui.label("Bit depth");
-                    egui::ComboBox::from_id_salt("export-bits")
-                        .selected_text(f.format.label())
-                        .show_ui(ui, |ui| {
-                            for b in container.formats() {
-                                ui.selectable_value(&mut f.format, *b, b.label());
+                    if mp3 {
+                        // Lossy: a bitrate, not a bit depth (and no dither).
+                        let m = &mut f.mp3;
+                        ui.label("Mode");
+                        egui::ComboBox::from_id_salt("export-mp3-mode")
+                            .selected_text(m.mode.label())
+                            .show_ui(ui, |ui| {
+                                for md in ex::mp3::Mp3Mode::ALL {
+                                    ui.selectable_value(&mut m.mode, md, md.label());
+                                }
+                            });
+                        ui.end_row();
+                        match m.mode {
+                            ex::mp3::Mp3Mode::Cbr => {
+                                if !ex::mp3::CBR_KBPS.contains(&m.kbps) {
+                                    m.kbps = 320;
+                                }
+                                ui.label("Bitrate");
+                                egui::ComboBox::from_id_salt("export-mp3-kbps")
+                                    .selected_text(format!("{} kbps", m.kbps))
+                                    .show_ui(ui, |ui| {
+                                        for k in ex::mp3::CBR_KBPS {
+                                            ui.selectable_value(&mut m.kbps, k, format!("{k} kbps"));
+                                        }
+                                    });
+                                ui.end_row();
                             }
-                        });
-                    ui.end_row();
-                    ui.label("Dither");
-                    ui.add_enabled(f.format.is_int(), egui::Checkbox::new(&mut f.dither, "Triangular (TPDF)"))
-                        .on_disabled_hover_text("Float files need no dither");
-                    ui.end_row();
+                            ex::mp3::Mp3Mode::Vbr => {
+                                ui.label("Quality");
+                                ui.horizontal(|ui| {
+                                    ui.add(crate::widgets::Slider::new(&mut m.vbr_quality, 0..=9).show_value(false))
+                                        .on_hover_text("V0 is the best and largest, V9 the smallest; V2 is near transparent for most music");
+                                    ui.label(format!("V{}", m.vbr_quality));
+                                });
+                                ui.end_row();
+                            }
+                        }
+                    } else {
+                        ui.label("Bit depth");
+                        egui::ComboBox::from_id_salt("export-bits")
+                            .selected_text(f.format.label())
+                            .show_ui(ui, |ui| {
+                                for b in container.formats() {
+                                    ui.selectable_value(&mut f.format, *b, b.label());
+                                }
+                            });
+                        ui.end_row();
+                        ui.label("Dither");
+                        ui.add_enabled(f.format.is_int(), egui::Checkbox::new(&mut f.dither, "Triangular (TPDF)"))
+                            .on_disabled_hover_text("Float files need no dither");
+                        ui.end_row();
+                    }
                     if container == Container::Flac {
                         ui.label("Compression");
                         ui.add(crate::widgets::Slider::new(&mut f.flac_level, 0..=8))
@@ -1466,10 +1623,15 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
 
             // Summary.
             let opts = prefs.options();
-            let out_rate = opts.rate.unwrap_or(src_rate);
-            let out_ch = opts.channels.count(src_ch);
+            let out_rate = opts.out_rate(src_rate);
+            let out_ch = opts.out_channels(src_ch);
             let frames = (secs.max(0.0) * out_rate as f64).round() as u64;
-            let bytes = ex::estimate_bytes(&opts, frames, src_ch) * files as u64;
+            let bytes = ex::estimate_bytes_at(&opts, frames, out_rate, src_ch) * files as u64;
+            let coding = if opts.container == Container::Mp3 {
+                opts.mp3.label()
+            } else {
+                opts.effective_format().label().to_string()
+            };
             let ch_name = match out_ch {
                 1 => "mono".to_string(),
                 2 => "stereo".to_string(),
@@ -1479,7 +1641,7 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
             ui.label(format!(
                 "{} Hz, {ch_name}, {} {}, {}{}; about {}",
                 out_rate,
-                opts.effective_format().label(),
+                coding,
                 opts.container.label(),
                 af2_core::time::format_time(secs.max(0.0)),
                 if files > 1 {
@@ -1496,6 +1658,9 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
             }
             if opts.container == Container::Flac && out_ch > ex::flac::MAX_CHANNELS {
                 ui.colored_label(egui::Color32::from_rgb(230, 120, 90), "FLAC holds at most 8 channels: choose WAV.");
+            }
+            if opts.container == Container::Mp3 && opts.channels.count(src_ch) > ex::mp3::MAX_CHANNELS {
+                ui.small("MP3 holds two channels: the audio is folded to stereo.");
             }
 
             ui.add_space(4.0);
@@ -1546,8 +1711,722 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
 }
 
 #[cfg(test)]
+pub(crate) mod real {
+    //! Opens a real session the way the app does (a `State` with its
+    //! files decoded), for the env-gated harnesses below and in
+    //! `prerender.rs`. Never runs in CI.
+
+    use std::path::{Path, PathBuf};
+    use std::time::Instant;
+
+    use crate::state::{Mode, State};
+
+    /// The folder everything goes in (never the E: drive), from
+    /// `AF2_REAL_OUT`. Points the app's data folder (`APPDATA`) and the
+    /// temp folder there too, before anything reads them.
+    pub fn scratch() -> PathBuf {
+        let out =
+            PathBuf::from(std::env::var("AF2_REAL_OUT").expect("AF2_REAL_OUT (a scratch folder)"));
+        let lower = out.to_string_lossy().to_ascii_lowercase();
+        assert!(
+            !lower.starts_with("e:") && !lower.starts_with("/e/"),
+            "never write to E:"
+        );
+        std::fs::create_dir_all(out.join("appdata")).unwrap();
+        std::fs::create_dir_all(out.join("tmp")).unwrap();
+        // SAFETY: set before any thread of this test reads them.
+        unsafe {
+            std::env::set_var("APPDATA", out.join("appdata"));
+            std::env::set_var("TMP", out.join("tmp"));
+            std::env::set_var("TEMP", out.join("tmp"));
+        }
+        out
+    }
+
+    /// Imports `path` into a fresh `State` and decodes its media as the
+    /// app does, timing both.
+    pub fn open(path: &Path) -> State {
+        crate::fx::register();
+        let t = Instant::now();
+        let im = af2_interop::import(path).expect("import");
+        eprintln!("imported in {:.3} s", t.elapsed().as_secs_f64());
+        let mut st = State::new();
+        st.mode = Mode::Multitrack;
+        st.session = im.session;
+        st.session_base = im.base;
+        let s = &st.session;
+        eprintln!(
+            "{} tracks ({} pre-rendered), {} clips, {} media, {} Hz, {:.1} s",
+            s.tracks.len(),
+            s.tracks.iter().filter(|t| t.prerender).count(),
+            s.tracks.iter().map(|t| t.clips.len()).sum::<usize>(),
+            s.media.len(),
+            s.rate,
+            s.duration()
+        );
+        let t = Instant::now();
+        let missing = st.link_session_media();
+        while !st.jobs.is_empty() {
+            st.poll_jobs();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let loaded = st
+            .session
+            .media
+            .iter()
+            .filter(|m| st.media_buffer(m.id).is_some())
+            .count();
+        let bytes: usize = st
+            .docs
+            .iter()
+            .map(|d| d.buf.frames() * d.buf.num_channels() * 4)
+            .sum();
+        eprintln!(
+            "decoded {loaded} of {} media ({missing} missing) in {:.2} s, {:.0} MB",
+            st.session.media.len(),
+            t.elapsed().as_secs_f64(),
+            bytes as f64 / 1e6
+        );
+        st
+    }
+
+    /// Peak, NaN/inf count, samples over full scale and the loudest
+    /// second's RMS (dBFS) of interleaved audio.
+    pub fn level(inter: &[f32], ch: usize, rate: u32) -> (f32, usize, usize, f64) {
+        let mut peak = 0f32;
+        let (mut bad, mut over) = (0, 0);
+        let mut loudest = 0f64;
+        for sec in inter.chunks(rate as usize * ch) {
+            let mut sum = 0f64;
+            for &v in sec {
+                if !v.is_finite() {
+                    bad += 1;
+                    continue;
+                }
+                peak = peak.max(v.abs());
+                over += (v.abs() > 1.0) as usize;
+                sum += (v as f64) * (v as f64);
+            }
+            loudest = loudest.max(sum / sec.len().max(1) as f64);
+        }
+        (peak, bad, over, 10.0 * loudest.max(1e-20).log10())
+    }
+
+    /// The whole seconds the mix is silent while an audible clip plays.
+    pub fn silent_seconds(
+        inter: &[f32],
+        ch: usize,
+        rate: u32,
+        s: &af2_core::Session,
+    ) -> Vec<usize> {
+        let soloed = s.tracks.iter().any(|t| t.solo);
+        let heard: Vec<(f64, f64)> = s
+            .tracks
+            .iter()
+            .filter(|t| !t.mute && (!soloed || t.solo))
+            .flat_map(|t| {
+                t.clips
+                    .iter()
+                    .filter(|c| !c.muted)
+                    .map(|c| (c.start, c.start + c.length))
+            })
+            .collect();
+        inter
+            .chunks(rate as usize * ch)
+            .enumerate()
+            .filter(|(k, sec)| {
+                let (a, b) = (*k as f64, *k as f64 + 1.0);
+                heard.iter().any(|&(x, y)| x <= a && y >= b) && sec.iter().all(|v| v.abs() < 1e-6)
+            })
+            .map(|(k, _)| k)
+            .collect()
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Mixes a real session, exports it in every format and reads each
+    /// back, saves it as `.audfrm` and `.sesx` and opens those again,
+    /// and archives it and opens the archive. Everything goes in
+    /// `AF2_REAL_OUT`; the session is only read:
+    ///
+    /// `AF2_REAL_SESSION=<file> AF2_REAL_OUT=<scratch folder> cargo test
+    /// --release -p audiform2 -- --ignored export_a_real_session --nocapture`
+    #[test]
+    #[ignore]
+    fn export_a_real_session() {
+        use std::time::Instant;
+        let out = super::real::scratch();
+        let path = PathBuf::from(std::env::var("AF2_REAL_SESSION").expect("AF2_REAL_SESSION"));
+        let mut st = super::real::open(&path);
+        if std::env::var("AF2_REAL_STOP").is_ok_and(|v| v == "decode") {
+            return;
+        }
+        let s = st.session.clone();
+        let rate = s.rate;
+        let to = s.duration();
+
+        // The mixdown, as Export > Multitrack Mixdown renders it.
+        let t = Instant::now();
+        let program = af2_engine::mix_program(&s, &|m| st.media_buffer(m), rate);
+        eprintln!("mix built in {:.2} s", t.elapsed().as_secs_f64());
+        let t = Instant::now();
+        let mut inter = Vec::new();
+        let ch = af2_engine::render_each(program, rate, 0.0, to, false, |b| {
+            inter.extend_from_slice(b);
+            true
+        });
+        let took = t.elapsed().as_secs_f64();
+        let (peak, bad, over, loud) = super::real::level(&inter, ch, rate);
+        let quiet = super::real::silent_seconds(&inter, ch, rate, &s);
+        eprintln!(
+            "rendered {to:.1} s in {took:.2} s ({:.1}x real time): peak {:.2} dBFS, {bad} NaN/inf, {over} over full scale, loudest second {loud:.1} dBFS, silent where clips play: {quiet:?}",
+            to / took,
+            20.0 * peak.max(1e-9).log10()
+        );
+        assert_eq!(bad, 0, "no NaN");
+        let mix = AudioBuffer::from_interleaved(rate, ch, &inter);
+        drop(inter);
+
+        // The streamed export path, as the dialog runs it.
+        let program = af2_engine::mix_program(&s, &|m| st.media_buffer(m), rate);
+        let p = out.join("streamed.wav");
+        let t = Instant::now();
+        let r = render_to_file(
+            program,
+            rate,
+            0.0,
+            to,
+            false,
+            None,
+            &p,
+            &Options::default(),
+            &Meta::default(),
+            &AtomicU64::new(0),
+            &AtomicBool::new(false),
+        )
+        .expect("streamed export");
+        eprintln!(
+            "render + write 24-bit WAV streamed: {:.2} s, {} frames",
+            t.elapsed().as_secs_f64(),
+            r.frames
+        );
+        let _ = std::fs::remove_file(&p);
+
+        let quick = std::env::var("AF2_REAL_ARCHIVE").is_ok();
+        let mp3 = |mode, kbps| ex::mp3::Mp3Settings {
+            mode,
+            kbps,
+            vbr_quality: 2,
+        };
+        let formats: Vec<(&str, Options)> = vec![
+            (
+                "wav16.wav",
+                Options {
+                    format: SampleFormat::I16,
+                    ..Options::default()
+                },
+            ),
+            ("wav24.wav", Options::default()),
+            (
+                "wav32f.wav",
+                Options {
+                    format: SampleFormat::F32,
+                    ..Options::default()
+                },
+            ),
+            (
+                "flac24.flac",
+                Options {
+                    container: Container::Flac,
+                    ..Options::default()
+                },
+            ),
+            (
+                "cbr320.mp3",
+                Options {
+                    container: Container::Mp3,
+                    mp3: mp3(ex::mp3::Mp3Mode::Cbr, 320),
+                    ..Options::default()
+                },
+            ),
+            (
+                "vbr2.mp3",
+                Options {
+                    container: Container::Mp3,
+                    mp3: mp3(ex::mp3::Mp3Mode::Vbr, 320),
+                    ..Options::default()
+                },
+            ),
+        ];
+        let want = mix.frames();
+        let rms_of = |b: &AudioBuffer| {
+            let n = b.frames().max(1) as f64 * b.num_channels() as f64;
+            (b.channels
+                .iter()
+                .flatten()
+                .map(|&v| (v as f64) * (v as f64))
+                .sum::<f64>()
+                / n)
+                .sqrt()
+        };
+        let rms0 = rms_of(&mix);
+        for (name, o) in formats.into_iter().filter(|_| !quick) {
+            let p = out.join(name);
+            let t = Instant::now();
+            let r = ex::export_buffer(&p, &mix, &o, &Meta::default()).expect(name);
+            let wrote = t.elapsed().as_secs_f64();
+            let t = Instant::now();
+            let back = af2_io::decode_file(&p).expect("reads back");
+            let read = t.elapsed().as_secs_f64();
+            let diff_db = 20.0 * (rms_of(&back) / rms0.max(1e-12)).log10();
+            let peak_back = back
+                .channels
+                .iter()
+                .flatten()
+                .fold(0f32, |a, &v| a.max(v.abs()));
+            eprintln!(
+                "{name}: wrote in {wrote:.2} s ({:.1} MB, {} clipped), read back in {read:.2} s: {} frames ({:+} vs {want}), {} Hz, {} ch, peak {:.2} dBFS, level {diff_db:+.3} dB",
+                r.bytes as f64 / 1e6,
+                r.clipped,
+                back.frames(),
+                back.frames() as i64 - want as i64,
+                back.rate,
+                back.num_channels(),
+                20.0 * peak_back.max(1e-9).log10()
+            );
+            if o.container != Container::Mp3 {
+                assert_eq!(back.frames(), want, "{name}: length");
+            } else {
+                // At the nearest rate MP3 holds.
+                let at_rate = (want as f64 * back.rate as f64 / rate as f64).round() as i64;
+                assert!(
+                    (back.frames() as i64 - at_rate).abs() <= 2 * 1152,
+                    "{name}: length"
+                );
+            }
+            assert!(diff_db.abs() < 0.2, "{name}: level");
+            let _ = std::fs::remove_file(&p);
+        }
+        drop(mix);
+
+        // Saved back and opened again.
+        let count = |s: &Session| s.tracks.iter().map(|t| t.clips.len()).sum::<usize>();
+        let clips = |s: &Session| {
+            let mut v: Vec<(String, i64, i64, i64, i32)> = s
+                .tracks
+                .iter()
+                .flat_map(|t| {
+                    t.clips.iter().map(move |c| {
+                        let ms = |x: f64| (x * 1000.0).round() as i64;
+                        (
+                            t.name.clone(),
+                            ms(c.start),
+                            ms(c.offset),
+                            ms(c.length),
+                            (c.gain_db * 100.0).round() as i32,
+                        )
+                    })
+                })
+                .collect();
+            v.sort();
+            v
+        };
+        // Within a millisecond (a .sesx keeps whole samples, so a time
+        // can move by one sample and round the other way).
+        let same = |a: &Session, b: &Session| {
+            let (x, y) = (clips(a), clips(b));
+            x.len() == y.len()
+                && x.iter().zip(&y).all(|(p, q)| {
+                    p.0 == q.0
+                        && (p.1 - q.1).abs() <= 1
+                        && (p.2 - q.2).abs() <= 1
+                        && (p.3 - q.3).abs() <= 1
+                        && p.4 == q.4
+                })
+        };
+        let a = out.join("saved.audfrm");
+        let t = Instant::now();
+        af2_interop::audfrm::save(&mut st.session.clone(), st.session_base.as_ref(), &a)
+            .expect("save .audfrm");
+        let back = af2_interop::import(&a).expect("open .audfrm").session;
+        // Does it mix the same? Its media are found by file.
+        let by_path = |b: &Session| {
+            let mut m = std::collections::HashMap::new();
+            for x in &b.media {
+                let p = x.path.as_ref();
+                if let Some(o) = s
+                    .media
+                    .iter()
+                    .find(|o| o.path.is_some() && o.path.as_ref() == p)
+                {
+                    if let Some(buf) = st.media_buffer(o.id) {
+                        m.insert(x.id, buf);
+                    }
+                }
+            }
+            m
+        };
+        let null =
+            |b: &Session, bufs: &std::collections::HashMap<af2_core::MediaId, Arc<AudioBuffer>>| {
+                // `AF2_REAL_NOSTRETCH`: both without clip stretching.
+                let flat = |s: &Session| {
+                    let mut s = s.clone();
+                    if std::env::var("AF2_REAL_NOSTRETCH").is_ok() {
+                        s.tracks
+                            .iter_mut()
+                            .flat_map(|t| &mut t.clips)
+                            .for_each(|c| c.props.stretch = Default::default());
+                    }
+                    s
+                };
+                let x = af2_engine::render(
+                    af2_engine::mix_program(&flat(&s), &|m| st.media_buffer(m), rate),
+                    rate,
+                    0.0,
+                    to,
+                );
+                let y = af2_engine::render(
+                    af2_engine::mix_program(&flat(b), &|m| bufs.get(&m).cloned(), rate),
+                    rate,
+                    0.0,
+                    to,
+                );
+                let (mut diff, mut energy) = (0f64, 0f64);
+                for (p, q) in x.channels.iter().zip(&y.channels) {
+                    for (u, v) in p.iter().zip(q) {
+                        diff += ((u - v) as f64).powi(2);
+                        energy += (*u as f64).powi(2);
+                    }
+                }
+                10.0 * (energy / diff.max(1e-30)).log10()
+            };
+        eprintln!(
+            "the reopened .audfrm mixes {:.1} dB below the session in difference",
+            null(&back, &by_path(&back))
+        );
+        eprintln!(
+            "saved and reopened .audfrm in {:.2} s: {} clips (was {})",
+            t.elapsed().as_secs_f64(),
+            count(&back),
+            count(&s)
+        );
+        assert!(same(&back, &s));
+        let x = out.join("saved.sesx");
+        let t = Instant::now();
+        af2_interop::sesx_out::export(&s, &x).expect("save .sesx");
+        let back = af2_interop::import(&x).expect("open .sesx").session;
+        eprintln!(
+            "the reopened .sesx mixes {:.1} dB below the session in difference",
+            null(&back, &by_path(&back))
+        );
+        eprintln!(
+            "the session mixes {:.1} dB below itself in difference",
+            null(&s, &by_path(&s))
+        );
+        eprintln!(
+            "saved and reopened .sesx in {:.2} s: {} clips (was {})",
+            t.elapsed().as_secs_f64(),
+            count(&back),
+            count(&s)
+        );
+        assert!(same(&back, &s));
+
+        // Archive Session, then open the archive.
+        let arc = out.join("archived.audarc");
+        let ctx = egui::Context::default();
+        let t = Instant::now();
+        // `AF2_REAL_ARCHIVE` takes options away by name, to find what
+        // changes the sound: notrim, keephidden, nobounce, float.
+        let mut ao = crate::archive::Options::default();
+        let take = std::env::var("AF2_REAL_ARCHIVE").unwrap_or_default();
+        ao.trim &= !take.contains("notrim");
+        ao.drop_hidden &= !take.contains("keephidden");
+        ao.bounce_buses &= !take.contains("nobounce");
+        ao.exact_float |= take.contains("float");
+        eprintln!("archive options {ao:?}");
+        crate::archive::start(&mut st, ao, arc.clone());
+        while st.export.job.is_some() {
+            poll(&mut st, &ctx);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let size = std::fs::metadata(&arc).map(|m| m.len()).unwrap_or(0);
+        eprintln!(
+            "archived in {:.2} s: {:.0} MB",
+            t.elapsed().as_secs_f64(),
+            size as f64 / 1e6
+        );
+        let t = Instant::now();
+        let opened = crate::archive::unpack(&arc).expect("unpack");
+        let back = af2_interop::import(&opened).expect("open archive").session;
+        let found = back
+            .media
+            .iter()
+            .filter(|m| m.path.as_ref().is_some_and(|p| p.is_file()))
+            .count();
+        eprintln!(
+            "unpacked and opened in {:.2} s: {} tracks, {} clips (was {} / {}), {found} of {} media files there",
+            t.elapsed().as_secs_f64(),
+            back.tracks.len(),
+            count(&back),
+            s.tracks.len(),
+            count(&s),
+            back.media.len()
+        );
+        assert!(opened.starts_with(&out), "unpacked in the scratch folder");
+        assert_eq!(found, back.media.len());
+        // The archive mixes like the session.
+        let bufs: std::collections::HashMap<af2_core::MediaId, Arc<AudioBuffer>> = back
+            .media
+            .iter()
+            .filter_map(|m| Some((m.id, Arc::new(af2_io::decode_file(m.path.as_ref()?).ok()?))))
+            .collect();
+        let a = af2_engine::render(
+            af2_engine::mix_program(&s, &|m| st.media_buffer(m), rate),
+            rate,
+            0.0,
+            to,
+        );
+        let b = af2_engine::render(
+            af2_engine::mix_program(&back, &|m| bufs.get(&m).cloned(), rate),
+            rate,
+            0.0,
+            to,
+        );
+        let (mut diff, mut energy) = (0f64, 0f64);
+        for (x, y) in a.channels.iter().zip(&b.channels) {
+            for (p, q) in x.iter().zip(y) {
+                diff += ((p - q) as f64).powi(2);
+                energy += (*p as f64).powi(2);
+            }
+        }
+        eprintln!(
+            "the archive's mix is {:.1} dB below the session's in difference",
+            10.0 * (energy / diff.max(1e-30)).log10()
+        );
+    }
+
+    /// Where a real session's mixdown time goes: the whole mix, then
+    /// without effects, without stretching, and with neither.
+    #[test]
+    #[ignore]
+    fn profile_the_mix_of_a_real_session() {
+        use std::collections::HashMap;
+        use std::time::Instant;
+        let _ = super::real::scratch();
+        let path = PathBuf::from(std::env::var("AF2_REAL_SESSION").expect("AF2_REAL_SESSION"));
+        let st = super::real::open(&path);
+        let s = st.session.clone();
+        let media: HashMap<af2_core::MediaId, Arc<AudioBuffer>> = s
+            .media
+            .iter()
+            .filter_map(|m| Some((m.id, st.media_buffer(m.id)?)))
+            .collect();
+        let rate = s.rate;
+        let to = s.duration();
+        let time = |what: &str, s: &Session| {
+            let t = Instant::now();
+            let p = af2_engine::mix_program(s, &|m| media.get(&m).cloned(), rate);
+            let built = t.elapsed().as_secs_f64();
+            let t = Instant::now();
+            let mut sum = 0f64;
+            af2_engine::render_each(p, rate, 0.0, to, false, |b| {
+                sum += b.iter().map(|&v| v.abs() as f64).sum::<f64>();
+                true
+            });
+            let took = t.elapsed().as_secs_f64();
+            eprintln!("{what:<34} built {built:.2} s, rendered in {took:.2} s ({:.1}x real time), sum {sum:.3}", to / took);
+        };
+        time("as it is", &s);
+        if let Ok(n) = std::env::var("AF2_REAL_REPEAT") {
+            for _ in 1..n.parse::<usize>().unwrap_or(1) {
+                time("as it is, again", &s);
+            }
+            return;
+        }
+        let mut dry = s.clone();
+        dry.master_chain.clear();
+        for t in &mut dry.tracks {
+            t.chain.clear();
+            for c in &mut t.clips {
+                c.props.chain.clear();
+            }
+        }
+        time("no effects", &dry);
+        let mut flat = s.clone();
+        for t in &mut flat.tracks {
+            for c in &mut t.clips {
+                c.props.stretch = Default::default();
+            }
+        }
+        time("no stretching", &flat);
+        for t in &mut dry.tracks {
+            for c in &mut t.clips {
+                c.props.stretch = Default::default();
+            }
+        }
+        time("neither", &dry);
+        let mut one = s.clone();
+        for t in &mut one.tracks {
+            t.lanes.clear();
+            for c in &mut t.clips {
+                c.props.lanes.clear();
+            }
+        }
+        one.master_lanes.clear();
+        time("no automation", &one);
+        // Each kind of effect's share: the mix with that kind left out.
+        let mut kinds: Vec<String> = s
+            .tracks
+            .iter()
+            .flat_map(|t| {
+                t.chain
+                    .iter()
+                    .chain(t.clips.iter().flat_map(|c| c.props.chain.iter()))
+            })
+            .chain(s.master_chain.iter())
+            .filter(|e| !e.bypass)
+            .map(|e| e.effect.clone())
+            .collect();
+        kinds.sort();
+        kinds.dedup();
+        for k in kinds {
+            let mut w = s.clone();
+            w.master_chain.retain(|e| e.effect != k);
+            for t in &mut w.tracks {
+                t.chain.retain(|e| e.effect != k);
+                for c in &mut t.clips {
+                    c.props.chain.retain(|e| e.effect != k);
+                }
+            }
+            time(&format!("without {k}"), &w);
+        }
+    }
+
+    /// Each track's peak in the mix (alone, through its buses and the
+    /// master), with and without its own effects, to find what makes a
+    /// real session's mix loud. `AF2_REAL_SESSION`, `AF2_REAL_OUT` as for
+    /// `export_a_real_session`.
+    #[test]
+    #[ignore]
+    fn track_levels_of_a_real_session() {
+        use std::collections::HashMap;
+        let _ = super::real::scratch();
+        let path = PathBuf::from(std::env::var("AF2_REAL_SESSION").expect("AF2_REAL_SESSION"));
+        let st = super::real::open(&path);
+        let s = st.session.clone();
+        let media: HashMap<af2_core::MediaId, Arc<AudioBuffer>> = s
+            .media
+            .iter()
+            .filter_map(|m| Some((m.id, st.media_buffer(m.id)?)))
+            .collect();
+        let rate = s.rate;
+        let peak = |s: &Session| {
+            let b = af2_engine::render(
+                af2_engine::mix_program(s, &|m| media.get(&m).cloned(), rate),
+                rate,
+                0.0,
+                s.duration(),
+            );
+            let mut best = (0f32, 0usize);
+            for c in &b.channels {
+                for (i, &v) in c.iter().enumerate() {
+                    if v.abs() > best.0 {
+                        best = (v.abs(), i);
+                    }
+                }
+            }
+            (20.0 * best.0.max(1e-9).log10(), best.1 as f64 / rate as f64)
+        };
+        // One track looked at closely: each clip alone, straight to the
+        // master and through its bus, with no effects anywhere.
+        if let Ok(name) = std::env::var("AF2_REAL_TRACK") {
+            let ti = s
+                .tracks
+                .iter()
+                .position(|t| t.name == name)
+                .expect("AF2_REAL_TRACK");
+            let mut bare = only_track(&s, ti);
+            bare.master_chain.clear();
+            for t in &mut bare.tracks {
+                t.chain.clear();
+                t.lanes.clear();
+            }
+            for k in 0..bare.tracks[ti].clips.len() {
+                let mut one = bare.clone();
+                let c = one.tracks[ti].clips[k].clone();
+                one.tracks[ti].clips = vec![c.clone()];
+                let (p, at) = peak(&one);
+                one.tracks[ti].output = None;
+                let (pd, _) = peak(&one);
+                // Only this track and its bus in the session.
+                let mut two = bare.clone();
+                two.tracks[ti].clips = vec![c.clone()];
+                let keep = [two.tracks[ti].id, two.tracks[ti].output.unwrap_or(u64::MAX)];
+                two.tracks.retain(|t| keep.contains(&t.id));
+                let (p2, _) = peak(&two);
+                let bus = two.tracks.iter().find(|t| t.kind == TrackKind::Bus).map(|b| {
+                    format!("bus {} vol {} pan {} mute {} out {:?} sends {} lanes {} mono {} pol {} rack {:?}", b.name, b.volume_db, b.pan, b.mute, b.output, b.sends.len(), b.lanes.len(), b.mono, b.polarity, b.rack)
+                });
+                eprintln!("  just the track and its bus: {p2:+.2} dB; {bus:?}");
+                let src = media.get(&c.media).map(|b| {
+                    let a = (c.offset * b.rate as f64) as usize;
+                    let e = ((c.offset + c.source_len()) * b.rate as f64) as usize;
+                    let m = b
+                        .channels
+                        .iter()
+                        .flat_map(|ch| ch[a.min(ch.len())..e.min(ch.len())].iter())
+                        .fold(0f32, |m, &v| m.max(v.abs()));
+                    20.0 * m.max(1e-9).log10()
+                });
+                eprintln!(
+                    "clip {k} at {:.3} s: through its bus {p:+.2} dB at {at:.3} s, to the master {pd:+.2} dB; source peak {src:?} dB, gain {:+.2} dB, props {:?}",
+                    c.start, c.gain_db, c.props
+                );
+            }
+            return;
+        }
+        let tracks = stem_tracks(&s);
+        let rows: Vec<String> = std::thread::scope(|sc| {
+            let hs: Vec<_> = tracks
+                .iter()
+                .map(|&ti| {
+                    let (s, peak) = (&s, &peak);
+                    sc.spawn(move || {
+                        let alone = only_track(s, ti);
+                        let (p, at) = peak(&alone);
+                        let mut dry = alone.clone();
+                        dry.tracks[ti].chain.clear();
+                        let (pd, _) = peak(&dry);
+                        let mut bare = alone;
+                        bare.master_chain.clear();
+                        for t in &mut bare.tracks {
+                            t.chain.clear();
+                        }
+                        let (pb, _) = peak(&bare);
+                        let t = &s.tracks[ti];
+                        format!(
+                            "{:<24} peak {p:+6.2} dB at {at:6.2} s | without its effects {pd:+6.2} | with no effects anywhere {pb:+6.2} | vol {:+.1} out {:?} fx {:?}",
+                            t.name,
+                            t.volume_db,
+                            t.output.and_then(|o| s.tracks.iter().find(|b| b.id == o)).map(|b| b.name.clone()),
+                            t.chain.iter().map(|c| format!("{}{}", c.effect, if c.bypass { "(off)" } else { "" })).collect::<Vec<_>>()
+                        )
+                    })
+                })
+                .collect();
+            hs.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        for r in rows {
+            eprintln!("{r}");
+        }
+        eprintln!(
+            "master fx {:?}",
+            s.master_chain.iter().map(|c| &c.effect).collect::<Vec<_>>()
+        );
+    }
 
     #[test]
     fn recent_folders_keep_the_latest_first_without_repeats() {
@@ -1555,7 +2434,10 @@ mod tests {
         for f in ["a", "b", "a", "c"] {
             p.used_folder(Path::new(f));
         }
-        assert_eq!(p.recent, vec![PathBuf::from("c"), PathBuf::from("a"), PathBuf::from("b")]);
+        assert_eq!(
+            p.recent,
+            vec![PathBuf::from("c"), PathBuf::from("a"), PathBuf::from("b")]
+        );
         assert_eq!(p.folder, Some(PathBuf::from("c")));
         for i in 0..20 {
             p.used_folder(&PathBuf::from(format!("f{i}")));
@@ -1621,14 +2503,37 @@ mod tests {
         // Old or partial files still load.
         let partial: ExportPrefs = serde_json::from_str(r#"{"container":"Wav"}"#).unwrap();
         assert_eq!(partial.flac.flac_level, 8);
+        assert_eq!(partial.mp3.mp3, ex::mp3::Mp3Settings::default());
+        // MP3 keeps its own mode and bitrate.
+        let mut m = ExportPrefs {
+            container: Container::Mp3,
+            ..Default::default()
+        };
+        m.mp3.mp3.mode = ex::mp3::Mp3Mode::Vbr;
+        m.mp3.mp3.vbr_quality = 0;
+        let back: ExportPrefs = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
+        let o = back.options();
+        assert_eq!(
+            (o.container, o.mp3.mode, o.mp3.vbr_quality),
+            (Container::Mp3, ex::mp3::Mp3Mode::Vbr, 0)
+        );
+        assert_eq!(back.flac.mp3, ex::mp3::Mp3Settings::default());
     }
 
     #[test]
     fn typed_extension_names() {
         assert_eq!(with_ext("Take 1.wav", Container::Flac), "Take 1.flac");
         assert_eq!(with_ext("Take", Container::Wav), "Take.wav");
-        assert_eq!(with_ext("Song v1.2 Mixdown", Container::Wav), "Song v1.2 Mixdown.wav");
-        assert_eq!(with_ext("Song v1.2 Mixdown.wav", Container::Flac), "Song v1.2 Mixdown.flac");
+        assert_eq!(
+            with_ext("Song v1.2 Mixdown", Container::Wav),
+            "Song v1.2 Mixdown.wav"
+        );
+        assert_eq!(
+            with_ext("Song v1.2 Mixdown.wav", Container::Flac),
+            "Song v1.2 Mixdown.flac"
+        );
+        assert_eq!(with_ext("Take 1.flac", Container::Mp3), "Take 1.mp3");
+        assert_eq!(with_ext("Take 1.mp3", Container::Wav), "Take 1.wav");
     }
 
     /// Runs a mixdown job to its end the way the app does each frame.
@@ -1646,7 +2551,11 @@ mod tests {
                 let buf = AudioBuffer::new(48_000, 2, 48_000 * secs);
                 let r = ex::export_buffer(&p2, &buf, &Options::default(), &Meta::default())?;
                 let reload = read_back.then(|| af2_io::open_file(&p2).unwrap().buf);
-                Ok(Done { reports: vec![r], reload, note: None })
+                Ok(Done {
+                    reports: vec![r],
+                    reload,
+                    note: None,
+                })
             },
             vec![],
         );
@@ -1681,5 +2590,204 @@ mod tests {
         assert_eq!(d.path.as_deref(), Some(path.as_path()));
         assert!((d.duration() - 2.0).abs() < 1e-3, "{}", d.duration());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod mixdown_focus_tests {
+    use super::*;
+
+    /// A session with one audio clip (its file on disk) and one MIDI clip,
+    /// mixed down through the dialog's own start: the Waveform editor
+    /// ends up showing the mixdown, never an empty editor.
+    #[test]
+    fn a_mixdown_of_a_session_clip_and_a_midi_clip_opens_in_the_editor() {
+        crate::fx::register();
+        let dir = std::env::temp_dir().join(format!("af2-mixfocus-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clip_file = dir.join("clip.wav");
+        let mut buf = AudioBuffer::new(48_000, 2, 24_000);
+        for ch in &mut buf.channels {
+            for (i, s) in ch.iter_mut().enumerate() {
+                *s = ((i as f32) * 0.05).sin() * 0.2;
+            }
+        }
+        af2_io::write_wav(&clip_file, &buf, af2_io::WavFormat::Float32).unwrap();
+        let mut st = State::new();
+        st.mode = Mode::Multitrack;
+        let doc = st.add_doc("clip.wav".into(), Some(clip_file.clone()), buf);
+        let t = st.add_track_kind(TrackKind::Audio);
+        st.place_doc(doc, t, 0.0);
+        let m = st.add_track_kind(TrackKind::Midi);
+        let id = st.session.alloc_id();
+        let mut clip = af2_core::midi::MidiClip::new(id, "Riff", 0.0, 1.0);
+        clip.notes.push(af2_core::midi::MidiNote {
+            pitch: 60,
+            start: 0.0,
+            length: 0.5,
+            velocity: 100,
+            channel: 0,
+            pan: 0.0,
+            cents: 0.0,
+        });
+        st.session.track_mut(m).unwrap().midi.push(clip);
+        st.current = Some(doc);
+        // A long, fully wet reverb on the audio track rings past the end.
+        let mut verb = crate::rack::new_slot(af2_fx::effects::studio::ID);
+        verb.values = vec![
+            100.0, 10_000.0, 20.0, 100.0, 20_000.0, 20.0, 0.0, 50.0, 100.0, 100.0,
+        ];
+        st.session.track_mut(t).unwrap().chain.push(verb);
+        // Mixdown Session to New File (the Multitrack menus): the new file
+        // is the one the editor shows, with no file open before.
+        st.current = None;
+        crate::lane_menu::mixdown_new(&mut st, None);
+        assert_eq!(st.mode, Mode::Waveform);
+        let d = st.doc().expect("the new mixdown is in front");
+        assert!(
+            d.name.ends_with("Mixdown") && d.path.is_none(),
+            "{}",
+            d.name
+        );
+        let end = st.session.duration();
+        let d = st.doc().unwrap();
+        assert!(
+            end > 0.4 && d.duration() > end + 3.0 && d.duration() < end + 30.0,
+            "the whole session rings out: {} of {end} s",
+            d.duration()
+        );
+        st.mode = Mode::Multitrack;
+        st.current = Some(doc);
+
+        // Export Mixdown (to a file, through the dialog).
+        let out = dir.join("Session Mixdown.wav");
+        st.export.purpose = Some(Purpose::Mixdown);
+        st.export.prefs = Some(ExportPrefs::default());
+        start(&mut st, vec![out.clone()]);
+        let ctx = egui::Context::default();
+        for _ in 0..2000 {
+            poll(&mut st, &ctx);
+            st.poll_jobs();
+            if st.export.job.is_none() && st.jobs.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(st.mode, Mode::Waveform);
+        let shown = st.doc().and_then(|d| d.path.clone());
+        assert_eq!(
+            shown.as_deref(),
+            Some(out.as_path()),
+            "toasts: {:?}",
+            st.toasts.iter().map(|t| t.text.clone()).collect::<Vec<_>>()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A Studio Reverb at its longest decay, fully wet, on the last
+    /// clip's track, on a bus it feeds, on the master or in the clip's own
+    /// rack: the mixdown's tail lasts until the output really falls under
+    /// the floor (about -90 dBFS), the point a long plain render finds.
+    #[test]
+    fn a_long_studio_reverb_tail_is_kept_until_it_falls_under_the_floor() {
+        use af2_core::session::{Clip, MediaItem};
+        crate::fx::register();
+        const RATE: u32 = 8000;
+        let verb = || af2_core::EffectSlot {
+            position: None,
+            sidechain: None,
+            effect: af2_fx::effects::studio::ID.into(),
+            values: vec![
+                100.0, 10_000.0, 20.0, 100.0, 20_000.0, 20.0, 0.0, 50.0, 100.0, 100.0,
+            ],
+            bypass: false,
+            data: None,
+            ext_id: None,
+        };
+        let tail = af2_engine::Tail::MIXDOWN;
+        // (A clip's own rack stops at the clip's end, live and mixed down,
+        // as clip effects do in the leading editor: not tested here.)
+        for place in ["track", "bus", "master"] {
+            let mut s = af2_core::Session::new("tail", RATE, 0);
+            let t = s.add_track_of(TrackKind::Audio);
+            let n = RATE as usize / 5;
+            let sig: Vec<f32> = (0..n)
+                .map(|i| (((i as f32 * 12.9898).sin() * 43758.547).fract() - 0.5) * 0.9)
+                .collect();
+            let m = s.alloc_id();
+            s.media.push(MediaItem {
+                id: m,
+                name: "m".into(),
+                path: None,
+                duration: n as f64 / RATE as f64,
+                rate: RATE,
+                channels: 2,
+                ext_id: None,
+            });
+            let buf = std::sync::Arc::new(AudioBuffer {
+                rate: RATE,
+                channels: vec![sig.clone(), sig],
+            });
+            let cid = s.alloc_id();
+            s.track_mut(t).unwrap().clips.push(Clip {
+                props: Default::default(),
+                id: cid,
+                media: m,
+                name: "c".into(),
+                start: 0.0,
+                offset: 0.0,
+                length: n as f64 / RATE as f64,
+                gain_db: 0.0,
+                fade_in: 0.0,
+                fade_out: 0.0,
+                muted: false,
+                ext_id: None,
+            });
+            match place {
+                "track" => s.track_mut(t).unwrap().chain.push(verb()),
+                "bus" => {
+                    let b = s.add_track_of(TrackKind::Bus);
+                    s.track_mut(b).unwrap().chain.push(verb());
+                    s.track_mut(t).unwrap().output = Some(b);
+                }
+                _ => s.master_chain.push(verb()),
+            }
+            let end = s.duration();
+            let render = |to: f64, tail: Option<af2_engine::Tail>| {
+                let b = buf.clone();
+                let p = af2_engine::mix_program(&s, &move |_| Some(b.clone()), RATE);
+                let mut out = Vec::new();
+                af2_engine::render_each_tail(p, RATE, 0.0, to, false, tail, |x| {
+                    out.extend_from_slice(x);
+                    true
+                });
+                out
+            };
+            // Where the sound really ends: the last frame over the floor in
+            // a plain render that runs on to the cap.
+            let long = render(end + tail.max, None);
+            let last = long
+                .chunks(2)
+                .rposition(|fr| fr.iter().any(|x| x.abs() > tail.floor))
+                .map_or(0, |i| i + 1);
+            let out = render(end, Some(tail));
+            let frames = out.len() / 2;
+            let rings = last as f64 / RATE as f64 - end;
+            assert!(
+                rings > 3.0,
+                "{place}: the reverb rings for seconds: {rings}"
+            );
+            assert!(
+                frames + 1 >= last,
+                "{place}: tail cut at {:.2} s, the sound lasts to {:.2} s",
+                frames as f64 / RATE as f64,
+                last as f64 / RATE as f64
+            );
+            assert!(
+                (frames as f64 / RATE as f64) < end + tail.max,
+                "{place}: it ends when silent, not at the cap"
+            );
+        }
     }
 }

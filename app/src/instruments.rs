@@ -1,16 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) The Audiform2 contributors.
 
-//! MIDI tracks' VST3 instruments in the app: the VST3 part of the
-//! instrument menu (by maker, with kinds and a search box), the
+//! MIDI tracks' instruments in the app: choosing one (the menu itself is
+//! `instrument_picker.rs`, AF2 Drums' window `drums_ui.rs`), a VST3
 //! instrument's own window, what it reports going into the session, and
 //! playing it from a MIDI keyboard through a copy of its own (and the
 //! track's chain), whether or not the session plays.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashSet};
-
-use egui::RichText;
+use std::collections::HashSet;
 
 use af2_core::plugin::{is_plugin, PluginData};
 use af2_core::{EffectSlot, TrackId, TrackKind};
@@ -19,10 +17,6 @@ use af2_vst3::live::{Status, KEYS};
 use af2_vst3::manager;
 
 use crate::state::State;
-use crate::theme::{c, Theme};
-
-/// More instruments than this get a search box.
-const SEARCH_FROM: usize = 12;
 
 /// What the keys player plays now.
 struct Keys {
@@ -36,7 +30,8 @@ struct Keys {
 
 #[derive(Default)]
 struct Ui {
-    search: String,
+    /// The search an instrument menu opened for a screenshot starts with.
+    shot_search: String,
     /// Instruments already said to be missing (track, slot copy).
     warned: HashSet<(TrackId, String)>,
     keys: Option<Keys>,
@@ -86,12 +81,119 @@ pub fn choose(st: &mut State, ti: usize, effect: &str) {
     let Some(t) = st.session.tracks.get_mut(ti) else {
         return;
     };
-    if t.instrument_plugin.as_ref().is_some_and(|s| s.effect == effect) {
+    if t.instrument_plugin
+        .as_ref()
+        .is_some_and(|s| s.effect == effect)
+    {
         return;
     }
     t.instrument_plugin = Some(crate::plugins::new_slot(effect));
     t.soundfont = None;
     st.commit_session("Instrument", before);
+}
+
+/// Puts built-in drum kit `kit` on track `ti` in place of any SoundFont
+/// or plug-in instrument, or (None) takes the kit off so the synth plays
+/// again with its settings as they were. One undo step.
+pub fn choose_kit(st: &mut State, ti: usize, kit: Option<af2_core::drums::DrumKit>) {
+    let Some(t) = st.session.tracks.get(ti) else {
+        return;
+    };
+    let mixed = t
+        .instrument
+        .kit_mix
+        .parts
+        .iter()
+        .any(|p| p.source.is_some());
+    if t.instrument.kit == kit
+        && t.soundfont.is_none()
+        && t.instrument_plugin.is_none()
+        && (kit.is_none() || !mixed)
+    {
+        return;
+    }
+    let before = st.session.clone();
+    let t = &mut st.session.tracks[ti];
+    // A kit preset picked over AF2 Drums: every piece group comes from
+    // it again (levels and tunings stay, they are the mix's).
+    if kit.is_some() {
+        for part in &mut t.instrument.kit_mix.parts {
+            part.source = None;
+        }
+    }
+    t.instrument.kit = kit;
+    t.soundfont = None;
+    t.instrument_plugin = None;
+    st.commit_session(
+        if kit.is_some() {
+            "Drum Kit"
+        } else {
+            "Instrument"
+        },
+        before,
+    );
+    st.live_instrument(ti);
+}
+
+/// Plays track `ti` through the built-in synth's model `model`, in place
+/// of a kit, SoundFont or plug-in. Picking the model the synth already
+/// has keeps its settings as they were; another model starts from that
+/// model's sound. One undo step.
+pub fn choose_synth(st: &mut State, ti: usize, model: af2_core::synth_model::SynthModel) {
+    let Some(t) = st.session.tracks.get(ti) else {
+        return;
+    };
+    let same = t.instrument.ext.model == model;
+    let builtin =
+        t.soundfont.is_none() && t.instrument_plugin.is_none() && t.instrument.kit.is_none();
+    if same && builtin {
+        return;
+    }
+    let before = st.session.clone();
+    let t = &mut st.session.tracks[ti];
+    if same {
+        t.instrument.kit = None;
+    } else {
+        // AF2 Drums' piece levels stay for when a kit comes back.
+        let mix = t.instrument.kit_mix;
+        t.instrument = model.preset();
+        t.instrument.kit_mix = mix;
+    }
+    t.soundfont = None;
+    t.instrument_plugin = None;
+    st.commit_session("Instrument", before);
+    st.live_instrument(ti);
+}
+
+/// What AF2 Drums on a track is shown as: "AF2 Drums: <kit>", with
+/// "(mixed)" when some piece group comes from another kit.
+pub fn drums_label(kit: af2_core::drums::DrumKit, mix: &af2_core::drums::DrumMix) -> String {
+    let mixed = af2_core::drums::DrumPart::ALL
+        .into_iter()
+        .any(|p| mix.source(p, kit) != kit);
+    format!(
+        "AF2 Drums: {}{}",
+        kit.short(),
+        if mixed { " (mixed)" } else { "" }
+    )
+}
+
+/// Switches the drum roll on or off for track `ti`'s plug-in instrument.
+/// One undo step.
+pub fn flip_drum_roll(st: &mut State, ti: usize) {
+    let before = st.session.clone();
+    let Some(slot) = st
+        .session
+        .tracks
+        .get_mut(ti)
+        .and_then(|t| t.instrument_plugin.as_mut())
+    else {
+        return;
+    };
+    let mut d = slot.plugin_data();
+    d.drum_roll = Some(!d.plays_drums());
+    slot.data = Some(d.to_json());
+    st.commit_session("Drum Roll", before);
 }
 
 /// Takes the VST3 instrument off track `ti` (the built-in synth or its
@@ -100,124 +202,6 @@ pub fn clear(st: &mut State, ti: usize) {
     if let Some(t) = st.session.tracks.get_mut(ti) {
         t.instrument_plugin = None;
     }
-}
-
-/// (kind, name, effect id) of one instrument in the menu.
-type Entry = (String, String, String);
-
-/// The VST3 part of the instrument menu: Maker ▸ instruments (grouped by
-/// kind when a maker has several), or a search over all of them.
-/// Returns the effect id picked.
-pub fn menu_items(ui: &mut egui::Ui, current: Option<&str>, th: &Theme) -> Option<String> {
-    let mut picked = None;
-    // (maker, [(kind, name, effect id)]), sorted.
-    let list: Vec<(String, Vec<Entry>)> = {
-        let reg = manager().registry();
-        // By maker, ignoring case.
-        let mut m: BTreeMap<String, (String, Vec<Entry>)> = BTreeMap::new();
-        for f in reg.instruments() {
-            // A kind that only repeats the maker ("Instrument|Waves") says
-            // nothing.
-            let maker = f.maker().to_lowercase();
-            let kind = f
-                .instrument_kind()
-                .filter(|k| !maker.contains(&k.to_lowercase()))
-                .unwrap_or_default();
-            m.entry(maker.clone())
-                .or_insert_with(|| (f.maker(), Vec::new()))
-                .1
-                .push((
-                kind,
-                f.info.name.clone(),
-                format!("{}{}", af2_vst3::PREFIX, f.info.cid),
-            ));
-        }
-        for (_, v) in m.values_mut() {
-            v.sort_by_key(|(k, n, _)| (k.to_lowercase(), n.to_lowercase()));
-        }
-        m.into_values().collect()
-    };
-    let total: usize = list.iter().map(|(_, v)| v.len()).sum();
-    ui.label(RichText::new("VST3 Instruments").small().color(c(th.text_dim)));
-    if total == 0 {
-        ui.label(RichText::new("None found yet.").color(c(th.text_dim)));
-        if ui.button("Audio Plug-In Manager...").clicked() {
-            crate::plugins::open_manager();
-            ui.close_menu();
-        }
-        return None;
-    }
-    let mut item = |ui: &mut egui::Ui, kind: &str, name: &str, id: &str, maker: Option<&str>| {
-        let mut text = name.to_string();
-        if let Some(m) = maker {
-            text = format!("{name}  ·  {m}");
-        }
-        let r = ui.selectable_label(current == Some(id), text);
-        let r = if kind.is_empty() {
-            r
-        } else {
-            r.on_hover_text(kind)
-        };
-        if r.clicked() {
-            picked = Some(id.to_string());
-            ui.close_menu();
-        }
-    };
-    let mut search = UI.with(|u| u.borrow().search.clone());
-    if total > SEARCH_FROM {
-        ui.add(
-            egui::TextEdit::singleline(&mut search)
-                .hint_text("Search instruments")
-                .desired_width(180.0),
-        );
-        UI.with(|u| u.borrow_mut().search = search.clone());
-    }
-    let needle = search.trim().to_lowercase();
-    if !needle.is_empty() {
-        let mut shown = 0;
-        egui::ScrollArea::vertical()
-            .id_salt("vsti-search")
-            .max_height(320.0)
-            .show(ui, |ui| {
-                for (maker, items) in &list {
-                    for (kind, name, id) in items {
-                        let hay = format!("{name} {maker} {kind}").to_lowercase();
-                        if hay.contains(&needle) {
-                            shown += 1;
-                            item(ui, kind, name, id, Some(maker));
-                        }
-                    }
-                }
-            });
-        if shown == 0 {
-            ui.label(RichText::new("No instrument matches.").color(c(th.text_dim)));
-        }
-        return picked;
-    }
-    for (maker, items) in &list {
-        ui.menu_button(maker, |ui| {
-            let kinds: HashSet<&str> = items.iter().map(|(k, _, _)| k.as_str()).collect();
-            let headed = kinds.len() > 1;
-            let mut last: Option<&str> = None;
-            egui::ScrollArea::vertical()
-                .id_salt(("vsti-maker", maker))
-                .max_height(420.0)
-                .show(ui, |ui| {
-                    for (kind, name, id) in items {
-                        if headed && last != Some(kind.as_str()) {
-                            if last.is_some() {
-                                ui.separator();
-                            }
-                            let k = if kind.is_empty() { "Other" } else { kind };
-                            ui.label(RichText::new(k).small().color(c(th.text_dim)));
-                            last = Some(kind.as_str());
-                        }
-                        item(ui, kind, name, id, None);
-                    }
-                });
-        });
-    }
-    picked
 }
 
 // ------------------------------------------------------------ window
@@ -234,6 +218,14 @@ pub fn open_editor(st: &mut State, ti: usize) {
         ));
         return;
     };
+    // Crashed: a click reloads it with its saved settings, then opens it (when it has a window).
+    if stopped(st, ti).is_some() {
+        restart(st, ti);
+        st.toast(format!("Reloading {} with its settings.", f.info.name));
+        if !f.info.has_editor {
+            return;
+        }
+    }
     if !f.info.has_editor {
         st.toast(format!("{} has no window of its own.", f.info.name));
         return;
@@ -246,7 +238,7 @@ pub fn open_editor(st: &mut State, ti: usize) {
         return;
     };
     if let Status::Stopped(why) = inst.status() {
-        st.toast(format!("The instrument stopped: {why} Pick Restart in its menu."));
+        st.toast(format!("The instrument stopped: {why}"));
         return;
     }
     let title = format!("{}: {}", st.session.tracks[ti].name, f.info.name);
@@ -295,7 +287,11 @@ pub fn edit(st: &mut State, ti: usize, f: impl FnOnce(&mut PluginData)) {
 /// and are kept (with their keys copies) from being stopped.
 pub fn keep(st: &State, keep: &mut HashSet<String>) {
     for t in &st.session.tracks {
-        let Some(s) = t.instrument_plugin.as_ref().filter(|s| is_plugin(&s.effect)) else {
+        let Some(s) = t
+            .instrument_plugin
+            .as_ref()
+            .filter(|s| is_plugin(&s.effect))
+        else {
             continue;
         };
         let d = s.plugin_data();
@@ -342,7 +338,11 @@ pub fn capture(st: &mut State) {
 pub fn tick(st: &mut State) {
     let mut missing = Vec::new();
     for t in &st.session.tracks {
-        let Some(s) = t.instrument_plugin.as_ref().filter(|_| t.kind == TrackKind::Midi) else {
+        let Some(s) = t
+            .instrument_plugin
+            .as_ref()
+            .filter(|_| t.kind == TrackKind::Midi)
+        else {
             continue;
         };
         if crate::plugins::found(&s.effect).is_none() {
@@ -380,11 +380,20 @@ fn keys_copy(s: &EffectSlot) -> EffectSlot {
 }
 
 fn keys_sig(t: &af2_core::Track, rate: u32) -> String {
-    let inst = t.instrument_plugin.as_ref().map(|s| (s.effect.clone(), s.plugin_data().inst));
+    let inst = t
+        .instrument_plugin
+        .as_ref()
+        .map(|s| (s.effect.clone(), s.plugin_data().inst));
     let chain: Vec<(&str, bool, Option<String>)> = t
         .chain
         .iter()
-        .map(|s| (s.effect.as_str(), s.bypass, is_plugin(&s.effect).then(|| s.plugin_data().inst)))
+        .map(|s| {
+            (
+                s.effect.as_str(),
+                s.bypass,
+                is_plugin(&s.effect).then(|| s.plugin_data().inst),
+            )
+        })
         .collect();
     format!("{inst:?}|{chain:?}|{:?}|{rate}", t.rack)
 }
@@ -412,7 +421,11 @@ pub fn keys_for(st: &mut State, ti: usize) -> bool {
     let Some(t) = st.session.tracks.get(ti) else {
         return false;
     };
-    let Some(slot) = t.instrument_plugin.clone().filter(|_| t.kind == TrackKind::Midi) else {
+    let Some(slot) = t
+        .instrument_plugin
+        .clone()
+        .filter(|_| t.kind == TrackKind::Midi)
+    else {
         keys_stop(st);
         return false;
     };
@@ -536,7 +549,10 @@ thread_local! {
 /// a sampler loaded in its window stays silent from the keyboard until
 /// notes in a clip play it through playback's copy.
 fn keys_mirror(t: &af2_core::Track) {
-    let due = MIRRORED_AT.with(|m| m.get().is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(2)));
+    let due = MIRRORED_AT.with(|m| {
+        m.get()
+            .is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(2))
+    });
     let mut all: Vec<&EffectSlot> = t.instrument_plugin.iter().collect();
     all.extend(t.chain.iter().filter(|s| is_plugin(&s.effect)));
     for s in all {
@@ -619,7 +635,10 @@ pub fn audition_on(st: &mut State, ti: usize, pitch: u8, velocity: u8, channel: 
 pub fn audition_off(st: &mut State, pitch: u8, channel: u8) {
     if UI.with(|u| u.borrow().keys.is_some()) {
         if let Some(e) = st.engine.as_mut() {
-            e.keys_event(NoteEvent::Off { pitch, channel: channel & 15 });
+            e.keys_event(NoteEvent::Off {
+                pitch,
+                channel: channel & 15,
+            });
         }
     }
 }
@@ -666,21 +685,25 @@ pub fn shot(st: &mut State, arg: &str) {
                 velocity: 100,
                 channel: 0,
                 pan: 0.0,
+                cents: 0.0,
             });
         }
         t.midi.push(c);
         t.height = 150.0;
     }
     let search = arg.split_once(':').map_or("", |x| x.1).to_string();
-    UI.with(|u| u.borrow_mut().search = search);
+    UI.with(|u| u.borrow_mut().shot_search = search);
     SHOT_OPEN.with(|o| o.set(true));
     // Nothing to save when the shot's window closes.
     st.session_dirty = false;
 }
 
-/// Once, for a screenshot: the instrument menu should open.
-pub fn take_shot_open() -> bool {
-    SHOT_OPEN.with(|o| o.replace(false))
+/// Once, for a screenshot: the instrument menu should open (with this
+/// search typed).
+pub fn take_shot_open() -> Option<String> {
+    SHOT_OPEN
+        .with(|o| o.replace(false))
+        .then(|| UI.with(|u| std::mem::take(&mut u.borrow_mut().shot_search)))
 }
 
 #[cfg(test)]
@@ -691,7 +714,10 @@ mod tests {
     fn the_keys_copy_of_a_plug_in_slot_runs_apart() {
         let s = crate::plugins::new_slot("vst3:00112233445566778899AABBCCDDEEFF");
         let k = keys_copy(&s);
-        assert_eq!(k.plugin_data().inst, format!("{}{KEYS}", s.plugin_data().inst));
+        assert_eq!(
+            k.plugin_data().inst,
+            format!("{}{KEYS}", s.plugin_data().inst)
+        );
         let plain = crate::rack::new_slot("compressor");
         assert_eq!(keys_copy(&plain), plain);
     }

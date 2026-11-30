@@ -96,7 +96,8 @@ fn fold(
         Err(_) => open,
     };
     let id = ui.make_persistent_id(id);
-    let state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, open);
+    let state =
+        egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, open);
     let r = ui.available_rect_before_wrap();
     ui.painter().line_segment(
         [r.left_top(), egui::pos2(r.right(), r.top())],
@@ -123,7 +124,10 @@ fn wave_mark(p: &egui::Painter, r: egui::Rect, col: egui::Color32) {
         let x = r.left() + step * (i as f32 + 0.5);
         let half = r.height() * 0.45 * h;
         p.line_segment(
-            [egui::pos2(x, r.center().y - half), egui::pos2(x, r.center().y + half)],
+            [
+                egui::pos2(x, r.center().y - half),
+                egui::pos2(x, r.center().y + half),
+            ],
             egui::Stroke::new(1.3_f32, col),
         );
     }
@@ -583,7 +587,11 @@ fn source_channels(
                                 ui.allocate_exact_size(vec2(16.0, 16.0), egui::Sense::click());
                             let p = ui.painter();
                             let on = *v != 0.0;
-                            let col = if resp.hovered() { c(th.accent) } else { c(th.text) };
+                            let col = if resp.hovered() {
+                                c(th.accent)
+                            } else {
+                                c(th.text)
+                            };
                             if on {
                                 p.circle_filled(r.center(), 6.0, col);
                             } else {

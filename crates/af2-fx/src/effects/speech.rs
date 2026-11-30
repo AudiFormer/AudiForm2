@@ -116,17 +116,24 @@ impl SpeechLeveler {
 
 impl Processor for SpeechLeveler {
     fn process(&mut self, buf: &mut [f32]) {
+        // The gain only changes while speech is heard: the last one's
+        // linear value is kept rather than worked out again every sample.
+        let (mut at_db, mut g) = (f32::NAN, 1.0);
         for f in buf.as_chunks_mut::<2>().0 {
             let sq = (f[0] * f[0] + f[1] * f[1]) * 0.5;
-            self.power = sq + (self.power - sq) * self.ms_coef;
-            self.fast = sq + (self.fast - sq) * self.fast_coef;
+            // Died-away levels are zero, not denormals.
+            self.power = super::flush(sq + (self.power - sq) * self.ms_coef);
+            self.fast = super::flush(sq + (self.fast - sq) * self.fast_coef);
             let level = to_db(self.power);
             if to_db(self.fast) > self.floor {
                 // Speech: aim for the target, within the limits.
                 let want = (self.target - level).clamp(-self.max_cut, self.max_gain);
                 self.gain_db = want + (self.gain_db - want) * self.ride_coef;
             }
-            let g = 10f32.powf(self.gain_db / 20.0);
+            if self.gain_db != at_db {
+                at_db = self.gain_db;
+                g = 10f32.powf(self.gain_db / 20.0);
+            }
             f[0] *= g;
             f[1] *= g;
         }
@@ -203,6 +210,9 @@ impl BreathGate {
 
     fn run(&mut self, buf: &mut [f32], key: Option<&[f32]>) {
         let frames = buf.len() / 2;
+        // Open or shut the gain holds still: its linear value is kept
+        // rather than worked out again every sample.
+        let (mut at_db, mut g) = (f32::NAN, 1.0);
         for i in 0..frames {
             let (dl, dr) = match key {
                 Some(k) if k.len() >= 2 * i + 2 => (k[2 * i], k[2 * i + 1]),
@@ -212,7 +222,7 @@ impl BreathGate {
             self.env = if x > self.env {
                 x
             } else {
-                x + (self.env - x) * self.env_fall
+                super::flush(x + (self.env - x) * self.env_fall)
             };
             if self.env >= self.open_at {
                 self.open = true;
@@ -229,7 +239,10 @@ impl BreathGate {
             } else {
                 (self.gain - self.release).max(self.closed)
             };
-            let g = 10f32.powf(self.gain / 20.0);
+            if self.gain != at_db {
+                at_db = self.gain;
+                g = 10f32.powf(self.gain / 20.0);
+            }
             buf[2 * i] *= g;
             buf[2 * i + 1] *= g;
         }

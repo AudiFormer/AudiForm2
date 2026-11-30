@@ -1380,6 +1380,9 @@ pub fn read_report(
     }
 
     // Outputs and sends, now every bus has an id.
+    // Sidechain feeds (a send naming an effect slot on another track,
+    // `destCompIndex`): (keyed track, its slot number, keying track).
+    let mut keys: Vec<(TrackId, u64, TrackId)> = Vec::new();
     for (tid, audio, track) in pending_routes {
         let output = child(audio, "trackOutput")
             .filter(|o| o.attribute("type") == Some("trackID"))
@@ -1396,6 +1399,11 @@ pub fn read_report(
             else {
                 continue;
             };
+            // Not a send to a bus: this track keys an effect there.
+            if let Some(k) = num(s, "destCompIndex") {
+                keys.push((bus, k as u64, tid));
+                continue;
+            }
             let sc = s
                 .children()
                 .find(|c| c.attribute("id") == Some("sendComponent"));
@@ -1469,6 +1477,27 @@ pub fn read_report(
         tr.output = output;
         tr.sends = sends;
         tr.lanes.extend(send_lanes);
+    }
+    for (dest, k, src) in keys {
+        let Some(slot) = out.track_mut(dest).and_then(|t| {
+            t.chain
+                .iter_mut()
+                .find(|e| e.position.map(u64::from) == Some(k))
+        }) else {
+            continue;
+        };
+        if slot.sidechain.is_some() {
+            continue;
+        }
+        slot.sidechain = Some(src);
+        report.convert("sidechain input(s) came across, keyed by the track that fed them");
+        // Counted as not carried over when the slot was read.
+        if let Some(n) = report.dropped.get_mut("sidechain input(s)") {
+            *n -= 1;
+            if *n == 0 {
+                report.dropped.remove("sidechain input(s)");
+            }
+        }
     }
 
     if let Some(m) = tracks_node

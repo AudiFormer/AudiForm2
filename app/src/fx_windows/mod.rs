@@ -370,7 +370,9 @@ pub fn custom(ui: &mut egui::Ui, st: &mut State, target: u16, i: usize, th: &The
 /// Only the presets bar of slot `i`, for the effects that draw their own
 /// face (the graphic EQs, Tube Master) or have no dial columns.
 pub fn presets_only(ui: &mut egui::Ui, st: &mut State, target: u16, i: usize, th: &Theme) {
-    let Some(slot) = slot_at(st, target, i) else { return };
+    let Some(slot) = slot_at(st, target, i) else {
+        return;
+    };
     if af2_core::plugin::is_plugin(&slot.effect) {
         return;
     }
@@ -573,7 +575,11 @@ fn at_defaults(fx: &Fx) -> bool {
 /// The values a preset is told apart by: the hidden ones (a meter's
 /// own state) left out.
 fn shown_vals(fx: &Fx) -> Vec<f32> {
-    fx.ctls.iter().zip(&fx.vals).map(|(c, v)| if c.hidden { 0.0 } else { *v }).collect()
+    fx.ctls
+        .iter()
+        .zip(&fx.vals)
+        .map(|(c, v)| if c.hidden { 0.0 } else { *v })
+        .collect()
 }
 
 /// The effect's presets: a list (Default, the built-in ones under their
@@ -589,7 +595,11 @@ fn presets_row(ui: &mut egui::Ui, fx: &mut Fx, th: &Theme, tempo: Option<f64>) {
     let save_id = fx.uid.with("preset-save-name");
     let names = preset_names(&fx.id);
     let mut items = vec![PresetItem::Default];
-    items.extend(af2_fx::presets::factory(&fx.id).iter().map(|(n, set)| PresetItem::Factory(n, set)));
+    items.extend(
+        af2_fx::presets::factory(&fx.id)
+            .iter()
+            .map(|(n, set)| PresetItem::Factory(n, set)),
+    );
     items.extend(names.iter().cloned().map(PresetItem::Saved));
     let shown = match &loaded {
         Some((n, vals)) if *vals == shown_vals(fx) => n.clone(),
@@ -597,120 +607,142 @@ fn presets_row(ui: &mut egui::Ui, fx: &mut Fx, th: &Theme, tempo: Option<f64>) {
         None if at_defaults(fx) => "Default".into(),
         None => "Custom".into(),
     };
-    let current = loaded.as_ref().filter(|(_, v)| *v == shown_vals(fx)).map(|(n, _)| n.clone());
-    let at = current.as_ref().and_then(|n| items.iter().position(|i| i.name() == *n));
+    let current = loaded
+        .as_ref()
+        .filter(|(_, v)| *v == shown_vals(fx))
+        .map(|(n, _)| n.clone());
+    let at = current
+        .as_ref()
+        .and_then(|n| items.iter().position(|i| i.name() == *n));
     let mut pick: Option<usize> = None;
     let mut delete: Option<String> = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         ui.label(RichText::new("Preset").color(c(th.text_dim)));
-        egui::ComboBox::from_id_salt(fx.uid.with("presets"))
-            .selected_text(RichText::new(&shown).color(if current.is_some() || shown == "Default" { c(th.text) } else { c(th.text_dim) }))
-            .width(210.0)
-            .height(440.0)
-            .show_ui(ui, |ui| {
-                // Long names stay on one line (the list widens to fit).
-                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                let mut group = "";
-                let mut saved_head = false;
-                for (k, it) in items.iter().enumerate() {
-                    let on = Some(k) == at;
-                    match it {
-                        PresetItem::Default => {
-                            if ui.selectable_label(on || (current.is_none() && shown == "Default"), "Default").clicked() {
-                                pick = Some(k);
-                            }
-                        }
-                        PresetItem::Factory(n, _) => {
-                            // "Vocal: Clarity" is listed as Clarity under a
-                            // Vocal heading.
-                            let (g, short) = n.split_once(": ").unwrap_or(("", n));
-                            if g != group {
-                                group = g;
-                                if !g.is_empty() {
-                                    ui.add_space(3.0);
-                                    ui.label(RichText::new(g.to_uppercase()).small().strong().color(c(th.text_dim)));
-                                }
-                            }
-                            let label = if g.is_empty() { (*n).to_string() } else { format!("  {short}") };
-                            if ui.selectable_label(on, label).clicked() {
-                                pick = Some(k);
-                            }
-                        }
-                        PresetItem::Saved(n) => {
-                            if !saved_head {
-                                saved_head = true;
-                                ui.add_space(3.0);
-                                ui.label(RichText::new("YOURS").small().strong().color(c(th.text_dim)));
-                            }
-                            let r = ui
-                                .selectable_label(on, format!("  {n}"))
-                                .on_hover_text("Right-click to delete");
-                            if r.clicked() {
-                                pick = Some(k);
-                            }
-                            r.context_menu(|ui| {
-                                if ui.button(format!("Delete \u{201c}{n}\u{201d}")).clicked() {
-                                    delete = Some(n.clone());
-                                    ui.close_menu();
-                                }
-                            });
-                        }
-                    }
+        // Built-in presets under their headings ("Vocal: Clarity" is
+        // Clarity under Vocal), the user's own under Yours.
+        let entries: Vec<crate::preset_picker::Entry> = items
+            .iter()
+            .enumerate()
+            .map(|(k, it)| {
+                use crate::preset_picker::Entry;
+                let on = Some(k) == at;
+                match it {
+                    PresetItem::Default => Entry::new("Default", "")
+                        .on(on || (current.is_none() && shown == "Default")),
+                    PresetItem::Factory(n, _) => match n.split_once(": ") {
+                        Some((g, short)) => Entry::new(short, g).on(on).hover(*n),
+                        None => Entry::new(*n, "").on(on),
+                    },
+                    PresetItem::Saved(n) => Entry::new(n.clone(), "Yours")
+                        .on(on)
+                        .hover("Right-click to delete")
+                        .deletable(),
                 }
-            });
+            })
+            .collect();
+        let text = RichText::new(&shown).color(if current.is_some() || shown == "Default" {
+            c(th.text)
+        } else {
+            c(th.text_dim)
+        });
+        match crate::preset_picker::show(ui, fx.uid.with("presets"), text, 210.0, &entries, th) {
+            Some(crate::preset_picker::Picked::Pick(k)) => pick = Some(k),
+            Some(crate::preset_picker::Picked::Delete(k)) => delete = Some(items[k].name()),
+            None => {}
+        }
         // The preset before and after this one.
         let n = items.len();
         let from = at.unwrap_or(0);
-        if widgets::button(ui, "\u{25c0}", false).on_hover_text("Previous preset").clicked() && n > 0 {
-            pick = Some(if at.is_some() { (from + n - 1) % n } else { n - 1 });
+        if widgets::button(ui, "\u{25c0}", false)
+            .on_hover_text("Previous preset")
+            .clicked()
+            && n > 0
+        {
+            pick = Some(if at.is_some() {
+                (from + n - 1) % n
+            } else {
+                n - 1
+            });
         }
-        if widgets::button(ui, "\u{25b6}", false).on_hover_text("Next preset").clicked() && n > 0 {
+        if widgets::button(ui, "\u{25b6}", false)
+            .on_hover_text("Next preset")
+            .clicked()
+            && n > 0
+        {
             pick = Some(if at.is_some() { (from + 1) % n } else { 0 });
         }
         // Save: a name, in a small box under the button.
-        let save = widgets::button(ui, "Save\u{2026}", false).on_hover_text("Save these settings as a preset of this effect");
+        let save = widgets::button(ui, "Save\u{2026}", false)
+            .on_hover_text("Save these settings as a preset of this effect");
         let pop = ui.make_persistent_id(fx.uid.with("preset-save-pop"));
         if save.clicked() {
-            let start = current.clone().filter(|n| names.contains(n)).unwrap_or_default();
+            let start = current
+                .clone()
+                .filter(|n| names.contains(n))
+                .unwrap_or_default();
             ui.ctx().data_mut(|d| d.insert_temp(save_id, start));
             ui.memory_mut(|m| m.toggle_popup(pop));
         }
-        egui::popup_below_widget(ui, pop, &save, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
-            ui.set_min_width(220.0);
-            let mut name: String = ui.ctx().data(|d| d.get_temp(save_id)).unwrap_or_default();
-            ui.label(RichText::new("Save preset as").color(c(th.text_dim)));
-            let te = ui.add(egui::TextEdit::singleline(&mut name).hint_text("Name").desired_width(200.0));
-            te.request_focus();
-            let clean: String = name
-                .chars()
-                .map(|ch| if r#"\/:*?"<>|"#.contains(ch) { '_' } else { ch })
-                .collect::<String>()
-                .trim()
-                .to_string();
-            let enter = te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            ui.horizontal(|ui| {
-                let label = if names.contains(&clean) { "Replace" } else { "Save" };
-                if (ui.add_enabled(!clean.is_empty(), egui::Button::new(label)).clicked() || enter) && !clean.is_empty() {
-                    let p = Preset {
-                        effect: fx.id.clone(),
-                        values: fx.ctls.iter().zip(&fx.vals).map(|(c, v)| (c.key.clone(), *v)).collect(),
+        egui::popup_below_widget(
+            ui,
+            pop,
+            &save,
+            egui::PopupCloseBehavior::CloseOnClickOutside,
+            |ui| {
+                ui.set_min_width(220.0);
+                let mut name: String = ui.ctx().data(|d| d.get_temp(save_id)).unwrap_or_default();
+                ui.label(RichText::new("Save preset as").color(c(th.text_dim)));
+                let te = ui.add(
+                    egui::TextEdit::singleline(&mut name)
+                        .hint_text("Name")
+                        .desired_width(200.0),
+                );
+                te.request_focus();
+                let clean: String = name
+                    .chars()
+                    .map(|ch| if r#"\/:*?"<>|"#.contains(ch) { '_' } else { ch })
+                    .collect::<String>()
+                    .trim()
+                    .to_string();
+                let enter = te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                ui.horizontal(|ui| {
+                    let label = if names.contains(&clean) {
+                        "Replace"
+                    } else {
+                        "Save"
                     };
-                    let dir = presets_dir(&fx.id);
-                    let _ = std::fs::create_dir_all(&dir);
-                    if let Ok(t) = serde_json::to_string_pretty(&p) {
-                        let _ = std::fs::write(dir.join(format!("{clean}.json")), t);
+                    if (ui
+                        .add_enabled(!clean.is_empty(), egui::Button::new(label))
+                        .clicked()
+                        || enter)
+                        && !clean.is_empty()
+                    {
+                        let p = Preset {
+                            effect: fx.id.clone(),
+                            values: fx
+                                .ctls
+                                .iter()
+                                .zip(&fx.vals)
+                                .map(|(c, v)| (c.key.clone(), *v))
+                                .collect(),
+                        };
+                        let dir = presets_dir(&fx.id);
+                        let _ = std::fs::create_dir_all(&dir);
+                        if let Ok(t) = serde_json::to_string_pretty(&p) {
+                            let _ = std::fs::write(dir.join(format!("{clean}.json")), t);
+                        }
+                        crate::dir_cache::forget(&dir);
+                        loaded = Some((clean.clone(), shown_vals(fx)));
+                        ui.memory_mut(|m| m.close_popup());
                     }
-                    crate::dir_cache::forget(&dir);
-                    loaded = Some((clean.clone(), shown_vals(fx)));
-                    ui.memory_mut(|m| m.close_popup());
-                }
-                if ui.button("Cancel").clicked() {
-                    ui.memory_mut(|m| m.close_popup());
-                }
-            });
-            ui.ctx().data_mut(|d| d.insert_temp(save_id, name));
-        });
+                    if ui.button("Cancel").clicked() {
+                        ui.memory_mut(|m| m.close_popup());
+                    }
+                });
+                ui.ctx().data_mut(|d| d.insert_temp(save_id, name));
+            },
+        );
     });
     if let Some(k) = pick {
         if let Some(it) = items.get(k) {

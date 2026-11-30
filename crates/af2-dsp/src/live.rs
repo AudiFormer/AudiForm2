@@ -87,6 +87,19 @@ fn stereo_level(kl: &[f32], kr: &[f32], i: usize) -> f32 {
     a.max(b)
 }
 
+/// `x`, or zero once it has died away under 1e-20 (-400 dBFS). For an
+/// envelope or a feedback memory kept in f32: as it fades, `c * x` with
+/// `c` near 1 rounds back to `x` for the smallest denormal numbers, so it
+/// never reaches zero and every sample after costs ~100x the CPU.
+#[inline(always)]
+pub(crate) fn flush(x: f32) -> f32 {
+    if x.abs() < 1e-20 {
+        0.0
+    } else {
+        x
+    }
+}
+
 fn level_db(x: f32) -> f32 {
     20.0 * x.max(1e-9).log10()
 }
@@ -145,6 +158,9 @@ pub fn build(e: Effect, rate: u32, vals: &[f32]) -> Option<Box<dyn Live>> {
         _ => return None,
     };
     p.set(&vals);
+    // A fresh processor starts as a reset one does (a gate shut at its
+    // floor, not at the build's placeholder).
+    p.reset();
     Some(p)
 }
 
@@ -222,8 +238,12 @@ impl Filters {
 impl Live for Filters {
     fn process(&mut self, l: &mut [f32], r: &mut [f32]) {
         for i in 0..self.n {
-            // A band left at 0 dB changes nothing: skip its work.
+            // A band left at 0 dB changes nothing: skip its work. Its
+            // memory is let go too: kept, it would be stale by the time
+            // the band is turned up again, and kick out a burst then.
             if self.l[i].is_identity() {
+                self.l[i].clear();
+                self.r[i].clear();
                 continue;
             }
             Biquad::run_pair(&mut self.l[i], &mut self.r[i], l, r);
@@ -341,7 +361,7 @@ impl Compressor {
         for (i, (a, b)) in l.iter_mut().zip(r.iter_mut()).enumerate() {
             let x = level(i, *a, *b);
             let c = if x > self.env { self.ca } else { self.cr };
-            self.env = c * self.env + (1.0 - c) * x;
+            self.env = flush(c * self.env + (1.0 - c) * x);
             if self.env <= self.quiet {
                 *a *= self.makeup;
                 *b *= self.makeup;
@@ -545,7 +565,7 @@ impl Gate {
     fn run_with(&mut self, l: &mut [f32], r: &mut [f32], level: impl Fn(usize, f32, f32) -> f32) {
         for (i, (a, b)) in l.iter_mut().zip(r.iter_mut()).enumerate() {
             let x = level(i, *a, *b);
-            self.env = self.det * self.env + (1.0 - self.det) * x;
+            self.env = flush(self.det * self.env + (1.0 - self.det) * x);
             let open = if self.env >= self.thr {
                 self.held = self.hold_n;
                 true
@@ -587,6 +607,8 @@ impl Live for Gate {
     fn reset(&mut self) {
         self.env = 0.0;
         self.g = self.floor;
+        // A hold left running would keep the gate open after a seek.
+        self.held = 0;
     }
 }
 
@@ -623,7 +645,7 @@ impl Live for DeEsser {
             let x = (self.det[0].process(*a as f64).abs()).max(self.det[1].process(*b as f64).abs())
                 as f32;
             let c = if x > self.env { self.ca } else { self.cr };
-            self.env = c * self.env + (1.0 - c) * x;
+            self.env = flush(c * self.env + (1.0 - c) * x);
             let over = (level_db(self.env) - self.thr).max(0.0);
             let g = db_to_gain(-over.min(self.max_red));
             for (s, hp) in [(&mut *a, 0usize), (&mut *b, 1usize)] {
@@ -684,8 +706,10 @@ impl Live for Echo {
             let read = (self.pos + n - self.d) % n;
             for (c, s) in [(0usize, &mut *a), (1usize, &mut *b)] {
                 let delayed = self.lines[c][read];
-                self.lines[c][self.pos] =
-                    self.tone[c].process((*s + delayed * self.fb) as f64) as f32;
+                // Repeats that have died away are zero, not denormals that
+                // would go round the loop for ever.
+                let w = self.tone[c].process((*s + delayed * self.fb) as f64) as f32;
+                self.lines[c][self.pos] = if w.abs() < 1e-20 { 0.0 } else { w };
                 *s = *s * (1.0 - self.mix) + delayed * self.mix;
             }
             self.pos = (self.pos + 1) % n;
@@ -709,6 +733,10 @@ impl Live for Echo {
     fn reset(&mut self) {
         for l in &mut self.lines {
             l.fill(0.0);
+        }
+        // The loop's tone filter holds the last repeat too.
+        for t in &mut self.tone {
+            t.clear();
         }
     }
 }
@@ -1018,6 +1046,28 @@ mod tests {
             let rel = (fast_exp2(x) - x.exp2()).abs() / x.exp2();
             assert!(rel < 1e-5, "{x}: {rel}");
         }
+    }
+
+    #[test]
+    fn a_band_turned_back_up_after_resting_at_zero_does_not_kick() {
+        // Loud lows through a +18 dB low shelf, the shelf set to 0 dB
+        // (skipped) over silence, then back up over more silence: nothing
+        // in, nothing out. Its memory used to be kept from the loud part
+        // and rang out when the band came back.
+        let mut eq = build(Effect::ParametricEq, 48_000, &[100.0, 18.0]).unwrap();
+        let mut l: Vec<f32> = (0..24_000)
+            .map(|i| (std::f32::consts::TAU * 100.0 * i as f32 / 48_000.0).sin())
+            .collect();
+        let mut r = l.clone();
+        eq.process(&mut l, &mut r);
+        eq.set(&[100.0, 0.0]);
+        let (mut l, mut r) = (vec![0.0f32; 4800], vec![0.0f32; 4800]);
+        eq.process(&mut l, &mut r);
+        assert!(l.iter().all(|v| *v == 0.0));
+        eq.set(&[100.0, 18.0]);
+        eq.process(&mut l, &mut r);
+        let peak = l.iter().chain(&r).fold(0.0f32, |m, v| m.max(v.abs()));
+        assert_eq!(peak, 0.0);
     }
 
     #[test]

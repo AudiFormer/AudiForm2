@@ -14,7 +14,10 @@
 //! over the ruler and the overview it always zooms at the pointer;
 //! Shift+wheel scrolls in time (over the ruler it zooms); Ctrl+wheel
 //! always zooms time; Alt+wheel zooms the waveform's amplitude (display
-//! only, twice per notch, up to 16x). Over the spectrum's frequency scale
+//! only, twice per notch, up to 16x). Over the dB ruler at the
+//! waveform's right edge the wheel (plain or Alt) zooms the amplitude in
+//! 3 dB steps (0, -3, -6 ... dB at the top of the lane), and out past
+//! 0 dB (+3 ... +12 dB at the top) to show the headroom above full scale. Over the spectrum's frequency scale
 //! the wheel zooms the frequencies at the pointer, and dragging the scale
 //! slides through the frequencies when zoomed in; a right-click on the
 //! spectrum offers its zoom, scale and resolution.
@@ -79,13 +82,13 @@ pub fn draw_channel_gained(
     amp: f32,
     gain: Option<&dyn Fn(f32) -> f32>,
 ) {
-    let amp = amp.clamp(1.0, crate::zoom::MAX_AMP);
+    let amp = amp.clamp(MIN_AMP, crate::zoom::MAX_AMP);
     let amp_at = |x: f32| match gain {
         Some(g) => amp * g(x).max(0.0),
         None => amp,
     };
     let mid = rect.center().y;
-    let half = rect.height() * 0.46;
+    let half = rect.height() * WAVE_HALF;
     let w = rect.width().max(1.0) as usize;
     let spp = v.len * rate as f64 / w as f64;
     let (centre, peak) = match tint {
@@ -276,12 +279,14 @@ fn spectrogram_texture(
 pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
     let th = st.theme.clone();
     if st.doc().is_none() {
+        let area = ui.available_rect_before_wrap();
         empty_state(
             ui,
             &th,
             "Open or drop an audio file to start",
             "Ctrl+O to open • WAV, FLAC, MP3, OGG, M4A, AIFF, MOGG, DTS WAV and more",
         );
+        crate::skin::editor_art(&ui.painter_at(area), area, &th, true);
         return;
     }
     // (No file tabs: the Files panel lists the open files and picks one.)
@@ -319,6 +324,12 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
     }
     // The channel names switch channels on and off (on top of the rest).
     let switches = channel_switches(ui, st, wave_area, spec_area);
+
+    // The level HUD floats over the editor view (waveform and spectrum
+    // both when the spectral display is on); it takes the wheel over it
+    // before the editor zooms with it.
+    let hud_area = spec_area.map_or(wave_area, |sa| wave_area.union(sa));
+    crate::level_hud::show(ui.ctx(), st, hud_area, &th);
 
     // Interaction first so drawing shows this frame's state.
     st.wave_px = body.width();
@@ -477,9 +488,11 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
     let pos = st.position();
     // Recording into this file: where the take has reached.
     let rec_end = match st.recording_target {
-        Some(crate::state::RecordTarget::File(doc, at)) if st.current == Some(doc) => {
-            st.engine.as_ref().filter(|e| e.is_recording()).map(|e| at + e.recording_len_secs())
-        }
+        Some(crate::state::RecordTarget::File(doc, at)) if st.current == Some(doc) => st
+            .engine
+            .as_ref()
+            .filter(|e| e.is_recording())
+            .map(|e| at + e.recording_len_secs()),
         _ => None,
     };
     {
@@ -530,8 +543,9 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
     let tc = st.time_ctx();
     crate::ruler::draw_ruler(&p, ruler, &v, &th, &d.markers, &tc);
 
-    // Waveform lanes.
+    // Waveform lanes, the theme's art behind them.
     p.rect_filled(wave_area, Rounding::ZERO, c(th.wave_background));
+    crate::skin::editor_art(&p, rect, &th, false);
     let step = tc.ruler_step(v.len, wave_area.width());
     let first = (v.start / step).floor() as i64;
     for i in first..=((v.start + v.len) / step).ceil() as i64 {
@@ -542,7 +556,20 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
         );
     }
     let lane_h = wave_area.height() / nch as f32;
+    // The HUD's level waiting to apply, drawn over what it changes (the
+    // selection or the whole file, the channels switched on).
+    let hud_gain = st.level_hud.pending_gain();
+    let hud_span = match d.sel.filter(|s| (s.1 - s.0).abs() > 1e-6) {
+        Some((a, b)) => (time_to_x(&v, wave_area, a), time_to_x(&v, wave_area, b)),
+        None => (f32::NEG_INFINITY, f32::INFINITY),
+    };
+    let hud_fn = move |x: f32| match hud_gain {
+        Some(g) if x >= hud_span.0 && x <= hud_span.1 => g,
+        _ => 1.0,
+    };
     for ch in 0..nch {
+        let gained: Option<&dyn Fn(f32) -> f32> =
+            (hud_gain.is_some() && d.chans.is_on(ch)).then_some(&hud_fn as &dyn Fn(f32) -> f32);
         let lane = Rect::from_min_size(
             pos2(wave_area.left(), wave_area.top() + lane_h * ch as f32),
             vec2(wave_area.width(), lane_h),
@@ -553,7 +580,7 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                 Stroke::new(1.0_f32, c(th.border)),
             );
         }
-        draw_channel(
+        draw_channel_gained(
             &p,
             lane,
             &d.buf.channels[ch],
@@ -564,6 +591,7 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
             &th,
             None,
             d.amp,
+            gained,
         );
         // A theme that shows selections inverted: the selected part of the
         // lane drawn again with its colours turned over.
@@ -575,7 +603,7 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                 let turn = |c: crate::theme::Rgb| c.map(|x| 255 - x);
                 let ip = p.with_clip_rect(r.intersect(p.clip_rect()));
                 ip.rect_filled(r, Rounding::ZERO, c(turn(th.wave_background)));
-                draw_channel(
+                draw_channel_gained(
                     &ip,
                     lane,
                     &d.buf.channels[ch],
@@ -586,16 +614,35 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                     &th,
                     Some(turn(th.wave_centre)),
                     d.amp,
+                    gained,
                 );
             }
         }
         // dB scale at the right edge, following the amplitude zoom:
         // zoomed in, the quieter marks get room and show.
         let mut last_label = f32::NEG_INFINITY;
-        for (db, g) in level_marks(d.amp, lane.height() * 0.46) {
-            if g > lane.height() * 0.5 {
+        let mut last_tick = f32::NEG_INFINITY;
+        let half = lane.height() * WAVE_HALF;
+        if d.amp < 0.999 {
+            // Zoomed out past 0 dB: full scale marked across the lane, the
+            // headroom above it.
+            let g = d.amp.clamp(MIN_AMP, 1.0) * half;
+            for y in [lane.center().y - g, lane.center().y + g] {
+                p.line_segment(
+                    [pos2(lane.left(), y), pos2(lane.right() - DB_RULER_W, y)],
+                    Stroke::new(1.0_f32, ca(th.text_dim, 60)),
+                );
+            }
+        }
+        for (db, g) in level_marks(d.amp, half) {
+            if g > half + 0.5 {
                 continue;
             }
+            // Quiet marks crowd the centre line: only those with room.
+            if (g - last_tick).abs() < 4.0 {
+                continue;
+            }
+            last_tick = g;
             for y in [lane.center().y - g, lane.center().y + g] {
                 p.line_segment(
                     [pos2(lane.right() - 6.0, y), pos2(lane.right(), y)],
@@ -604,12 +651,17 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
             }
             // Labels above the centre line, at least 11 px apart.
             let y = lane.center().y - g;
-            if (y - last_label).abs() >= 11.0 && y > lane.top() + 5.0 {
+            // The mark on the lane's top edge (0 dB at 1x) is labelled
+            // just under the edge, so it reads as the edge's level.
+            let at_top = y < lane.top() + 5.0;
+            if (y - last_label).abs() >= 11.0 && (!at_top || y > lane.top() - 0.5) {
                 p.text(
-                    pos2(lane.right() - 8.0, y),
-                    Align2::RIGHT_CENTER,
+                    pos2(lane.right() - 8.0, if at_top { lane.top() + 1.0 } else { y }),
+                    if at_top { Align2::RIGHT_TOP } else { Align2::RIGHT_CENTER },
                     if db == 0.0 {
                         "0".to_string()
+                    } else if db > 0.0 {
+                        format!("+{db:.0}")
                     } else {
                         format!("{db:.0}")
                     },
@@ -758,7 +810,8 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                 lines.push(tc.format(x_to_time(&v, body, hp.x)));
             }
             if st.prefs.hover_freq {
-                if let Some(hz) = spec_area.and_then(|sa| crate::spectral_select::hz_at(st, sa, hp)) {
+                if let Some(hz) = spec_area.and_then(|sa| crate::spectral_select::hz_at(st, sa, hp))
+                {
                     lines.push(crate::zoom::hz_readout(hz));
                 }
             }
@@ -862,7 +915,10 @@ fn channel_switches(ui: &egui::Ui, st: &mut State, wave: Rect, spec: Option<Rect
     };
     let mut out = Vec::new();
     let mut new_set = None;
-    for (i, (ch, rect)) in switch_rects(ui, nch, mask, wave, spec).into_iter().enumerate() {
+    for (i, (ch, rect)) in switch_rects(ui, nch, mask, wave, spec)
+        .into_iter()
+        .enumerate()
+    {
         let r = ui.interact(
             rect,
             ui.id().with(("af2-chan-switch", i)),
@@ -971,17 +1027,74 @@ struct Areas {
     spec: Option<Rect>,
 }
 
+/// How much of a lane's height full scale fills each way from the centre
+/// line: all of it, so at 1x 0 dB sits exactly on the lane's top and
+/// bottom edges (no headroom band; that shows only zoomed out past 0 dB).
+pub const WAVE_HALF: f32 = 0.5;
+
+/// How wide the dB ruler at each lane's right edge is (points).
+pub const DB_RULER_W: f32 = 30.0;
+/// One step of the dB ruler's wheel.
+pub const DB_RULER_STEP: f32 = 3.0;
+/// How far the dB ruler zooms out past full scale: +12 dB at the top.
+pub const DB_RULER_HEADROOM: f32 = 12.0;
+/// The amplitude zoom at [`DB_RULER_HEADROOM`] (below 1: zoomed out).
+pub const MIN_AMP: f32 = 0.251_188_64;
+
+/// Over the dB ruler (the level marks at the waveform's right edge).
+pub fn on_db_ruler(wave: Rect, p: Pos2) -> bool {
+    wave.contains(p) && p.x >= wave.right() - DB_RULER_W
+}
+
+/// The level at the top of a lane for amplitude zoom `amp` (0 dB at 1x,
+/// -6 dB at 2x, +6 dB at 0.5x and so on).
+pub fn amp_top_db(amp: f32) -> f32 {
+    -20.0 * amp.clamp(MIN_AMP, crate::zoom::MAX_AMP).log10()
+}
+
+/// The amplitude zoom after `notches` of wheel over the dB ruler: each
+/// notch up zooms in so the top of the lane is the next 3 dB step down
+/// (0, -3, -6 ... dB), each notch down zooms back out a step. A zoom off
+/// the steps (from Alt+wheel) first lands on the step beyond it. Out past
+/// 0 dB it goes on (+3, +6 ... dB at the top, the headroom above full
+/// scale) up to [`DB_RULER_HEADROOM`]; in, it stops at the deepest whole
+/// step [`crate::zoom::MAX_AMP`] allows.
+pub fn amp_db_step(amp: f32, notches: f64) -> f32 {
+    if notches == 0.0 || !notches.is_finite() {
+        return amp;
+    }
+    let n = (notches.abs().round() as i32).max(1);
+    let max_k = (20.0 * crate::zoom::MAX_AMP.log10() / DB_RULER_STEP).floor() as i32;
+    let min_k = -((DB_RULER_HEADROOM / DB_RULER_STEP).round() as i32);
+    // Steps of zoom in so far, possibly between two.
+    let k = -amp_top_db(amp) / DB_RULER_STEP;
+    let near = k.round();
+    let on_step = (k - near).abs() < 0.01;
+    let k = if notches > 0.0 {
+        let from = if on_step { near as i32 } else { k.floor() as i32 };
+        from + n
+    } else {
+        let from = if on_step { near as i32 } else { k.ceil() as i32 };
+        from - n
+    }
+    .clamp(min_k, max_k);
+    10f32.powf(k as f32 * DB_RULER_STEP / 20.0)
+}
+
 /// The level scale's marks for amplitude zoom `amp` in a half-lane
-/// `half` pixels tall: (dB, pixels from the centre line).
+/// `half` pixels tall: (dB, pixels from the centre line), loudest first.
+/// Marks run from +12 dB (seen when zoomed out past full scale) down to
+/// -60 dB (seen when zoomed in), so there are marks at every zoom; the
+/// caller leaves out those off the lane or too close together.
 pub fn level_marks(amp: f32, half: f32) -> Vec<(f32, f32)> {
-    [0.0f32, -3.0, -6.0, -9.0, -12.0, -18.0, -24.0]
+    const MARKS: [f32; 22] = [
+        12.0, 9.0, 6.0, 3.0, 0.0, -3.0, -6.0, -9.0, -12.0, -15.0, -18.0, -21.0, -24.0, -27.0,
+        -30.0, -33.0, -36.0, -40.0, -44.0, -48.0, -54.0, -60.0,
+    ];
+    let amp = amp.clamp(MIN_AMP, crate::zoom::MAX_AMP);
+    MARKS
         .iter()
-        .map(|&db| {
-            (
-                db,
-                10f32.powf(db / 20.0) * amp.clamp(1.0, crate::zoom::MAX_AMP) * half,
-            )
-        })
+        .map(|&db| (db, 10f32.powf(db / 20.0) * amp * half))
         .collect()
 }
 
@@ -1028,6 +1141,15 @@ fn freq_scale_drag(ui: &egui::Ui, st: &mut State, sa: Rect) {
 /// [`crate::zoom::wheel_action`] picks what it does.
 fn wheel(st: &mut State, a: &Areas, hp: Pos2, w: crate::zoom::WheelInput) {
     use crate::zoom::{Anchor, Region, WheelAction};
+    // The dB ruler at the waveform's right edge: the wheel (plain or Alt)
+    // zooms the amplitude in 3 dB steps. Ctrl still zooms time and a
+    // sideways or Shift wheel still scrolls.
+    if on_db_ruler(a.wave, hp) && !w.mods.ctrl && !w.mods.shift && !w.sideways {
+        if let Some(d) = st.doc_mut() {
+            d.amp = amp_db_step(d.amp, w.notches());
+        }
+        return;
+    }
     let region = if a.overview.contains(hp) {
         Region::Overview
     } else if a.ruler.contains(hp) {
@@ -1090,7 +1212,13 @@ fn wheel(st: &mut State, a: &Areas, hp: Pos2, w: crate::zoom::WheelInput) {
                 || region == Region::WaveRuler
                 || a.spec.is_some_and(|s| s.contains(hp))
             {
-                d.amp = crate::zoom::wheel_amp(d.amp, notches);
+                // Zoomed out past 0 dB (from the dB ruler): back in by its
+                // steps rather than jumping to 1x.
+                d.amp = if d.amp < 0.999 {
+                    amp_db_step(d.amp, notches)
+                } else {
+                    crate::zoom::wheel_amp(d.amp, notches)
+                };
             }
             return;
         }
@@ -1106,13 +1234,20 @@ fn spectrum_menu(ui: &egui::Ui, st: &mut State, resp: &egui::Response, sa: Rect)
     if resp.secondary_clicked() {
         // Where the menu opens, and the frequency there (its zooms keep it
         // in place, as Audiform 1's do).
-        let at = resp.interact_pointer_pos().filter(|p| sa.contains(*p)).map(|p| {
-            let bands = st.doc().map_or(1, |d| d.buf.num_channels().clamp(1, SPEC_MAX_CH));
-            let h = sa.height() / bands as f32;
-            let k = ((p.y - sa.top()) / h).floor().clamp(0.0, bands as f32 - 1.0);
-            let bottom = sa.top() + h * (k + 1.0);
-            st.spec.freq_at(((bottom - p.y) / h.max(1.0)) as f64, ny)
-        });
+        let at = resp
+            .interact_pointer_pos()
+            .filter(|p| sa.contains(*p))
+            .map(|p| {
+                let bands = st
+                    .doc()
+                    .map_or(1, |d| d.buf.num_channels().clamp(1, SPEC_MAX_CH));
+                let h = sa.height() / bands as f32;
+                let k = ((p.y - sa.top()) / h)
+                    .floor()
+                    .clamp(0.0, bands as f32 - 1.0);
+                let bottom = sa.top() + h * (k + 1.0);
+                st.spec.freq_at(((bottom - p.y) / h.max(1.0)) as f64, ny)
+            });
         ui.data_mut(|d| d.insert_temp(id, at));
     }
     resp.context_menu(|ui| {
@@ -1309,7 +1444,12 @@ pub fn follow_take(v: &mut View, end: f64) {
 
 /// Where the primary button went down, while it is still held.
 pub fn held_at(ui: &egui::Ui) -> Option<egui::Pos2> {
-    ui.input(|i| i.pointer.primary_down().then(|| i.pointer.press_origin()).flatten())
+    ui.input(|i| {
+        i.pointer
+            .primary_down()
+            .then(|| i.pointer.press_origin())
+            .flatten()
+    })
 }
 
 pub fn playhead(p: &egui::Painter, x: f32, top: f32, bottom: f32, th: &Theme) {
@@ -1380,7 +1520,9 @@ mod wheel_tests {
         };
         CTX.with(|ctx| {
             let _ = ctx.run(ctx_input, |ctx| {
-                egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| editor(ui, st, caches));
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::none())
+                    .show(ctx, |ui| editor(ui, st, caches));
             });
         });
     }
@@ -1393,14 +1535,22 @@ mod wheel_tests {
         run(
             st,
             caches,
-            vec![Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, 40.0), modifiers: Default::default() }],
+            vec![Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, 40.0),
+                modifiers: Default::default(),
+            }],
         );
         run(st, caches, vec![]);
     }
 
     fn setup() -> (State, Caches) {
         let mut st = State::new();
-        let id = st.add_doc("t.wav".into(), None, af2_core::AudioBuffer::new(48_000, 1, 48_000 * 10));
+        let id = st.add_doc(
+            "t.wav".into(),
+            None,
+            af2_core::AudioBuffer::new(48_000, 1, 48_000 * 10),
+        );
         st.current = Some(id);
         st.mode = crate::state::Mode::Waveform;
         st.doc_mut().unwrap().spectral = true;
@@ -1410,15 +1560,27 @@ mod wheel_tests {
     #[test]
     fn the_view_follows_a_take_being_recorded() {
         // From the start: zooms out to keep the whole take.
-        let mut v = View { start: 0.0, len: 2.0 };
+        let mut v = View {
+            start: 0.0,
+            len: 2.0,
+        };
         follow_take(&mut v, 3.0);
         assert!(v.start == 0.0 && v.len >= 3.0, "{v:?}");
         // Zoomed in further on: scrolls with the take's end.
-        let mut v = View { start: 10.0, len: 2.0 };
+        let mut v = View {
+            start: 10.0,
+            len: 2.0,
+        };
         follow_take(&mut v, 12.5);
-        assert!(v.start > 10.0 && v.start + v.len > 12.5 && (v.len - 2.0).abs() < 1e-9, "{v:?}");
+        assert!(
+            v.start > 10.0 && v.start + v.len > 12.5 && (v.len - 2.0).abs() < 1e-9,
+            "{v:?}"
+        );
         // Still in view: left alone.
-        let mut v = View { start: 0.0, len: 10.0 };
+        let mut v = View {
+            start: 0.0,
+            len: 10.0,
+        };
         follow_take(&mut v, 4.0);
         assert_eq!((v.start, v.len), (0.0, 10.0));
     }
@@ -1428,20 +1590,37 @@ mod wheel_tests {
         use egui::PointerButton;
         let (mut st, mut caches) = setup();
         st.doc_mut().unwrap().spectral = false;
-        let press = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+        let press = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
         let y = 300.0;
         // Make a selection by dragging from x 400 to 900.
-        run(&mut st, &mut caches, vec![Event::PointerMoved(pos2(400.0, y))]);
+        run(
+            &mut st,
+            &mut caches,
+            vec![Event::PointerMoved(pos2(400.0, y))],
+        );
         run(&mut st, &mut caches, vec![press(pos2(400.0, y), true)]);
         for x in (420..=900).step_by(20) {
-            run(&mut st, &mut caches, vec![Event::PointerMoved(pos2(x as f32, y))]);
+            run(
+                &mut st,
+                &mut caches,
+                vec![Event::PointerMoved(pos2(x as f32, y))],
+            );
         }
         run(&mut st, &mut caches, vec![press(pos2(900.0, y), false)]);
         run(&mut st, &mut caches, vec![]);
         let (a, b) = st.doc().unwrap().sel.expect("a selection");
         // Grab its right edge and pull away fast: the first move is already
         // past the grab distance.
-        run(&mut st, &mut caches, vec![Event::PointerMoved(pos2(900.0, y))]);
+        run(
+            &mut st,
+            &mut caches,
+            vec![Event::PointerMoved(pos2(900.0, y))],
+        );
         run(&mut st, &mut caches, vec![press(pos2(900.0, y), true)]);
         for x in [914.0, 940.0, 980.0, 1100.0] {
             run(&mut st, &mut caches, vec![Event::PointerMoved(pos2(x, y))]);
@@ -1465,6 +1644,96 @@ mod wheel_tests {
         let (mut st, mut caches) = setup();
         wheel_at(&mut st, &mut caches, pos2(800.0, 800.0));
         assert!(st.spec.zoomed(), "zoomed in: {:?}", st.spec.range);
+    }
+
+    #[test]
+    fn the_db_ruler_wheel_steps_3_db() {
+        let top = |amp: f32| (amp_top_db(amp) * 100.0).round() / 100.0;
+        // In from 0 dB: -3, -6, -9 ... at the top.
+        let mut amp = 1.0;
+        for want in [-3.0, -6.0, -9.0, -12.0] {
+            amp = amp_db_step(amp, 1.0);
+            assert_eq!(top(amp), want);
+        }
+        // Out again, past 0 dB to the headroom above full scale, and no
+        // further than +12 dB.
+        amp = amp_db_step(amp, -1.0);
+        assert_eq!(top(amp), -9.0);
+        assert_eq!(top(amp_db_step(amp, -3.0)), 0.0);
+        assert_eq!(top(amp_db_step(1.0, -1.0)), 3.0);
+        assert_eq!(top(amp_db_step(1.0, -4.0)), 12.0);
+        assert_eq!(top(amp_db_step(amp, -50.0)), 12.0);
+        assert_eq!(top(amp_db_step(MIN_AMP, 1.0)), 9.0);
+        // Two notches at once: two steps; a small trackpad nudge: one.
+        assert_eq!(top(amp_db_step(1.0, 2.0)), -6.0);
+        assert_eq!(top(amp_db_step(1.0, 0.1)), -3.0);
+        assert_eq!(amp_db_step(2.0, 0.0), 2.0);
+        // Deepest whole step within MAX_AMP (16x = 24.08 dB): -24 dB.
+        assert_eq!(top(amp_db_step(1.0, 50.0)), -24.0);
+        assert!(amp_db_step(1.0, 50.0) <= crate::zoom::MAX_AMP);
+        // Alt+wheel's 2x (-6.02 dB) counts as the -6 step.
+        assert_eq!(top(amp_db_step(2.0, 1.0)), -9.0);
+        assert_eq!(top(amp_db_step(2.0, -1.0)), -3.0);
+        // Off the steps (2.5x = -7.96 dB): in lands on -9, out on -6.
+        assert_eq!(top(amp_db_step(2.5, 1.0)), -9.0);
+        assert_eq!(top(amp_db_step(2.5, -1.0)), -6.0);
+        assert_eq!(top(amp_db_step(1.5, -1.0)), -3.0);
+        assert_eq!(top(amp_db_step(1.5, 1.0)), -6.0);
+    }
+
+    #[test]
+    fn the_db_ruler_has_marks_past_full_scale_and_deep_down() {
+        let half = 100.0;
+        let seen = |amp: f32| -> Vec<f32> {
+            level_marks(amp, half)
+                .into_iter()
+                .filter(|&(_, g)| g <= half + 0.01)
+                .map(|(db, _)| db)
+                .collect()
+        };
+        // Zoomed out to +12 dB: the headroom marks show, 0 dB at a quarter.
+        let out = seen(MIN_AMP);
+        for db in [12.0, 9.0, 6.0, 3.0, 0.0] {
+            assert!(out.contains(&db), "{db} in {out:?}");
+        }
+        let zero = level_marks(MIN_AMP, half).into_iter().find(|m| m.0 == 0.0).unwrap();
+        assert!((zero.1 - 25.1).abs() < 0.2, "{zero:?}");
+        // At 1x nothing above full scale; zoomed all the way in, marks far
+        // below -24 dB.
+        assert!(!seen(1.0).iter().any(|&db| db > 0.0));
+        let deep = seen(crate::zoom::MAX_AMP);
+        assert!(deep.contains(&-48.0) && !deep.contains(&-21.0), "{deep:?}");
+    }
+
+    #[test]
+    fn full_scale_is_edge_to_edge_at_1x() {
+        // A 200-point lane: 0 dB lands exactly on its top and bottom edges,
+        // with nothing above it at the usual zoom.
+        let lane_h = 200.0;
+        let half = lane_h * WAVE_HALF;
+        let zero = level_marks(1.0, half).into_iter().find(|m| m.0 == 0.0).unwrap();
+        assert!((zero.1 - lane_h / 2.0).abs() < 1e-3, "{zero:?}");
+        assert!(level_marks(1.0, half)
+            .iter()
+            .filter(|m| m.1 <= lane_h / 2.0 + 0.01)
+            .all(|m| m.0 <= 0.0));
+        // Zoomed out one step, the headroom shows: 0 dB comes in from the edge.
+        let out = amp_db_step(1.0, -1.0);
+        let zero = level_marks(out, half).into_iter().find(|m| m.0 == 0.0).unwrap();
+        assert!(zero.1 < lane_h / 2.0 - 10.0, "{zero:?}");
+    }
+
+    #[test]
+    fn the_wheel_over_the_db_ruler_zooms_the_amplitude() {
+        let (mut st, mut caches) = setup();
+        st.doc_mut().unwrap().spectral = false;
+        // Plain wheel over the ruler at the right edge: one 3 dB step.
+        wheel_at(&mut st, &mut caches, pos2(1590.0, 300.0));
+        let amp = st.doc().unwrap().amp;
+        assert!((amp_top_db(amp) + 3.0).abs() < 0.01, "amp {amp}");
+        // Over the waveform itself the plain wheel does not touch it.
+        wheel_at(&mut st, &mut caches, pos2(800.0, 300.0));
+        assert_eq!(st.doc().unwrap().amp, amp);
     }
 }
 
@@ -1493,7 +1762,10 @@ fn live_take_at(p: &egui::Painter, st: &State, wave: Rect, v: &View, at: f64) {
         let bin = af2_engine::RECORD_LIVE_BIN as f64 / rate as f64;
         let len = peaks.len() as f64 * bin;
         let (x0, x1) = (time_to_x(v, wave, at), time_to_x(v, wave, at + len));
-        let r = Rect::from_min_max(pos2(x0.max(wave.left()), wave.top()), pos2(x1.min(wave.right()), wave.bottom()));
+        let r = Rect::from_min_max(
+            pos2(x0.max(wave.left()), wave.top()),
+            pos2(x1.min(wave.right()), wave.bottom()),
+        );
         if r.width() <= 0.0 {
             return;
         }
@@ -1501,8 +1773,12 @@ fn live_take_at(p: &egui::Painter, st: &State, wave: Rect, v: &View, at: f64) {
         p.rect_filled(r, Rounding::ZERO, Color32::from_black_alpha(170));
         p.rect_filled(r, Rounding::ZERO, rec.gamma_multiply(0.12));
         let mid = wave.center().y;
-        let half = wave.height() * 0.45;
-        let px_secs = if x1 > x0 { len / f64::from(x1 - x0) } else { len };
+        let half = wave.height() * WAVE_HALF;
+        let px_secs = if x1 > x0 {
+            len / f64::from(x1 - x0)
+        } else {
+            len
+        };
         let stroke = Stroke::new(1.0_f32, rec);
         for px in (r.left().floor() as i32)..(r.right().ceil() as i32) {
             let t0 = f64::from(px as f32 - x0) * px_secs;
@@ -1510,15 +1786,29 @@ fn live_take_at(p: &egui::Painter, st: &State, wave: Rect, v: &View, at: f64) {
             if a >= peaks.len() {
                 break;
             }
-            let b = (((t0 + px_secs) / bin).ceil() as usize).max(a + 1).min(peaks.len());
+            let b = (((t0 + px_secs) / bin).ceil() as usize)
+                .max(a + 1)
+                .min(peaks.len());
             let (mut lo, mut hi) = (0.0f32, 0.0f32);
             for pk in &peaks[a..b] {
                 lo = lo.min(pk[0]);
                 hi = hi.max(pk[1]);
             }
             let (y0, y1) = (mid - hi.min(1.0) * half, mid - lo.max(-1.0) * half);
-            p.line_segment([pos2(px as f32 + 0.5, y0), pos2(px as f32 + 0.5, y1.max(y0 + 1.0))], stroke);
+            p.line_segment(
+                [
+                    pos2(px as f32 + 0.5, y0),
+                    pos2(px as f32 + 0.5, y1.max(y0 + 1.0)),
+                ],
+                stroke,
+            );
         }
-        p.text(r.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, "Recording", FontId::proportional(10.0), rec);
+        p.text(
+            r.left_top() + vec2(6.0, 4.0),
+            Align2::LEFT_TOP,
+            "Recording",
+            FontId::proportional(10.0),
+            rec,
+        );
     });
 }

@@ -2,3 +2,4 @@
 /target-alt
 /test-builds
 /target-*/
+__pycache__/

@@ -39,7 +39,10 @@ pub fn markers(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
             .response
             .on_hover_text("The kind new markers get");
         ui.menu_button("Export…", |ui| {
-            for (kind, what) in [(MarkerKind::Chapter, "Chapters"), (MarkerKind::AdSlot, "Ad Slots")] {
+            for (kind, what) in [
+                (MarkerKind::Chapter, "Chapters"),
+                (MarkerKind::AdSlot, "Ad Slots"),
+            ] {
                 ui.menu_button(what, |ui| {
                     for f in crate::chapters::Format::ALL {
                         if ui.button(f.name()).clicked() {
@@ -55,6 +58,11 @@ pub fn markers(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
     let mut jump = None;
     let mut remove = None;
     let mut changed = false;
+    // A file's markers as they were, for its undo step.
+    let file_before = match st.mode {
+        Mode::Waveform => st.doc().map(|d| d.markers.clone()),
+        Mode::Multitrack => None,
+    };
     let markers: &mut Vec<af2_core::Marker> = match st.mode {
         Mode::Waveform => match st.doc_mut() {
             Some(d) => &mut d.markers,
@@ -105,19 +113,38 @@ pub fn markers(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
         st.session_dirty = true;
         st.session_version += 1;
     }
+    if let (true, Some(before), Some(d)) = (
+        changed && st.mode == Mode::Waveform,
+        file_before,
+        st.doc_mut(),
+    ) {
+        // Saved in the file: an edit like any other (one undo step; a
+        // name typed over several frames has none, but still counts).
+        let now = std::mem::replace(&mut d.markers, before);
+        d.edit_markers("Edit markers", |m| *m = now);
+        d.dirty = true;
+    }
     if let Some((t, len)) = jump {
         st.go_to_marker(t, len);
     }
 }
 
 /// Saves the chapter or ad list (Markers panel > Export).
-fn export_markers(st: &mut State, kind: &af2_core::session::MarkerKind, f: crate::chapters::Format) {
+fn export_markers(
+    st: &mut State,
+    kind: &af2_core::session::MarkerKind,
+    f: crate::chapters::Format,
+) {
     let (markers, duration, name) = match st.mode {
         Mode::Waveform => match st.doc() {
             Some(d) => (d.markers.clone(), d.duration(), d.name.clone()),
             None => return,
         },
-        Mode::Multitrack => (st.session.markers.clone(), st.session.duration(), st.session.name.clone()),
+        Mode::Multitrack => (
+            st.session.markers.clone(),
+            st.session.duration(),
+            st.session.name.clone(),
+        ),
     };
     let list = crate::chapters::of_kind(&markers, kind);
     if list.is_empty() {
@@ -127,7 +154,11 @@ fn export_markers(st: &mut State, kind: &af2_core::session::MarkerKind, f: crate
     let stem = std::path::Path::new(&name)
         .file_stem()
         .map_or(name.clone(), |s| s.to_string_lossy().to_string());
-    let suffix = if *kind == af2_core::session::MarkerKind::AdSlot { "ads" } else { "chapters" };
+    let suffix = if *kind == af2_core::session::MarkerKind::AdSlot {
+        "ads"
+    } else {
+        "chapters"
+    };
     let Some(path) = crate::file_dialog::FileDialog::new()
         .set_file_name(format!("{stem} {suffix}.{}", f.ext()))
         .add_filter(f.name(), &[f.ext()])
@@ -145,7 +176,12 @@ fn export_markers(st: &mut State, kind: &af2_core::session::MarkerKind, f: crate
             if warn.is_empty() {
                 st.toast(format!("Saved {} {}", list.len(), suffix));
             } else {
-                st.toast(format!("Saved {} {}. Note: {}", list.len(), suffix, warn.join(" ")));
+                st.toast(format!(
+                    "Saved {} {}. Note: {}",
+                    list.len(),
+                    suffix,
+                    warn.join(" ")
+                ));
             }
         }
         Err(e) => st.error(format!("Could not save {}: {e}", path.display())),

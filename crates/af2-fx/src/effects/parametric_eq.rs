@@ -277,7 +277,7 @@ fn sections(
 /// bilinear transform with the cutoff prewarped.
 fn first_order(high: bool, rate: u32, freq: f64) -> Coeffs {
     let fs = f64::from(rate.max(1));
-    let k = (PI * freq.clamp(1e-3, fs * 0.4999) / fs).tan();
+    let k = (PI * freq.clamp(1e-3, fs * crate::biquad::MAX_FREQ) / fs).tan();
     let a1 = (k - 1.0) / (k + 1.0);
     let (b0, b1) = if high {
         (1.0 / (1.0 + k), -1.0 / (1.0 + k))

@@ -24,6 +24,37 @@ pub const COLUMN: f32 = 26.0;
 /// Height of the Greek key band.
 pub const MEANDER: f32 = 14.0;
 
+/// The theme's column width.
+pub fn column_width(th: &Theme) -> f32 {
+    if th.column_width > 0.0 {
+        th.column_width
+    } else {
+        COLUMN
+    }
+}
+
+/// The theme's band height.
+pub fn band_height(th: &Theme) -> f32 {
+    if th.band_height > 0.0 {
+        th.band_height
+    } else {
+        MEANDER
+    }
+}
+
+/// Height over width of picture `name`, or `default` until it's known.
+fn ratio_of(ctx: &egui::Context, name: &str, default: f32) -> f32 {
+    ratio(ctx, name, default)
+}
+
+/// Height over width of picture `name`, or `default` until it's known.
+fn ratio(ctx: &egui::Context, name: &str, default: f32) -> f32 {
+    art(ctx, name)
+        .map(|t| t.size_vec2())
+        .filter(|s| s.x > 0.0)
+        .map_or(default, |s| s.y / s.x)
+}
+
 fn art(ctx: &egui::Context, name: &str) -> Option<egui::TextureHandle> {
     crate::pictures::texture(ctx, name, f32::MAX)
 }
@@ -66,7 +97,7 @@ pub fn columns(ctx: &egui::Context, th: &Theme) {
             egui::SidePanel::right("skin-column-right")
         };
         panel
-            .exact_width(COLUMN)
+            .exact_width(column_width(th))
             .resizable(false)
             .show_separator_line(false)
             .frame(egui::Frame::none())
@@ -79,22 +110,69 @@ pub fn columns(ctx: &egui::Context, th: &Theme) {
                     th.columns.clone()
                 };
                 let w = r.width();
-                let cap = Rect::from_min_size(r.min, Vec2::new(w, w * 30.0 / 26.0));
-                let base_h = w * 24.0 / 26.0;
+                // The capital and base at their pictures' own shapes (the
+                // Mall ones are 26 by 30 and 26 by 24). A theme without
+                // them runs its shaft the column's whole length.
+                let has = |n: &str| crate::pictures::bytes(&format!("{k}-{n}")).is_some();
+                let (has_cap, has_base) = (has("capital"), has("base"));
+                let cap_h = if has_cap {
+                    w * ratio(ui.ctx(), &format!("{k}-capital"), 30.0 / 26.0)
+                } else {
+                    0.0
+                };
+                let base_h = if has_base {
+                    w * ratio(ui.ctx(), &format!("{k}-base"), 24.0 / 26.0)
+                } else {
+                    0.0
+                };
+                let cap = Rect::from_min_size(r.min, Vec2::new(w, cap_h));
                 let base = Rect::from_min_max(Pos2::new(r.left(), r.bottom() - base_h), r.max);
                 let shaft = Rect::from_min_max(
                     Pos2::new(r.left(), cap.bottom()),
                     Pos2::new(r.right(), base.top()),
                 );
-                tile(
-                    p,
-                    shaft,
-                    &format!("{k}-shaft"),
-                    Vec2::new(w, w * 12.0 / 26.0),
-                    Color32::WHITE,
-                );
-                picture(p, cap, &format!("{k}-capital"), Color32::WHITE);
-                picture(p, base, &format!("{k}-base"), Color32::WHITE);
+                for (k, a) in crate::mall_life::layers(th, k, true) {
+                    let tint = Color32::from_white_alpha((a * 255.0) as u8);
+                    // A shaft repeats at its own picture's shape (the Mall
+                    // ones are 26 by 12; a theme's own may be taller).
+                    let name = format!("{k}-shaft");
+                    let ratio = art(p.ctx(), &name)
+                        .map(|t| t.size_vec2())
+                        .filter(|s| s.x > 0.0)
+                        .map_or(12.0 / 26.0, |s| s.y / s.x);
+                    let th_ = w * ratio;
+                    if has_base {
+                        tile(p, shaft, &name, Vec2::new(w, th_), tint);
+                    } else if let Some(t) = art(p.ctx(), &name) {
+                        // No base: repeats lined up from the bottom, so the
+                        // last one ends flush with the column's foot.
+                        let n = shaft.height() / th_.max(1.0);
+                        let v0 = n.ceil() - n;
+                        p.image(
+                            t.id(),
+                            shaft,
+                            Rect::from_min_max(Pos2::new(0.0, v0), Pos2::new(1.0, v0 + n)),
+                            tint,
+                        );
+                    }
+                    if has_cap {
+                        picture(p, cap, &format!("{k}-capital"), tint);
+                    }
+                    // The right-hand column may have a base of its own
+                    // (`<columns>-base-right`), drawn only there, once.
+                    // Without a base it is laid over the last repeat of
+                    // the shaft (a transparent picture, at its own shape).
+                    let own = format!("{k}-base-right");
+                    let own_there = !left && crate::pictures::bytes(&own).is_some();
+                    if has_base {
+                        let base_name = if own_there { own } else { format!("{k}-base") };
+                        picture(p, base, &base_name, tint);
+                    } else if own_there {
+                        let h = w * ratio_of(ui.ctx(), &own, ratio);
+                        let over = Rect::from_min_max(Pos2::new(r.left(), r.bottom() - h), r.max);
+                        picture(p, over, &own, tint);
+                    }
+                }
             });
     }
 }
@@ -117,13 +195,18 @@ pub fn checker(p: &Painter, rect: Rect, th: &Theme) {
         let name = format!("{}-tiles", th.columns);
         if crate::pictures::bytes(&name).is_some() {
             p.rect_filled(rect, 0.0, c(b));
-            tile(
-                p,
-                rect,
-                &name,
-                Vec2::new(160.0, rect.height()),
-                Color32::WHITE,
-            );
+            for (name, a) in crate::mall_life::layers(th, &name, true) {
+                tile(
+                    p,
+                    rect,
+                    &name,
+                    Vec2::new(160.0, rect.height()),
+                    Color32::from_white_alpha((a * 255.0) as u8),
+                );
+            }
+            // Light off a fountain, playing on the glaze.
+            let t = p.ctx().input(|i| i.time);
+            crate::mall_life::fountain(p, rect, t, th.fountain);
             return;
         }
     }
@@ -150,13 +233,10 @@ pub fn meander(p: &Painter, rect: Rect, th: &Theme) {
     }
     p.rect_filled(rect, 0.0, c(th.meander_bg.unwrap_or(th.panel_raised)));
     let h = rect.height();
-    tile(
-        p,
-        rect,
-        &format!("{}-meander", th.columns),
-        Vec2::new(h * 24.0 / 14.0, h),
-        Color32::WHITE,
-    );
+    let name = format!("{}-meander", th.columns);
+    // Repeats at its picture's shape (the Mall ones are 24 by 14).
+    let across = 1.0 / ratio(p.ctx(), &name, 14.0 / 24.0);
+    tile(p, rect, &name, Vec2::new(h * across, h), Color32::WHITE);
     let s = Stroke::new(1.0_f32, c(th.border));
     p.line_segment([rect.left_top(), rect.right_top()], s);
     p.line_segment([rect.left_bottom(), rect.right_bottom()], s);
@@ -168,7 +248,15 @@ pub fn bar(p: &Painter, rect: Rect, th: &Theme) {
         return;
     }
     p.rect_filled(rect, 0.0, c(th.panel_raised));
-    tile(p, rect, &th.bar_picture, Vec2::splat(400.0), Color32::WHITE);
+    for (name, a) in crate::mall_life::layers(th, &th.bar_picture, true) {
+        tile(
+            p,
+            rect,
+            &name,
+            Vec2::splat(400.0),
+            Color32::from_white_alpha((a * 255.0) as u8),
+        );
+    }
 }
 
 /// A two-tone bevel: light above and left, dark below and right (sunken
@@ -222,17 +310,43 @@ pub fn panel(p: &Painter, rect: Rect, th: &Theme) {
     bevel(p, rect, th, false);
 }
 
+/// A theme file's own lane art, or a marker theme's: shown only while the
+/// editor is empty, never under a waveform or clips.
+pub fn own_lane_art(th: &Theme) -> bool {
+    th.lane_art.contains('.') || crate::marker::on(th)
+}
+
+/// The editor's art behind what the editor shows: `area` is the editor's
+/// own rect (below its tab bar), painted just after its ground and before
+/// any waveform or clip, so the art never covers them. `empty`: nothing
+/// open, where a theme file's own art may show too.
+pub fn editor_art(p: &Painter, area: Rect, th: &Theme, empty: bool) {
+    if !empty && own_lane_art(th) {
+        return;
+    }
+    let card = Rect::from_min_max(Pos2::new(area.left(), area.top() - 26.0), area.max);
+    lane_art(p, card, th);
+}
+
 /// The sun and palm (or moon) behind the editor's lanes: top right, faint.
 pub fn lane_art(p: &Painter, editor: Rect, th: &Theme) {
     if th.lane_art.is_empty() || editor.width() < 420.0 || editor.height() < 200.0 {
         return;
     }
-    let size = Vec2::new(260.0, 220.0);
+    let size = Vec2::new(320.0, 220.0);
     let r = Rect::from_min_size(
         Pos2::new(editor.right() - 40.0 - size.x, editor.top() + 16.0 + 26.0),
         size,
     );
-    picture(p, r, &th.lane_art, Color32::from_white_alpha(110));
+    // A live theme (or a held phase): the day and night pictures cross-fade
+    // in the same place. They share the disc and the palm, so offsetting
+    // them (the sun sinking, the moon rising) showed both, doubled.
+    for (name, a) in crate::mall_life::layers(th, &th.lane_art, false) {
+        picture(p, r, &name, Color32::from_white_alpha((110.0 * a) as u8));
+    }
+    // Pastel confetti drifting over it.
+    let t = p.ctx().input(|i| i.time);
+    crate::mall_life::confetti(p, editor.shrink(2.0), th, t, th.confetti);
 }
 
 /// Text with a soft neon halo when the theme has one.
@@ -280,18 +394,41 @@ pub fn title(ui: &mut egui::Ui, th: &Theme) -> bool {
         let r = Rect::from_center_size(r.center(), size);
         // The glow may reach over the bar's edges.
         let p = ui.painter().with_clip_rect(ui.ctx().screen_rect());
+        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        if th.neon_life > 0.0 {
+            // It hums, and now and then a letter stutters (mall_life.rs).
+            let now = ui.ctx().input(|i| i.time);
+            let levels = crate::mall_life::letter_levels(now, th.neon_life);
+            let k = crate::mall_life::hum(now, th.neon_life);
+            for (name, a) in crate::mall_life::layers(th, &th.title_picture, false) {
+                let Some(bytes) = neon_bytes(&name) else {
+                    continue;
+                };
+                let tex = crate::mall_life::sign(ui.ctx(), &name, bytes, &levels)
+                    .or_else(|| neon_sign(ui.ctx(), &name));
+                if let Some(tex) = tex {
+                    let v = (k * a * 255.0) as u8;
+                    p.image(
+                        tex.id(),
+                        r,
+                        uv,
+                        Color32::from_rgba_premultiplied(v, v, v, v),
+                    );
+                }
+            }
+            return true;
+        }
         // The gas breathes, slowly and barely.
         let fx: Option<crate::hud::Fx> = ui.ctx().data(|d| d.get_temp(egui::Id::new("af2-fx")));
         let k = fx.map_or(1.0, |f| {
             0.96 + 0.04 * (f.t * 1.7).sin() * (f.t * 0.43).cos()
         });
-        let v = (k * 255.0) as u8;
-        p.image(
-            t.id(),
-            r,
-            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-            Color32::from_rgba_premultiplied(v, v, v, v),
-        );
+        for (name, a) in crate::mall_life::layers(th, &th.title_picture, false) {
+            if let Some(t) = neon_sign(ui.ctx(), &name) {
+                let v = (k * a * 255.0) as u8;
+                p.image(t.id(), r, uv, Color32::from_rgba_premultiplied(v, v, v, v));
+            }
+        }
         return true;
     }
     if !th.title_picture.is_empty() {
@@ -353,14 +490,7 @@ const NEON_SPILL_Y: f32 = 13.0;
 /// The Mall Pastel '95 neon signs (`scripts/make-mall-neon.py`), decoded
 /// once and kept on the GPU. Mipmapped, so the 4x picture shrinks cleanly.
 pub fn neon_sign(ctx: &egui::Context, name: &str) -> Option<egui::TextureHandle> {
-    let bytes: &'static [u8] = match name {
-        "mall-day-neon" => include_bytes!("../../assets/themes/mall-day-neon.png"),
-        "mall-night-neon" => include_bytes!("../../assets/themes/mall-night-neon.png"),
-        // The splash's, four times finer.
-        "mall-day-neon-big" => include_bytes!("../../assets/themes/mall-day-neon-big.png"),
-        "mall-night-neon-big" => include_bytes!("../../assets/themes/mall-night-neon-big.png"),
-        _ => return None,
-    };
+    let bytes = neon_bytes(name)?;
     let id = egui::Id::new(("af2-neon", name));
     if let Some(t) = ctx.data(|d| d.get_temp::<Option<egui::TextureHandle>>(id)) {
         return t;
@@ -379,6 +509,18 @@ pub fn neon_sign(ctx: &egui::Context, name: &str) -> Option<egui::TextureHandle>
     });
     ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
     tex
+}
+
+/// The neon sign pictures' bytes.
+fn neon_bytes(name: &str) -> Option<&'static [u8]> {
+    Some(match name {
+        "mall-day-neon" => include_bytes!("../../assets/themes/mall-day-neon.png"),
+        "mall-night-neon" => include_bytes!("../../assets/themes/mall-night-neon.png"),
+        // The splash's, four times finer.
+        "mall-day-neon-big" => include_bytes!("../../assets/themes/mall-day-neon-big.png"),
+        "mall-night-neon-big" => include_bytes!("../../assets/themes/mall-night-neon-big.png"),
+        _ => return None,
+    })
 }
 
 /// The theme's line at the right of the status bar.
@@ -639,7 +781,10 @@ fn read_cjk_font() -> Option<(Vec<u8>, u32)> {
         ("/System/Library/Fonts/Hiragino Sans GB.ttc", 0),
         ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 0),
         ("/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", 0),
-        ("/usr/share/fonts/google-noto-sans-cjk-fonts/NotoSansCJK-Regular.ttc", 0),
+        (
+            "/usr/share/fonts/google-noto-sans-cjk-fonts/NotoSansCJK-Regular.ttc",
+            0,
+        ),
     ];
     candidates
         .into_iter()

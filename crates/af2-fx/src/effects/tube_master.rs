@@ -316,15 +316,35 @@ impl History {
     }
     #[inline]
     fn dot(&self, taps: &[f32]) -> f32 {
-        self.buf[self.pos..self.pos + taps.len()]
-            .iter()
-            .zip(taps)
-            .map(|(a, b)| a * b)
-            .sum()
+        dot(&self.buf[self.pos..self.pos + taps.len()], taps)
     }
     fn clear(&mut self) {
         self.buf.fill(0.0);
     }
+}
+
+/// `a . b`, summed in eight lanes. A single running sum waits on the
+/// last add every step, so the compiler cannot spread it across the
+/// vector unit (float adds may not be reordered); eight sums can, which
+/// makes these filters' dot products several times faster. The result
+/// differs from a straight sum only in rounding (about 1e-7 of it).
+#[inline]
+fn dot(a: &[f32], b: &[f32]) -> f32 {
+    let n = a.len().min(b.len());
+    let (a, b) = (&a[..n], &b[..n]);
+    let mut acc = [0.0f32; 8];
+    let (ac, ar) = a.as_chunks::<8>();
+    let (bc, br) = b.as_chunks::<8>();
+    for (x, y) in ac.iter().zip(bc) {
+        for k in 0..8 {
+            acc[k] += x[k] * y[k];
+        }
+    }
+    let mut tail = 0.0f32;
+    for (x, y) in ar.iter().zip(br) {
+        tail += x * y;
+    }
+    ((acc[0] + acc[4]) + (acc[1] + acc[5])) + ((acc[2] + acc[6]) + (acc[3] + acc[7])) + tail
 }
 
 /// One channel's filter memories for a stage.
@@ -855,11 +875,12 @@ impl TubeMaster {
                     d = hp;
                 }
                 let m = d.abs();
-                chan.env = if m > chan.env {
+                // Envelopes that have died away are zero, not denormals.
+                chan.env = super::flush(if m > chan.env {
                     chan.env + (m - chan.env) * self.env_rise
                 } else {
                     chan.env * self.env_fall
-                };
+                });
                 let lv = 20.0 * chan.env.max(1e-6).log10();
                 self.level[c] = lv;
                 loudest = loudest.max(lv);
@@ -878,13 +899,17 @@ impl TubeMaster {
                     let coef = self.rel_fast + (self.rel_slow - self.rel_fast) * chan.memory;
                     chan.gr = target + (chan.gr - target) * coef;
                 }
+                chan.gr = super::flush(chan.gr);
                 let busy = if chan.gr > 2.0 { 1.0 } else { 0.0 };
-                chan.memory += (busy - chan.memory)
-                    * if busy > chan.memory {
-                        self.mem_up
-                    } else {
-                        self.mem_down
-                    };
+                chan.memory = super::flush(
+                    chan.memory
+                        + (busy - chan.memory)
+                            * if busy > chan.memory {
+                                self.mem_up
+                            } else {
+                                self.mem_down
+                            },
+                );
                 let g = 10f32.powf(-chan.gr / 20.0) * out;
                 let shape = |v: f32| -> f32 {
                     // Driven into the valve, then brought back down, so
@@ -1008,6 +1033,24 @@ mod tests {
     use std::f32::consts::TAU;
 
     const SR: u32 = 48_000;
+
+    #[test]
+    fn the_lane_dot_product_is_the_straight_sum() {
+        let mut x = 0x1234_5678u32;
+        let mut r = || {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x as f32 / u32::MAX as f32 - 0.5
+        };
+        for n in [0usize, 1, 7, 8, 9, 33, 48, 95, 200] {
+            let a: Vec<f32> = (0..n).map(|_| r()).collect();
+            let b: Vec<f32> = (0..n).map(|_| r()).collect();
+            let want: f64 = a.iter().zip(&b).map(|(p, q)| f64::from(*p) * f64::from(*q)).sum();
+            let scale: f64 = a.iter().zip(&b).map(|(p, q)| f64::from((p * q).abs())).sum();
+            assert!((f64::from(dot(&a, &b)) - want).abs() <= 1e-6 * scale.max(1e-30), "{n}");
+        }
+    }
 
     fn params(set: &[(&str, f64)]) -> Params {
         let pairs: Vec<(String, f64)> = set.iter().map(|(k, v)| (k.to_string(), *v)).collect();

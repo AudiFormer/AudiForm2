@@ -17,7 +17,9 @@
 //! Discrimination: how strict the match is. Advanced holds the FFT size.
 
 use egui::epaint::{Mesh, Vertex, WHITE_UV};
-use egui::{pos2, vec2, Align2, Color32, FontId, Pos2, Rect, RichText, Rounding, Sense, Shape, Stroke};
+use egui::{
+    pos2, vec2, Align2, Color32, FontId, Pos2, Rect, RichText, Rounding, Sense, Shape, Stroke,
+};
 
 use super::layout::{self, GAP, GAP_S, KNOB};
 use super::parts;
@@ -37,7 +39,12 @@ const LOOK: Look = Look {
 const EXTRACT: [&str; 5] = ["Center", "Left", "Right", "Surround", "Custom"];
 const CUSTOM: usize = 4;
 /// The named frequency ranges (Hz), as the effect has them.
-const RANGE_HZ: [(f64, f64); 4] = [(20.0, 20_000.0), (20.0, 250.0), (90.0, 10_000.0), (160.0, 12_000.0)];
+const RANGE_HZ: [(f64, f64); 4] = [
+    (20.0, 20_000.0),
+    (20.0, 250.0),
+    (90.0, 10_000.0),
+    (160.0, 12_000.0),
+];
 
 /// The face's width inside the plate's margin.
 const FACE_W: f32 = 520.0;
@@ -131,7 +138,10 @@ fn sub_text(extract: usize, pan: f64, phase: f64, lo: f64, hi: f64) -> String {
             pan.round(),
             phase.round()
         ),
-        k => format!("{} of the mix", EXTRACT.get(k).copied().unwrap_or("center").to_lowercase()),
+        k => format!(
+            "{} of the mix",
+            EXTRACT.get(k).copied().unwrap_or("center").to_lowercase()
+        ),
     };
     format!("{what} · {} to {}", hz(lo), hz(hi))
 }
@@ -159,7 +169,11 @@ pub fn panel(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
                         .extra_letter_spacing(1.4)
                         .color(c(th.accent)),
                 );
-                ui.label(RichText::new(sub_text(extract, pan, phase, lo, hi)).size(11.0).color(ca(th.text, 150)));
+                ui.label(
+                    RichText::new(sub_text(extract, pan, phase, lo, hi))
+                        .size(11.0)
+                        .color(ca(th.text, 150)),
+                );
             });
             rule(ui, &th, w, 77);
             ui.add_space(GAP_S);
@@ -238,8 +252,10 @@ pub fn panel(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
 /// A thin lit line across the face.
 fn rule(ui: &mut egui::Ui, th: &Theme, w: f32, alpha: u8) {
     let (r, _) = ui.allocate_exact_size(vec2(w, 1.0), Sense::hover());
-    ui.painter()
-        .line_segment([r.left_center(), r.right_center()], Stroke::new(1.0_f32, ca(th.accent, alpha)));
+    ui.painter().line_segment(
+        [r.left_center(), r.right_center()],
+        Stroke::new(1.0_f32, ca(th.accent, alpha)),
+    );
 }
 
 fn hint(ui: &mut egui::Ui, th: &Theme, w: f32, text: &str) {
@@ -249,7 +265,15 @@ fn hint(ui: &mut egui::Ui, th: &Theme, w: f32, text: &str) {
 
 /// The stage seen from above, with the light to drag.
 #[allow(clippy::too_many_arguments)]
-fn stage(ui: &mut egui::Ui, fx: &mut Fx, th: &Theme, size: egui::Vec2, extract: usize, pan: f64, phase: f64) {
+fn stage(
+    ui: &mut egui::Ui,
+    fx: &mut Fx,
+    th: &Theme,
+    size: egui::Vec2,
+    extract: usize,
+    pan: f64,
+    phase: f64,
+) {
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let s = (rect.width() / SW).min(rect.height() / SH);
     let origin = rect.center() - vec2(SW, SH) * s / 2.0;
@@ -271,10 +295,19 @@ fn stage(ui: &mut egui::Ui, fx: &mut Fx, th: &Theme, size: egui::Vec2, extract: 
     // Rings and rays.
     let thin = Stroke::new(s, ca(th.accent, 31));
     for k in [0.35, 0.6, 0.85] {
-        p.add(Shape::line(arc_pts(RAD * k, -REACH, REACH).into_iter().map(at).collect(), thin));
+        p.add(Shape::line(
+            arc_pts(RAD * k, -REACH, REACH)
+                .into_iter()
+                .map(at)
+                .collect(),
+            thin,
+        ));
     }
     for a in [-70.0, -35.0, 0.0, 35.0, 70.0] {
-        p.line_segment([at(pos2(CX, CY)), at(pt(a, RAD))], Stroke::new(s, ca(th.accent, 26)));
+        p.line_segment(
+            [at(pos2(CX, CY)), at(pt(a, RAD))],
+            Stroke::new(s, ca(th.accent, 26)),
+        );
     }
     // The lit wedge toward the spot (not for sound behind the listener).
     let behind = phase.abs() > 90.0;
@@ -282,15 +315,29 @@ fn stage(ui: &mut egui::Ui, fx: &mut Fx, th: &Theme, size: egui::Vec2, extract: 
         let spread = 6.0 + (fx.get("amp_disc") as f32 / 20.0) * 40.0;
         let a = ang_of(pan as f32);
         let mut pts = vec![at(pos2(CX, CY))];
-        pts.extend(arc_pts(RAD + 16.0, a - spread / 2.0, a + spread / 2.0).into_iter().map(at));
-        let (top, bottom) = pts.iter().fold((f32::MAX, f32::MIN), |(t, b), q| (t.min(q.y), b.max(q.y)));
+        pts.extend(
+            arc_pts(RAD + 16.0, a - spread / 2.0, a + spread / 2.0)
+                .into_iter()
+                .map(at),
+        );
+        let (top, bottom) = pts
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(t, b), q| (t.min(q.y), b.max(q.y)));
         let shade = |y: f32| {
-            let t = if bottom > top { (bottom - y) / (bottom - top) } else { 1.0 };
+            let t = if bottom > top {
+                (bottom - y) / (bottom - top)
+            } else {
+                1.0
+            };
             ca(th.accent, (5.0 + t * 77.0) as u8)
         };
         let mut mesh = Mesh::default();
         for q in &pts {
-            mesh.vertices.push(Vertex { pos: *q, uv: WHITE_UV, color: shade(q.y) });
+            mesh.vertices.push(Vertex {
+                pos: *q,
+                uv: WHITE_UV,
+                color: shade(q.y),
+            });
         }
         for i in 1..pts.len() as u32 - 1 {
             mesh.add_triangle(0, i, i + 1);
@@ -304,9 +351,27 @@ fn stage(ui: &mut egui::Ui, fx: &mut Fx, th: &Theme, size: egui::Vec2, extract: 
     ));
     let font = FontId::proportional(10.0 * s);
     let lab = ca(th.text, 180);
-    p.text(at(pt(-REACH, RAD + 10.0) - vec2(4.0, 0.0)), Align2::RIGHT_CENTER, "L", font.clone(), lab);
-    p.text(at(pt(REACH, RAD + 10.0) + vec2(4.0, 0.0)), Align2::LEFT_CENTER, "R", font.clone(), lab);
-    p.text(at(pos2(CX + 30.0, CY - RAD + 4.0)), Align2::CENTER_BOTTOM, "C", font, lab);
+    p.text(
+        at(pt(-REACH, RAD + 10.0) - vec2(4.0, 0.0)),
+        Align2::RIGHT_CENTER,
+        "L",
+        font.clone(),
+        lab,
+    );
+    p.text(
+        at(pt(REACH, RAD + 10.0) + vec2(4.0, 0.0)),
+        Align2::LEFT_CENTER,
+        "R",
+        font.clone(),
+        lab,
+    );
+    p.text(
+        at(pos2(CX + 30.0, CY - RAD + 4.0)),
+        Align2::CENTER_BOTTOM,
+        "C",
+        font,
+        lab,
+    );
     let head = at(pos2(CX, CY));
     p.circle_filled(head, 7.0 * s, lerp(th.background, th.accent, 0.15));
     p.circle_stroke(head, 7.0 * s, Stroke::new(s, ca(th.text, 153)));
@@ -327,11 +392,19 @@ fn stage(ui: &mut egui::Ui, fx: &mut Fx, th: &Theme, size: egui::Vec2, extract: 
     let core = lerp(th.accent, [255, 255, 255], 0.45);
     p.add(glow(spot, 22.0 * s, core, c(th.accent)));
     p.circle_filled(spot, 5.0 * s, lerp(th.text, [255, 255, 255], 0.6));
-    p.circle_stroke(spot, 5.0 * s, Stroke::new(s, lerp(th.background, [0, 0, 0], 0.4)));
+    p.circle_stroke(
+        spot,
+        5.0 * s,
+        Stroke::new(s, lerp(th.background, [0, 0, 0], 0.4)),
+    );
     if square {
         crate::skin::bevel(&p, rect, th, true);
     } else {
-        p.rect_stroke(rect.shrink(0.5), round, Stroke::new(1.0_f32, ca(th.accent, 46)));
+        p.rect_stroke(
+            rect.shrink(0.5),
+            round,
+            Stroke::new(1.0_f32, ca(th.accent, 46)),
+        );
     }
 
     if resp.is_pointer_button_down_on() {
@@ -354,19 +427,29 @@ fn stage(ui: &mut egui::Ui, fx: &mut Fx, th: &Theme, size: egui::Vec2, extract: 
 /// Points along an arc `r` from the listener, from `a0` to `a1` degrees.
 fn arc_pts(r: f32, a0: f32, a1: f32) -> Vec<Pos2> {
     let n = (((a1 - a0).abs() / 3.0).ceil() as usize).max(2);
-    (0..=n).map(|i| pt(a0 + (a1 - a0) * i as f32 / n as f32, r)).collect()
+    (0..=n)
+        .map(|i| pt(a0 + (a1 - a0) * i as f32 / n as f32, r))
+        .collect()
 }
 
 /// A filled fan (part of an ellipse) shaded from `inner` at its centre to
 /// `outer` at its rim.
 fn fan(centre: Pos2, radii: egui::Vec2, a0: f32, a1: f32, inner: Color32, outer: Color32) -> Shape {
     let mut mesh = Mesh::default();
-    mesh.vertices.push(Vertex { pos: centre, uv: WHITE_UV, color: inner });
+    mesh.vertices.push(Vertex {
+        pos: centre,
+        uv: WHITE_UV,
+        color: inner,
+    });
     let n = 48u32;
     for i in 0..=n {
         let a = (a0 + (a1 - a0) * i as f32 / n as f32).to_radians();
         let pos = centre + vec2(radii.x * a.cos(), radii.y * a.sin());
-        mesh.vertices.push(Vertex { pos, uv: WHITE_UV, color: outer });
+        mesh.vertices.push(Vertex {
+            pos,
+            uv: WHITE_UV,
+            color: outer,
+        });
     }
     for i in 1..=n {
         mesh.add_triangle(0, i, i + 1);
@@ -378,10 +461,17 @@ fn fan(centre: Pos2, radii: egui::Vec2, a0: f32, a1: f32, inner: Color32, outer:
 fn glow(centre: Pos2, r: f32, core: Color32, light: Color32) -> Shape {
     let mut mesh = Mesh::default();
     let n = 40u32;
-    mesh.vertices.push(Vertex { pos: centre, uv: WHITE_UV, color: core.gamma_multiply(0.95) });
-    for (ring, (k, col)) in [(0.6, light.gamma_multiply(0.35)), (1.0, Color32::TRANSPARENT)]
-        .into_iter()
-        .enumerate()
+    mesh.vertices.push(Vertex {
+        pos: centre,
+        uv: WHITE_UV,
+        color: core.gamma_multiply(0.95),
+    });
+    for (ring, (k, col)) in [
+        (0.6, light.gamma_multiply(0.35)),
+        (1.0, Color32::TRANSPARENT),
+    ]
+    .into_iter()
+    .enumerate()
     {
         for i in 0..n {
             let a = std::f32::consts::TAU * i as f32 / n as f32;
@@ -408,23 +498,47 @@ fn glow(centre: Pos2, r: f32, core: Color32, light: Color32) -> Shape {
 
 /// A level fader with its readout under it.
 fn fader(ui: &mut egui::Ui, fx: &mut Fx, th: &Theme, key: &str, name: &str, h: f32) {
-    let Some(ctl) = fx.ctl(key).cloned() else { return };
+    let Some(ctl) = fx.ctl(key).cloned() else {
+        return;
+    };
     let mut v = fx.get(key);
-    let r = parts::vfader(ui, th, &mut v, ctl.min, ctl.max, ctl.default, vec2(24.0, h - 18.0), c(th.accent))
-        .on_hover_text(format!("{}: drag (Shift: fine), wheel, double-click for 0 dB", ctl.name));
+    let r = parts::vfader(
+        ui,
+        th,
+        &mut v,
+        ctl.min,
+        ctl.max,
+        ctl.default,
+        vec2(24.0, h - 18.0),
+        c(th.accent),
+    )
+    .on_hover_text(format!(
+        "{}: drag (Shift: fine), wheel, double-click for 0 dB",
+        ctl.name
+    ));
     if r.changed() {
         fx.set_live(key, v);
     }
     fx.track(&r);
     let text = level_text(fx.get(key), ctl.min);
-    let col = if text == "off" { c(th.meter_high) } else { c(th.accent) };
-    ui.label(RichText::new(format!("{name}: {text}")).size(10.0).color(col));
+    let col = if text == "off" {
+        c(th.meter_high)
+    } else {
+        c(th.accent)
+    };
+    ui.label(
+        RichText::new(format!("{name}: {text}"))
+            .size(10.0)
+            .color(col),
+    );
 }
 
 /// A setting's name and its value box (dimmed and still when `enabled`
 /// is false).
 fn field(ui: &mut egui::Ui, fx: &mut Fx, th: &Theme, key: &str, label: &str, enabled: bool) {
-    let Some(ctl) = fx.ctl(key).cloned() else { return };
+    let Some(ctl) = fx.ctl(key).cloned() else {
+        return;
+    };
     ui.add_enabled_ui(enabled, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
@@ -438,7 +552,16 @@ fn field(ui: &mut egui::Ui, fx: &mut Fx, th: &Theme, key: &str, label: &str, ena
                     widgets::fmt_unit(v, &unit)
                 }
             };
-            let r = widgets::value_box(ui, fx.uid.with(("cce-field", key)), &mut v, ctl.min, ctl.max, ctl.log, FIELD_W, &fmt);
+            let r = widgets::value_box(
+                ui,
+                fx.uid.with(("cce-field", key)),
+                &mut v,
+                ctl.min,
+                ctl.max,
+                ctl.log,
+                FIELD_W,
+                &fmt,
+            );
             if r.changed() {
                 fx.set_live(key, v);
             }
@@ -478,7 +601,14 @@ fn extraction(ui: &mut egui::Ui, fx: &mut Fx, th: &Theme, extract: usize, range:
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 14.0;
-        field(ui, fx, th, "center_freq", "Center frequency", range == RANGE_HZ.len());
+        field(
+            ui,
+            fx,
+            th,
+            "center_freq",
+            "Center frequency",
+            range == RANGE_HZ.len(),
+        );
         field(ui, fx, th, "width", "Width", range == RANGE_HZ.len());
     });
 }
@@ -533,19 +663,40 @@ mod tests {
         assert_eq!(hz(1_500.0), "1.5 kHz");
         assert_eq!(level_text(-48.0, -48.0), "off");
         assert_eq!(level_text(3.0, -48.0), "+3.0 dB");
-        assert_eq!(sub_text(0, 0.0, 0.0, 20.0, 20_000.0), "center of the mix · 20 Hz to 20 kHz");
+        assert_eq!(
+            sub_text(0, 0.0, 0.0, 20.0, 20_000.0),
+            "center of the mix · 20 Hz to 20 kHz"
+        );
     }
 
     #[test]
     fn every_key_used_is_the_effects() {
         let info = af2_fx::effects::center::center_extractor_info();
         for k in [
-            "extract", "phase", "pan", "delay", "range", "center_freq", "width", "bleed", "phase_disc",
-            "amp_disc", "amp_band", "decay", "center", "side", "fft",
+            "extract",
+            "phase",
+            "pan",
+            "delay",
+            "range",
+            "center_freq",
+            "width",
+            "bleed",
+            "phase_disc",
+            "amp_disc",
+            "amp_band",
+            "decay",
+            "center",
+            "side",
+            "fft",
         ] {
             assert!(info.params.iter().any(|p| p.key == k), "{k}");
         }
-        let names = |k: &str| info.params.iter().find(|p| p.key == k).map(|p| p.choices.len());
+        let names = |k: &str| {
+            info.params
+                .iter()
+                .find(|p| p.key == k)
+                .map(|p| p.choices.len())
+        };
         assert_eq!(names("extract"), Some(EXTRACT.len()));
         assert_eq!(names("range"), Some(RANGE_HZ.len() + 1));
     }

@@ -134,14 +134,14 @@ impl Comp {
     #[inline]
     fn run(&mut self, x: f32) -> f32 {
         let level = if self.rms {
-            self.det = x * x + (self.det - x * x) * self.det_c;
+            self.det = super::flush(x * x + (self.det - x * x) * self.det_c);
             10.0 * self.det.max(1e-12).log10()
         } else {
             let a = x.abs();
             self.det = if a > self.det {
                 a
             } else {
-                a + (self.det - a) * self.det_c
+                super::flush(a + (self.det - a) * self.det_c)
             };
             20.0 * self.det.max(1e-6).log10()
         };
@@ -156,7 +156,8 @@ impl Comp {
             t * t / (2.0 * w) * self.ratio_term
         };
         let c = if want > self.gr { self.att } else { self.rel };
-        self.gr = want + (self.gr - want) * c;
+        // A reduction that has died away is zero, not a denormal.
+        self.gr = super::flush(want + (self.gr - want) * c);
         self.gr
     }
 
@@ -202,8 +203,34 @@ impl Line {
 
 // ---- The strip ----
 
+/// The de-esser's and Air's follower coefficients, worked out once for
+/// the rate (they were worked out again, seven `exp`s, every sample).
+#[derive(Clone, Copy)]
+struct Follow {
+    k2: f32,
+    k4: f32,
+    k30: f32,
+    k40: f32,
+    k60: f32,
+    k80: f32,
+}
+
+impl Follow {
+    fn new(rate: f32) -> Self {
+        Follow {
+            k2: coef(0.002, rate),
+            k4: coef(0.004, rate),
+            k30: coef(0.03, rate),
+            k40: coef(0.04, rate),
+            k60: coef(0.06, rate),
+            k80: coef(0.08, rate),
+        }
+    }
+}
+
 pub struct VoxStrip {
     rate: f32,
+    follow: Follow,
     p: Params,
     input: f32,
     output: f32,
@@ -316,6 +343,7 @@ impl VoxStrip {
             fx_trim: 1.0,
             out_env: 0.0,
             out_fall: coef(0.3, r),
+            follow: Follow::new(r),
             gr_show: 0.0,
             meter,
             tick: 0,
@@ -488,12 +516,12 @@ impl VoxStrip {
             let m = (f[0] + f[1]) * 0.5;
             let s = self.ds_band.run(m);
             let b = self.ds_body.run(m);
-            let fast = coef(0.002, self.rate);
-            let slow = coef(0.06, self.rate);
+            let (fast, slow) = (self.follow.k2, self.follow.k60);
             let s2 = s * s;
-            self.ds_env = s2 + (self.ds_env - s2) * if s2 > self.ds_env { fast } else { slow };
+            self.ds_env =
+                super::flush(s2 + (self.ds_env - s2) * if s2 > self.ds_env { fast } else { slow });
             let b2 = b * b;
-            self.ds_body_env = b2 + (self.ds_body_env - b2) * coef(0.03, self.rate);
+            self.ds_body_env = super::flush(b2 + (self.ds_body_env - b2) * self.follow.k30);
             let s_db = 10.0 * self.ds_env.max(1e-12).log10();
             let b_db = 10.0 * self.ds_body_env.max(1e-12).log10();
             // Over the threshold: full strength when the "s" band also
@@ -503,8 +531,13 @@ impl VoxStrip {
             let hiss = if s_db > b_db - 6.0 { 1.0 } else { 0.33 };
             let want = (over * self.ds_ratio * hiss).min(24.0);
             let c = if want > self.ds_gr { fast } else { slow };
-            self.ds_gr = want + (self.ds_gr - want) * c;
-            let g = 10f32.powf(-self.ds_gr / 20.0);
+            self.ds_gr = super::flush(want + (self.ds_gr - want) * c);
+            // No reduction: a gain of 1, exactly what the power gives.
+            let g = if self.ds_gr == 0.0 {
+                1.0
+            } else {
+                10f32.powf(-self.ds_gr / 20.0)
+            };
             // A complementary split: what is left after the low part is the
             // top, so turning only the top down rebuilds exactly at 0 dB.
             for (v, lp) in f.iter_mut().zip(&mut self.ds_split) {
@@ -528,15 +561,15 @@ impl VoxStrip {
             let s = self.air_det.run(m);
             let b = self.air_body.run(m);
             let (s2, b2) = (s * s, b * b);
-            self.air_env = s2 + (self.air_env - s2) * coef(0.004, self.rate);
-            self.air_body_env = b2 + (self.air_body_env - b2) * coef(0.04, self.rate);
+            self.air_env = super::flush(s2 + (self.air_env - s2) * self.follow.k4);
+            self.air_body_env = super::flush(b2 + (self.air_body_env - b2) * self.follow.k40);
             let ratio_db = 10.0 * (self.air_env.max(1e-12) / self.air_body_env.max(1e-12)).log10();
             // Up to 0 dB difference: full air. Above +6 dB: mostly held back.
             let want = 1.0 - ((ratio_db + 0.0) / 6.0).clamp(0.0, 0.8);
             let c = if want < self.air_duck {
-                coef(0.002, self.rate)
+                self.follow.k2
             } else {
-                coef(0.08, self.rate)
+                self.follow.k80
             };
             self.air_duck = want + (self.air_duck - want) * c;
             self.air_duck
@@ -668,7 +701,7 @@ impl Processor for VoxStrip {
             self.out_env = if a > self.out_env {
                 a
             } else {
-                self.out_env * self.out_fall
+                super::flush(self.out_env * self.out_fall)
             };
         }
         self.tick += (buf.len() / 2) as u32;

@@ -87,6 +87,47 @@ impl Plan {
         }
     }
 
+    /// The program's end moved from `old` to `new` while playing at `pos`:
+    /// the plan that follows it, and where to jump (if anywhere), or None
+    /// when nothing in the plan was tied to the old end.
+    ///
+    /// - A stop point at the old end moves to the new one. Plain playback
+    ///   already past a shorter new end plays on to the old one rather
+    ///   than stopping dead.
+    /// - A loop of the whole program (`whole_loop`) ending at the old end
+    ///   now wraps at the new end; a playhead left past a shorter one goes
+    ///   round to the loop's start at once.
+    pub fn follow_end(
+        &self,
+        old: f64,
+        new: f64,
+        pos: f64,
+        whole_loop: bool,
+    ) -> Option<(Option<f64>, Plan)> {
+        if !old.is_finite() || !new.is_finite() || (old - new).abs() < 1e-9 {
+            return None;
+        }
+        let at_old = |x: f64| (x - old).abs() < 1e-9;
+        let mut region = self.region;
+        let mut jump = None;
+        if let Region::Loop { start, end } = region {
+            if whole_loop && at_old(end) {
+                region = Region::Loop { start, end: new };
+                if pos >= new {
+                    jump = Some(start);
+                }
+            }
+        }
+        let mut stop = if at_old(self.stop) { new } else { self.stop };
+        match region {
+            Region::Loop { end, .. } => stop = stop.max(end),
+            _ if stop <= pos => stop = self.stop,
+            _ => {}
+        }
+        let plan = Plan::new(stop, region);
+        (plan != *self || jump.is_some()).then_some((jump, plan))
+    }
+
     /// Plays `d` on from `t`: the position reached, or None when playback
     /// stopped (at the stop point) on the way.
     pub fn advance(&self, mut t: f64, mut d: f64) -> Option<f64> {
@@ -159,6 +200,52 @@ mod tests {
             },
         );
         assert_eq!(p.advance(50.0, 40.0), None);
+    }
+
+    #[test]
+    fn a_whole_program_loop_follows_a_moved_end() {
+        // Looping 0..200 (the whole program); the last clip grows to 300.
+        let p = Plan::new(
+            200.0,
+            Region::Loop {
+                start: 0.0,
+                end: 200.0,
+            },
+        );
+        let (jump, q) = p.follow_end(200.0, 300.0, 150.0, true).unwrap();
+        assert_eq!(jump, None);
+        assert_eq!(
+            q.region,
+            Region::Loop {
+                start: 0.0,
+                end: 300.0
+            }
+        );
+        assert_eq!(q.advance(150.0, 100.0), Some(250.0));
+        assert_eq!(q.advance(150.0, 160.0), Some(10.0));
+        // Shrunk to 120 with the playhead at 150: round to the start now.
+        let (jump, q) = p.follow_end(200.0, 120.0, 150.0, true).unwrap();
+        assert_eq!(jump, Some(0.0));
+        assert_eq!(q.advance(0.0, 130.0), Some(10.0));
+        // A selection loop that happens to end at the end stays put.
+        assert_eq!(
+            p.follow_end(200.0, 300.0, 150.0, false).map(|r| r.1.region),
+            Some(p.region)
+        );
+        // Nothing moved: nothing to do.
+        assert_eq!(p.follow_end(200.0, 200.0, 150.0, true), None);
+    }
+
+    #[test]
+    fn a_stop_at_the_end_follows_a_moved_end() {
+        let p = Plan::new(200.0, Region::None);
+        let (_, q) = p.follow_end(200.0, 300.0, 150.0, false).unwrap();
+        assert_eq!(q.stop, 300.0);
+        // Already past a shorter end: plays on to the old one.
+        assert_eq!(p.follow_end(200.0, 100.0, 150.0, false), None);
+        // A stop at a selection's end is not the program's end.
+        let s = Plan::new(80.0, Region::None);
+        assert_eq!(s.follow_end(200.0, 300.0, 50.0, false), None);
     }
 
     #[test]

@@ -312,7 +312,16 @@ fn sliders(ui: &mut egui::Ui, fx: &mut Fx, th: &Theme, w: f32, n: usize, fc: &[f
                     let r = ui
                         .horizontal(|ui| {
                             ui.add_space((cw - fw) / 2.0);
-                            parts::vfader(ui, th, &mut v, -RANGE, RANGE, 0.0, vec2(fw, FADER_H), lit)
+                            parts::vfader(
+                                ui,
+                                th,
+                                &mut v,
+                                -RANGE,
+                                RANGE,
+                                0.0,
+                                vec2(fw, FADER_H),
+                                lit,
+                            )
                         })
                         .inner;
                     track.get_or_insert(r.rect);
@@ -372,7 +381,11 @@ fn sliders(ui: &mut egui::Ui, fx: &mut Fx, th: &Theme, w: f32, n: usize, fc: &[f
     // Behind: the recess, the lines every 5 dB, the scale, the divider.
     let painter = ui.painter();
     let mut shapes = vec![
-        Shape::rect_filled(frame, 3.0, Color32::from_black_alpha(if th.dark { 77 } else { 22 })),
+        Shape::rect_filled(
+            frame,
+            3.0,
+            Color32::from_black_alpha(if th.dark { 77 } else { 22 }),
+        ),
         Shape::rect_stroke(frame, 3.0, Stroke::new(1.0_f32, ca(th.border, 160))),
     ];
     for d in [15, 10, 5, 0, -5, -10, -15] {
@@ -383,7 +396,11 @@ fn sliders(ui: &mut egui::Ui, fx: &mut Fx, th: &Theme, w: f32, n: usize, fc: &[f
             Stroke::new(1.0_f32, ca(th.text, 15))
         };
         shapes.push(Shape::line_segment([pos2(left, y), pos2(right, y)], stroke));
-        let text = if d > 0 { format!("+{d}") } else { format!("{d}") };
+        let text = if d > 0 {
+            format!("+{d}")
+        } else {
+            format!("{d}")
+        };
         let g = painter.layout_no_wrap(text, FontId::proportional(9.0), c(th.text_dim));
         let at = pos2(left - 4.0 - g.size().x, y - g.size().y / 2.0);
         shapes.push(Shape::galley(at, g, c(th.text_dim)));
@@ -431,7 +448,11 @@ fn out_fader(ui: &mut egui::Ui, th: &Theme, value: &mut f64, size: egui::Vec2) -
     if resp.double_clicked() {
         v = 0.0;
     } else if resp.dragged() {
-        let fine = if ui.input(|i| i.modifiers.shift) { 0.1 } else { 1.0 };
+        let fine = if ui.input(|i| i.modifiers.shift) {
+            0.1
+        } else {
+            1.0
+        };
         v -= f64::from(resp.drag_delta().y) * fine / f64::from(rect.height() - 10.0) * span;
     }
     if resp.hovered() {
@@ -462,7 +483,11 @@ fn out_fader(ui: &mut egui::Ui, th: &Theme, value: &mut f64, size: egui::Vec2) -
     p.rect_stroke(groove, 3.0, Stroke::new(1.0_f32, ca(th.border, 200)));
     let hot = resp.hovered() || resp.dragged();
     let cap = Rect::from_center_size(pos2(rect.center().x, y), vec2(size.x, 10.0));
-    p.rect_filled(cap.translate(vec2(0.0, 1.5)), 2.0, Color32::from_black_alpha(80));
+    p.rect_filled(
+        cap.translate(vec2(0.0, 1.5)),
+        2.0,
+        Color32::from_black_alpha(80),
+    );
     p.rect_filled(
         cap,
         2.0,

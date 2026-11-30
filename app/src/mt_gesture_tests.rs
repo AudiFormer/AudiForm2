@@ -1,0 +1,1134 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (c) The Audiform2 contributors.
+
+//! Multitrack gestures driven by real pointer events through headless
+//! frames: dragging Files panel rows onto tracks (with every theme,
+//! the live ones too), and automation points and clips with lanes shown.
+
+use egui::{pos2, vec2, Event, PointerButton, Pos2, Rect};
+
+use super::{editor, VBAR_W};
+use crate::state::{Mode, State, View};
+use crate::theme::Theme;
+use crate::ui::Caches;
+
+const W: f32 = 1600.0;
+const H: f32 = 900.0;
+/// The Files panel's width, left of the editor, in the drop tests.
+const FILES_W: f32 = 420.0;
+
+fn press(pos: Pos2, pressed: bool) -> Event {
+    Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    }
+}
+
+fn press2(pos: Pos2, pressed: bool) -> Event {
+    Event::PointerButton {
+        pos,
+        button: PointerButton::Secondary,
+        pressed,
+        modifiers: Default::default(),
+    }
+}
+
+/// A headless window drawing the Multitrack (beside the Files panel when
+/// `files`), the theme kept up as the app does each frame (a live theme
+/// blended by the clock and applied when it changes).
+struct Win {
+    ctx: egui::Context,
+    caches: Caches,
+    live: crate::mall_life::Live,
+    files: bool,
+    /// Apply the theme on every frame (as when a live theme moves on).
+    reapply: bool,
+    /// The texts drawn last frame and where.
+    texts: Vec<(String, Rect)>,
+    t: f64,
+    /// The keys held (Shift, Ctrl) in every frame.
+    mods: egui::Modifiers,
+    /// The shapes drawn last frame, flattened, each with its clip rect.
+    shapes: Vec<(Rect, egui::Shape)>,
+}
+
+impl Win {
+    fn new(files: bool) -> Win {
+        Win {
+            ctx: egui::Context::default(),
+            caches: Caches::default(),
+            live: Default::default(),
+            files,
+            reapply: false,
+            texts: Vec::new(),
+            t: 0.0,
+            mods: Default::default(),
+            shapes: Vec::new(),
+        }
+    }
+
+    fn frame(&mut self, st: &mut State, events: Vec<Event>) {
+        // Frames a sixtieth of a second apart, as on screen.
+        self.t += 1.0 / 60.0;
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(W, H))),
+            events,
+            time: Some(self.t),
+            modifiers: self.mods,
+            ..Default::default()
+        };
+        let files = self.files;
+        let reapply = self.reapply;
+        let caches = &mut self.caches;
+        let live = &mut self.live;
+        let out = self.ctx.run(input, |ctx| {
+            if st.theme_changed {
+                st.theme.apply(ctx);
+                st.theme_changed = false;
+            }
+            let themes = std::mem::take(&mut st.themes);
+            if live.step(&mut st.theme, &themes) || reapply {
+                st.theme.apply(ctx);
+            }
+            st.themes = themes;
+            if files {
+                egui::SidePanel::left("files")
+                    .exact_width(FILES_W)
+                    .resizable(false)
+                    .frame(egui::Frame::none())
+                    .show(ctx, |ui| crate::files_panel::files(ui, st));
+            }
+            egui::CentralPanel::default()
+                .frame(egui::Frame::none())
+                .show(ctx, |ui| editor(ui, st, caches));
+        });
+        let mut texts = Vec::new();
+        fn walk(s: &egui::Shape, out: &mut Vec<(String, Rect)>) {
+            match s {
+                egui::Shape::Text(t) => out.push((
+                    t.galley.text().to_string(),
+                    t.galley.rect.translate(t.pos.to_vec2()),
+                )),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        for c in &out.shapes {
+            walk(&c.shape, &mut texts);
+        }
+        self.texts = texts;
+        fn flat(clip: Rect, s: &egui::Shape, out: &mut Vec<(Rect, egui::Shape)>) {
+            match s {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| flat(clip, s, out)),
+                s => out.push((clip, s.clone())),
+            }
+        }
+        let mut shapes = Vec::new();
+        for c in &out.shapes {
+            flat(c.clip_rect, &c.shape, &mut shapes);
+        }
+        self.shapes = shapes;
+    }
+
+    fn find(&self, t: &str) -> Option<Pos2> {
+        self.texts.iter().find(|x| x.0 == t).map(|x| x.1.center())
+    }
+
+    /// Presses at `from`, moves there in `steps` steps and lets go.
+    fn drag(&mut self, st: &mut State, from: Pos2, to: Pos2, steps: usize) {
+        self.frame(st, vec![Event::PointerMoved(from)]);
+        self.frame(st, vec![press(from, true)]);
+        for k in 1..=steps {
+            let p = from + (to - from) * (k as f32 / steps as f32);
+            self.frame(st, vec![Event::PointerMoved(p)]);
+        }
+        self.frame(st, vec![press(to, false)]);
+        self.frame(st, vec![]);
+    }
+
+    /// The lanes' left edge, width and top.
+    fn lanes(&self, st: &State) -> (f32, f32, f32) {
+        let left = if self.files { FILES_W } else { 0.0 } + st.prefs.header_w;
+        let metro = if st.session.tempo.metronome {
+            crate::track_views::METRO_H
+        } else {
+            0.0
+        };
+        (
+            left,
+            W - left - VBAR_W,
+            crate::overview::STRIP_H + 22.0 + metro,
+        )
+    }
+}
+
+/// A Multitrack state with a session open and a 4 s file open.
+fn mt_state() -> State {
+    let mut st = State::new();
+    st.mode = Mode::Multitrack;
+    st.prefs.snap_ruler = false;
+    st.session_view = View {
+        start: 0.0,
+        len: 10.0,
+    };
+    st
+}
+
+fn add_file(st: &mut State, name: &str, secs: usize) -> crate::state::DocId {
+    let mut b = af2_core::AudioBuffer::new(8_000, 1, 8_000 * secs);
+    for (i, s) in b.channels[0].iter_mut().enumerate() {
+        *s = ((i % 50) as f32 / 50.0 - 0.5) * 0.3;
+    }
+    st.add_doc(name.into(), None, b)
+}
+
+/// Drags the Files panel row of a file onto the lanes, with `theme`
+/// applied (and, when `reapply`, the theme applied again on every frame,
+/// as a live theme does when the sun moves on mid-drag); returns how many
+/// clips the session has after.
+fn drop_file_with(theme: Theme, reapply: bool) -> usize {
+    let mut st = mt_state();
+    add_file(&mut st, "drop-me.wav", 2);
+    let name = theme.name.clone();
+    st.theme = theme;
+    st.theme_changed = true;
+    let mut w = Win::new(true);
+    w.reapply = reapply;
+    for _ in 0..3 {
+        w.frame(&mut st, vec![]);
+    }
+    let row = w
+        .find("drop-me.wav")
+        .unwrap_or_else(|| panic!("{name}: the file's row is listed"));
+    let (left, width, top) = w.lanes(&st);
+    let to = pos2(left + width * 0.3, top + st.session.tracks[0].height * 0.5);
+    w.drag(&mut st, row, to, 12);
+    for _ in 0..3 {
+        st.finish_batches();
+        w.frame(&mut st, vec![]);
+    }
+    st.session.tracks.iter().map(|t| t.clips.len()).sum()
+}
+
+#[test]
+fn a_files_panel_row_dropped_on_a_track_lands_as_a_clip_with_every_theme() {
+    let mut themes = vec![Theme::mall_pastel_95_live()];
+    themes.extend(State::new().themes.iter().cloned());
+    let mut failed = Vec::new();
+    for th in themes {
+        let name = th.name.clone();
+        if drop_file_with(th.clone(), false) != 1 {
+            failed.push(name.clone());
+        }
+        if drop_file_with(th, true) != 1 {
+            failed.push(format!("{name} (applied mid-drag)"));
+        }
+    }
+    assert!(failed.is_empty(), "no clip landed with: {failed:?}");
+}
+
+// ------------------------------------------------------------ automation lanes
+
+/// One audio track, 120 high, playing a 4 s clip from 2 s (of a 10 s
+/// view); its volume lane shown over its clips when `lanes`.
+fn lane_state(lanes: bool) -> (State, af2_core::ClipId) {
+    let mut st = mt_state();
+    let doc = add_file(&mut st, "take.wav", 8);
+    let t = st.add_track_kind(af2_core::TrackKind::Audio);
+    st.session.tracks.retain(|x| x.id == t);
+    st.place_doc(doc, t, 2.0);
+    let id = st.session.tracks[0].clips[0].id;
+    {
+        let c = &mut st.session.tracks[0].clips[0];
+        c.length = 4.0;
+        c.fade_in = 0.0;
+        c.fade_out = 0.0;
+    }
+    st.session.tracks[0].height = 120.0;
+    st.selected_track = Some(t);
+    if lanes {
+        st.add_lane(0, af2_core::automation::LaneTarget::Volume);
+    }
+    st.selected_clip = None;
+    (st, id)
+}
+
+/// Where the track lane draws (seconds, fraction of its range up) on the
+/// first row.
+fn lane_at(w: &Win, st: &State, t: f64, frac: f32) -> Pos2 {
+    let (left, width, top) = w.lanes(st);
+    let (a, b) = (top + 6.0, top + 120.0 - 6.0);
+    pos2(left + width * (t / 10.0) as f32, b - frac * (b - a))
+}
+
+fn volume_of(frac: f32) -> f64 {
+    let (lo, hi) = af2_core::automation::LaneTarget::Volume.range();
+    lo + (hi - lo) * frac as f64
+}
+
+fn ready(st: &mut State) -> Win {
+    let mut w = Win::new(false);
+    for _ in 0..3 {
+        w.frame(st, vec![]);
+    }
+    w
+}
+
+fn clip_start(st: &State, id: af2_core::ClipId) -> f64 {
+    let (ti, ci) = st.session.find_clip(id).unwrap();
+    st.session.tracks[ti].clips[ci].start
+}
+
+#[test]
+fn a_press_and_drag_on_empty_lane_space_adds_a_point_and_drags_it_as_one_step() {
+    let (mut st, _) = lane_state(true);
+    let mut w = ready(&mut st);
+    let v0 = st.session_version;
+    // Past the clip's end (6 s): empty lane space.
+    let from = lane_at(&w, &st, 7.0, 0.2);
+    let to = lane_at(&w, &st, 8.0, 0.55);
+    w.frame(&mut st, vec![Event::PointerMoved(from)]);
+    w.frame(&mut st, vec![press(from, true)]);
+    assert_eq!(
+        st.session.tracks[0].lanes[0].points.len(),
+        1,
+        "the press itself adds the point"
+    );
+    for k in 1..=8 {
+        let p = from + (to - from) * (k as f32 / 8.0);
+        w.frame(&mut st, vec![Event::PointerMoved(p)]);
+        assert_eq!(st.session_version, v0, "nothing rebuilt while dragging");
+    }
+    w.frame(&mut st, vec![press(to, false)]);
+    w.frame(&mut st, vec![]);
+    let pts = &st.session.tracks[0].lanes[0].points;
+    assert_eq!(pts.len(), 1, "{pts:?}");
+    assert!((pts[0].time - 8.0).abs() < 0.03, "{pts:?}");
+    assert!((pts[0].value - volume_of(0.55)).abs() < 0.8, "{pts:?}");
+    assert_eq!(st.session_version, v0 + 1, "one step, on release");
+    assert_eq!(
+        st.session_history.undo_label(),
+        Some("Add Automation Point")
+    );
+}
+
+#[test]
+fn a_point_is_grabbed_a_few_pixels_off_and_follows_without_jumping() {
+    let (mut st, id) = lane_state(true);
+    st.session.tracks[0].lanes[0]
+        .points
+        .push(af2_core::automation::LanePoint {
+            time: 4.0,
+            value: volume_of(0.3),
+            curve: af2_core::automation::Curve::Linear,
+        });
+    let mut w = ready(&mut st);
+    let v0 = st.session_version;
+    // 6 px left of the point, over the clip's body.
+    let at = lane_at(&w, &st, 4.0, 0.3);
+    let from = at - vec2(6.0, 0.0);
+    let to = from + vec2(40.0, -20.0);
+    w.drag(&mut st, from, to, 8);
+    let pts = &st.session.tracks[0].lanes[0].points;
+    assert_eq!(pts.len(), 1, "moved, not added: {pts:?}");
+    let (left, width, _) = w.lanes(&st);
+    let want_t = ((at.x + 40.0 - left) / width * 10.0) as f64;
+    assert!(
+        (pts[0].time - want_t).abs() < 0.02,
+        "{} vs {want_t}",
+        pts[0].time
+    );
+    assert!(pts[0].value > volume_of(0.3), "{pts:?}");
+    assert_eq!(st.session_version, v0 + 1);
+    assert_eq!(
+        st.session_history.undo_label(),
+        Some("Move Automation Point")
+    );
+    assert_eq!(clip_start(&st, id), 2.0, "the clip stays");
+}
+
+#[test]
+fn a_point_at_the_top_edge_wins_over_the_clip_title_bar() {
+    let (mut st, id) = lane_state(true);
+    st.session.tracks[0].lanes[0]
+        .points
+        .push(af2_core::automation::LanePoint {
+            time: 4.0,
+            value: volume_of(1.0),
+            curve: af2_core::automation::Curve::Linear,
+        });
+    let mut w = ready(&mut st);
+    // On the clip's title bar, 3 px above the point's centre.
+    let at = lane_at(&w, &st, 4.0, 1.0);
+    let from = at - vec2(0.0, 3.0);
+    let to = lane_at(&w, &st, 4.0, 0.3) - vec2(0.0, 3.0);
+    w.drag(&mut st, from, to, 8);
+    let p = st.session.tracks[0].lanes[0].points[0];
+    assert!((p.value - volume_of(0.3)).abs() < 1.0, "{p:?}");
+    assert_eq!(clip_start(&st, id), 2.0, "the clip stays");
+}
+
+#[test]
+fn with_lanes_shown_a_clip_moves_by_its_title_bar_and_its_body() {
+    let (mut st, id) = lane_state(true);
+    let mut w = ready(&mut st);
+    let (left, width, top) = w.lanes(&st);
+    let x_of = |t: f64| left + width * (t / 10.0) as f32;
+    // By the title bar: 3 s to 4 s.
+    w.drag(
+        &mut st,
+        pos2(x_of(3.0), top + 8.0),
+        pos2(x_of(4.0), top + 8.0),
+        8,
+    );
+    let s = clip_start(&st, id);
+    assert!((s - 3.0).abs() < 0.03, "by the title: {s}");
+    // By the body, low down, away from the lane's line (at 0 dB).
+    w.drag(
+        &mut st,
+        pos2(x_of(5.0), top + 95.0),
+        pos2(x_of(4.0), top + 95.0),
+        8,
+    );
+    let s = clip_start(&st, id);
+    assert!((s - 2.0).abs() < 0.03, "by the body: {s}");
+    assert!(
+        st.session.tracks[0].lanes[0].points.is_empty(),
+        "no point was added"
+    );
+}
+
+/// The clip body's height for `db` on the first row (clip lines).
+fn clip_y(top: f32, db: f64) -> f32 {
+    let (b0, b1) = (top + 21.0, top + 120.0 - 7.0);
+    let (lo, hi) = af2_core::automation::LaneTarget::Volume.range();
+    b1 - ((db - lo) / (hi - lo)) as f32 * (b1 - b0)
+}
+
+#[test]
+fn a_press_on_a_clip_line_adds_a_point_and_drags_it_without_rebuilding_each_frame() {
+    let (mut st, id) = lane_state(false);
+    st.prefs.clip_lines = true;
+    let mut w = ready(&mut st);
+    let (left, width, top) = w.lanes(&st);
+    let x_of = |t: f64| left + width * (t / 10.0) as f32;
+    // The clip's volume line rests at 0 dB, in its body under the title.
+    let from = pos2(x_of(3.0), clip_y(top, 0.0));
+    let to = pos2(x_of(4.0), clip_y(top, -30.0));
+    let v0 = st.session_version;
+    w.frame(&mut st, vec![Event::PointerMoved(from)]);
+    w.frame(&mut st, vec![press(from, true)]);
+    for k in 1..=8 {
+        let p = from + (to - from) * (k as f32 / 8.0);
+        w.frame(&mut st, vec![Event::PointerMoved(p)]);
+        assert_eq!(st.session_version, v0, "nothing rebuilt while dragging");
+    }
+    w.frame(&mut st, vec![press(to, false)]);
+    w.frame(&mut st, vec![]);
+    assert_eq!(clip_start(&st, id), 2.0, "the clip stays");
+    let (ti, ci) = st.session.find_clip(id).unwrap();
+    let c = &st.session.tracks[ti].clips[ci];
+    let lane = c
+        .props
+        .lanes
+        .iter()
+        .find(|l| l.target == af2_core::automation::LaneTarget::Volume)
+        .expect("the first point made the clip's volume lane");
+    assert_eq!(lane.points.len(), 1, "{:?}", lane.points);
+    assert!(
+        (lane.points[0].time - 2.0).abs() < 0.03,
+        "{:?}",
+        lane.points
+    );
+    assert!(
+        (lane.points[0].value + 30.0).abs() < 1.0,
+        "{:?}",
+        lane.points
+    );
+    assert_eq!(st.session_version, v0 + 1);
+    assert_eq!(
+        st.session_history.undo_label(),
+        Some("Add Clip Automation Point")
+    );
+}
+
+#[test]
+fn a_clip_point_drags_from_a_press_beside_it() {
+    let (mut st, id) = lane_state(false);
+    st.prefs.clip_lines = true;
+    {
+        let c = &mut st.session.tracks[0].clips[0];
+        let mut l = af2_core::automation::Lane::new(af2_core::automation::LaneTarget::Volume);
+        l.points.push(af2_core::automation::LanePoint {
+            time: 1.0,
+            value: -20.0,
+            curve: af2_core::automation::Curve::Linear,
+        });
+        c.props.lanes.push(l);
+    }
+    let mut w = ready(&mut st);
+    let (left, width, top) = w.lanes(&st);
+    let x_of = |t: f64| left + width * (t / 10.0) as f32;
+    // 7 px off the point (at 3 s on the timeline).
+    let from = pos2(x_of(3.0) + 5.0, clip_y(top, -20.0) + 5.0);
+    w.drag(&mut st, from, from + vec2(0.0, 30.0), 6);
+    assert_eq!(clip_start(&st, id), 2.0, "the clip stays");
+    let (ti, ci) = st.session.find_clip(id).unwrap();
+    let p = st.session.tracks[ti].clips[ci].props.lanes[0]
+        .points
+        .clone();
+    assert_eq!(p.len(), 1, "{p:?}");
+    assert!((p[0].time - 1.0).abs() < 0.01, "{p:?}");
+    assert!(p[0].value < -25.0, "{p:?}");
+}
+
+#[test]
+fn lanes_toggle_per_track_and_on_all_tracks() {
+    let mut st = mt_state();
+    let a = st.add_track_kind(af2_core::TrackKind::Audio);
+    let b = st.add_track_kind(af2_core::TrackKind::Midi);
+    st.session.tracks.retain(|x| x.id == a || x.id == b);
+    // No lane yet: the toggle makes a volume lane, shown.
+    st.toggle_lanes(0);
+    assert!(st.shown_lane(0).is_some());
+    assert_eq!(
+        st.session.tracks[0].lanes[0].target,
+        af2_core::automation::LaneTarget::Volume
+    );
+    st.toggle_lanes(0);
+    assert!(st.shown_lane(0).is_none());
+    assert_eq!(st.session.tracks[0].lanes.len(), 1, "hidden, kept");
+    // All tracks: on everywhere, then (one showing) off everywhere.
+    st.toggle_all_lanes();
+    assert!(st.shown_lane(0).is_some() && st.shown_lane(1).is_some());
+    st.toggle_all_lanes();
+    assert!(!st.any_lanes_shown());
+    // L: the selected track's.
+    st.selected_track = Some(b);
+    st.toggle_selected_lanes();
+    assert!(st.shown_lane(1).is_some() && st.shown_lane(0).is_none());
+    use crate::keymap::{Binding, Cmd};
+    assert_eq!(
+        Cmd::ToggleLanes.defaults(),
+        vec![Binding::plain(egui::Key::L)]
+    );
+    assert!(Cmd::ToggleAllLanes.defaults()[0].alt);
+}
+
+#[test]
+fn the_header_lanes_button_toggles_the_lanes() {
+    let (mut st, _) = lane_state(false);
+    let mut w = ready(&mut st);
+    for want in [true, false] {
+        let at = w.find("Lanes").expect("the header's Lanes button");
+        w.frame(&mut st, vec![Event::PointerMoved(at)]);
+        w.frame(&mut st, vec![press(at, true)]);
+        w.frame(&mut st, vec![press(at, false)]);
+        w.frame(&mut st, vec![]);
+        assert_eq!(st.shown_lane(0).is_some(), want);
+    }
+}
+
+// ------------------------------------------------------------ MIDI velocity, stereo, mono
+
+#[test]
+fn midi_velocity_is_hidden_on_clips_unless_switched_on() {
+    let st = State::new();
+    assert!(!st.prefs.midi_velocity_lines, "off by default");
+    let c = af2_core::midi::MidiClip::new(1, "m", 0.0, 4.0);
+    assert!(crate::midi_lanes::default_lines(&c, st.prefs.midi_velocity_lines).is_empty());
+    assert_eq!(
+        crate::midi_lanes::default_lines(&c, true),
+        vec![crate::midi_lanes::MidiLine::Velocity]
+    );
+}
+
+#[test]
+fn the_stereo_items_say_why_they_are_off_in_their_own_text() {
+    use crate::lane_menu::stereo_note;
+    assert!(stereo_note(0, 2).contains("needs a stereo clip"));
+    assert!(stereo_note(0, 0).contains("needs a stereo clip"));
+    assert_eq!(stereo_note(1, 3), " (1 of 3 clips are stereo)");
+    assert_eq!(stereo_note(2, 2), "");
+}
+
+#[test]
+fn mono_input_sums_the_stereo_clips_and_comes_off_again() {
+    let mut st = mt_state();
+    let mono = add_file(&mut st, "mono.wav", 2);
+    let stereo = st.add_doc(
+        "st.wav".into(),
+        None,
+        af2_core::AudioBuffer::new(8_000, 2, 16_000),
+    );
+    let t = st.add_track_kind(af2_core::TrackKind::Audio);
+    st.session.tracks.retain(|x| x.id == t);
+    st.place_doc(mono, t, 0.0);
+    let mono_in = |st: &State| crate::track_views::mono_input(&st.session, &st.session.tracks[0]);
+    assert_eq!(mono_in(&st), None, "nothing to sum on a mono-only track");
+    st.place_doc(stereo, t, 3.0);
+    assert_eq!(mono_in(&st), Some(false));
+    assert!(crate::track_views::set_mono_input(&mut st.session, 0, true));
+    assert_eq!(mono_in(&st), Some(true));
+    // The mono clip is left alone.
+    assert!(st.session.tracks[0].clips[0].props.channel_map.is_none());
+    assert!(crate::track_views::set_mono_input(
+        &mut st.session,
+        0,
+        false
+    ));
+    assert!(st.session.tracks[0]
+        .clips
+        .iter()
+        .all(|c| c.props.channel_map.is_none()));
+}
+
+#[test]
+fn a_right_click_on_a_lane_point_removes_it() {
+    let (mut st, _) = lane_state(true);
+    st.session.tracks[0].lanes[0]
+        .points
+        .push(af2_core::automation::LanePoint {
+            time: 7.0,
+            value: volume_of(0.3),
+            curve: af2_core::automation::Curve::Linear,
+        });
+    let mut w = ready(&mut st);
+    let at = lane_at(&w, &st, 7.0, 0.3) + vec2(4.0, 3.0);
+    w.frame(&mut st, vec![Event::PointerMoved(at)]);
+    w.frame(&mut st, vec![press2(at, true)]);
+    w.frame(&mut st, vec![press2(at, false)]);
+    w.frame(&mut st, vec![]);
+    assert!(st.session.tracks[0].lanes[0].points.is_empty());
+}
+
+// ------------------------------------------------------------ picking points
+
+/// Puts points at `times` (seconds) on the first track's lane, at
+/// `frac` of its range.
+fn put_points(st: &mut State, times: &[f64], frac: f32) {
+    for &t in times {
+        st.session.tracks[0].lanes[0]
+            .points
+            .push(af2_core::automation::LanePoint {
+                time: t,
+                value: volume_of(frac),
+                curve: af2_core::automation::Curve::Linear,
+            });
+    }
+}
+
+/// A click at `at` with `mods` held, then long enough for the next
+/// click not to make a double-click.
+fn click_with(w: &mut Win, st: &mut State, at: Pos2, mods: egui::Modifiers) {
+    w.mods = mods;
+    w.frame(st, vec![Event::PointerMoved(at)]);
+    w.frame(st, vec![press(at, true)]);
+    w.frame(st, vec![press(at, false)]);
+    w.mods = Default::default();
+    for _ in 0..30 {
+        w.frame(st, vec![]);
+    }
+}
+
+/// [`click_with`] on the track lane at `t` seconds, `frac` of its range.
+fn click_lane(w: &mut Win, st: &mut State, t: f64, frac: f32, mods: egui::Modifiers) {
+    let at = lane_at(w, st, t, frac);
+    click_with(w, st, at, mods);
+}
+
+fn lane_times(st: &State) -> Vec<f64> {
+    st.session.tracks[0].lanes[0]
+        .points
+        .iter()
+        .map(|p| p.time)
+        .collect()
+}
+
+fn track_pick(st: &State) -> Vec<usize> {
+    let n = st.session.tracks[0].lanes[0].points.len();
+    let lane = crate::mixing::SelLane::Track(st.session.tracks[0].id, 0);
+    st.mixing.points.picked(lane, n).to_vec()
+}
+
+fn near(a: &[f64], b: &[f64]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() < 0.03)
+}
+
+#[test]
+fn shift_click_picks_a_run_of_lane_points_that_drag_and_delete_as_one() {
+    let (mut st, _) = lane_state(true);
+    put_points(&mut st, &[6.5, 7.0, 7.5, 8.0, 8.5], 0.3);
+    let mut w = ready(&mut st);
+    click_lane(&mut w, &mut st, 7.0, 0.3, Default::default());
+    assert_eq!(track_pick(&st), vec![1]);
+    click_lane(&mut w, &mut st, 8.0, 0.3, egui::Modifiers::SHIFT);
+    assert_eq!(track_pick(&st), vec![1, 2, 3], "both ends and between");
+    // Dragging the middle one moves all three, past the point at 8.5.
+    let v0 = st.session_version;
+    let from = lane_at(&w, &st, 7.5, 0.3);
+    let to = lane_at(&w, &st, 8.75, 0.4);
+    w.frame(&mut st, vec![Event::PointerMoved(from)]);
+    w.frame(&mut st, vec![press(from, true)]);
+    for k in 1..=10 {
+        let p = from + (to - from) * (k as f32 / 10.0);
+        w.frame(&mut st, vec![Event::PointerMoved(p)]);
+        assert_eq!(st.session_version, v0, "nothing rebuilt while dragging");
+    }
+    w.frame(&mut st, vec![press(to, false)]);
+    w.frame(&mut st, vec![]);
+    let t = lane_times(&st);
+    assert!(near(&t, &[6.5, 8.25, 8.5, 8.75, 9.25]), "{t:?}");
+    let pts = &st.session.tracks[0].lanes[0].points;
+    assert!(pts[1].value > volume_of(0.35), "{pts:?}");
+    assert!(
+        (pts[2].value - volume_of(0.3)).abs() < 1e-9,
+        "the still one stays"
+    );
+    assert_eq!(st.session_version, v0 + 1, "one step, on release");
+    assert_eq!(
+        st.session_history.undo_label(),
+        Some("Move Automation Points")
+    );
+    assert_eq!(
+        track_pick(&st),
+        vec![1, 3, 4],
+        "the pick follows the points"
+    );
+    // Delete removes the picked points, not the clip.
+    let clips = st.session.tracks[0].clips.len();
+    st.edit_delete("Delete");
+    assert!(near(&lane_times(&st), &[6.5, 8.5]), "{:?}", lane_times(&st));
+    assert_eq!(st.session.tracks[0].clips.len(), clips);
+    assert_eq!(
+        st.session_history.undo_label(),
+        Some("Remove Automation Points")
+    );
+}
+
+#[test]
+fn ctrl_click_picks_and_drops_points_and_a_press_on_empty_space_starts_afresh() {
+    let (mut st, _) = lane_state(true);
+    put_points(&mut st, &[7.0, 7.5, 8.0], 0.3);
+    let mut w = ready(&mut st);
+    let ctrl = egui::Modifiers::COMMAND;
+    click_lane(&mut w, &mut st, 7.0, 0.3, Default::default());
+    click_lane(&mut w, &mut st, 8.0, 0.3, ctrl);
+    assert_eq!(track_pick(&st), vec![0, 2]);
+    click_lane(&mut w, &mut st, 7.0, 0.3, ctrl);
+    assert_eq!(track_pick(&st), vec![2]);
+    click_lane(&mut w, &mut st, 7.0, 0.3, ctrl);
+    assert_eq!(track_pick(&st), vec![0, 2]);
+    // A plain click on a picked point among others picks just it.
+    click_lane(&mut w, &mut st, 8.0, 0.3, Default::default());
+    assert_eq!(track_pick(&st), vec![2]);
+    // A press on empty lane space still adds a point, picked alone.
+    click_lane(&mut w, &mut st, 9.5, 0.7, Default::default());
+    assert_eq!(st.session.tracks[0].lanes[0].points.len(), 4);
+    assert_eq!(track_pick(&st), vec![3]);
+    // A press elsewhere (the clip's title bar) drops the pick.
+    let (left, width, top) = w.lanes(&st);
+    click_with(
+        &mut w,
+        &mut st,
+        pos2(left + width * 0.3, top + 8.0),
+        Default::default(),
+    );
+    assert!(track_pick(&st).is_empty());
+}
+
+#[test]
+fn one_lane_point_dragged_past_another_lands_on_its_far_side() {
+    let (mut st, _) = lane_state(true);
+    put_points(&mut st, &[7.0, 8.0], 0.3);
+    let mut w = ready(&mut st);
+    let from = lane_at(&w, &st, 7.0, 0.3);
+    let to = lane_at(&w, &st, 8.5, 0.3);
+    w.drag(&mut st, from, to, 10);
+    let t = lane_times(&st);
+    assert!(near(&t, &[8.0, 8.5]), "not stopped at its neighbour: {t:?}");
+    assert_eq!(track_pick(&st), vec![1]);
+    assert_eq!(
+        st.session_history.undo_label(),
+        Some("Move Automation Point")
+    );
+}
+
+#[test]
+fn clip_lane_points_pick_as_a_run_drag_past_others_and_delete() {
+    let (mut st, id) = lane_state(false);
+    st.prefs.clip_lines = true;
+    {
+        let c = &mut st.session.tracks[0].clips[0];
+        let mut l = af2_core::automation::Lane::new(af2_core::automation::LaneTarget::Volume);
+        for t in [0.5, 1.0, 1.5, 2.0] {
+            l.points.push(af2_core::automation::LanePoint {
+                time: t,
+                value: -20.0,
+                curve: af2_core::automation::Curve::Linear,
+            });
+        }
+        c.props.lanes.push(l);
+    }
+    let mut w = ready(&mut st);
+    let (left, width, top) = w.lanes(&st);
+    let x_of = |t: f64| left + width * (t / 10.0) as f32;
+    let y = clip_y(top, -20.0);
+    click_with(&mut w, &mut st, pos2(x_of(2.5), y), Default::default());
+    click_with(&mut w, &mut st, pos2(x_of(3.0), y), egui::Modifiers::SHIFT);
+    let lane_k = crate::mixing::SelLane::Clip(id, 0);
+    assert_eq!(st.mixing.points.picked(lane_k, 4), &[0, 1]);
+    let v0 = st.session_version;
+    w.drag(&mut st, pos2(x_of(3.0), y), pos2(x_of(3.75), y), 10);
+    let (ti, ci) = st.session.find_clip(id).unwrap();
+    let t: Vec<f64> = st.session.tracks[ti].clips[ci].props.lanes[0]
+        .points
+        .iter()
+        .map(|p| p.time)
+        .collect();
+    assert!(near(&t, &[1.25, 1.5, 1.75, 2.0]), "{t:?}");
+    assert_eq!(st.mixing.points.picked(lane_k, 4), &[0, 2]);
+    assert_eq!(st.session_version, v0 + 1);
+    assert_eq!(
+        st.session_history.undo_label(),
+        Some("Move Clip Automation Points")
+    );
+    assert_eq!(clip_start(&st, id), 2.0, "the clip stays");
+    st.edit_delete("Delete");
+    let (ti, ci) = st.session.find_clip(id).expect("the clip is kept");
+    let t: Vec<f64> = st.session.tracks[ti].clips[ci].props.lanes[0]
+        .points
+        .iter()
+        .map(|p| p.time)
+        .collect();
+    assert!(near(&t, &[1.5, 2.0]), "{t:?}");
+}
+
+// ------------------------------------------------------------ header Mono
+
+#[test]
+fn a_midi_track_shows_mono_and_its_menu_at_every_header_height_and_view() {
+    use crate::track_views::HeaderView;
+    let mut missing = Vec::new();
+    for view in [HeaderView::Mix, HeaderView::Routing, HeaderView::Effects] {
+        for h in [40.0, 70.0, 120.0, 220.0] {
+            let mut st = mt_state();
+            let t = st.add_track_kind(af2_core::TrackKind::Midi);
+            st.session.tracks.retain(|x| x.id == t);
+            st.session.tracks[0].name = "Synthy".into();
+            st.session.tracks[0].height = h;
+            st.prefs.header_view = view;
+            let mut w = ready(&mut st);
+            let name = w.find("Synthy").expect("the track's name");
+            let hw = st.prefs.header_w;
+            // Right-click along the top row's keys until a menu offers
+            // Fold to Mono with the MIDI track's Mono Input note.
+            let mut found = false;
+            let mut x = hw - 4.0;
+            while x > hw - 80.0 && !found {
+                let at = pos2(x, name.y);
+                w.frame(&mut st, vec![Event::PointerMoved(at)]);
+                w.frame(&mut st, vec![press2(at, true)]);
+                w.frame(&mut st, vec![press2(at, false)]);
+                w.frame(&mut st, vec![]);
+                found = w.find("Fold to Mono after Effects").is_some()
+                    && w.find("Mono Input (before Effects)").is_some();
+                // Close any menu.
+                w.frame(
+                    &mut st,
+                    vec![Event::Key {
+                        key: egui::Key::Escape,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: Default::default(),
+                    }],
+                );
+                w.frame(&mut st, vec![]);
+                x -= 3.0;
+            }
+            if !found {
+                missing.push(format!("{view:?} at {h}"));
+            }
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "no Mono on the MIDI header: {missing:?}"
+    );
+}
+
+#[test]
+fn the_lanes_dropdown_offers_add_lane_first() {
+    let (mut st, _) = lane_state(true);
+    let mut w = ready(&mut st);
+    let at = w.find("\u{25BE}").expect("the Lanes arrow");
+    w.frame(&mut st, vec![Event::PointerMoved(at)]);
+    w.frame(&mut st, vec![press(at, true)]);
+    w.frame(&mut st, vec![press(at, false)]);
+    w.frame(&mut st, vec![]);
+    let add = w.find("Add Lane").expect("Add Lane in the dropdown");
+    let show = w
+        .find("Show Lanes over the Clips")
+        .expect("Show Lanes in the dropdown");
+    assert!(add.y < show.y, "Add Lane {add:?} above Show Lanes {show:?}");
+}
+
+// ------------------------------------------------------------ lines at the edge
+
+/// A press `dy` points off the track lane's line at `t` seconds, the
+/// line run flat at `frac` (0: bottom, 1: top) of the lane, then dragged
+/// `drag` points down: the lane's points after, and the clip's start.
+fn press_flat_track_line(t: f64, frac: f32, dy: f32, drag: f32) -> (Vec<(f64, f64)>, f64) {
+    let (mut st, id) = lane_state(true);
+    put_points(&mut st, &[0.5, 9.5], frac);
+    let mut w = ready(&mut st);
+    let from = lane_at(&w, &st, t, frac) + vec2(0.0, dy);
+    if drag == 0.0 {
+        click_with(&mut w, &mut st, from, Default::default());
+    } else {
+        w.drag(&mut st, from, from + vec2(0.0, drag), 8);
+    }
+    let pts = st.session.tracks[0].lanes[0]
+        .points
+        .iter()
+        .map(|p| (p.time, p.value))
+        .collect();
+    (pts, clip_start(&st, id))
+}
+
+#[test]
+fn a_press_on_a_track_line_run_along_the_top_or_bottom_adds_a_point_on_it() {
+    let (lo, hi) = af2_core::automation::LaneTarget::Volume.range();
+    let mut failed = Vec::new();
+    // Over the clip (its title bar lies under a line at the top) and on
+    // empty lane space; on the line, just above it and just below it.
+    for (frac, want) in [(1.0, hi), (0.0, lo)] {
+        for t in [4.0, 7.5] {
+            for dy in [-4.0, 0.0, 4.0] {
+                let (pts, start) = press_flat_track_line(t, frac, dy, 0.0);
+                let ok = pts.len() == 3
+                    && (pts[1].0 - t).abs() < 0.03
+                    && (pts[1].1 - want).abs() < 1e-9
+                    && start == 2.0;
+                if !ok {
+                    failed.push(format!("at {frac} t {t} dy {dy}: {pts:?}, clip at {start}"));
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+#[test]
+fn a_press_drag_on_a_topped_out_track_line_adds_a_point_and_drags_it() {
+    let (lo, hi) = af2_core::automation::LaneTarget::Volume.range();
+    // From the top, over the clip's title bar, down to the middle.
+    let (pts, start) = press_flat_track_line(4.0, 1.0, 0.0, 54.0);
+    assert_eq!(pts.len(), 3, "{pts:?}");
+    assert!((pts[1].1 - (lo + hi) / 2.0).abs() < 2.0, "{pts:?}");
+    assert_eq!(start, 2.0, "the clip stays");
+    // From the bottom, up to the middle.
+    let (pts, start) = press_flat_track_line(4.0, 0.0, 0.0, -54.0);
+    assert_eq!(pts.len(), 3, "{pts:?}");
+    assert!((pts[1].1 - (lo + hi) / 2.0).abs() < 2.0, "{pts:?}");
+    assert_eq!(start, 2.0, "the clip stays");
+}
+
+#[test]
+fn a_point_on_a_topped_out_line_still_wins_over_adding() {
+    let (mut st, _) = lane_state(true);
+    put_points(&mut st, &[0.5, 4.0, 9.5], 1.0);
+    let mut w = ready(&mut st);
+    let at = lane_at(&w, &st, 4.0, 1.0) + vec2(4.0, 0.0);
+    w.drag(&mut st, at, at + vec2(0.0, 54.0), 8);
+    let pts = &st.session.tracks[0].lanes[0].points;
+    assert_eq!(pts.len(), 3, "moved, not added: {pts:?}");
+    assert!((pts[1].time - 4.0).abs() < 0.01, "{pts:?}");
+    assert!(pts[1].value < volume_of(0.6), "{pts:?}");
+}
+
+/// [`press_flat_track_line`] for the clip's own volume line (clip lines
+/// on), run flat at `value` dB: the clip lane's points after.
+fn press_flat_clip_line(value: f64, dy: f32, drag: f32) -> (Vec<(f64, f64)>, f64) {
+    let (mut st, id) = lane_state(false);
+    st.prefs.clip_lines = true;
+    {
+        let c = &mut st.session.tracks[0].clips[0];
+        let mut l = af2_core::automation::Lane::new(af2_core::automation::LaneTarget::Volume);
+        for t in [0.5, 3.5] {
+            l.points.push(af2_core::automation::LanePoint {
+                time: t,
+                value,
+                curve: af2_core::automation::Curve::Linear,
+            });
+        }
+        c.props.lanes.push(l);
+    }
+    let mut w = ready(&mut st);
+    let (left, width, top) = w.lanes(&st);
+    let from = pos2(left + width * 0.4, clip_y(top, value) + dy);
+    if drag == 0.0 {
+        click_with(&mut w, &mut st, from, Default::default());
+    } else {
+        w.drag(&mut st, from, from + vec2(0.0, drag), 8);
+    }
+    let (ti, ci) = st.session.find_clip(id).unwrap();
+    let pts = st.session.tracks[ti].clips[ci].props.lanes[0]
+        .points
+        .iter()
+        .map(|p| (p.time, p.value))
+        .collect();
+    (pts, clip_start(&st, id))
+}
+
+#[test]
+fn a_press_on_a_clip_line_run_along_the_top_or_bottom_adds_a_point_on_it() {
+    let (lo, hi) = af2_core::automation::LaneTarget::Volume.range();
+    let mut failed = Vec::new();
+    for want in [hi, lo] {
+        for dy in [-5.0, 0.0, 5.0] {
+            let (pts, start) = press_flat_clip_line(want, dy, 0.0);
+            let ok = pts.len() == 3
+                && (pts[1].0 - 2.0).abs() < 0.03
+                && (pts[1].1 - want).abs() < 1e-9
+                && start == 2.0;
+            if !ok {
+                failed.push(format!("at {want} dy {dy}: {pts:?}, clip at {start}"));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+    // Press-drag from the top down, and from the bottom up.
+    for (want, drag) in [(hi, 46.0), (lo, -46.0)] {
+        let (pts, start) = press_flat_clip_line(want, 0.0, drag);
+        assert_eq!(pts.len(), 3, "{pts:?}");
+        assert!((pts[1].1 - (lo + hi) / 2.0).abs() < 2.0, "{pts:?}");
+        assert_eq!(start, 2.0, "the clip stays");
+    }
+}
+
+// ------------------------------------------------------------ header Mono look
+
+/// A Mono symbol drawn in a header (a ring with a dot in it): its centre,
+/// ring radius, ring width and colour, whether its whole button shows
+/// inside its clip, and the button's size.
+#[derive(Debug)]
+struct MonoLook {
+    at: Pos2,
+    radius: f32,
+    width: f32,
+    col: egui::Color32,
+    whole: bool,
+    size: egui::Vec2,
+}
+
+fn mono_symbols(w: &Win, hw: f32) -> Vec<MonoLook> {
+    let mut out = Vec::new();
+    for (clip, s) in &w.shapes {
+        let egui::Shape::Circle(ring) = s else {
+            continue;
+        };
+        if ring.center.x > hw || ring.stroke.width <= 0.0 || ring.fill != egui::Color32::TRANSPARENT
+        {
+            continue;
+        }
+        let dot = w.shapes.iter().any(|(_, d)| {
+            matches!(d, egui::Shape::Circle(d)
+                if d.center == ring.center
+                    && d.fill != egui::Color32::TRANSPARENT
+                    && (d.radius / ring.radius - 0.08 / 0.3).abs() < 0.01)
+        });
+        if !dot {
+            continue;
+        }
+        // The button: the smallest rect drawn around the symbol.
+        let button = w
+            .shapes
+            .iter()
+            .filter_map(|(_, b)| match b {
+                egui::Shape::Rect(r) if r.rect.contains(ring.center) && r.rect.width() < 30.0 => {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .min_by(|a, b| a.area().total_cmp(&b.area()));
+        let Some(button) = button else {
+            continue;
+        };
+        out.push(MonoLook {
+            at: ring.center,
+            radius: ring.radius,
+            width: ring.stroke.width,
+            col: ring.stroke.color,
+            whole: clip.contains_rect(button),
+            size: button.size(),
+        });
+    }
+    out
+}
+
+#[test]
+fn the_midi_mono_button_looks_like_the_audio_one_at_every_height() {
+    // (on, look, height, MIDI)
+    let mut looks: Vec<(bool, MonoLook, f32, bool)> = Vec::new();
+    for h in [40.0, 70.0, 120.0, 220.0] {
+        for on in [false, true] {
+            let mut st = mt_state();
+            let a = st.add_track_kind(af2_core::TrackKind::Audio);
+            let m = st.add_track_kind(af2_core::TrackKind::Midi);
+            st.session.tracks.retain(|x| x.id == a || x.id == m);
+            for t in &mut st.session.tracks {
+                t.height = h;
+                t.mono = on;
+            }
+            let w = ready(&mut st);
+            let (_, _, top) = w.lanes(&st);
+            let found = mono_symbols(&w, st.prefs.header_w);
+            let midi_rows = top + h..top + 2.0 * h;
+            let n_midi = found.iter().filter(|f| midi_rows.contains(&f.at.y)).count();
+            assert_eq!(n_midi, 1, "one Mono on the MIDI header at {h}: {found:?}");
+            // The two headers' (not the master's).
+            for f in found
+                .into_iter()
+                .filter(|f| f.at.y >= top && f.at.y < top + 2.0 * h)
+            {
+                assert!(f.whole, "the whole Mono button shows at {h}: {f:?}");
+                let midi = midi_rows.contains(&f.at.y);
+                looks.push((on, f, h, midi));
+            }
+        }
+    }
+    assert!(
+        looks.iter().any(|l| !l.3),
+        "the audio header's Mono was found"
+    );
+    for on in [false, true] {
+        let audio = looks.iter().find(|l| l.0 == on && !l.3).unwrap();
+        for l in looks.iter().filter(|l| l.0 == on) {
+            let same = (l.1.radius, l.1.width, l.1.col, l.1.size)
+                == (audio.1.radius, audio.1.width, audio.1.col, audio.1.size);
+            assert!(
+                same,
+                "Mono looks the same everywhere (on: {on}): {l:?} vs audio {audio:?}"
+            );
+        }
+    }
+    // A MIDI track's Mono Input lights it as Fold to Mono does.
+    let mut st = mt_state();
+    let m = st.add_track_kind(af2_core::TrackKind::Midi);
+    st.session.tracks.retain(|x| x.id == m);
+    st.session.tracks[0].height = 70.0;
+    st.session.tracks[0].mono_input = true;
+    let w = ready(&mut st);
+    let lit = looks.iter().find(|l| l.0).unwrap().1.col;
+    let (_, _, top) = w.lanes(&st);
+    let found: Vec<_> = mono_symbols(&w, st.prefs.header_w)
+        .into_iter()
+        .filter(|f| f.at.y >= top && f.at.y < top + 70.0)
+        .collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].col, lit, "Mono Input lights the MIDI Mono");
+}

@@ -27,7 +27,9 @@
 
 use std::sync::Arc;
 
-use egui::{pos2, vec2, Align2, Color32, FontId, Pos2, Rect, RichText, Rounding, Sense, Shape, Stroke};
+use egui::{
+    pos2, vec2, Align2, Color32, FontId, Pos2, Rect, RichText, Rounding, Sense, Shape, Stroke,
+};
 
 use af2_fx::effects::curve_eq::{FREQ_KEYS, GAIN_KEYS, GROUPS};
 use af2_fx::effects::filters::{notch_keys, response_db};
@@ -52,7 +54,11 @@ fn hz_at(x: f32) -> f64 {
 pub fn hz_text(hz: f64) -> String {
     if hz >= 1000.0 {
         let k = hz / 1000.0;
-        let s = if hz >= 10_000.0 { format!("{k:.1}") } else { format!("{k:.2}") };
+        let s = if hz >= 10_000.0 {
+            format!("{k:.1}")
+        } else {
+            format!("{k:.2}")
+        };
         let s = s.trim_end_matches('0').trim_end_matches('.').to_string();
         format!("{s} kHz")
     } else {
@@ -65,10 +71,15 @@ pub fn hz_text(hz: f64) -> String {
 fn sampled(ui: &egui::Ui, fx: &Fx, env: &Env, n: usize) -> Arc<Vec<(f64, f64)>> {
     let mut h: u64 = n as u64 ^ u64::from(env.rate);
     for v in &fx.vals {
-        h = h.wrapping_mul(0x100_0000_01b3).wrapping_add(u64::from(v.to_bits()));
+        h = h
+            .wrapping_mul(0x100_0000_01b3)
+            .wrapping_add(u64::from(v.to_bits()));
     }
     let id = fx.uid.with("filter-response");
-    if let Some((k, v)) = ui.ctx().data(|d| d.get_temp::<(u64, Arc<Vec<(f64, f64)>>)>(id)) {
+    if let Some((k, v)) = ui
+        .ctx()
+        .data(|d| d.get_temp::<(u64, Arc<Vec<(f64, f64)>>)>(id))
+    {
         if k == h {
             return v;
         }
@@ -90,7 +101,14 @@ fn sampled(ui: &egui::Ui, fx: &Fx, env: &Env, n: usize) -> Arc<Vec<(f64, f64)>> 
     let v: Vec<(f64, f64)> = match af2_fx::params_from(&fx.id, &saved) {
         Some(p) => freqs
             .into_iter()
-            .map(|hz| (hz, response_db(&fx.id, &p, rate, hz).unwrap_or(0.0).clamp(-120.0, 40.0)))
+            .map(|hz| {
+                (
+                    hz,
+                    response_db(&fx.id, &p, rate, hz)
+                        .unwrap_or(0.0)
+                        .clamp(-120.0, 40.0),
+                )
+            })
             .collect(),
         None => Vec::new(),
     };
@@ -102,11 +120,21 @@ fn sampled(ui: &egui::Ui, fx: &Fx, env: &Env, n: usize) -> Arc<Vec<(f64, f64)>> 
 /// The frequencies of the notches the effect cuts, if any.
 fn centres(fx: &Fx) -> Vec<f64> {
     if fx.id == af2_fx::effects::filters::HUM {
-        let base = if fx.get("mains").round() as i64 == 1 { 50.0 } else { 60.0 };
+        let base = if fx.get("mains").round() as i64 == 1 {
+            50.0
+        } else {
+            60.0
+        };
         let n = fx.get("harmonics").round().max(1.0) as usize;
-        (1..=n).map(|k| base * k as f64).filter(|f| *f <= HIGH).collect()
+        (1..=n)
+            .map(|k| base * k as f64)
+            .filter(|f| *f <= HIGH)
+            .collect()
     } else if fx.id == af2_fx::effects::filters::NOTCH {
-        notch_keys().filter(|(_, k)| fx.on(k[0])).map(|(_, k)| fx.get(k[1])).collect()
+        notch_keys()
+            .filter(|(_, k)| fx.on(k[0]))
+            .map(|(_, k)| fx.get(k[1]))
+            .collect()
     } else {
         Vec::new()
     }
@@ -199,7 +227,10 @@ fn graphed(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
         let label_font = FontId::proportional(9.0);
         for (hz, text) in [(100.0, "100"), (1000.0, "1k"), (10_000.0, "10k")] {
             let x = px(hz);
-            p.line_segment([pos2(x, plot_rect.top()), pos2(x, plot_rect.bottom())], faint);
+            p.line_segment(
+                [pos2(x, plot_rect.top()), pos2(x, plot_rect.bottom())],
+                faint,
+            );
             p.text(
                 pos2(x, plot_rect.bottom() + 2.0),
                 Align2::CENTER_TOP,
@@ -217,7 +248,10 @@ fn graphed(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
         }
 
         let curve = sampled(ui, fx, env, RESP_POINTS);
-        let line: Vec<Pos2> = curve.iter().map(|(hz, db)| pos2(px(*hz), py(*db))).collect();
+        let line: Vec<Pos2> = curve
+            .iter()
+            .map(|(hz, db)| pos2(px(*hz), py(*db)))
+            .collect();
         if line.len() > 1 {
             p.add(Shape::line(line, Stroke::new(2.0_f32, c(th.accent))));
         }
@@ -227,9 +261,17 @@ fn graphed(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
                 let spot = pos2(px(fx.get(fk)), py(fx.get(gk)));
                 if grabbed == Some(n) {
                     p.circle_filled(spot, 5.5, c(th.accent));
-                    p.circle_stroke(spot, 5.5, Stroke::new(1.0_f32, Color32::from_black_alpha(170)));
+                    p.circle_stroke(
+                        spot,
+                        5.5,
+                        Stroke::new(1.0_f32, Color32::from_black_alpha(170)),
+                    );
                 } else {
-                    let ring = if pointed == Some(n) { c(th.accent) } else { c(th.text) };
+                    let ring = if pointed == Some(n) {
+                        c(th.accent)
+                    } else {
+                        c(th.text)
+                    };
                     p.circle_filled(spot, 4.5, c(th.wave_background));
                     p.circle_stroke(spot, 4.5, Stroke::new(1.5_f32, ring));
                 }
@@ -292,7 +334,11 @@ fn freq_ticks(width: f32) -> Vec<(f64, Option<String>, bool)> {
                 format!("{f}")
             };
             let ends = f == LOW || f == HIGH;
-            let room = if major || ends { 0.0 } else { 20.0 + text.len() as f32 * 2.0 };
+            let room = if major || ends {
+                0.0
+            } else {
+                20.0 + text.len() as f32 * 2.0
+            };
             let fits = x <= width - 14.0 + if f == HIGH { 14.0 } else { 0.0 };
             let label = (x - last >= room && fits).then_some(text);
             if label.is_some() {
@@ -340,9 +386,13 @@ pub fn notch(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
     let (top, bottom) = (6.0f64, -66.0f64);
     let plot = Rect::from_min_max(rect.min + vec2(6.0, 10.0), rect.max - vec2(34.0, 18.0));
     let x = |hz: f64| plot.left() + x_of(hz) * plot.width();
-    let y = |db: f64| plot.top() + (((top - db.clamp(bottom, top)) / (top - bottom)) as f32) * plot.height();
-    let notches: Vec<(usize, &str, [&str; 3])> =
-        notch_keys().enumerate().map(|(i, (g, k))| (i, g, k)).collect();
+    let y = |db: f64| {
+        plot.top() + (((top - db.clamp(bottom, top)) / (top - bottom)) as f32) * plot.height()
+    };
+    let notches: Vec<(usize, &str, [&str; 3])> = notch_keys()
+        .enumerate()
+        .map(|(i, (g, k))| (i, g, k))
+        .collect();
     let at = |fx: &Fx, k: &[&str; 3]| {
         let on = fx.on(k[0]);
         pos2(x(fx.get(k[1])), if on { y(fx.get(k[2])) } else { y(0.0) })
@@ -393,7 +443,10 @@ pub fn notch(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
     let dim = c(th.text_dim);
     let faint_text = lerp(th.panel, th.text_dim, 0.75);
     for (f, label, strong) in freq_ticks(plot.width()) {
-        p.line_segment([pos2(x(f), plot.top()), pos2(x(f), plot.bottom())], if strong { major } else { faint });
+        p.line_segment(
+            [pos2(x(f), plot.top()), pos2(x(f), plot.bottom())],
+            if strong { major } else { faint },
+        );
         if let Some(t) = label {
             let align = if f == LOW {
                 Align2::LEFT_BOTTOM
@@ -402,14 +455,35 @@ pub fn notch(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
             } else {
                 Align2::CENTER_BOTTOM
             };
-            p.text(pos2(x(f), rect.bottom() - 3.0), align, t, font.clone(), if strong { dim } else { faint_text });
+            p.text(
+                pos2(x(f), rect.bottom() - 3.0),
+                align,
+                t,
+                font.clone(),
+                if strong { dim } else { faint_text },
+            );
         }
     }
     for d in [0.0, -12.0, -24.0, -36.0, -48.0, -60.0] {
-        p.line_segment([pos2(plot.left(), y(d)), pos2(plot.right(), y(d))], if d == 0.0 { zero } else { faint });
-        p.text(pos2(plot.right() + 4.0, y(d)), Align2::LEFT_CENTER, format!("{d}"), font.clone(), faint_text);
+        p.line_segment(
+            [pos2(plot.left(), y(d)), pos2(plot.right(), y(d))],
+            if d == 0.0 { zero } else { faint },
+        );
+        p.text(
+            pos2(plot.right() + 4.0, y(d)),
+            Align2::LEFT_CENTER,
+            format!("{d}"),
+            font.clone(),
+            faint_text,
+        );
     }
-    p.text(pos2(plot.right() + 4.0, rect.bottom() - 3.0), Align2::LEFT_BOTTOM, "dB", font.clone(), faint_text);
+    p.text(
+        pos2(plot.right() + 4.0, rect.bottom() - 3.0),
+        Align2::LEFT_BOTTOM,
+        "dB",
+        font.clone(),
+        faint_text,
+    );
     let curve = sampled(ui, fx, env, 400);
     let line: Vec<Pos2> = curve.iter().map(|(f, d)| pos2(x(*f), y(*d))).collect();
     if line.len() > 1 {
@@ -429,16 +503,34 @@ pub fn notch(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
         }
         let sq = Rect::from_center_size(q, vec2(10.0, 10.0));
         if on {
-            let fill = if active == Some(*i) { c(th.accent) } else { lerp(th.panel_raised, th.text, 0.95) };
+            let fill = if active == Some(*i) {
+                c(th.accent)
+            } else {
+                lerp(th.panel_raised, th.text, 0.95)
+            };
             p.rect_filled(sq, Rounding::ZERO, fill);
-            p.rect_stroke(sq, Rounding::ZERO, Stroke::new(1.0_f32, Color32::from_black_alpha(200)));
+            p.rect_stroke(
+                sq,
+                Rounding::ZERO,
+                Stroke::new(1.0_f32, Color32::from_black_alpha(200)),
+            );
         } else {
             p.rect_stroke(sq, Rounding::ZERO, Stroke::new(1.0_f32, ca(th.text, 150)));
         }
-        p.text(q + vec2(0.0, 7.0), Align2::CENTER_TOP, format!("{}", i + 1), FontId::proportional(10.0), c(th.text));
+        p.text(
+            q + vec2(0.0, 7.0),
+            Align2::CENTER_TOP,
+            format!("{}", i + 1),
+            FontId::proportional(10.0),
+            c(th.text),
+        );
     }
     if let Some((i, g, k)) = hot.and_then(|h| notches.iter().find(|n| n.0 == h)) {
-        let mut parts = vec![g.to_string(), hz_text(fx.get(k[1])), format!("{:.1} dB", fx.get(k[2]))];
+        let mut parts = vec![
+            g.to_string(),
+            hz_text(fx.get(k[1])),
+            format!("{:.1} dB", fx.get(k[2])),
+        ];
         if !fx.on(k[0]) {
             parts.push("off".into());
         }
@@ -452,10 +544,14 @@ pub fn notch(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
     let gap = 2.0;
     let col = (w - head - gap * notches.len() as f32) / notches.len() as f32;
     let rowhead = |ui: &mut egui::Ui, t: &str| {
-        ui.allocate_ui_with_layout(vec2(head, 22.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.add_space(6.0);
-            ui.label(RichText::new(t).size(11.0).color(c(th.text_dim)));
-        });
+        ui.allocate_ui_with_layout(
+            vec2(head, 22.0),
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| {
+                ui.add_space(6.0);
+                ui.label(RichText::new(t).size(11.0).color(c(th.text_dim)));
+            },
+        );
     };
     for row in 0..3 {
         ui.horizontal(|ui| {
@@ -463,8 +559,10 @@ pub fn notch(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
             rowhead(ui, ["Frequency", "Depth", "Notch"][row]);
             for (i, g, k) in &notches {
                 let on = fx.on(k[0]);
-                ui.allocate_ui_with_layout(vec2(col, 22.0), egui::Layout::centered_and_justified(egui::Direction::LeftToRight), |ui| {
-                    match row {
+                ui.allocate_ui_with_layout(
+                    vec2(col, 22.0),
+                    egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+                    |ui| match row {
                         0 | 1 => {
                             if !on {
                                 ui.multiply_opacity(0.45);
@@ -473,29 +571,42 @@ pub fn notch(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
                         }
                         _ => {
                             ui.vertical_centered(|ui| {
-                                let r = widgets::button(ui, &format!("{}", i + 1), on)
-                                    .on_hover_text(format!("{g}: {}", if on { "on" } else { "off" }));
+                                let r =
+                                    widgets::button(ui, &format!("{}", i + 1), on).on_hover_text(
+                                        format!("{g}: {}", if on { "on" } else { "off" }),
+                                    );
                                 if r.clicked() {
                                     fx.set(k[0], if on { 0.0 } else { 1.0 });
                                 }
                             });
                         }
-                    }
-                });
+                    },
+                );
             }
         });
     }
     // The width all of them share.
     ui.add_space(layout::GAP_S / 2.0);
     let (sep, _) = ui.allocate_exact_size(vec2(w, 1.0), Sense::hover());
-    ui.painter().line_segment([sep.left_center(), sep.right_center()], Stroke::new(1.0_f32, ca(th.border, 230)));
+    ui.painter().line_segment(
+        [sep.left_center(), sep.right_center()],
+        Stroke::new(1.0_f32, ca(th.border, 230)),
+    );
     ui.add_space(6.0);
     layout::centred(ui, w, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            ui.label(RichText::new("Width (Q), all notches:").size(11.0).color(c(th.text_dim)));
+            ui.label(
+                RichText::new("Width (Q), all notches:")
+                    .size(11.0)
+                    .color(c(th.text_dim)),
+            );
             vbox(ui, fx, "width", 80.0);
-            ui.label(RichText::new("Higher is narrower.").size(11.0).color(c(th.text_dim)));
+            ui.label(
+                RichText::new("Higher is narrower.")
+                    .size(11.0)
+                    .color(c(th.text_dim)),
+            );
         });
     });
 }

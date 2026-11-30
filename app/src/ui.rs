@@ -138,13 +138,19 @@ fn full_tab_width(ctx: &egui::Context, title: &str) -> f32 {
 }
 
 pub struct App {
+    /// A live theme's blend for the time of day.
+    live: crate::mall_life::Live,
     /// When the last frame started (the low-latency frame cap).
     frame_started: Option<std::time::Instant>,
     /// The window's size and place, kept for next time.
     window: crate::window_memory::Tracker,
     /// What is open (file, session, how many files), to bring the Editor
     /// forward when that changes while the Piano Roll is in front.
-    opened: Option<(Option<crate::state::DocId>, Option<std::path::PathBuf>, usize)>,
+    opened: Option<(
+        Option<crate::state::DocId>,
+        Option<std::path::PathBuf>,
+        usize,
+    )>,
     /// Closing with unsaved work: the prompts in progress.
     quit: Option<crate::quit_flow::QuitFlow>,
     /// Everything answered and saved: the window may close.
@@ -157,7 +163,9 @@ pub struct App {
     crowded: std::collections::HashSet<Tab>,
     shown_env_tab: bool,
     showing: std::collections::HashSet<Tab>,
-    boot_skipped: bool,
+    boot_skipped: Option<f32>,
+    /// The theme's start-up jingle (played once, with the splash).
+    jingle: crate::jingles::Startup,
     /// Frame pacing for Auto visual effects.
     last_frame: f64,
     pace: f32,
@@ -238,6 +246,7 @@ impl App {
         st.open_paths(files);
         let dock = load_layout(st.workspace);
         App {
+            live: Default::default(),
             frame_started: None,
             window: crate::window_memory::Tracker::new(),
             opened: None,
@@ -250,12 +259,44 @@ impl App {
             crowded: Default::default(),
             shown_env_tab: false,
             showing: Default::default(),
-            boot_skipped: false,
+            boot_skipped: None,
+            jingle: Default::default(),
             last_frame: 0.0,
             pace: 1.0 / 30.0,
             paced_frames: 0,
             frame_cpu_ms: 0.0,
             keymap: Keymap::load(),
+            shortcuts: Default::default(),
+            settings: Default::default(),
+        }
+    }
+
+    /// The app without a native window, for headless tests of whole frames
+    /// (`update_ui`): `st` as given, the workspace's arrangement.
+    #[cfg(test)]
+    pub(crate) fn headless(st: State) -> App {
+        let dock = st.workspace.build();
+        App {
+            live: Default::default(),
+            frame_started: None,
+            window: crate::window_memory::Tracker::new(),
+            opened: None,
+            quit: None,
+            quit_ok: false,
+            st,
+            dock,
+            viewer: Caches::default(),
+            cards: Vec::new(),
+            crowded: Default::default(),
+            shown_env_tab: true,
+            showing: Default::default(),
+            boot_skipped: None,
+            jingle: Default::default(),
+            last_frame: 0.0,
+            pace: 1.0 / 30.0,
+            paced_frames: 0,
+            frame_cpu_ms: 0.0,
+            keymap: Keymap::default(),
             shortcuts: Default::default(),
             settings: Default::default(),
         }
@@ -282,7 +323,11 @@ impl App {
     /// A file or session opened (or switched to) while the Piano Roll is the
     /// tab in front of its panel: the Editor comes forward to show it.
     fn editor_on_open(&mut self) {
-        let now = (self.st.current, self.st.session_path.clone(), self.st.docs.len());
+        let now = (
+            self.st.current,
+            self.st.session_path.clone(),
+            self.st.docs.len(),
+        );
         let was = self.opened.replace(now.clone());
         let Some(was) = was else { return };
         if was == now {
@@ -460,26 +505,20 @@ impl App {
         {
             self.st.piano_cmd = Some(crate::pianoroll::PianoCmd::Duplicate);
         }
-        // The Piano Roll has the keys: its note keys play notes rather
-        // than run shortcuts (with no Ctrl, Alt or Command held).
-        if !typing && self.st.piano_typing && self.st.piano_clip.is_some() {
-            let mut typed = Vec::new();
-            ctx.input_mut(|i| {
-                i.events.retain(|e| match e {
-                    egui::Event::Key { key, pressed, repeat, modifiers, .. }
-                        if !(modifiers.ctrl || modifiers.alt || modifiers.command)
-                            && crate::pianoroll::typed_key(*key).is_some() =>
-                    {
-                        if !*repeat {
-                            typed.push((*key, *pressed));
-                        }
-                        false
-                    }
-                    _ => true,
-                })
-            });
-            self.st.piano_keys.extend(typed);
+        // Ctrl+G (Ctrl+Shift+G back) there steps through its snap values.
+        if !typing && self.st.piano_hover && self.st.piano_clip.is_some() {
+            use crate::pianoroll::PianoCmd;
+            let back = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+            if ctx.input_mut(|i| i.consume_key(back, egui::Key::G)) {
+                self.st.piano_cmd = Some(PianoCmd::SnapPrev);
+            } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::G)) {
+                self.st.piano_cmd = Some(PianoCmd::SnapNext);
+            }
         }
+        // The Piano Roll, or in the Multitrack a selected MIDI clip (or an
+        // armed MIDI track), has the keys: its note keys play notes rather
+        // than run shortcuts (with no Ctrl, Alt or Command held).
+        crate::midi_in::take_note_keys(&mut self.st, ctx, typing);
         for cmd in self.keymap.pressed(ctx, typing) {
             self.run_cmd(cmd);
         }
@@ -522,9 +561,8 @@ impl App {
             }
             // After a click in the Files panel, Delete closes the picked
             // files (as their menu's Close does).
-            Cmd::Delete if st.files_focus && !st.files_ui.selected.is_empty() => {
-                let picked: Vec<_> = st.files_ui.selected.clone();
-                crate::files_panel::close_files(st, picked);
+            Cmd::Delete if st.files_focus && st.files_ui.any_picked() => {
+                crate::files_panel::close_picked(st);
             }
             Cmd::Cut => st.edit_cut(),
             Cmd::Copy => st.edit_copy(),
@@ -578,7 +616,9 @@ impl App {
             Cmd::Record => {
                 if st.is_recording() {
                     st.stop_recording();
-                } else if let Some(clip) = st.piano_clip.filter(|_| st.piano_hover || st.piano_typing) {
+                } else if let Some(clip) =
+                    st.piano_clip.filter(|_| st.piano_hover || st.piano_typing)
+                {
                     // The Piano Roll has the pointer or the keys: record
                     // into its clip, as its own Record button does.
                     st.piano_record_start(clip);
@@ -611,13 +651,7 @@ impl App {
             Cmd::ExportMixdown => crate::export::open_mixdown(st),
             Cmd::ExportStems => crate::export::open_stems(st),
             Cmd::BounceTrack => crate::export::bounce_track(st),
-            Cmd::RepeatEffect => match st.last_effect.clone() {
-                Some((e, vals)) => {
-                    st.effect_values.insert(e, vals);
-                    apply_now(st, e);
-                }
-                None => st.toast("No effect to repeat yet"),
-            },
+            Cmd::RepeatEffect => repeat_effect(st),
             Cmd::RepeatEffectAdjust => match st.last_effect.clone() {
                 Some((e, vals)) => {
                     st.effect_values.insert(e, vals);
@@ -631,7 +665,11 @@ impl App {
             Cmd::SelStartRight => st.adjust_selection(false, 1.0),
             Cmd::SelEndLeft => st.adjust_selection(true, -1.0),
             Cmd::SelEndRight => st.adjust_selection(true, 1.0),
-            Cmd::Clipboard1 | Cmd::Clipboard2 | Cmd::Clipboard3 | Cmd::Clipboard4 | Cmd::Clipboard5 => {
+            Cmd::Clipboard1
+            | Cmd::Clipboard2
+            | Cmd::Clipboard3
+            | Cmd::Clipboard4
+            | Cmd::Clipboard5 => {
                 let n = match cmd {
                     Cmd::Clipboard1 => 0,
                     Cmd::Clipboard2 => 1,
@@ -662,14 +700,29 @@ impl App {
                     "Stop at End of Selection: off (plays on to the end)"
                 });
             }
+            Cmd::ToggleLanes if st.mode == Mode::Multitrack => st.toggle_selected_lanes(),
+            Cmd::ToggleAllLanes if st.mode == Mode::Multitrack => st.toggle_all_lanes(),
+            Cmd::ToggleLanes | Cmd::ToggleAllLanes => {}
         }
     }
 }
 
 const AUTO_HEAL_NOTE: &str = "Auto Heal is coming: there is no healing effect yet";
 
+/// Effects > Repeat Last Effect (Shift+R): the last effect, with the
+/// settings it was applied with, on the selection (or the whole file).
+pub fn repeat_effect(st: &mut State) {
+    match st.last_effect.clone() {
+        Some((e, vals)) => {
+            st.effect_values.insert(e, vals);
+            apply_now(st, e);
+        }
+        None => st.toast("No effect to repeat yet"),
+    }
+}
+
 /// Runs a no-settings effect on the selection (or the whole file) at once.
-fn apply_now(st: &mut State, e: Effect) {
+pub fn apply_now(st: &mut State, e: Effect) {
     if st.doc().is_some() {
         st.mode = Mode::Waveform;
     }
@@ -784,13 +837,35 @@ const AUDIO_FILTER: &[&str] = af2_io::EXTENSIONS;
 
 pub fn open_dialog(st: &mut State) {
     let mut all: Vec<&str> = AUDIO_FILTER.to_vec();
-    all.extend(["af2", "af27", "sesx", "audfrm", "altaudio", "altemplate", "aup3", "otio", crate::archive::EXT]);
+    all.extend([
+        "af2",
+        "af27",
+        "sesx",
+        "audfrm",
+        "altaudio",
+        "altemplate",
+        "aup3",
+        "otio",
+        crate::archive::EXT,
+        crate::sessions::pack::EXT,
+    ]);
     if let Some(paths) = crate::file_dialog::FileDialog::new()
         .add_filter("Audio and sessions", &all)
         .add_filter("Audio", AUDIO_FILTER)
         .add_filter(
             "Sessions",
-            &["af2", "af27", "sesx", "audfrm", "altaudio", "altemplate", "aup3", "otio", crate::archive::EXT],
+            &[
+                "af2",
+                "af27",
+                "sesx",
+                "audfrm",
+                "altaudio",
+                "altemplate",
+                "aup3",
+                "otio",
+                crate::archive::EXT,
+                crate::sessions::pack::EXT,
+            ],
         )
         .pick_files()
     {
@@ -863,9 +938,6 @@ fn disabled_submenu(ui: &mut egui::Ui, label: &str, why: &str) {
             .on_disabled_hover_text(why);
     });
 }
-
-const PLUGIN_NOTE: &str =
-    "VST 2 plug-ins are not supported (Steinberg no longer licenses its SDK). Use VST 3.";
 
 fn menus(app: &mut App, ui: &mut egui::Ui) {
     let st = &mut app.st;
@@ -1025,8 +1097,8 @@ fn menus(app: &mut App, ui: &mut egui::Ui) {
                 st.collect_media();
             }
             if ui
-                .button("Archive Session...")
-                .on_hover_text("The session and all the audio it uses in one small file that opens anywhere")
+                .button("Export Session Audio...")
+                .on_hover_text("The recordings and imported files, and each track with or without effects, as files; or a small one-file copy to send")
                 .clicked()
             {
                 ui.close_menu();
@@ -1102,9 +1174,15 @@ fn menus(app: &mut App, ui: &mut egui::Ui) {
                 cmd_item(ui, km, c, c.label(), true, &mut cmd);
             }
             ui.menu_button("Set Current Clipboard", |ui| {
-                for (n, c) in [Cmd::Clipboard1, Cmd::Clipboard2, Cmd::Clipboard3, Cmd::Clipboard4, Cmd::Clipboard5]
-                    .into_iter()
-                    .enumerate()
+                for (n, c) in [
+                    Cmd::Clipboard1,
+                    Cmd::Clipboard2,
+                    Cmd::Clipboard3,
+                    Cmd::Clipboard4,
+                    Cmd::Clipboard5,
+                ]
+                .into_iter()
+                .enumerate()
                 {
                     let what = match &st.clipboards[n] {
                         Some(b) => format!("Clipboard {} ({:.2} s)", n + 1, b.duration_secs()),
@@ -1113,14 +1191,23 @@ fn menus(app: &mut App, ui: &mut egui::Ui) {
                     let b = egui::Button::new(what)
                         .selected(st.clip_slot == n)
                         .shortcut_text(km.text(c));
-                    if ui.add(b).on_hover_text("Copy and Paste in the Waveform editor use this one").clicked() {
+                    if ui
+                        .add(b)
+                        .on_hover_text("Copy and Paste in the Waveform editor use this one")
+                        .clicked()
+                    {
                         cmd = Some(c);
                         ui.close_menu();
                     }
                 }
             });
             ui.menu_button("Adjust Selection", |ui| {
-                for c in [Cmd::SelStartLeft, Cmd::SelStartRight, Cmd::SelEndLeft, Cmd::SelEndRight] {
+                for c in [
+                    Cmd::SelStartLeft,
+                    Cmd::SelStartRight,
+                    Cmd::SelEndLeft,
+                    Cmd::SelEndRight,
+                ] {
                     cmd_item(ui, km, c, c.label(), true, &mut cmd)
                         .on_hover_text("One pixel at the zoom on screen");
                 }
@@ -1150,7 +1237,7 @@ fn menus(app: &mut App, ui: &mut egui::Ui) {
             ui.menu_button("Nudge", |ui| {
                 for c in [Cmd::NudgeLeft, Cmd::NudgeRight, Cmd::NudgeLeft5, Cmd::NudgeRight5] {
                     cmd_item(ui, km, c, c.label(), has_clips, &mut cmd)
-                        .on_hover_text("Selected clips, a step being one pixel at the zoom on screen");
+                        .on_hover_text("Selected clips, audio and MIDI: in Bars and Beats a 1/16 note (big step: a beat); otherwise one pixel at the zoom on screen (big step: five)");
                 }
             });
             playback_menu_items(ui, st, km, &mut cmd);
@@ -1285,6 +1372,14 @@ fn menus(app: &mut App, ui: &mut egui::Ui) {
             if let Some(d) = st.doc_mut() {
                 ui.checkbox(&mut d.spectral, "Spectral Display");
             }
+            let mut hud = st.level_hud.prefs.shown;
+            if ui
+                .checkbox(&mut hud, "Show HUD")
+                .on_hover_text("The level knob floating over the Waveform editor")
+                .changed()
+            {
+                st.level_hud.set_shown(hud);
+            }
             for c in [
                 Cmd::ZoomIn,
                 Cmd::ZoomOut,
@@ -1309,6 +1404,7 @@ fn menus(app: &mut App, ui: &mut egui::Ui) {
                     cmd = Some(c);
                 }
             }
+            crate::mixing::view_items(ui, st, km, &mut cmd);
             ui.menu_button("Time Display", |ui| time_display_items(ui, st));
             let mut follow = st.prefs.follow_playhead;
             if ui.checkbox(&mut follow, "Follow Playhead").changed() {
@@ -1411,6 +1507,20 @@ fn menus(app: &mut App, ui: &mut egui::Ui) {
                             ui.close_menu();
                         }
                     }
+                }
+                if crate::mall_life::takes_phase(&st.theme_base.name) {
+                    ui.menu_button(
+                        format!("Phase: {}", crate::mall_life::phase_name(&st.prefs.mall_phase)),
+                        |ui| {
+                            for (key, name, _) in crate::mall_life::PHASES {
+                                if ui.radio(st.prefs.mall_phase == key, name).clicked() {
+                                    st.prefs.mall_phase = key.to_string();
+                                    st.prefs.save();
+                                    ui.close_menu();
+                                }
+                            }
+                        },
+                    );
                 }
                 ui.separator();
                 if ui.button("Save Current Theme As...").clicked() {
@@ -1634,11 +1744,16 @@ fn effects_menu(
         });
     }
     ui.separator();
-    disabled_submenu(ui, "VST", PLUGIN_NOTE);
-    ui.menu_button("VST 3", |ui| {
+    ui.menu_button("VST 3 and VST 2", |ui| {
         if let Some(id) = crate::plugins::picker_items(ui) {
             let name = crate::plugins::name(&id);
-            pick_effect(st, crate::fx_menu::Item::Plugin(id, name), show, open_tab, cmd);
+            pick_effect(
+                st,
+                crate::fx_menu::Item::Plugin(id, name),
+                show,
+                open_tab,
+                cmd,
+            );
         }
     });
     if ui.button("Audio Plug-In Manager...").clicked() {
@@ -1974,7 +2089,10 @@ fn harmonics_label(set: crate::spectral_select::HarmSet) -> String {
     if set == even {
         return "Harmonics: even".into();
     }
-    let ks: Vec<String> = (1..=10).filter(|k| set & (1u64 << k) != 0).map(|k| k.to_string()).collect();
+    let ks: Vec<String> = (1..=10)
+        .filter(|k| set & (1u64 << k) != 0)
+        .map(|k| k.to_string())
+        .collect();
     let more = if set >> 11 != 0 { ", ..." } else { "" };
     format!("Harmonics: {}{more}", ks.join(", "))
 }
@@ -2558,6 +2676,21 @@ fn transport(ui: &mut egui::Ui, st: &mut State) {
         if st.mode == Mode::Waveform {
             surround_button(ui, st);
         }
+        // The computer keyboard plays a MIDI track: its note keys are not
+        // shortcuts now.
+        if let Some(name) = st.session_keys_name() {
+            ui.add_space(10.0);
+            ui.label(
+                RichText::new(format!("Keys play {name}"))
+                    .small()
+                    .color(c(th.text_dim)),
+            )
+            .on_hover_text(
+                "The letter and number keys play this MIDI track's instrument, as in the Piano Roll \
+                 (Z is middle C; Page Down and Page Up change the octave), so their shortcuts are off. \
+                 Click empty space or another clip to give them back.",
+            );
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             // Right to left: Zoom Out Full, Zoom to Selection, Zoom Out,
             // Zoom In, then the amplitude and (Multitrack) track heights.
@@ -2743,7 +2876,6 @@ fn about_window(ctx: &egui::Context, st: &mut State) {
         crate::hud::logo_mark(ui.painter(), r, &st.theme, &st.fx, 1.0);
         ui.label(RichText::new("AUDIFORM 2").size(28.0).strong().extra_letter_spacing(6.0).color(c(st.theme.accent)));
         ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
-        ui.label(RichText::new("Highly experimental alpha: expect bugs, and keep backups of sessions you care about.").strong());
         ui.hyperlink_to("Report a problem (GitHub Issues)", "https://github.com/AudiFormer/AudiForm2/issues");
         ui.label("A fast, themeable audio editor written entirely in Rust.");
         ui.label("Free software under the GNU General Public License, version 3 or later (see LICENSE and COPYING). The DTS decoder (af2-dts) is LGPL-2.1-or-later, ported from FFmpeg.");
@@ -2762,6 +2894,15 @@ impl eframe::App for App {
     }
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        crate::plugins::remember_window(frame);
+        self.update_ui(ctx);
+    }
+}
+
+impl App {
+    /// One frame of the whole window (everything `update` does but note
+    /// the native window for plug-ins): headless tests run this too.
+    pub(crate) fn update_ui(&mut self, ctx: &egui::Context) {
         // Without vsync, frames are capped at 240 a second so steady
         // animation does not run the graphics card flat out.
         if self.st.prefs.low_latency {
@@ -2775,7 +2916,6 @@ impl eframe::App for App {
             self.frame_started = Some(std::time::Instant::now());
         }
         crate::selfshot::tick(ctx, ctx.input(|i| i.time));
-        crate::plugins::remember_window(frame);
         let pt = std::time::Instant::now();
         crate::plugins::tick(&mut self.st);
         crate::instruments::tick(&mut self.st);
@@ -2812,11 +2952,21 @@ impl eframe::App for App {
                 Ok("session-clip") => {
                     // The first clip as a session clip, for shots.
                     crate::overlap::demo(&mut self.st);
-                    if let Some(c) = self.st.session.tracks.iter().flat_map(|t| t.clips.first()).next() {
+                    if let Some(c) = self
+                        .st
+                        .session
+                        .tracks
+                        .iter()
+                        .flat_map(|t| t.clips.first())
+                        .next()
+                    {
                         let m = c.media;
                         self.st.session.linked.insert(
                             m,
-                            af2_core::session::LinkedSession { path: "Overdub base.audfrm".into(), stamp: String::new() },
+                            af2_core::session::LinkedSession {
+                                path: "Overdub base.audfrm".into(),
+                                stamp: String::new(),
+                            },
                         );
                     }
                 }
@@ -2849,7 +2999,11 @@ impl eframe::App for App {
                     crate::pianoroll::new_clip(&mut self.st, t, 0.0);
                     self.st.selected_track = Some(t);
                     self.st.rack_tab = crate::rack::RackTab::Track;
-                    if let Some((ti, ci)) = self.st.piano_clip.and_then(|id| self.st.session.find_midi(id)) {
+                    if let Some((ti, ci)) = self
+                        .st
+                        .piano_clip
+                        .and_then(|id| self.st.session.find_midi(id))
+                    {
                         let notes = &mut self.st.session.tracks[ti].midi[ci].notes;
                         for (k, p) in [60u8, 64, 67, 72, 67, 64, 62, 65].into_iter().enumerate() {
                             notes.push(af2_core::midi::MidiNote {
@@ -2859,6 +3013,7 @@ impl eframe::App for App {
                                 velocity: 100,
                                 channel: 0,
                                 pan: 0.0,
+                                cents: 0.0,
                             });
                         }
                     }
@@ -2874,8 +3029,23 @@ impl eframe::App for App {
                     self.st.mode = Mode::Multitrack;
                     crate::session_save::open(&mut self.st);
                 }
+                // A shot of Save Audio As set to MP3.
+                Ok("save-as-mp3") => {
+                    let id = self.st.add_doc(
+                        "Tone".into(),
+                        None,
+                        af2_core::AudioBuffer::new(48_000, 2, 48_000 * 5),
+                    );
+                    self.st.current = Some(id);
+                    crate::export::open_save_as(&mut self.st);
+                    crate::export::shot_format(&mut self.st, af2_io::export::Container::Mp3);
+                }
                 Ok("quit-ask") => {
-                    let id = self.st.add_doc("Untitled 2".into(), None, af2_core::AudioBuffer::new(48_000, 2, 48_000));
+                    let id = self.st.add_doc(
+                        "Untitled 2".into(),
+                        None,
+                        af2_core::AudioBuffer::new(48_000, 2, 48_000),
+                    );
                     self.st.current = Some(id);
                     if let Some(d) = self.st.docs.iter_mut().find(|d| d.id == id) {
                         d.dirty = true;
@@ -2981,7 +3151,10 @@ impl eframe::App for App {
         // For shots: AF2_SELECT=a,b selects a..b seconds in the open file
         // (until it is set by hand).
         if let Ok(v) = std::env::var("AF2_SELECT") {
-            if let Some((a, b)) = v.split_once(',').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?))) {
+            if let Some((a, b)) = v
+                .split_once(',')
+                .and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))
+            {
                 if let Some(d) = self.st.doc_mut().filter(|d| d.sel.is_none()) {
                     d.sel = Some((a, b));
                 }
@@ -3007,7 +3180,12 @@ impl eframe::App for App {
             crate::system_look::watch(ctx);
             if let Some(c) = crate::system_look::take_change() {
                 let t = crate::theme::Theme::system_from(&c);
-                if let Some(e) = self.st.themes.iter_mut().find(|e| crate::theme::is_system(e)) {
+                if let Some(e) = self
+                    .st
+                    .themes
+                    .iter_mut()
+                    .find(|e| crate::theme::is_system(e))
+                {
                     *e = t.clone();
                 }
                 self.st.show_theme(t);
@@ -3018,6 +3196,33 @@ impl eframe::App for App {
             self.st.theme.apply(ctx);
             crate::app_icon::apply(ctx, &self.st.theme);
             self.st.theme_changed = false;
+        }
+        // A live theme: day or night (or between) by the clock. It moves
+        // on between gestures, never while a button is held or something
+        // is dragged (a drag from the Files panel, a lane point, a clip):
+        // the restyle waits for the release.
+        let gesture = ctx.input(|i| i.pointer.any_down())
+            || ctx.dragged_id().is_some()
+            || egui::DragAndDrop::has_any_payload(ctx);
+        if !gesture {
+            let themes = std::mem::take(&mut self.st.themes);
+            self.live.place = self.st.prefs.live_place;
+            // Mall Pastel '95 Night is now Mall Pastel '95's Night phase.
+            let night = crate::theme::Theme::mall_pastel_95_night().name;
+            if self.st.theme_base.name == night && self.st.theme.name == night {
+                if let Some(day) = themes.iter().find(|t| crate::mall_life::takes_phase(&t.name)) {
+                    self.st.prefs.mall_phase = "night".into();
+                    self.st.prefs.save();
+                    let day = day.clone();
+                    let _ = std::fs::write(data_dir().join("theme.txt"), &day.name);
+                    self.st.set_theme(day);
+                }
+            }
+            self.live.phase = crate::mall_life::phase_elevation(&self.st.prefs.mall_phase);
+            if self.live.step(&mut self.st.theme, &themes) {
+                self.st.theme.apply(ctx);
+            }
+            self.st.themes = themes;
         }
         crate::app_icon::frame();
         crate::linux_desktop::frame(ctx, &self.st);
@@ -3084,7 +3289,11 @@ impl eframe::App for App {
         let gap = (now - self.last_frame).clamp(0.0, 1.0) as f32;
         self.last_frame = now;
         let busy_ms = self.frame_cpu_ms;
-        let animating = (self.st.theme.motion > 0.0 || self.st.theme.wind > 0.0)
+        let animating = (self.st.theme.motion > 0.0
+            || self.st.theme.wind > 0.0
+            || self.st.theme.neon_life > 0.0
+            || self.st.theme.confetti > 0.0
+            || self.st.theme.fountain > 0.0)
             && self.st.prefs.theme_motion
             && self.st.visuals_mode != 2;
         if animating && gap < 0.5 {
@@ -3110,6 +3319,9 @@ impl eframe::App for App {
             th.motion = 0.0;
             th.caustics = 0.0;
             th.wind = 0.0;
+            th.neon_life = 0.0;
+            th.confetti = 0.0;
+            th.fountain = 0.0;
             th.glow = th.glow.min(0.6);
         }
         // The splash keeps its animation whatever the backdrop does; with
@@ -3121,6 +3333,9 @@ impl eframe::App for App {
         if !self.st.prefs.theme_motion {
             th.motion = 0.0;
             th.wind = 0.0;
+            th.neon_life = 0.0;
+            th.confetti = 0.0;
+            th.fountain = 0.0;
         }
         crate::widgets::set_theme(ctx, &th);
         let peak = self.st.meter.0.max(self.st.meter.1);
@@ -3150,8 +3365,11 @@ impl eframe::App for App {
                 .inner_margin(egui::Margin::symmetric(6.0, 4.0))
         };
 
-        // The theme's columns run the full height, so they come first.
-        crate::skin::columns(ctx, &th);
+        // The theme's columns run the full height, so they come first
+        // (or, for a theme whose bars span the window, after the bars).
+        if !th.bars_full_width {
+            crate::skin::columns(ctx, &th);
+        }
         if th.checker.is_some() {
             egui::TopBottomPanel::top("skin-checker")
                 .exact_height(crate::skin::checker_height(&th))
@@ -3173,7 +3391,7 @@ impl eframe::App for App {
             });
         if !th.columns.is_empty() {
             egui::TopBottomPanel::top("skin-meander")
-                .exact_height(crate::skin::MEANDER)
+                .exact_height(crate::skin::band_height(&th))
                 .show_separator_line(false)
                 .frame(egui::Frame::none())
                 .show(ctx, |ui| {
@@ -3210,6 +3428,9 @@ impl eframe::App for App {
                 }
                 status(ui, &self.st)
             });
+        if th.bars_full_width {
+            crate::skin::columns(ctx, &th);
+        }
 
         let mut style = Style::from_egui(ctx.style().as_ref());
         let clear = egui::Color32::TRANSPARENT;
@@ -3353,7 +3574,11 @@ impl eframe::App for App {
                             self.showing.insert(*t);
                         }
                         // The Visuals picture fills its card: no serial over it.
-                        let tag = if tabs.get(active.0) == Some(&Tab::Visualizer) { 0 } else { serial };
+                        let tag = if tabs.get(active.0) == Some(&Tab::Visualizer) {
+                            0
+                        } else {
+                            serial
+                        };
                         crate::hud::frame(p, *rect, &th, &fx, on, tag);
                         if retro {
                             let mine: Vec<egui::Rect> = tabs
@@ -3375,9 +3600,12 @@ impl eframe::App for App {
                                 on,
                             );
                         }
-                        if tabs.get(active.0) == Some(&Tab::Editor) {
-                            crate::skin::lane_art(p, *rect, &th);
-                        }
+                        // The editor's art (sun, moon, confetti) behind its
+                        // lanes; a theme file's own art, or a marker theme's
+                        // (bold drawings), only while the editor is empty,
+                        // never over a waveform.
+                        // (The editor draws its art itself, behind its
+                        // waveform and clips: skin::editor_art.)
                         if let Some(t) = tabs.get(active.0) {
                             if let Some((_, r)) = tab_rects.iter().find(|(x, _)| x == t) {
                                 let r = r.intersect(rect.shrink2(egui::vec2(1.0, 0.0)));
@@ -3504,10 +3732,14 @@ impl eframe::App for App {
             crate::hud::scanlines(&top, screen, &th, &fx);
         }
         crate::hud::boot(ctx, &th_splash, &fx, &mut self.boot_skipped);
+        // On the splash's first frame: its jingle (faded if it is skipped).
+        self.jingle
+            .frame(&mut self.st, &th_splash, self.boot_skipped.is_some());
         crate::pointers::draw(ctx, &self.st.theme.pointers);
         if crate::retro::on(&self.st.theme) {
             crate::retro::restyle(ctx, tab_shift.as_ref());
         }
+        crate::marker::sketch_frame(ctx, &self.st.theme);
         self.frame_cpu_ms = __t0.elapsed().as_secs_f32() * 1000.0;
         if self.st.is_playing()
             || self.st.is_recording()
@@ -3613,11 +3845,14 @@ fn shot_setup(st: &mut State) {
         }
     }
     // Several boxes: separated by ';'.
-    for v in std::env::var("AF2_SPECTRAL_BOX").unwrap_or_default().split(';') {
+    for v in std::env::var("AF2_SPECTRAL_BOX")
+        .unwrap_or_default()
+        .split(';')
+    {
         let ny = st.doc().map_or(24_000.0, |d| d.buf.rate as f64 / 2.0);
         let harmonics = st.harmonics;
         if let (&[t0, t1, f0, f1], Some(d)) = (&nums(v)[..], st.doc_mut()) {
-            use crate::spectral_select::{hz_to_u, harmonics_of, Region, SPoint};
+            use crate::spectral_select::{harmonics_of, hz_to_u, Region, SPoint};
             let base = Region::Box {
                 a: SPoint {
                     t: t0,
@@ -3633,5 +3868,172 @@ fn shot_setup(st: &mut State) {
             d.spec_sel.set_harmonics(harmonics, ny);
             st.choose_tool(Tool::BoxSelect);
         }
+    }
+}
+
+#[cfg(test)]
+mod panel_edge_tests {
+    use super::*;
+    use af2_core::{AudioBuffer, TrackKind};
+
+    /// The odd cases a panel must draw without panicking.
+    fn cases() -> Vec<(&'static str, State)> {
+        let mut out = Vec::new();
+        out.push(("nothing open", State::new()));
+        let doc = |buf: AudioBuffer| {
+            let mut st = State::new();
+            let id = st.add_doc("t.wav".into(), None, buf);
+            st.current = Some(id);
+            st.mode = Mode::Waveform;
+            st
+        };
+        out.push(("an empty file", doc(AudioBuffer::new(48_000, 2, 0))));
+        out.push(("a 0 Hz file", doc(AudioBuffer::new(0, 1, 1000))));
+        let mut st = doc(AudioBuffer::new(48_000, 8, 4800));
+        if let Some(d) = st.doc_mut() {
+            d.view.len = 0.0;
+            d.sel = Some((0.05, 0.05));
+            d.markers.push(af2_core::session::Marker {
+                name: "m".into(),
+                time: 99.0,
+                length: 5.0,
+                kind: Default::default(),
+                ext_id: None,
+            });
+        }
+        st.wave_px = 0.0;
+        out.push(("eight channels at no zoom", st));
+        let mut st = State::new();
+        st.session = af2_core::Session::new("Empty", 48_000, 0);
+        st.mode = Mode::Multitrack;
+        st.selected_track = Some(12345);
+        st.selected_clip = Some(6789);
+        st.piano_clip = Some(6789);
+        out.push(("an empty session with stale picks", st));
+        let mut st = State::new();
+        st.session = af2_core::Session::new("Odd", 48_000, 0);
+        st.mode = Mode::Multitrack;
+        let a = st.add_track_kind(TrackKind::Audio);
+        let m = st.add_track_kind(TrackKind::Midi);
+        st.add_track_kind(TrackKind::Bus);
+        let d = st.add_doc("z.wav".into(), None, AudioBuffer::new(48_000, 2, 0));
+        let media = st.media_for_doc(d).unwrap();
+        let c = st.session.add_clip(a, media, 1.0).unwrap();
+        // A clip whose file is not loaded (offline).
+        let gone = st.session.alloc_id();
+        st.session.media.push(af2_core::MediaItem {
+            id: gone,
+            name: "gone".into(),
+            path: Some("C:/nowhere/x.wav".into()),
+            duration: 3.0,
+            rate: 44_100,
+            channels: 2,
+            ext_id: None,
+        });
+        st.session.add_clip(a, gone, 5.0);
+        let id = st.session.alloc_id();
+        st.session
+            .track_mut(m)
+            .unwrap()
+            .midi
+            .push(af2_core::midi::MidiClip::new(id, "m", 0.0, 0.0));
+        st.piano_clip = Some(id);
+        st.selected_clip = Some(c);
+        st.selected_track = Some(m);
+        st.session_view.len = 0.0;
+        st.session_px = 0.0;
+        st.session_lanes_h = 0.0;
+        st.session.tracks[0].height = 0.0;
+        st.add_lane(0, af2_core::automation::LaneTarget::Volume);
+        out.push(("a session of empty and missing clips", st));
+        // A 3D session, and a file with a spectral selection showing.
+        let mut st = State::new();
+        st.mode = Mode::Multitrack;
+        st.session.space = Some(af2_core::space::SpaceLayout::Surround714);
+        out.push(("a 3D session", st));
+        let mut st = doc(AudioBuffer::new(48_000, 2, 48_000));
+        if let Some(d) = st.doc_mut() {
+            d.spectral = true;
+            d.spec_sel.push(crate::spectral_select::Region::Box {
+                a: crate::spectral_select::SPoint { t: 0.2, u: 0.1 },
+                b: crate::spectral_select::SPoint { t: 0.2, u: 0.1 },
+            });
+        }
+        st.tool = Tool::BrushSelect;
+        out.push(("a spectral selection of no size", st));
+        out
+    }
+
+    #[test]
+    fn every_panel_draws_the_odd_cases() {
+        let mut failed = Vec::new();
+        for (name, mut st) in cases() {
+            for mut tab in Tab::ALL {
+                let mut caches = Caches::default();
+                let ctx = egui::Context::default();
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    for size in [
+                        egui::vec2(800.0, 600.0),
+                        egui::vec2(10.0, 10.0),
+                        egui::vec2(0.0, 0.0),
+                        egui::vec2(90.0, 45.0),
+                        egui::vec2(2600.0, 120.0),
+                    ] {
+                        for events in [
+                            vec![],
+                            vec![egui::Event::PointerMoved(egui::pos2(400.0, 300.0))],
+                            vec![egui::Event::PointerButton {
+                                pos: egui::pos2(400.0, 300.0),
+                                button: egui::PointerButton::Primary,
+                                pressed: true,
+                                modifiers: Default::default(),
+                            }],
+                            vec![egui::Event::PointerButton {
+                                pos: egui::pos2(400.0, 300.0),
+                                button: egui::PointerButton::Primary,
+                                pressed: false,
+                                modifiers: Default::default(),
+                            }],
+                            vec![egui::Event::MouseWheel {
+                                unit: egui::MouseWheelUnit::Line,
+                                delta: egui::vec2(0.0, 3.0),
+                                modifiers: Default::default(),
+                            }],
+                        ] {
+                            // What runs every frame before the panels.
+                            st.tick();
+                            let input = egui::RawInput {
+                                screen_rect: Some(egui::Rect::from_min_size(
+                                    egui::Pos2::ZERO,
+                                    size,
+                                )),
+                                events,
+                                ..Default::default()
+                            };
+                            let _ = ctx.run(input, |ctx| {
+                                egui::CentralPanel::default().show(ctx, |ui| {
+                                    let mut open_tab = None;
+                                    let mut rects = Vec::new();
+                                    let none = std::collections::HashSet::new();
+                                    let mut v = Viewer {
+                                        st: &mut st,
+                                        caches: &mut caches,
+                                        open_tab: &mut open_tab,
+                                        tab_rects: &mut rects,
+                                        crowded: &none,
+                                        showing: &none,
+                                    };
+                                    v.ui_inner(ui, &mut tab);
+                                });
+                            });
+                        }
+                    }
+                }));
+                if r.is_err() {
+                    failed.push(format!("{tab:?} with {name}"));
+                }
+            }
+        }
+        assert!(failed.is_empty(), "panicked: {failed:?}");
     }
 }

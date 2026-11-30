@@ -274,8 +274,16 @@ mod tests {
     #[test]
     fn a_mono_input_is_heard_on_both_sides_and_a_stereo_one_as_is() {
         let lanes = vec![
-            FeedLane { track: tid(1), dev: 0, pick: [1, 1] },
-            FeedLane { track: tid(2), dev: 0, pick: [0, 1] },
+            FeedLane {
+                track: tid(1),
+                dev: 0,
+                pick: [1, 1],
+            },
+            FeedLane {
+                track: tid(2),
+                dev: 0,
+                pick: [0, 1],
+            },
         ];
         let (mut tx, mut f) = feed_of(2, lanes);
         for i in 0..64 {
@@ -297,7 +305,14 @@ mod tests {
 
     #[test]
     fn it_waits_for_a_buffer_runs_dry_to_silence_and_starts_again() {
-        let (mut tx, mut f) = feed_of(1, vec![FeedLane { track: tid(1), dev: 0, pick: [0, 0] }]);
+        let (mut tx, mut f) = feed_of(
+            1,
+            vec![FeedLane {
+                track: tid(1),
+                dev: 0,
+                pick: [0, 0],
+            }],
+        );
         for _ in 0..16 {
             tx.push(1.0).unwrap();
         }
@@ -324,7 +339,14 @@ mod tests {
 
     #[test]
     fn a_backlog_is_dropped_so_the_delay_stays_short() {
-        let (mut tx, mut f) = feed_of(1, vec![FeedLane { track: tid(1), dev: 0, pick: [0, 0] }]);
+        let (mut tx, mut f) = feed_of(
+            1,
+            vec![FeedLane {
+                track: tid(1),
+                dev: 0,
+                pick: [0, 0],
+            }],
+        );
         for i in 0..4000 {
             tx.push(i as f32).unwrap();
         }
@@ -339,7 +361,14 @@ mod tests {
 
     #[test]
     fn silence_hides_the_block() {
-        let (_tx, mut f) = feed_of(1, vec![FeedLane { track: tid(1), dev: 0, pick: [0, 0] }]);
+        let (_tx, mut f) = feed_of(
+            1,
+            vec![FeedLane {
+                track: tid(1),
+                dev: 0,
+                pick: [0, 0],
+            }],
+        );
         f.pull(16);
         f.silence();
         assert_eq!(f.block.get(tid(1), 16).unwrap().0.len(), 0);

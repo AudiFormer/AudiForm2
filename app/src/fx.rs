@@ -35,7 +35,9 @@ pub fn catalog() -> Vec<(String, Vec<(String, String)>)> {
         let list: Vec<(String, String)> = items
             .iter()
             .filter_map(|it| match it {
-                Item::Builtin(e) if e.realtime() => Some((e.id().to_string(), e.name().to_string())),
+                Item::Builtin(e) if e.realtime() => {
+                    Some((e.id().to_string(), e.name().to_string()))
+                }
                 Item::Fx(id, name) => Some((id.clone(), name.clone())),
                 _ => None,
             })

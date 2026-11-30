@@ -52,7 +52,12 @@ fn locate(s: &Session, id: ClipId) -> Option<(usize, f64, f64, Item)> {
     }
     let (ti, ci) = s.find_midi(id)?;
     let c = &s.tracks[ti].midi[ci];
-    Some((ti, s.tempo.secs(c.start), c.end_secs(&s.tempo), Item::Midi(c.clone())))
+    Some((
+        ti,
+        s.tempo.secs(c.start),
+        c.end_secs(&s.tempo),
+        Item::Midi(c.clone()),
+    ))
 }
 
 fn exists(s: &Session, id: ClipId) -> bool {
@@ -144,7 +149,11 @@ fn place(
     keys.dedup();
     let mut made: HashMap<(usize, bool), usize> = HashMap::new();
     for (r, midi) in keys {
-        s.add_track_of(if midi { TrackKind::Midi } else { TrackKind::Audio });
+        s.add_track_of(if midi {
+            TrackKind::Midi
+        } else {
+            TrackKind::Audio
+        });
         made.insert((r, midi), s.tracks.len() - 1);
     }
     let tempo = s.tempo.clone();
@@ -270,7 +279,11 @@ pub fn paste(st: &mut State) {
         .collect();
     let ids = place(&mut st.session, items, true, None);
     color_new_tracks(st, n);
-    let label = if ids.len() > 1 { "Paste clips" } else { "Paste clip" };
+    let label = if ids.len() > 1 {
+        "Paste clips"
+    } else {
+        "Paste clip"
+    };
     select(st, ids);
     st.commit_session(label, before);
 }
@@ -294,7 +307,11 @@ pub fn duplicate(st: &mut State) -> bool {
         .map(|(ti, start, _, item)| (ti, ti, start + span, item))
         .collect();
     let ids = place(&mut st.session, items, false, None);
-    let label = if ids.len() > 1 { "Duplicate clips" } else { "Duplicate clip" };
+    let label = if ids.len() > 1 {
+        "Duplicate clips"
+    } else {
+        "Duplicate clip"
+    };
     select(st, ids);
     st.commit_session(label, before);
     true
@@ -322,7 +339,9 @@ pub fn copy_to_next_track(st: &mut State, down: bool) -> Option<bool> {
     let mut items = Vec::with_capacity(found.len());
     for (ti, start, _, item) in found {
         let row = if down {
-            (ti + 1..n).find(|&r| takes(r, &item, &st.session)).unwrap_or(n)
+            (ti + 1..n)
+                .find(|&r| takes(r, &item, &st.session))
+                .unwrap_or(n)
         } else {
             match (0..ti).rev().find(|&r| takes(r, &item, &st.session)) {
                 Some(r) => r,
@@ -347,23 +366,72 @@ pub fn copy_to_next_track(st: &mut State, down: bool) -> Option<bool> {
 
 // ------------------------------------------------------------ moving
 
-/// Alt+Comma / Alt+Period (Alt+Shift for 5): the selected clips move
-/// `steps` steps, a step being one pixel at the zoom on screen, as one
-/// undo step. False when no clip is selected.
+/// Alt+Comma / Alt+Period (Alt+Shift: `steps` of 5): the selected
+/// clips, audio and MIDI, move as one undo step. In Bars and Beats a
+/// step is a 1/16 note (Shift: one beat); in the time formats it is one
+/// pixel at the zoom on screen (Shift: five). MIDI clips keep the exact
+/// offset (they are not rounded to whole beats as a drag places them).
+/// Position-locked audio clips stay. False when nothing moved.
 pub fn nudge(st: &mut State, steps: f64) -> bool {
     let ids = selected(st);
-    if ids.is_empty() {
+    if ids.is_empty() || steps == 0.0 {
         return false;
     }
-    let step = st.session_view.len / st.session_px.max(1.0) as f64;
-    let mut before = st.session.clone();
-    let Some(g) = GroupDrag::begin(&mut before, ids, false) else {
+    let big = steps.abs() > 1.0;
+    let bars = st.prefs.time_format == crate::transport::TimeFormat::BarsBeats;
+    let tempo = st.session.tempo.clone();
+    let px = st.session_view.len / st.session_px.max(1.0) as f64;
+    let found: Vec<_> = ids
+        .iter()
+        .filter_map(|&id| locate(&st.session, id).map(|f| (id, f)))
+        .filter(|(_, f)| !matches!(&f.3, Item::Audio(c) if c.props.locked))
+        .collect();
+    if found.is_empty() {
         return false;
+    }
+    // The new start (seconds) of a clip starting at `secs`.
+    let shift = |secs: f64| -> f64 {
+        if bars {
+            let beats = if big { steps.signum() } else { steps * 0.25 };
+            tempo.secs(tempo.beats(secs) + beats)
+        } else {
+            secs + steps * px
+        }
     };
-    let (s, ids) = moved(&before, &g, steps * step, 0);
-    st.session = s;
-    select(st, ids);
-    let label = if g.ids.len() > 1 { "Nudge clips" } else { "Nudge clip" };
+    // The earliest clip stops at zero; the rest keep their spacing.
+    let earliest = found.iter().map(|(_, f)| f.1).fold(f64::MAX, f64::min);
+    let dt0 = shift(earliest) - earliest;
+    if dt0 < 0.0 && earliest <= 1e-12 {
+        return false;
+    }
+    let clamp = dt0 < 0.0 && earliest + dt0 < 0.0;
+    let before = st.session.clone();
+    for (id, (_, secs, _, item)) in &found {
+        let to = if clamp {
+            secs - earliest
+        } else if bars {
+            shift(*secs)
+        } else {
+            secs + dt0
+        };
+        match item {
+            Item::Audio(_) => {
+                if let Some((ti, ci)) = st.session.find_clip(*id) {
+                    st.session.tracks[ti].clips[ci].start = to.max(0.0);
+                }
+            }
+            Item::Midi(_) => {
+                if let Some((ti, ci)) = st.session.find_midi(*id) {
+                    st.session.tracks[ti].midi[ci].start = tempo.beats(to.max(0.0)).max(0.0);
+                }
+            }
+        }
+    }
+    let label = if found.len() > 1 {
+        "Nudge clips"
+    } else {
+        "Nudge clip"
+    };
     st.commit_session(label, before);
     true
 }
@@ -417,7 +485,12 @@ pub fn moved(before: &Session, g: &GroupDrag, dt: f64, rows: isize) -> (Session,
         .into_iter()
         .map(|(ti, start, _, item)| ((ti as isize + rows) as usize, ti, start + dt, item))
         .collect();
-    let ids = place(&mut s, items, false, Some(g.copies.as_deref().unwrap_or(&g.ids)));
+    let ids = place(
+        &mut s,
+        items,
+        false,
+        Some(g.copies.as_deref().unwrap_or(&g.ids)),
+    );
     (s, ids)
 }
 
@@ -426,7 +499,12 @@ pub fn moved(before: &Session, g: &GroupDrag, dt: f64, rows: isize) -> (Session,
 /// ones).
 pub fn drag_to(st: &mut State, before: &Session, g: &GroupDrag, new_start: f64, row: usize) {
     let n = before.tracks.len();
-    let (s, ids) = moved(before, g, new_start - g.start0, row as isize - g.row0 as isize);
+    let (s, ids) = moved(
+        before,
+        g,
+        new_start - g.start0,
+        row as isize - g.row0 as isize,
+    );
     st.session = s;
     color_new_tracks(st, n);
     st.session_version += 1;
@@ -468,6 +546,7 @@ mod tests {
             velocity: 100,
             channel: 0,
             pan: 0.0,
+            cents: 0.0,
         });
         st.session.track_mut(t).unwrap().midi.push(clip);
         (st, a, mid)
@@ -491,15 +570,70 @@ mod tests {
     }
 
     #[test]
+    fn nudging_moves_midi_clips_too_without_rounding_to_beats() {
+        let (mut st, a, mid) = setup();
+        st.prefs.time_format = crate::transport::TimeFormat::MinSec;
+        st.session_view.len = 10.0;
+        st.session_px = 1000.0;
+        select(&mut st, vec![mid, a]);
+        let beat = |st: &State| {
+            let (ti, ci) = st.session.find_midi(mid).unwrap();
+            st.session.tracks[ti].midi[ci].start
+        };
+        let b0 = beat(&st);
+        let s0 = st.session.tempo.secs(b0);
+        assert!(nudge(&mut st, 1.0));
+        let s1 = st.session.tempo.secs(beat(&st));
+        assert!((s1 - s0 - 0.01).abs() < 1e-9, "{s0} -> {s1}");
+        assert!((locate(&st.session, a).unwrap().1 - 2.01).abs() < 1e-9);
+        st.undo();
+        assert_eq!(beat(&st), b0);
+    }
+
+    #[test]
+    fn in_bars_and_beats_a_nudge_is_a_sixteenth_and_shift_a_beat() {
+        let (mut st, a, mid) = setup();
+        st.prefs.time_format = crate::transport::TimeFormat::BarsBeats;
+        let beat = |st: &State| {
+            let (ti, ci) = st.session.find_midi(mid).unwrap();
+            st.session.tracks[ti].midi[ci].start
+        };
+        select(&mut st, vec![mid]);
+        assert!(nudge(&mut st, 1.0));
+        assert!((beat(&st) - 4.25).abs() < 1e-9);
+        assert!(nudge(&mut st, 5.0));
+        assert!((beat(&st) - 5.25).abs() < 1e-9);
+        assert!(nudge(&mut st, -5.0));
+        assert!(nudge(&mut st, -1.0));
+        assert!((beat(&st) - 4.0).abs() < 1e-9);
+        // An audio clip moves by a 1/16 note at the session tempo too.
+        select(&mut st, vec![a]);
+        let t = st.session.tempo.clone();
+        assert!(nudge(&mut st, 1.0));
+        let want = t.secs(t.beats(2.0) + 0.25);
+        assert!((locate(&st.session, a).unwrap().1 - want).abs() < 1e-9);
+        // Nothing goes before zero.
+        assert!(nudge(&mut st, -5.0));
+        assert!(nudge(&mut st, -5.0));
+        assert!(nudge(&mut st, -5.0));
+        assert!(locate(&st.session, a).unwrap().1 >= 0.0);
+    }
+
+    #[test]
     fn a_range_marker_selects_its_span_and_a_plain_one_clears_it() {
         let (mut st, _, _) = setup();
-        st.session_view = crate::state::View { start: 0.0, len: 10.0 };
+        st.session_view = crate::state::View {
+            start: 0.0,
+            len: 10.0,
+        };
         st.session_sel = Some((1.0, 2.0));
         st.go_to_marker(30.0, 4.0);
         assert_eq!(st.session_sel, Some((30.0, 34.0)));
         assert_eq!(st.session_cursor, 30.0);
         // Off screen: the view comes to it.
-        assert!(st.session_view.start <= 30.0 && 30.0 <= st.session_view.start + st.session_view.len);
+        assert!(
+            st.session_view.start <= 30.0 && 30.0 <= st.session_view.start + st.session_view.len
+        );
         st.go_to_marker(3.0, 0.0);
         assert_eq!(st.session_sel, None);
         assert_eq!(st.session_cursor, 3.0);
@@ -508,7 +642,10 @@ mod tests {
     #[test]
     fn adjust_selection_moves_an_edge_one_pixel() {
         let (mut st, _, _) = setup();
-        st.session_view = crate::state::View { start: 0.0, len: 10.0 };
+        st.session_view = crate::state::View {
+            start: 0.0,
+            len: 10.0,
+        };
         st.session_px = 1000.0;
         st.session_sel = Some((1.0, 2.0));
         st.adjust_selection(false, -1.0);
@@ -558,10 +695,22 @@ mod tests {
         // The audio clip (earliest, 2 s) lands at the playhead on track 0;
         // the MIDI clip keeps its distance (beat 4 = 2 s at 120) and its
         // track: the MIDI track.
-        let (ti, ci) = st.session.find_clip(new.iter().copied().find(|&i| st.session.find_clip(i).is_some()).unwrap()).unwrap();
+        let (ti, ci) = st
+            .session
+            .find_clip(
+                new.iter()
+                    .copied()
+                    .find(|&i| st.session.find_clip(i).is_some())
+                    .unwrap(),
+            )
+            .unwrap();
         assert_eq!(ti, 0);
         assert!((st.session.tracks[ti].clips[ci].start - 10.0).abs() < 1e-9);
-        let mnew = new.iter().copied().find(|&i| st.session.find_midi(i).is_some()).unwrap();
+        let mnew = new
+            .iter()
+            .copied()
+            .find(|&i| st.session.find_midi(i).is_some())
+            .unwrap();
         let (mti, mci) = st.session.find_midi(mnew).unwrap();
         let tempo = st.session.tempo.clone();
         let expect = tempo.beats(10.0 + (tempo.secs(4.0) - 2.0)).round();
@@ -604,7 +753,13 @@ mod tests {
     fn alt_down_copies_to_the_next_track_and_opens_one_past_the_last() {
         let (mut st, a, _) = setup();
         select(&mut st, vec![a]);
-        let audio_tracks = |st: &State| st.session.tracks.iter().filter(|t| t.kind == TrackKind::Audio).count();
+        let audio_tracks = |st: &State| {
+            st.session
+                .tracks
+                .iter()
+                .filter(|t| t.kind == TrackKind::Audio)
+                .count()
+        };
         let before = audio_tracks(&st);
         assert_eq!(copy_to_next_track(&mut st, true), Some(true));
         // The original stays on track 0; a copy at the same time on the next
@@ -695,7 +850,10 @@ mod tests {
         // The originals where they were.
         let (ti, ci) = st.session.find_clip(a).unwrap();
         assert!((st.session.tracks[ti].clips[ci].start - 2.0).abs() < 1e-9);
-        assert_eq!(st.session.tracks[st.session.find_midi(mid).unwrap().0].midi[0].start, 4.0);
+        assert_eq!(
+            st.session.tracks[st.session.find_midi(mid).unwrap().0].midi[0].start,
+            4.0
+        );
         // The copies selected, 4 s on.
         let sel = selected(&st);
         assert_eq!(sel, g.copies.clone().unwrap());

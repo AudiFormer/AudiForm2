@@ -76,6 +76,21 @@ pub fn vorbis_comment_with(tags: &[(Tag, String)], extra: &[String], vendor: &st
     v
 }
 
+/// The encoder settings that leave only verbatim (and constant)
+/// subframes: never bigger than the samples themselves.
+fn verbatim_config() -> config::Encoder {
+    let mut c = level_config(0);
+    c.subframe_coding.use_fixed = false;
+    c.subframe_coding.use_lpc = false;
+    c
+}
+
+/// The most bytes a frame of `len` frames takes stored verbatim, side
+/// channels (one bit more) and headers included.
+fn verbatim_bytes(len: usize, channels: usize, bits: usize) -> usize {
+    (len * channels * (bits + 1)).div_ceil(8) + channels + 32
+}
+
 fn ferr<E: std::fmt::Debug>(what: &str) -> impl Fn(E) -> String + '_ {
     move |e| format!("FLAC {what}: {e:?}")
 }
@@ -101,6 +116,10 @@ fn header(info: &StreamInfo, comment: &[u8], frames_written: usize) -> Result<Ve
 pub struct FlacWriter<W: Write + Seek> {
     out: W,
     cfg: Verified<config::Encoder>,
+    /// For frames the encoder makes bigger than the samples (see
+    /// [`FlacWriter::encode_pending`]).
+    plain: Verified<config::Encoder>,
+    bits: usize,
     info: StreamInfo,
     comment: Vec<u8>,
     header_len: usize,
@@ -145,6 +164,9 @@ impl<W: Write + Seek> FlacWriter<W> {
         let cfg = level_config(level)
             .into_verified()
             .map_err(|(_, e)| format!("FLAC settings: {e}"))?;
+        let plain = verbatim_config()
+            .into_verified()
+            .map_err(|(_, e)| format!("FLAC settings: {e}"))?;
         let info = StreamInfo::new(rate as usize, channels, bits).map_err(ferr("stream"))?;
         let comment = vorbis_comment_with(tags, extra, "AudiForm 2 (flacenc)");
         let h = header(&info, &comment, 0)?;
@@ -154,6 +176,8 @@ impl<W: Write + Seek> FlacWriter<W> {
             ctx: Context::new(bits, channels),
             out,
             cfg,
+            plain,
+            bits,
             info,
             comment,
             header_len: h.len(),
@@ -186,10 +210,22 @@ impl<W: Write + Seek> FlacWriter<W> {
         (&mut self.fb, &mut self.ctx)
             .fill_interleaved(&self.pending)
             .map_err(ferr("input"))?;
+        let len = self.pending.len() / self.channels;
         self.pending.clear();
         let n = self.ctx.current_frame_number().unwrap_or(0);
-        let frame = flacenc::encode_fixed_size_frame(&self.cfg, &self.fb, n, &self.info)
-            .map_err(|e| format!("FLAC encoding failed: {e}"))?;
+        let encode = |cfg: &Verified<config::Encoder>| {
+            flacenc::encode_fixed_size_frame(cfg, &self.fb, n, &self.info)
+                .map_err(|e| format!("FLAC encoding failed: {e}"))
+        };
+        let mut frame = encode(&self.cfg)?;
+        // flacenc's Rice coder can pick far too small a parameter for loud
+        // blocks that do not predict well (noise, distortion, cymbals at
+        // 24 bits): its bit counts overflow, and the frame comes out many
+        // times bigger than the samples (once 167 MB for 4096 frames),
+        // more than some decoders read. Such a frame is stored verbatim.
+        if frame.count_bits() / 8 > verbatim_bytes(len, self.channels, self.bits) {
+            frame = encode(&self.plain)?;
+        }
         self.info.update_frame_info(&frame);
         self.sink.clear();
         frame

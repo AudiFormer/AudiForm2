@@ -307,7 +307,8 @@ impl CenterExtractor {
             // Spectral decay: a share that falls, falls slowly.
             let prev = self.mask[k];
             if m < prev {
-                m = prev * self.decay + m * (1.0 - self.decay);
+                // Died away: zero, not a denormal kept for ever.
+                m = super::flush(prev * self.decay + m * (1.0 - self.decay));
             }
             self.mask[k] = m;
         }

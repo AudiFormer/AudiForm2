@@ -208,3 +208,54 @@ fn live_mix_plays_tape_speed_until_ready_then_the_stretch() {
     let f = peak_hz(&seen);
     assert!((f - 440.0).abs() < 2.0, "{f} Hz");
 }
+
+#[test]
+fn many_stretched_clips_are_all_ready_after_an_offline_prepare_and_mix_as_before() {
+    // Twelve stretched clips on twelve tracks, worked out together.
+    let buf = Arc::new(sine(330.0, 0.5));
+    let one = |ratio: f64| {
+        session(&buf, |c| {
+            c.props.stretch.mode = StretchMode::Rendered;
+            c.props.stretch.ratio = ratio;
+        })
+    };
+    let mut s = one(1.1);
+    for k in 1..12 {
+        let t = s.add_track();
+        let mut c = one(1.1 + k as f64 * 0.07).tracks[0].clips[0].clone();
+        c.id = 10_000 + k;
+        c.start = 0.05 * k as f64;
+        s.tracks
+            .iter_mut()
+            .find(|x| x.id == t)
+            .unwrap()
+            .clips
+            .push(c);
+    }
+    let b = buf.clone();
+    let m = mix::build(&s, &move |_| Some(b.clone()), RATE);
+    m.prepare_now();
+    assert!(m
+        .tracks
+        .iter()
+        .flat_map(|t| &t.clips)
+        .all(|c| c.prepared.as_ref().is_some_and(|p| p.ready().is_some())));
+    // Each track alone mixes the same as when its clip is prepared by itself.
+    let whole = mixdown(&s, &buf, 1.5);
+    let mut sum = vec![0f32; whole.len()];
+    for k in 0..12 {
+        let mut a = s.clone();
+        for (i, t) in a.tracks.iter_mut().enumerate() {
+            t.mute = i != k;
+        }
+        for (o, v) in sum.iter_mut().zip(mixdown(&a, &buf, 1.5)) {
+            *o += v;
+        }
+    }
+    let err = whole
+        .iter()
+        .zip(&sum)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0f32, f32::max);
+    assert!(err < 1e-5, "{err}");
+}

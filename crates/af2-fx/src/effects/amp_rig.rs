@@ -238,7 +238,7 @@ impl Gate {
         }
         let a = x.abs();
         let k = if a > self.env { self.env_up } else { self.env_down };
-        self.env = a + k * (self.env - a);
+        self.env = super::flush(a + k * (self.env - a));
         if self.env > self.open_at {
             self.open = true;
             self.held = 0;
@@ -250,7 +250,7 @@ impl Gate {
         }
         let want = if self.open { 1.0 } else { 0.0 };
         let k = if want > self.gain { self.attack } else { self.release };
-        self.gain = want + k * (self.gain - want);
+        self.gain = super::flush(want + k * (self.gain - want));
         x * self.gain
     }
 
@@ -625,15 +625,15 @@ impl Room {
         let mut out = [0f32; 4];
         for (o, c) in out.iter_mut().zip(&mut self.combs) {
             let y = c.line.tap(c.len);
-            c.lp = y + c.damp * (c.lp - y);
-            c.line.push(feed + c.lp * c.fb);
+            c.lp = super::flush(y + c.damp * (c.lp - y));
+            c.line.push(super::flush(feed + c.lp * c.fb));
             *o = y;
         }
         let mut tail = [out[0] - out[3] * 0.5 + out[2], out[1] - out[2] * 0.5 + out[3]];
         for (t, aps) in tail.iter_mut().zip(&mut self.aps) {
             for (line, d) in aps.iter_mut() {
                 let z = line.tap(*d);
-                let v = *t + 0.6 * z;
+                let v = super::flush(*t + 0.6 * z);
                 line.push(v);
                 *t = z - 0.6 * v;
             }
@@ -715,6 +715,8 @@ impl Doubler {
         for t in &mut self.tone {
             t.reset();
         }
+        // The drift starts where a new one's does.
+        self.phase = [0.0, 0.37];
     }
 }
 

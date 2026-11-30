@@ -51,6 +51,9 @@ pub enum SynthModel {
     /// A crystal bell lead: a bright FM attack over a sine and a glassy
     /// inharmonic partial.
     FrostBell,
+    /// A short, hollow pulse-wave pluck: a filter
+    /// that snaps shut on every note.
+    PulsePluck,
 }
 
 /// Read by name. A name this build doesn't know (a model from a newer
@@ -67,7 +70,7 @@ impl<'de> Deserialize<'de> for SynthModel {
 }
 
 impl SynthModel {
-    pub const ALL: [SynthModel; 13] = [
+    pub const ALL: [SynthModel; 14] = [
         SynthModel::Default,
         SynthModel::MonoLadder,
         SynthModel::PolyChorus,
@@ -81,6 +84,7 @@ impl SynthModel {
         SynthModel::PrairieLead,
         SynthModel::GritDrone,
         SynthModel::FrostBell,
+        SynthModel::PulsePluck,
     ];
 
     pub fn name(self) -> &'static str {
@@ -98,6 +102,7 @@ impl SynthModel {
             SynthModel::PrairieLead => "Prairie Lead",
             SynthModel::GritDrone => "Grit Drone",
             SynthModel::FrostBell => "Frost Bell",
+            SynthModel::PulsePluck => "Pulse Pluck",
         }
     }
 
@@ -123,13 +128,12 @@ impl SynthModel {
             SynthModel::DuskPad => {
                 "Beating sines with a faint high partial and an airy shimmer on top"
             }
-            SynthModel::PrairieLead => {
-                "Glassy lead: sine plus an inharmonic partial, slow swell"
-            }
-            SynthModel::GritDrone => {
-                "Soft, steady background chords with a bit-crushed edge"
-            }
+            SynthModel::PrairieLead => "Glassy lead: sine plus an inharmonic partial, slow swell",
+            SynthModel::GritDrone => "Soft, steady background chords with a bit-crushed edge",
             SynthModel::FrostBell => "Crystal bell lead: bright FM strike over a glassy partial",
+            SynthModel::PulsePluck => {
+                "Hollow pulse pluck: a bright snap whose filter closes within each note"
+            }
         }
     }
 
@@ -452,6 +456,44 @@ impl SynthModel {
                 x.chorus_depth = 0.3;
                 x.analog = 0.7;
             }
+            SynthModel::PulsePluck => {
+                // Matched to a recorded sixteenth-note arpeggio (about
+                // 132 BPM, notes gated some 95 ms). Every note shows the
+                // same harmonic pattern whatever its pitch, so it is the
+                // wave, not the filter: a pulse near 44% (the 7th and
+                // 14th harmonics dip out, the 3rd and 8th stand up) with
+                // a saw under it filling in the 2nd. The low harmonics are
+                // thin: up to about 2 kHz they come out nearly level
+                // rather than falling as a pulse's do, so a low cut
+                // (6 dB/oct, 2.3 kHz) leans them back. Then a 2-pole
+                // low-pass opens to about 3.6 kHz on each note and closes
+                // to 150 Hz over 100 ms without following the key (fitted
+                // at 2.8 kHz 0-16 ms in, 1.7 kHz at 32-48 ms, under 1 kHz
+                // by 80 ms on every note): high notes fade to near a sine,
+                // low ones keep a buzz. Attack under 2 ms, the level a few
+                // dB down by the end of a note, release about 25 ms. Dry
+                // and mono: no echo, chorus, unison or noise.
+                i.wave = Wave::Pulse;
+                i.detune = 0.0;
+                i.attack = 0.002;
+                i.decay = 0.5;
+                i.sustain = 0.55;
+                i.release = 0.025;
+                i.cutoff = 150.0;
+                i.resonance = 0.15;
+                i.gain_db = -1.1;
+                x.pw = 0.435;
+                x.osc2_wave = Some(Wave::Saw);
+                x.osc2_level = 0.41;
+                x.low_cut = 2300.0;
+                x.filter_env = 4.6;
+                x.f_attack = 0.0005;
+                x.f_decay = 0.1;
+                x.f_sustain = 0.0;
+                x.f_release = 0.03;
+                x.voices = 8;
+                x.velocity = 0.5;
+            }
         }
         i
     }
@@ -538,6 +580,10 @@ pub struct SynthControls {
     /// Air: a high, airy hiss on each note (above about 5 kHz, after the
     /// filter, wide), following the note's envelope, 0..1.
     pub air: f32,
+    /// Low cut: a gentle (6 dB/oct) high-pass on the oscillators before
+    /// the filter, its corner in Hz (0 = off). Thins the low harmonics
+    /// and leaves the upper ones, for a hollow, nasal tone.
+    pub low_cut: f32,
     /// FM: how hard a sine modulator bends oscillator 1 (0 = off).
     pub fm: f32,
     /// The modulator's frequency over oscillator 1's.
@@ -642,6 +688,7 @@ impl Default for SynthControls {
             sub: 0.0,
             noise: 0.0,
             air: 0.0,
+            low_cut: 0.0,
             fm: 0.0,
             fm_ratio: 1.0,
             fm2: 0.0,
@@ -703,7 +750,13 @@ impl Instrument {
     /// The model this instrument started from, and whether it has been
     /// changed since.
     pub fn model_edited(&self) -> bool {
-        self.ext.model.preset() != *self
+        // A drum kit over the synth does not edit it.
+        self.ext.model.preset()
+            != Instrument {
+                kit: None,
+                kit_mix: Default::default(),
+                ..*self
+            }
     }
 }
 

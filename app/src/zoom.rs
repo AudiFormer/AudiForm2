@@ -963,7 +963,11 @@ impl SpecView {
             let want = ((px / (gap * 2.0)).floor() as f64).max(2.0);
             let raw = span / want;
             let p = 10f64.powf(raw.log10().floor());
-            let step = [1.0, 2.0, 5.0, 10.0].iter().map(|m| m * p).find(|s| *s >= raw).unwrap_or(raw);
+            let step = [1.0, 2.0, 5.0, 10.0]
+                .iter()
+                .map(|m| m * p)
+                .find(|s| *s >= raw)
+                .unwrap_or(raw);
             let mut f = (lo / step).ceil() * step;
             while f <= hi && kept.len() < 400 {
                 let fr = (f * 1000.0).round() / 1000.0;
@@ -1032,7 +1036,6 @@ pub fn clamp_range(lo: f64, hi: f64, ny: f64) -> (f64, f64) {
     (lo.max(0.0), hi.min(ny))
 }
 
-
 pub fn hz_label(f: f64) -> String {
     // As Audiform 1 writes them: "1.25k", "12k", "500", "62.5".
     let trim = |s: String| {
@@ -1083,11 +1086,26 @@ mod tests {
     fn the_wheel_over_the_spectrum_zooms_frequency() {
         let m = |ctrl, shift, alt| WheelMods { ctrl, shift, alt };
         let plain = m(false, false, false);
-        assert_eq!(wheel_action(Region::Spectrum, plain, false, true), WheelAction::ZoomFreq);
-        assert_eq!(wheel_action(Region::Spectrum, plain, false, false), WheelAction::ZoomFreq);
-        assert!(matches!(wheel_action(Region::Spectrum, m(true, false, false), false, true), WheelAction::ZoomTime(_)));
-        assert_eq!(wheel_action(Region::Spectrum, m(false, true, false), false, true), WheelAction::ScrollTime);
-        assert_eq!(wheel_action(Region::Spectrum, plain, true, true), WheelAction::ScrollTime);
+        assert_eq!(
+            wheel_action(Region::Spectrum, plain, false, true),
+            WheelAction::ZoomFreq
+        );
+        assert_eq!(
+            wheel_action(Region::Spectrum, plain, false, false),
+            WheelAction::ZoomFreq
+        );
+        assert!(matches!(
+            wheel_action(Region::Spectrum, m(true, false, false), false, true),
+            WheelAction::ZoomTime(_)
+        ));
+        assert_eq!(
+            wheel_action(Region::Spectrum, m(false, true, false), false, true),
+            WheelAction::ScrollTime
+        );
+        assert_eq!(
+            wheel_action(Region::Spectrum, plain, true, true),
+            WheelAction::ScrollTime
+        );
         // By as much as the wheel moved: half a notch zooms half as far
         // (in ratio), the frequency under the pointer stays put.
         let (one, half) = (freq_wheel_factor(1.0), freq_wheel_factor(0.5));
@@ -1620,6 +1638,9 @@ mod tests {
         s.pan(0.25, ny);
         let (lo, hi) = s.bounds(ny);
         assert!((hi / lo - 4.0).abs() < 1e-6, "{lo} {hi}");
-        assert!((lo - 200.0 * 2f64.sqrt()).abs() < 1e-6, "a quarter of the view is half an octave");
+        assert!(
+            (lo - 200.0 * 2f64.sqrt()).abs() < 1e-6,
+            "a quarter of the view is half an octave"
+        );
     }
 }

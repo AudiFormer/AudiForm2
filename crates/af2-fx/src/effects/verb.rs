@@ -863,9 +863,11 @@ impl Processor for Reverb {
         for side in &mut self.chirp {
             side.fill(Disperse::default());
         }
-        for l in &mut self.lines {
+        for (i, l) in self.lines.iter_mut().enumerate() {
             l.buf.fill(0.0);
             l.lp_state = 0.0;
+            // The slow sweep starts again where a new one's does.
+            l.phase = i as f64 * 0.77;
             if let Some(ap) = l.ap.as_mut() {
                 ap.buf.fill(0.0);
             }

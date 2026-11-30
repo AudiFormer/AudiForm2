@@ -673,6 +673,25 @@ pub struct MidiNote {
     /// -1 (left) to 1 (right).
     #[serde(default)]
     pub pan: f32,
+    /// Cents off its key (-1200..1200, fractions allowed): microtonal
+    /// tuning, played on top of the clip's pitch shift and any bend.
+    /// Saved only when set, so older sessions read and save unchanged.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cents: f32,
+}
+
+/// Cents a note can be tuned either way (an octave).
+pub const NOTE_CENTS_MAX: f32 = 1200.0;
+
+impl MidiNote {
+    /// Its tuning in cents, kept within [`NOTE_CENTS_MAX`] (junk is none).
+    pub fn tuning(&self) -> f32 {
+        if self.cents.is_finite() {
+            self.cents.clamp(-NOTE_CENTS_MAX, NOTE_CENTS_MAX)
+        } else {
+            0.0
+        }
+    }
 }
 
 /// How a MIDI clip's notes meet the tempo map under it.
@@ -820,7 +839,8 @@ pub struct PlannedNote {
     pub channel: u8,
     pub pan: f32,
     /// Semitones the instrument plays it off its key (-0.5..0.5), from
-    /// the clip's fractional pitch shift.
+    /// the clip's fractional pitch shift and the note's own tuning (whose
+    /// whole semitones, rounded, are in `pitch`).
     pub detune: f32,
 }
 
@@ -901,8 +921,8 @@ pub fn plan_notes(clips: &[MidiClip], tempo: &Tempo) -> Vec<PlannedNote> {
             out.push(PlannedNote {
                 start,
                 end: stop.max(start + 1e-6),
-                pitch: c.shifted(n.pitch),
-                detune: c.detune(),
+                pitch: c.key_of(n),
+                detune: c.detune_of(n),
                 velocity: c.velocity(n),
                 channel: n.channel.min(15),
                 pan: if n.pan.is_nan() {
@@ -1003,8 +1023,8 @@ pub fn plan_events(clips: &[MidiClip], tempo: &Tempo) -> (Vec<PlannedNote>, Vec<
             notes.push(PlannedNote {
                 start,
                 end: stop.max(start + 1e-6),
-                pitch: c.shifted(n.pitch),
-                detune: c.detune(),
+                pitch: c.key_of(n),
+                detune: c.detune_of(n),
                 velocity: c.velocity(n),
                 channel: n.channel.min(15),
                 pan: if n.pan.is_nan() {
@@ -1088,6 +1108,25 @@ impl MidiClip {
     /// The fraction of the pitch shift the instrument detunes by.
     pub fn detune(&self) -> f32 {
         let s = self.shift();
+        s - s.round()
+    }
+
+    /// Semitones note `n` plays off its written key: the clip's pitch
+    /// shift plus the note's own tuning.
+    fn offset_of(&self, n: &MidiNote) -> f32 {
+        self.shift() + n.tuning() / 100.0
+    }
+
+    /// The key note `n` plays: its own after the whole semitones of the
+    /// clip's pitch shift and of its tuning (to the nearest).
+    pub fn key_of(&self, n: &MidiNote) -> u8 {
+        (n.pitch.min(127) as i32 + self.offset_of(n).round() as i32).clamp(0, 127) as u8
+    }
+
+    /// Semitones note `n` plays off [`MidiClip::key_of`] (-0.5..0.5): what
+    /// is left of the clip's pitch shift and the note's tuning.
+    pub fn detune_of(&self, n: &MidiNote) -> f32 {
+        let s = self.offset_of(n);
         s - s.round()
     }
 
@@ -1260,6 +1299,15 @@ pub struct Instrument {
     /// that never used them saves exactly as before.
     #[serde(default, skip_serializing_if = "SynthControls::is_default")]
     pub ext: SynthControls,
+    /// A built-in drum kit that plays the notes (General MIDI drum map)
+    /// in place of the synth, whose settings above are kept. Saved only
+    /// when set (see [`crate::drums`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kit: Option<crate::drums::DrumKit>,
+    /// AF2 Drums' mix and match over the kit preset: each piece group's
+    /// source kit, level and tuning. Saved only when changed.
+    #[serde(default, skip_serializing_if = "crate::drums::DrumMix::is_default")]
+    pub kit_mix: crate::drums::DrumMix,
 }
 
 impl Default for Instrument {
@@ -1275,6 +1323,8 @@ impl Default for Instrument {
             resonance: 0.15,
             gain_db: -10.0,
             ext: SynthControls::default(),
+            kit: None,
+            kit_mix: crate::drums::DrumMix::default(),
         }
     }
 }
@@ -1504,6 +1554,7 @@ mod tests {
                 velocity: 100,
                 channel: 0,
                 pan: 0.0,
+                cents: 0.0,
             })
             .collect();
         c
@@ -1670,6 +1721,42 @@ mod tests {
         assert_eq!(back, plain);
         let json = serde_json::to_string(&c).unwrap();
         assert_eq!(serde_json::from_str::<MidiClip>(&json).unwrap(), c);
+    }
+
+    #[test]
+    fn note_tuning_is_saved_only_when_set_and_plays_on_top_of_the_clip_shift() {
+        // Old notes read untuned and save as they were.
+        let old = r#"{"pitch":60,"start":0.0,"length":1.0,"velocity":100,"channel":0,"pan":0.0}"#;
+        let n: MidiNote = serde_json::from_str(old).unwrap();
+        assert_eq!(n.cents, 0.0);
+        assert_eq!(serde_json::to_string(&n).unwrap(), old);
+        // A tuned one round-trips, fractions and all.
+        let t = MidiNote { cents: -33.5, ..n };
+        let json = serde_json::to_string(&t).unwrap();
+        assert!(json.contains(r#""cents":-33.5"#), "{json}");
+        assert_eq!(serde_json::from_str::<MidiNote>(&json).unwrap(), t);
+        // Junk plays untuned; past an octave is an octave.
+        assert_eq!(MidiNote { cents: f32::NAN, ..n }.tuning(), 0.0);
+        assert_eq!(MidiNote { cents: 5000.0, ..n }.tuning(), NOTE_CENTS_MAX);
+        // Planned: the whole semitones (to the nearest) move the key, the
+        // rest is detune, on top of the clip's own shift.
+        let tempo = Tempo::default();
+        let mut c = clip_with(&[(0.0, 1.0)], 0.0, 4.0);
+        c.notes[0].cents = 50.0;
+        let p = plan_notes(std::slice::from_ref(&c), &tempo);
+        assert_eq!(p[0].pitch as f32 + p[0].detune, 60.5);
+        assert!(p[0].detune.abs() <= 0.5);
+        c.notes[0].cents = 160.0;
+        c.pitch = 0.3;
+        let p = plan_notes(std::slice::from_ref(&c), &tempo);
+        assert_eq!(p[0].pitch, 62);
+        assert!((p[0].detune - -0.1).abs() < 1e-5);
+        let (e, _) = plan_events(std::slice::from_ref(&c), &tempo);
+        assert_eq!((e[0].pitch, e[0].detune), (p[0].pitch, p[0].detune));
+        c.notes[0].cents = -1200.0;
+        c.pitch = 0.0;
+        assert_eq!(c.key_of(&c.notes[0]), 48);
+        assert_eq!(c.detune_of(&c.notes[0]), 0.0);
     }
 
     #[test]

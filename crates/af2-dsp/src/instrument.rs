@@ -62,8 +62,10 @@ pub trait Instrument: Send {
     /// thread.
     fn set_offline(&mut self, _offline: bool) {}
     /// Offline, before rendering: lets an instrument that loads its
-    /// sounds in the background (a sampler) get them in. Blocks.
-    fn warm_up(&mut self) {}
+    /// sounds in the background (a sampler) get them in. Blocks. `probe`:
+    /// keys the track plays first, which it may play (unheard) to tell
+    /// when its sounds are in.
+    fn warm_up(&mut self, _probe: &[u8]) {}
     /// Whether it takes controller `c` (a sustain pedal it does not take
     /// is held by the player instead, by holding notes).
     fn takes(&self, _controller: u8) -> bool {

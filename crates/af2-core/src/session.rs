@@ -480,6 +480,10 @@ pub struct Track {
     /// before the fader and pan.
     #[serde(default, skip_serializing_if = "is_default")]
     pub mono: bool,
+    /// A MIDI track's instrument folded to mono before the track's
+    /// effects (an audio track does this per clip, in Source Channels).
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub mono_input: bool,
     /// Pre-render: the track's clips and effects are rendered ahead in
     /// the background and playback uses the render (the app's prerender
     /// module). Left out of the file when off.
@@ -509,6 +513,11 @@ pub struct Track {
     /// None is the default input. Kept so files carry it across.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<String>,
+    /// Audio tracks: the source AudiForm 2 records them from when they
+    /// have their own (the app's saved form of it); None follows the
+    /// default input. Kept apart from `input`, which other programs read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record_from: Option<String>,
     /// The object's id in an `.audfrm` file it came from, so saving back
     /// keeps everything Audiform2 does not use.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -937,6 +946,7 @@ impl Session {
             soundfont: None,
             instrument_plugin: None,
             mono: false,
+            mono_input: false,
             prerender: false,
             polarity: false,
             solo_safe: false,
@@ -944,6 +954,7 @@ impl Session {
             lanes: Vec::new(),
             show_lanes: false,
             midi_in: None,
+            record_from: None,
             input: None,
             ext_id: None,
         });
@@ -1165,6 +1176,35 @@ mod tests {
             ext_id: None,
         });
         (s, id)
+    }
+
+    #[test]
+    fn an_old_session_reads_untuned_notes_and_saves_unchanged() {
+        use crate::midi::{MidiClip, MidiNote};
+        let mut s = Session::new("t", 48_000, 0);
+        let t = s.add_track_of(TrackKind::Midi);
+        let mut c = MidiClip::new(9, "m", 0.0, 4.0);
+        c.notes.push(MidiNote {
+            pitch: 60,
+            start: 0.0,
+            length: 1.0,
+            velocity: 100,
+            channel: 0,
+            pan: 0.25,
+            cents: 0.0,
+        });
+        s.track_mut(t).unwrap().midi.push(c);
+        // Saved as before the field existed: no trace of it.
+        let old = s.to_json();
+        assert!(!old.contains("cents"));
+        let back = Session::from_json(&old).unwrap();
+        assert_eq!(back.tracks[0].midi[0].notes[0].cents, 0.0);
+        assert_eq!(back.to_json(), old, "byte-identical");
+        // A tuned note keeps its cents.
+        let mut tuned = back;
+        tuned.tracks[0].midi[0].notes[0].cents = 12.5;
+        let again = Session::from_json(&tuned.to_json()).unwrap();
+        assert_eq!(again.tracks[0].midi[0].notes[0].cents, 12.5);
     }
 
     #[test]

@@ -171,25 +171,34 @@ impl Dynamics {
         self.gr[0].max(self.gr[1])
     }
 
-    fn follow(&mut self, c: usize, level_db: f32) -> f32 {
+    /// The gain for side `c` after a level of `level_db`: `cache` holds
+    /// the last reduction and its gain, so a gain that holds still (no
+    /// reduction in quiet passages, or a steady one) is not worked out
+    /// again every sample.
+    fn follow(&mut self, c: usize, level_db: f32, cache: &mut (f32, f32)) -> f32 {
         let want = reduction_db(level_db, self.threshold, self.ratio, self.knee);
         let k = if want > self.gr[c] { self.attack } else { self.release };
-        self.gr[c] = want + (self.gr[c] - want) * k;
-        db_to_gain(f64::from(self.makeup_db - self.gr[c]))
+        // A reduction that has died away is zero, not a denormal.
+        self.gr[c] = super::flush(want + (self.gr[c] - want) * k);
+        if self.gr[c] != cache.0 {
+            *cache = (self.gr[c], db_to_gain(f64::from(self.makeup_db - self.gr[c])));
+        }
+        cache.1
     }
 }
 
 impl Processor for Dynamics {
     fn process(&mut self, buf: &mut [f32]) {
+        let mut cache = [(f32::NAN, 1.0); 2];
         for f in buf.as_chunks_mut::<2>().0 {
             if self.linked {
-                let g = self.follow(0, amp_db(f[0].abs().max(f[1].abs())));
+                let g = self.follow(0, amp_db(f[0].abs().max(f[1].abs())), &mut cache[0]);
                 self.gr[1] = self.gr[0];
                 f[0] *= g;
                 f[1] *= g;
             } else {
                 for (c, x) in f.iter_mut().enumerate() {
-                    let g = self.follow(c, amp_db(*x));
+                    let g = self.follow(c, amp_db(*x), &mut cache[c]);
                     *x *= g;
                 }
             }
@@ -485,7 +494,10 @@ impl Processor for DeEsser {
             let now = amp_db(h[0].abs().max(h[1].abs()));
             let k = if now > self.level { self.attack } else { self.release };
             self.level = now + (self.level - now) * k;
-            let g = db_to_gain(-f64::from(self.reduction()));
+            // No reduction (the highs under the threshold): a gain of 1,
+            // exactly what the power below gives for 0 dB.
+            let red = self.reduction();
+            let g = if red == 0.0 { 1.0 } else { db_to_gain(-f64::from(red)) };
             // The second-order high-pass is out of phase with the
             // low-pass; LR4's two match, so the highs add back as they are.
             f[0] = l[0] + h[0] * g;

@@ -78,6 +78,8 @@ pub enum Cmd {
     NudgeLeft5,
     NudgeRight5,
     StopAtSelectionEnd,
+    ToggleLanes,
+    ToggleAllLanes,
 }
 
 impl Cmd {
@@ -146,6 +148,8 @@ impl Cmd {
         Cmd::NudgeLeft5,
         Cmd::NudgeRight5,
         Cmd::StopAtSelectionEnd,
+        Cmd::ToggleLanes,
+        Cmd::ToggleAllLanes,
     ];
 
     pub fn label(self) -> &'static str {
@@ -211,9 +215,11 @@ impl Cmd {
             Cmd::Clipboard5 => "Clipboard 5",
             Cmd::NudgeLeft => "Nudge Clips Left",
             Cmd::NudgeRight => "Nudge Clips Right",
-            Cmd::NudgeLeft5 => "Nudge Clips Left 5 Steps",
-            Cmd::NudgeRight5 => "Nudge Clips Right 5 Steps",
+            Cmd::NudgeLeft5 => "Nudge Clips Left (Big Step)",
+            Cmd::NudgeRight5 => "Nudge Clips Right (Big Step)",
             Cmd::StopAtSelectionEnd => "Stop at End of Selection",
+            Cmd::ToggleLanes => "Show/Hide Lanes (Selected Track)",
+            Cmd::ToggleAllLanes => "Show/Hide Lanes (All Tracks)",
         }
     }
 
@@ -279,7 +285,9 @@ impl Cmd {
             | Cmd::ZoomSession
             | Cmd::ZoomSelection
             | Cmd::ZoomInVertical
-            | Cmd::ZoomOutVertical => "View",
+            | Cmd::ZoomOutVertical
+            | Cmd::ToggleLanes
+            | Cmd::ToggleAllLanes => "View",
             Cmd::MoveTool | Cmd::RazorTool | Cmd::TimeSelectTool => "Tools",
         }
     }
@@ -404,6 +412,11 @@ impl Cmd {
                 ..s(K::Period)
             }],
             Cmd::StopAtSelectionEnd => vec![s(K::V)],
+            Cmd::ToggleLanes => vec![p(K::L)],
+            Cmd::ToggleAllLanes => vec![Binding {
+                alt: true,
+                ..p(K::L)
+            }],
             Cmd::Preferences
             | Cmd::Pause
             | Cmd::Invert
@@ -704,14 +717,18 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            ctx.begin_frame(raw);
+            ctx.begin_pass(raw);
             let out = Keymap::default().pressed(&ctx, typing);
-            let _ = ctx.end_frame();
+            let _ = ctx.end_pass();
             out
         };
         let got = run(
             false,
-            vec![egui::Event::Copy, egui::Event::Cut, egui::Event::Paste("x".into())],
+            vec![
+                egui::Event::Copy,
+                egui::Event::Cut,
+                egui::Event::Paste("x".into()),
+            ],
         );
         assert_eq!(got, vec![Cmd::Copy, Cmd::Cut, Cmd::Paste]);
         // A text field being typed in keeps them.

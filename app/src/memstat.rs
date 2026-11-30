@@ -37,5 +37,3 @@ pub fn private_mb() -> f64 {
     #[allow(unreachable_code)]
     0.0
 }
-
-

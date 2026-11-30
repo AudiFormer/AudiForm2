@@ -87,7 +87,8 @@ pub fn render(list: &[&Marker], format: Format) -> String {
                         "title": m.name,
                     });
                     if m.length > 0.0 {
-                        o["endTime"] = serde_json::json!(((m.time + m.length) * 1000.0).round() / 1000.0);
+                        o["endTime"] =
+                            serde_json::json!(((m.time + m.length) * 1000.0).round() / 1000.0);
                     }
                     o
                 })
@@ -105,7 +106,10 @@ pub fn warnings(list: &[&Marker], duration: f64) -> Vec<String> {
         return vec!["There are no chapter markers.".into()];
     }
     if list[0].time > 0.5 {
-        w.push("The first chapter does not start at 0:00; video sites ignore the list without one.".into());
+        w.push(
+            "The first chapter does not start at 0:00; video sites ignore the list without one."
+                .into(),
+        );
     }
     if list.len() < 3 {
         w.push("Video sites want at least three chapters.".into());
@@ -117,7 +121,10 @@ pub fn warnings(list: &[&Marker], duration: f64) -> Vec<String> {
             w.push(format!("\"{}\" is shorter than 10 seconds.", m.name));
         }
         if m.name.chars().count() > 60 {
-            w.push(format!("\"{}…\" is a long title; apps may cut it short.", m.name.chars().take(24).collect::<String>()));
+            w.push(format!(
+                "\"{}…\" is a long title; apps may cut it short.",
+                m.name.chars().take(24).collect::<String>()
+            ));
         }
     }
     w
@@ -146,21 +153,35 @@ mod tests {
             mk("Wrap-up", 3725.0, MarkerKind::Chapter),
         ];
         let ch = of_kind(&ms, &MarkerKind::Chapter);
-        assert_eq!(render(&ch, Format::Timestamps), "0:00 Intro, part \"one\"\n1:35 Interview\n1:02:05 Wrap-up\n");
+        assert_eq!(
+            render(&ch, Format::Timestamps),
+            "0:00 Intro, part \"one\"\n1:35 Interview\n1:02:05 Wrap-up\n"
+        );
         let csv = render(&ch, Format::Csv);
-        assert!(csv.contains("0.000,0.000,\"Intro, part \"\"one\"\"\""), "{csv}");
-        let json: serde_json::Value = serde_json::from_str(&render(&ch, Format::PodcastJson)).unwrap();
+        assert!(
+            csv.contains("0.000,0.000,\"Intro, part \"\"one\"\"\""),
+            "{csv}"
+        );
+        let json: serde_json::Value =
+            serde_json::from_str(&render(&ch, Format::PodcastJson)).unwrap();
         assert_eq!(json["version"], "1.2.0");
         assert_eq!(json["chapters"][1]["startTime"], 95.0);
         assert_eq!(json["chapters"].as_array().unwrap().len(), 3);
-        assert!(warnings(&ch, 4000.0).is_empty(), "{:?}", warnings(&ch, 4000.0));
+        assert!(
+            warnings(&ch, 4000.0).is_empty(),
+            "{:?}",
+            warnings(&ch, 4000.0)
+        );
         let ads = of_kind(&ms, &MarkerKind::AdSlot);
         assert_eq!(render(&ads, Format::Timestamps), "1:00 Sponsor\n");
     }
 
     #[test]
     fn warns_about_lists_sites_reject() {
-        let ms = vec![mk("A", 5.0, MarkerKind::Chapter), mk("B", 9.0, MarkerKind::Chapter)];
+        let ms = vec![
+            mk("A", 5.0, MarkerKind::Chapter),
+            mk("B", 9.0, MarkerKind::Chapter),
+        ];
         let ch = of_kind(&ms, &MarkerKind::Chapter);
         let w = warnings(&ch, 100.0);
         assert_eq!(w.len(), 3, "{w:?}");

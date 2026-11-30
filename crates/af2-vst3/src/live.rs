@@ -57,6 +57,8 @@ const MAX_AUTO: usize = 512;
 /// How long an export's instrument copy plays silence first, so one that
 /// loads its sounds in the background has them (seconds of audio).
 pub const WARMUP_SECS: f64 = 2.5;
+/// The longest an export waits for an instrument's sounds to come in.
+pub const READY_TIMEOUT: Duration = Duration::from_secs(20);
 /// Samples the rings between the audio thread and a pump hold (frames).
 const RING_FRAMES: usize = 1 << 15;
 /// The dry delay line (frames, a power of two).
@@ -727,9 +729,80 @@ impl Drop for Instance {
     }
 }
 
+/// The notes and sustain pedals a plug-in was given and not yet let go
+/// of, as the pump sent them. A new run (a start, a jump, the transport
+/// stopped and started, the keys let go) resets the plug-in, but many
+/// instruments keep their notes through a reset (switched off and on, a
+/// VST 2 suspended and resumed): a note whose release never came would
+/// sound again the next time the copy runs. So each new run starts by
+/// letting go of everything still held.
+#[derive(Default)]
+struct Held {
+    notes: Vec<(u8, u8)>,
+    /// Channels whose sustain pedal is down (bits).
+    pedal: u16,
+}
+
+impl Held {
+    /// Takes note of the events a block gave the plug-in.
+    fn note(&mut self, events: &[Timed]) {
+        use af2_dsp::instrument::NoteEvent;
+        for e in events {
+            match e.event {
+                NoteEvent::On { pitch, channel, .. } => {
+                    if !self.notes.contains(&(pitch, channel)) {
+                        self.notes.push((pitch, channel));
+                    }
+                }
+                NoteEvent::Off { pitch, channel } => self.notes.retain(|k| *k != (pitch, channel)),
+                NoteEvent::Control {
+                    controller,
+                    value,
+                    channel,
+                } if controller == af2_core::midi::SUSTAIN => {
+                    let bit = 1u16 << (channel & 15);
+                    if value >= 0.5 {
+                        self.pedal |= bit;
+                    } else {
+                        self.pedal &= !bit;
+                    }
+                }
+                NoteEvent::Control { .. } => {}
+            }
+        }
+    }
+
+    /// Puts releases for everything held in front of `events` (pedals up
+    /// first, then each note off), and forgets it.
+    fn release(&mut self, events: &mut Vec<Timed>) {
+        use af2_dsp::instrument::NoteEvent;
+        if self.notes.is_empty() && self.pedal == 0 {
+            return;
+        }
+        let mut lift: Vec<Timed> = (0..16u8)
+            .filter(|c| self.pedal & (1 << c) != 0)
+            .map(|channel| Timed {
+                offset: 0,
+                event: NoteEvent::Control {
+                    controller: af2_core::midi::SUSTAIN,
+                    value: 0.0,
+                    channel,
+                },
+            })
+            .collect();
+        lift.extend(self.notes.drain(..).map(|(pitch, channel)| Timed {
+            offset: 0,
+            event: NoteEvent::Off { pitch, channel },
+        }));
+        self.pedal = 0;
+        events.splice(0..0, lift);
+    }
+}
+
 /// The pump: runs blocks through the host process as the audio thread
 /// hands them over.
 fn pump(me: Weak<Instance>, mut side: PumpSide) {
+    let mut held = Held::default();
     let mut input: Vec<f32> = Vec::new();
     let mut key: Vec<f32> = Vec::new();
     let mut events: Vec<Timed> = Vec::new();
@@ -806,6 +879,8 @@ fn pump(me: Weak<Instance>, mut side: PumpSide) {
                 if m.gen != last_gen {
                     last_gen = m.gen;
                     p.tell(&Request::Reset);
+                    // What the last run left held is let go of.
+                    held.release(&mut events);
                 }
                 // The app's moves, then the block's automated values
                 // (which win for a control both moved).
@@ -829,14 +904,17 @@ fn pump(me: Weak<Instance>, mut side: PumpSide) {
                     Ok(ok) => {
                         dry = !ok;
                         late_since = None;
+                        held.note(&events);
                     }
                     Err(Late::Timeout) => {
+                        // Sent: the plug-in plays it when it gets to it.
+                        held.note(&events);
                         let since = *late_since.get_or_insert_with(Instant::now);
                         if since.elapsed() > STALL_LIMIT {
                             p.kill(HUNG);
                         }
                     }
-                    Err(Late::Stopped) => {}
+                    Err(Late::Stopped) => held = Held::default(),
                 }
                 inst.absorb(p.take_events());
             }
@@ -1096,6 +1174,10 @@ impl Manager {
                         k.insert(id, v);
                     }
                 }
+                // It has the settings it was started with: the session's
+                // catch-up sends them again only when they change (some
+                // plug-ins go quiet or reload their sounds when given them).
+                *inst.last_state.lock().unwrap() = d.state.clone();
                 *inst.plug.lock().unwrap() = Some(Arc::new(p));
                 *inst.status.lock().unwrap() = Status::Running;
                 inst.note(Notice::Started);
@@ -1410,22 +1492,80 @@ impl Instrument for VstInstrument {
         };
     }
 
-    /// Plays silence for [`WARMUP_SECS`] at about playback's pace, so a
-    /// sampler loading its sounds in the background has them when the
-    /// export starts.
-    fn warm_up(&mut self) {
+    /// Gets a sampler's sounds in before an export. With `probe` (the
+    /// track's first keys) it plays them, unheard, at about twice
+    /// playback's pace until one sounds (up to [`READY_TIMEOUT`]), then
+    /// clears it and waits for quiet; without, it plays silence for
+    /// [`WARMUP_SECS`]. A fixed wait was too short for Addictive Drums
+    /// loading a big kit, and the export's first hits came out silent.
+    fn warm_up(&mut self, probe: &[u8]) {
         if !self.offline || !self.inst.as_ref().is_some_and(|i| i.running()) {
             return;
         }
         let block = 1024;
         let mut l = vec![0.0f32; block];
         let mut r = vec![0.0f32; block];
-        let mut left = (WARMUP_SECS * self.rate as f64) as usize;
         let pace = Duration::from_secs_f64(block as f64 / self.rate as f64 / 2.0);
-        while left > 0 {
-            self.render(&[], &mut l, &mut r);
-            left = left.saturating_sub(block);
+        let peak = |l: &[f32], r: &[f32]| l.iter().chain(r).fold(0.0f32, |m, v| m.max(v.abs()));
+        if probe.is_empty() {
+            let mut left = (WARMUP_SECS * self.rate as f64) as usize;
+            while left > 0 {
+                self.render(&[], &mut l, &mut r);
+                left = left.saturating_sub(block);
+                std::thread::sleep(pace);
+            }
+            return;
+        }
+        let start = Instant::now();
+        // A round of the probe keys every quarter second of audio.
+        let every = (self.rate as usize / 4 / block).max(2);
+        let mut k = 0usize;
+        let mut heard = false;
+        // At least a second of audio: a sampler sounding at once may still
+        // be bringing the rest of its sounds in.
+        let least = self.rate as usize / block;
+        while (!heard || k < least) && start.elapsed() < READY_TIMEOUT {
+            // One key at a time, each for a few rounds: the first is
+            // usually enough, a silent one (a key switch) is passed by.
+            let key = probe[(k / every / 4) % probe.len()];
+            let ev: Vec<Timed> = match (heard, k % every) {
+                (false, 0) => std::iter::once(key)
+                    .map(|pitch| Timed {
+                        offset: 0,
+                        event: af2_dsp::instrument::NoteEvent::On {
+                            pitch,
+                            velocity: 0.8,
+                            channel: 0,
+                            tuning: 0.0,
+                        },
+                    })
+                    .collect(),
+                (false, 1) => vec![Timed {
+                    offset: 0,
+                    event: af2_dsp::instrument::NoteEvent::Off {
+                        pitch: key,
+                        channel: 0,
+                    },
+                }],
+                _ => Vec::new(),
+            };
+            self.render(&ev, &mut l, &mut r);
+            heard |= peak(&l, &r) > 1e-4;
+            k += 1;
             std::thread::sleep(pace);
+        }
+        // What the probe left ringing goes: switched off and on, then
+        // silence until it is quiet (a long release) or a few seconds.
+        self.reset();
+        let mut quiet = 0usize;
+        let until = Instant::now() + Duration::from_secs(5);
+        while quiet < self.rate as usize / 4 && Instant::now() < until {
+            self.render(&[], &mut l, &mut r);
+            if peak(&l, &r) < 1e-5 {
+                quiet += block;
+            } else {
+                quiet = 0;
+            }
         }
     }
 
@@ -1443,4 +1583,78 @@ impl Instrument for VstInstrument {
 /// stays as it is and is silent.
 pub fn build_instrument(slot: &EffectSlot, rate: u32, use_: Use) -> Option<Box<dyn Instrument>> {
     VstInstrument::new(slot, rate, use_).map(|v| Box::new(v) as Box<dyn Instrument>)
+}
+
+#[cfg(test)]
+mod held_tests {
+    use super::*;
+    use af2_dsp::instrument::NoteEvent;
+
+    fn ev(event: NoteEvent) -> Timed {
+        Timed { offset: 3, event }
+    }
+
+    fn on(pitch: u8, channel: u8) -> Timed {
+        ev(NoteEvent::On {
+            pitch,
+            velocity: 0.8,
+            channel,
+            tuning: 0.0,
+        })
+    }
+
+    #[test]
+    fn a_new_run_first_lets_go_of_what_the_last_one_left_held() {
+        let mut h = Held::default();
+        h.note(&[
+            on(60, 0),
+            on(64, 1),
+            on(67, 0),
+            ev(NoteEvent::Off {
+                pitch: 67,
+                channel: 0,
+            }),
+            ev(NoteEvent::Control {
+                controller: af2_core::midi::SUSTAIN,
+                value: 1.0,
+                channel: 1,
+            }),
+            ev(NoteEvent::Control {
+                controller: 1,
+                value: 1.0,
+                channel: 0,
+            }),
+        ]);
+        // The new run's own first key stays after the releases.
+        let mut events = vec![on(60, 0)];
+        h.release(&mut events);
+        let got: Vec<(u32, NoteEvent)> = events.iter().map(|e| (e.offset, e.event)).collect();
+        assert_eq!(got.len(), 4, "{got:?}");
+        assert!(matches!(
+            got[0],
+            (0, NoteEvent::Control { controller: 64, value, channel: 1 }) if value == 0.0
+        ));
+        assert!(matches!(got[1], (0, NoteEvent::Off { pitch: 60, channel: 0 })));
+        assert!(matches!(got[2], (0, NoteEvent::Off { pitch: 64, channel: 1 })));
+        assert!(matches!(got[3], (3, NoteEvent::On { pitch: 60, .. })));
+        // Nothing is let go of twice.
+        let mut again = Vec::new();
+        h.release(&mut again);
+        assert!(again.is_empty());
+    }
+
+    #[test]
+    fn nothing_held_adds_nothing() {
+        let mut h = Held::default();
+        h.note(&[
+            on(60, 0),
+            ev(NoteEvent::Off {
+                pitch: 60,
+                channel: 0,
+            }),
+        ]);
+        let mut events = vec![on(62, 0)];
+        h.release(&mut events);
+        assert_eq!(events.len(), 1);
+    }
 }

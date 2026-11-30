@@ -13,6 +13,13 @@
 //! Separation settings page; the project lead's own files, see
 //! docs/clean-room.md), rewritten for egui.
 //!
+//! Files with more than two channels, and files with channels switched
+//! off in the Waveform editor: only the channels switched on are
+//! separated, speaker pairs (L+R, Ls+Rs...) through the stereo model as
+//! stereo and single speakers (C, LFE...) alone, and each stem file keeps
+//! the source's channels and layout with the channels not separated
+//! silent (see [`af2_separation::multichannel`]).
+//!
 //! Results always go into the Files panel, written to a `Separated`
 //! folder beside the saved session (for clips) or beside the source file.
 //! For clips, the panel then offers new tracks under each clip's track,
@@ -48,6 +55,11 @@ pub struct Source {
     /// media they play.
     pub clips: Vec<ClipId>,
     pub media: Option<MediaId>,
+    /// The channels switched on in the Waveform editor and the file's
+    /// speaker layout: only those channels are separated, speaker pairs
+    /// as stereo and single speakers alone, and each stem keeps the
+    /// file's channels (see [`sep::multichannel`]).
+    pub channels: sep::Channels,
 }
 
 #[derive(Clone)]
@@ -218,14 +230,48 @@ pub fn source(st: &State) -> Option<Source> {
                 out_dir,
                 clips: vec![clip.id],
                 media: Some(clip.media),
+                channels: sep::Channels::default(),
             });
         }
     }
     let d = st.doc()?;
+    // A highlighted part of the file: only that part is separated, and the
+    // stems are just as long as it.
+    let rate = d.buf.rate.max(1) as f64;
+    let part = d.sel.and_then(|(a, b)| {
+        let (a, b) = (a.min(b).max(0.0), a.max(b));
+        let r = af2_core::buffer::Range {
+            start: (a * rate).round() as usize,
+            end: ((b * rate).round() as usize).min(d.buf.frames()),
+        };
+        (r.end > r.start + 1).then_some((r, a, b))
+    });
+    let (mut label, mut name, buf) = match part {
+        Some((r, a, b)) => (
+            format!("{} ({} to {})", d.name, af2_core::time::format_time(a), af2_core::time::format_time(b)),
+            format!("{} (selection)", base_name(&d.name)),
+            Arc::new(d.buf.slice(r)),
+        ),
+        None => (d.name.clone(), base_name(&d.name), d.buf.clone()),
+    };
+    // Channels switched off are not separated (silent in the stems); the
+    // names say which were.
+    let n = d.buf.num_channels();
+    let mask = d.speaker_mask();
+    let enabled: Vec<bool> = (0..n).map(|k| d.chans.is_on(k)).collect();
+    if enabled.iter().any(|on| !on) {
+        let on: Vec<&str> = (0..n)
+            .filter(|&k| enabled[k])
+            .map(|k| crate::waveform::channel_name_in(n, mask, k))
+            .collect();
+        let on = on.join(", ");
+        label = format!("{label}, channels {on}");
+        name = format!("{name} ({on})");
+    }
     Some(Source {
-        label: d.name.clone(),
-        name: base_name(&d.name),
-        buf: d.buf.clone(),
+        label,
+        name,
+        buf,
         out_dir: d
             .path
             .as_ref()
@@ -234,6 +280,7 @@ pub fn source(st: &State) -> Option<Source> {
             .unwrap_or_else(|| data_dir().join("Separated")),
         clips: Vec::new(),
         media: None,
+        channels: sep::Channels { mask, enabled },
     })
 }
 
@@ -266,7 +313,7 @@ pub fn add_separated_tracks(
                 path: Some(path.clone()),
                 duration: src.duration,
                 rate: src.rate,
-                channels: src.channels.clamp(1, 2),
+                channels: src.channels.max(1),
                 ext_id: None,
             });
             (id, path.clone())
@@ -384,7 +431,7 @@ fn start(st: &mut State, step: Step) {
                 req.model.name,
                 if req.gpu { "" } else { " (processor)" }
             );
-            sep::spawn(
+            sep::spawn_channels(
                 dirs,
                 req.model.clone(),
                 req.source.buf.clone(),
@@ -393,6 +440,7 @@ fn start(st: &mut State, step: Step) {
                 req.gpu,
                 Some(ui.overlap),
                 cancel,
+                req.source.channels.clone(),
             )
         }
     };
@@ -414,12 +462,12 @@ pub fn poll(st: &mut State) {
     let Some(job) = st.separation.job.clone() else {
         return;
     };
-    let (error, gpu_error, flag, outputs) = {
+    let (error, gpu_error, flag, outputs, notes) = {
         let Ok(g) = job.lock() else { return };
         if !g.done {
             return;
         }
-        (g.error.clone(), g.gpu_error, g.flag, g.outputs.clone())
+        (g.error.clone(), g.gpu_error, g.flag, g.outputs.clone(), g.notes.clone())
     };
     st.separation.job = None;
     let step = st.separation.step.take();
@@ -466,13 +514,13 @@ pub fn poll(st: &mut State) {
                 st.toast(format!("{} matches its published file.", m.name));
             }
         }
-        (Some(Step::Separate(req)), None) => finished(st, req, outputs),
+        (Some(Step::Separate(req)), None) => finished(st, req, outputs, &notes),
         (None, None) => {}
     }
     next(st);
 }
 
-fn finished(st: &mut State, req: Request, outputs: Vec<(String, PathBuf)>) {
+fn finished(st: &mut State, req: Request, outputs: Vec<(String, PathBuf)>, notes: &[String]) {
     if outputs.is_empty() {
         return;
     }
@@ -480,11 +528,15 @@ fn finished(st: &mut State, req: Request, outputs: Vec<(String, PathBuf)>) {
         st.load_file(p.clone(), None);
     }
     let names: Vec<&str> = outputs.iter().map(|(n, _)| n.as_str()).collect();
-    let msg = format!(
+    let mut msg = format!(
         "Separated {} into {}; the results are in the Files panel.",
         req.source.label,
         names.join(", ")
     );
+    for n in notes {
+        msg.push(' ');
+        msg.push_str(n);
+    }
     crate::linux_desktop::job_done(&msg);
     st.toast(msg);
     if let (false, Some(media)) = (req.source.clips.is_empty(), req.source.media) {
@@ -601,9 +653,9 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
         )
         .show_inside(ui, |ui| {
             if let Some(job) = st.separation.job.clone() {
-                let (f, ind, status) = job
+                let (f, ind, status, notes) = job
                     .lock()
-                    .map(|g| (g.fraction, g.indeterminate, g.status.clone()))
+                    .map(|g| (g.fraction, g.indeterminate, g.status.clone(), g.notes.clone()))
                     .unwrap_or_default();
                 ui.label(RichText::new(&st.separation.job_title).color(c(th.text)));
                 ui.horizontal(|ui| {
@@ -617,6 +669,9 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                     ui.add(if ind { bar } else { bar.show_percentage() });
                 });
                 ui.label(dim(&status));
+                for n in &notes {
+                    ui.label(dim(n));
+                }
             } else {
                 let src = source(st);
                 ui.label(match &src {
@@ -719,12 +774,16 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                 ui.horizontal(|ui| {
                     for t in sep::TABS {
                         let on = tab == t;
-                        let r = ui.add(
-                            egui::SelectableLabel::new(
-                                on,
-                                RichText::new(t).color(c(if on { th.text } else { th.text_dim })),
-                            ),
-                        );
+                        // Chosen: the text the theme's selection uses (a
+                        // marker theme's paper yellow on its accent).
+                        let col = if !on {
+                            c(th.text_dim)
+                        } else if crate::marker::on(&th) {
+                            ui.visuals().selection.stroke.color
+                        } else {
+                            c(th.text)
+                        };
+                        let r = ui.add(egui::SelectableLabel::new(on, RichText::new(t).color(col)));
                         if r.clicked() && !on {
                             st.separation.tab = t.into();
                             st.separation.save();
@@ -1103,5 +1162,53 @@ mod tests {
         let mut s = Session::new("t", 48_000, 1);
         assert!(add_separated_tracks(&mut s, &[1], 99, &[]).is_empty());
         assert_eq!(s.tracks.len(), 1);
+    }
+
+    #[test]
+    fn a_highlighted_part_is_all_that_gets_separated() {
+        let mut st = State::new();
+        let mut buf = af2_core::AudioBuffer::new(48_000, 2, 48_000 * 4);
+        buf.channels[0][48_000 * 2] = 0.5;
+        let id = st.add_doc("song.wav".into(), None, buf);
+        st.current = Some(id);
+        st.mode = Mode::Waveform;
+        // Nothing highlighted: the whole file.
+        let whole = source(&st).unwrap();
+        assert_eq!(whole.buf.frames(), 48_000 * 4);
+        assert_eq!(whole.name, "song");
+        // One second to three: only those two seconds, named for it.
+        st.doc_mut().unwrap().sel = Some((1.0, 3.0));
+        let part = source(&st).unwrap();
+        assert_eq!(part.buf.frames(), 48_000 * 2);
+        assert_eq!(part.buf.channels[0][48_000], 0.5, "the audio from the highlighted part");
+        assert_eq!(part.name, "song (selection)");
+        assert!(part.label.contains("to"), "{}", part.label);
+        assert_eq!(part.channels.enabled, vec![true, true]);
+    }
+
+    #[test]
+    fn only_the_channels_switched_on_are_separated() {
+        let mut st = State::new();
+        let buf = af2_core::AudioBuffer::new(48_000, 6, 48_000);
+        let id = st.add_doc("film.wav".into(), None, buf);
+        st.current = Some(id);
+        st.mode = Mode::Waveform;
+        let all = source(&st).unwrap();
+        assert_eq!(all.name, "film");
+        assert_eq!(all.channels.enabled, vec![true; 6]);
+        assert_eq!(all.buf.num_channels(), 6, "the whole file, every channel");
+        // LFE and the surrounds off: L, R and C only.
+        let d = st.doc_mut().unwrap();
+        d.chans = d.chans.toggle(3).toggle(4).toggle(5);
+        let s = source(&st).unwrap();
+        assert_eq!(s.channels.enabled, vec![true, true, true, false, false, false]);
+        assert_eq!(s.name, "film (L, R, C)");
+        let groups =
+            sep::multichannel::channel_groups(6, s.channels.mask, &s.channels.enabled);
+        let labels: Vec<&str> = groups.iter().map(|g| g.label.as_str()).collect();
+        assert_eq!(labels, vec!["L+R", "C"]);
+        // With a selection too.
+        st.doc_mut().unwrap().sel = Some((0.25, 0.75));
+        assert_eq!(source(&st).unwrap().name, "film (selection) (L, R, C)");
     }
 }

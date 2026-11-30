@@ -106,8 +106,10 @@ pub struct SfNote {
     pub key: u8,
     pub velocity: u8,
     pub pan: f32,
-    /// Semitones off its key (-0.5..0.5), played as pitch bend on its
-    /// channel (General MIDI's bend range is two semitones each way).
+    /// Semitones off its key (-0.5..0.5: the clip's fractional pitch
+    /// shift and the note's own tuning past its nearest semitone), played
+    /// as pitch bend on its own channel, so each note keeps its own
+    /// (General MIDI's bend range is two semitones each way).
     pub detune: f32,
 }
 

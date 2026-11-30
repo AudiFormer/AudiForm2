@@ -52,12 +52,38 @@ macro_rules! per_size {
 const MASK: [&[u8]; 9] = per_size!("masks/", "mask");
 const FX: [&[u8]; 9] = per_size!("masks/", "fx");
 
-/// The themes' own icon pictures: (name, one PNG per size in [`SIZES`]).
-const PICTURES: [(&str, [&[u8]; 9]); 3] = [
+/// The themes' own icon pictures: (name, one PNG per size in [`SIZES`]),
+/// from `assets/icon/make_theme_icons.py`.
+const PICTURES: [(&str, [&[u8]; 9]); 12] = [
     ("pastel", per_size!("pictures/", "pastel")),
     ("pastel-night", per_size!("pictures/", "pastel-night")),
     ("undercurrent", per_size!("pictures/", "undercurrent")),
+    ("solar", per_size!("pictures/", "solar")),
+    ("abyss", per_size!("pictures/", "abyss")),
+    ("sunset", per_size!("pictures/", "sunset")),
+    ("studio", per_size!("pictures/", "studio")),
+    ("analog", per_size!("pictures/", "analog")),
+    ("aero", per_size!("pictures/", "aero")),
+    ("prism", per_size!("pictures/", "prism")),
+    ("desktop95", per_size!("pictures/", "desktop95")),
+    ("phosphor", per_size!("pictures/", "phosphor")),
 ];
+
+/// A theme file's own icon: a picture it carries (or one beside it in the
+/// themes folder), named with its extension, `"my-icon.png"`; one square
+/// picture, scaled to each size.
+fn theme_file_icon(th: &Theme) -> Option<&'static [u8]> {
+    let name = th.icon.as_str();
+    let lower = name.to_ascii_lowercase();
+    if [".png", ".jpg", ".jpeg", ".webp"]
+        .iter()
+        .any(|e| lower.ends_with(e))
+    {
+        crate::pictures::bytes(name)
+    } else {
+        None
+    }
+}
 
 /// The Zero Point icon at 256 px, for the window before the theme is known.
 pub const DEFAULT_256: &[u8] = include_bytes!("../../assets/icon/audiform2-256.png");
@@ -238,6 +264,14 @@ pub fn build(th: &Theme, size: u32) -> Option<Picture> {
     let i = source_index(size);
     let img = match PICTURES.iter().find(|(n, _)| *n == th.icon) {
         Some((_, pngs)) => decode(pngs[i])?,
+        None if theme_file_icon(th).is_some() => {
+            let img = image::load_from_memory(theme_file_icon(th)?)
+                .ok()?
+                .to_rgba8();
+            let s = img.width().min(img.height());
+            image::imageops::crop_imm(&img, (img.width() - s) / 2, (img.height() - s) / 2, s, s)
+                .to_image()
+        }
         None => {
             let mask = decode(MASK[i])?;
             let fx = decode(FX[i])?;
@@ -267,6 +301,8 @@ pub fn picture_names() -> impl Iterator<Item = &'static str> {
 pub fn key(th: &Theme) -> String {
     if PICTURES.iter().any(|(n, _)| *n == th.icon) {
         format!("picture:{}", th.icon)
+    } else if theme_file_icon(th).is_some() {
+        format!("file:{}:{}", th.name, th.icon)
     } else {
         format!("{:?}", Palette::for_theme(th))
     }
@@ -538,5 +574,45 @@ mod tests {
         }
         th.icon = "no-such-picture".into();
         assert_eq!(build(&th, 32).unwrap(), plain);
+    }
+
+    #[test]
+    fn every_theme_has_an_icon_and_a_theme_file_can_bring_its_own() {
+        for th in Theme::builtins() {
+            let pic = build(&th, 32).expect(&th.name);
+            assert_eq!(pic.size, 32, "{}", th.name);
+            if !th.icon.is_empty() {
+                assert!(
+                    PICTURES.iter().any(|(n, _)| *n == th.icon),
+                    "{} names {}",
+                    th.name,
+                    th.icon
+                );
+            }
+        }
+        // The System theme keeps the desktop-coloured icon.
+        assert!(Theme::builtins()
+            .iter()
+            .any(|t| crate::theme::is_system(t) && t.icon.is_empty()));
+        // A theme file's own picture, carried in the file.
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(64, 48, image::Rgba([200, 90, 20, 255]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let mut assets = serde_json::Map::new();
+        assets.insert(
+            "test-own-icon.png".into(),
+            serde_json::Value::String(af2_vst3::protocol::base64_encode(&png)),
+        );
+        crate::pictures::register_assets(&assets);
+        let th = Theme {
+            name: "Mine".into(),
+            icon: "test-own-icon.png".into(),
+            ..Theme::default()
+        };
+        let pic = build(&th, 24).unwrap();
+        assert_eq!(pic.size, 24);
+        assert_eq!(&pic.rgba[..4], &[200, 90, 20, 255]);
+        assert!(key(&th).starts_with("file:"));
     }
 }

@@ -75,10 +75,10 @@ editor (public pages), **A1** = Audiform 1. Status: ✅ have · 🟡 partly ·
 |---|---|---|---|
 | Marker types (cue, chapter, ad slot, range) | C (cue, range), U, A1 | ✅ | Markers panel: kind per marker, kind for new markers; `.audfrm` kinds kept |
 | Chapter export (timestamps, CSV, podcast chapters JSON) | U, A1 | ✅ | Markers panel > **Export…** > Chapters / Ad Slots, with warnings for lists video sites reject |
-| Chapters inside exported files | U, A1 | 🟡 | FLAC ✅ (`CHAPTERnnn` comments). MP3 needs MP3 export first; WAV gets them as cue markers |
+| Chapters inside exported files | U, A1 | ✅ | FLAC ✅ (`CHAPTERnnn` comments); MP3 ✅ (ID3 `CHAP`/`CTOC` frames); WAV gets them as cue markers |
 | Chapters read when a file opens | U, A1 | ✅ | Opened files' chapters become Chapter markers |
 | Export ranges as separate files | C | ⬜ | Plan: Export > Ranges as Files |
-| Publish package (episode metadata, notes, MP3) | U, A1 | ⬜ | Plan: needs MP3 export and a metadata editor |
+| Publish package (episode metadata, notes, MP3) | U, A1 | ⬜ | Plan: MP3 export is done; needs a metadata editor |
 
 ## Clean-room notes
 

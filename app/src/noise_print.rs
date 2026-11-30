@@ -54,7 +54,12 @@ pub fn capture(st: &mut State) {
 
 /// Reduces the noise in `ch` (one channel per print; extra channels use
 /// the first print).
-pub fn reduce_all(channels: &mut [Vec<f32>], prints: &[NoisePrint], reduction: f32, sensitivity: f32) {
+pub fn reduce_all(
+    channels: &mut [Vec<f32>],
+    prints: &[NoisePrint],
+    reduction: f32,
+    sensitivity: f32,
+) {
     for (i, ch) in channels.iter_mut().enumerate() {
         if let Some(p) = prints.get(i).or(prints.first()) {
             noise::reduce(ch, p, reduction as f64, sensitivity as f64);
