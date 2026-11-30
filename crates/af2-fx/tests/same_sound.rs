@@ -9,6 +9,11 @@
 //! a window shifted along instead of read in place); within rounding
 //! where sums are added in another order (Tube Master's filters).
 //!
+//! The fingerprints were taken on Windows. Elsewhere `sin`, `exp` and the
+//! like come from another maths library that rounds differently in the
+//! last bit (the test signal itself uses `sin`), so off Windows every
+//! effect is checked within rounding instead of bit for bit.
+//!
 //! `AF2_PRINT_FINGERPRINTS=1 cargo test -p af2-fx --test same_sound --
 //! --nocapture` prints the table afresh.
 
@@ -171,7 +176,7 @@ fn the_faster_effects_sound_as_they_did() {
     assert_eq!(BEFORE.len(), CASES.len(), "a fingerprint for every case");
     for ((id, set, rate), (hash, energy, samples)) in CASES.iter().zip(BEFORE) {
         let p = fingerprint(id, set, *rate);
-        if ROUNDED.contains(id) {
+        if ROUNDED.contains(id) || !cfg!(windows) {
             assert!(
                 (p.energy - energy).abs() <= 1e-5 * energy.max(1e-9),
                 "{id} {set:?}: energy {} vs {energy}",
