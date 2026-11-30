@@ -22,6 +22,10 @@ const LATEST: &str = "https://api.github.com/repos/AudiFormer/AudiForm2/releases
 pub const RELEASES: &str = "https://github.com/AudiFormer/AudiForm2/releases";
 /// The release file this build installs itself from.
 const ASSET_SUFFIX: &str = "-windows-x64.exe";
+/// The Windows installer: what a copy installed by it updates through.
+const MSI_SUFFIX: &str = "-windows-x64.msi";
+/// Beside the program when the installer put it there.
+const MSI_MARKER: &str = "AudiForm2.msi-install";
 
 /// A newer release.
 #[derive(Debug, Clone, PartialEq)]
@@ -31,6 +35,36 @@ pub struct Release {
     pub notes: String,
     /// The Windows program: (download URL, size in bytes, SHA-256 hex).
     pub asset: Option<(String, u64, Option<String>)>,
+    /// The Windows installer, the same way.
+    pub msi: Option<(String, u64, Option<String>)>,
+}
+
+/// A release file: (download URL, size in bytes, SHA-256 hex).
+type Asset = (String, u64, Option<String>);
+
+/// How a copy updates to a release: through the installer when the
+/// installer put it there and the release has one; else by swapping the
+/// program (also right for an installed copy, whose folder is the user's
+/// own, when the installer isn't on the release yet).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Route {
+    Installer(Asset),
+    Swap(Asset),
+}
+
+pub fn route(r: &Release, installed: bool) -> Option<Route> {
+    match (&r.msi, &r.asset) {
+        (Some(m), _) if installed => Some(Route::Installer(m.clone())),
+        (_, Some(a)) => Some(Route::Swap(a.clone())),
+        _ => None,
+    }
+}
+
+/// This copy was put in place by the Windows installer.
+pub fn installed_by_msi() -> bool {
+    std::env::current_exe()
+        .ok()
+        .is_some_and(|e| e.with_file_name(MSI_MARKER).is_file())
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -43,6 +77,8 @@ pub enum Phase {
     Downloading(Release),
     /// Put in place; restarting.
     Installed(String),
+    /// The installer is downloaded and checked: it runs once this closes.
+    InstallerReady(Release, PathBuf),
     Failed(String),
 }
 
@@ -92,15 +128,25 @@ impl Updater {
 
     /// Downloads `r`'s program, puts it in place and restarts.
     pub fn install(&mut self, r: Release) {
-        let Some((url, size, sha)) = r.asset.clone() else {
+        let Some(how) = route(&r, installed_by_msi()) else {
             return;
         };
         self.set(Phase::Downloading(r.clone()));
         let phase = self.phase.clone();
         std::thread::spawn(move || {
-            let p = match download_and_swap(&url, size, sha.as_deref()) {
-                Ok(()) => Phase::Installed(r.version.clone()),
-                Err(e) => Phase::Failed(e),
+            let p = match how {
+                Route::Swap((url, size, sha)) => match download_and_swap(&url, size, sha.as_deref()) {
+                    Ok(()) => Phase::Installed(r.version.clone()),
+                    Err(e) => Phase::Failed(e),
+                },
+                Route::Installer((url, size, sha)) => {
+                    let to = std::env::temp_dir()
+                        .join(format!("AudiForm2-{}-windows-x64.msi", r.version));
+                    match download(&url, size, sha.as_deref(), &to) {
+                        Ok(()) => Phase::InstallerReady(r.clone(), to),
+                        Err(e) => Phase::Failed(e),
+                    }
+                }
             };
             if let Ok(mut g) = phase.lock() {
                 *g = p;
@@ -140,26 +186,31 @@ pub fn release_from_json(json: &str, current: &str) -> Result<Option<Release>, S
     if !is_newer(tag, current) {
         return Ok(None);
     }
-    let asset = v["assets"].as_array().and_then(|a| {
-        a.iter().find_map(|x| {
-            let name = x["name"].as_str()?;
-            if !name.ends_with(ASSET_SUFFIX) {
-                return None;
-            }
-            let url = x["browser_download_url"].as_str()?.to_string();
-            let size = x["size"].as_u64().unwrap_or(0);
-            let sha = x["digest"]
-                .as_str()
-                .and_then(|d| d.strip_prefix("sha256:"))
-                .map(str::to_lowercase);
-            Some((url, size, sha))
+    let find = |suffix: &str| -> Option<Asset> {
+        v["assets"].as_array().and_then(|a| {
+            a.iter().find_map(|x| {
+                let name = x["name"].as_str()?;
+                if !name.ends_with(suffix) {
+                    return None;
+                }
+                let url = x["browser_download_url"].as_str()?.to_string();
+                let size = x["size"].as_u64().unwrap_or(0);
+                let sha = x["digest"]
+                    .as_str()
+                    .and_then(|d| d.strip_prefix("sha256:"))
+                    .map(str::to_lowercase);
+                Some((url, size, sha))
+            })
         })
-    });
+    };
+    let asset = find(ASSET_SUFFIX);
+    let msi = find(MSI_SUFFIX);
     Ok(Some(Release {
         version: tag.trim_start_matches(['v', 'V']).to_string(),
         page: v["html_url"].as_str().unwrap_or(RELEASES).to_string(),
         notes: v["body"].as_str().unwrap_or("").to_string(),
         asset,
+        msi,
     }))
 }
 
@@ -234,13 +285,29 @@ fn old_path(exe: &Path) -> PathBuf {
 }
 
 fn download_and_swap(url: &str, size: u64, sha: Option<&str>) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let part = exe.with_extension("download");
+    download(url, size, sha, &part)?;
+    // Windows lets a running program be renamed but not overwritten.
+    let old = old_path(&exe);
+    let _ = std::fs::remove_file(&old);
+    std::fs::rename(&exe, &old).map_err(|e| format!("Couldn't make room for the update ({e})."))?;
+    if let Err(e) = std::fs::rename(&part, &exe) {
+        let _ = std::fs::rename(&old, &exe);
+        return Err(format!("Couldn't put the update in place ({e})."));
+    }
+    Ok(())
+}
+
+/// Downloads `url` from GitHub to `part`, and keeps it only when its size
+/// and SHA-256 are as GitHub lists them.
+fn download(url: &str, size: u64, sha: Option<&str>, part: &Path) -> Result<(), String> {
     if !url.starts_with("https://github.com/")
         && !url.starts_with("https://objects.githubusercontent.com/")
     {
         return Err("The update isn't from GitHub, so it wasn't downloaded.".into());
     }
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let part = exe.with_extension("download");
+    let part = part.to_path_buf();
     let _ = std::fs::remove_file(&part);
     let mut cmd = Command::new(curl());
     cmd.args([
@@ -282,14 +349,6 @@ fn download_and_swap(url: &str, size: u64, sha: Option<&str>) -> Result<(), Stri
             return Err("The download didn't match its checksum, so it wasn't used.".into());
         }
     }
-    // Windows lets a running program be renamed but not overwritten.
-    let old = old_path(&exe);
-    let _ = std::fs::remove_file(&old);
-    std::fs::rename(&exe, &old).map_err(|e| format!("Couldn't make room for the update ({e})."))?;
-    if let Err(e) = std::fs::rename(&part, &exe) {
-        let _ = std::fs::rename(&old, &exe);
-        return Err(format!("Couldn't put the update in place ({e})."));
-    }
     Ok(())
 }
 
@@ -328,6 +387,11 @@ pub fn ui(ctx: &egui::Context, st: &mut State) {
             let v = v.clone();
             st.updater.set(Phase::Idle);
             restart(ctx, st, &v);
+            return;
+        }
+        Phase::InstallerReady(r, msi) => {
+            let (r, msi) = (r.clone(), msi.clone());
+            run_installer(ctx, st, r, &msi);
             return;
         }
         _ => {}
@@ -394,7 +458,7 @@ pub fn ui(ctx: &egui::Context, st: &mut State) {
                     }
                     ui.add_space(6.0);
                     ui.horizontal_wrapped(|ui| {
-                        if cfg!(windows) && r.asset.is_some() {
+                        if cfg!(windows) && route(r, installed_by_msi()).is_some() {
                             if ui
                                 .button(egui::RichText::new("Update and Restart").strong())
                                 .on_hover_text("Downloads the new version, checks it, replaces this one and starts it. Unsaved work is asked about first.")
@@ -437,7 +501,7 @@ pub fn ui(ctx: &egui::Context, st: &mut State) {
                         ui.label(format!("Downloading AudiForm {}...", r.version));
                     });
                 }
-                Phase::Installed(_) => {}
+                Phase::Installed(_) | Phase::InstallerReady(..) => {}
             }
         });
     let page = match &phase {
@@ -480,6 +544,59 @@ fn notes_text(md: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// The installer is downloaded: unsaved work is asked about, then it runs
+/// (once this copy has closed, so it can replace the program) and starts
+/// the new version; this one closes.
+fn run_installer(ctx: &egui::Context, st: &mut State, r: Release, msi: &Path) {
+    if !st.may_quit() {
+        st.toast(format!(
+            "AudiForm {} is ready to install. Choose Update and Restart again once your work is saved.",
+            r.version
+        ));
+        st.updater.set(Phase::Available(r));
+        return;
+    }
+    st.updater.set(Phase::Idle);
+    let started = start_installer(msi);
+    if !started {
+        st.toast("The installer didn't start. Run it from the release page instead.");
+        ctx.open_url(egui::OpenUrl::new_tab(r.page));
+        return;
+    }
+    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+}
+
+/// A hidden command line that waits for this copy to close, runs the
+/// installer with its progress bar (no questions: it is the user's own
+/// install, so no admin prompt either), then starts AudiForm 2 again.
+fn installer_command(msi: &Path, exe: &Path) -> String {
+    format!(
+        "/c timeout /t 3 /nobreak >nul & msiexec /i \"{}\" /passive /norestart & start \"\" \"{}\"",
+        msi.display(),
+        exe.display()
+    )
+}
+
+#[cfg(windows)]
+fn start_installer(msi: &Path) -> bool {
+    use std::os::windows::process::CommandExt;
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let mut cmd = Command::new("cmd");
+    cmd.raw_arg(installer_command(msi, &exe))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    hidden(&mut cmd);
+    cmd.spawn().is_ok()
+}
+
+#[cfg(not(windows))]
+fn start_installer(_msi: &Path) -> bool {
+    false
 }
 
 /// The new program is in place: unsaved work is asked about, then it is
@@ -534,11 +651,51 @@ mod tests {
             r.asset,
             Some(("https://github.com/x/w".into(), 42, Some("abcdef".into())))
         );
+        assert_eq!(r.msi, None);
         // The same release from itself, or a pre-release: nothing to do.
         assert!(release_from_json(json, "2.1.0").unwrap().is_none());
         let pre = json.replace("\"prerelease\": false", "\"prerelease\": true");
         assert!(release_from_json(&pre, "2.0.3").unwrap().is_none());
         assert!(release_from_json("not json", "2.0.3").is_err());
+    }
+
+    #[test]
+    fn an_installed_copy_updates_through_the_installer_when_there_is_one() {
+        let json = r#"{
+            "tag_name": "v2.4.0", "html_url": "h", "body": "", "draft": false, "prerelease": false,
+            "assets": [
+                {"name": "AudiForm2-2.4.0-windows-x64.exe", "browser_download_url": "https://github.com/x/w", "size": 42},
+                {"name": "AudiForm2-2.4.0-windows-x64.msi", "browser_download_url": "https://github.com/x/m", "size": 50,
+                 "digest": "sha256:AA"},
+                {"name": "AudiForm2-2.4.0-windows-x64-wasapi.zip", "browser_download_url": "https://github.com/x/z", "size": 7}
+            ]}"#;
+        let r = release_from_json(json, "2.3.0").unwrap().unwrap();
+        let msi = ("https://github.com/x/m".to_string(), 50, Some("aa".to_string()));
+        let exe = ("https://github.com/x/w".to_string(), 42, None);
+        assert_eq!(r.msi, Some(msi.clone()));
+        assert_eq!(route(&r, true), Some(Route::Installer(msi)));
+        // A portable copy swaps the program, as before.
+        assert_eq!(route(&r, false), Some(Route::Swap(exe.clone())));
+        // The installer not on the release yet: an installed copy swaps
+        // (its folder is the user's own).
+        let early = Release { msi: None, ..r.clone() };
+        assert_eq!(route(&early, true), Some(Route::Swap(exe)));
+        let none = Release { msi: None, asset: None, ..r };
+        assert_eq!(route(&none, true), None);
+    }
+
+    #[test]
+    fn the_installer_runs_after_this_copy_closes_then_starts_it_again() {
+        let c = installer_command(
+            Path::new(r"C:\Users\me\AppData\Local\Temp\AudiForm2-2.4.0-windows-x64.msi"),
+            Path::new(r"C:\Users\me\AppData\Local\Programs\AudiForm 2\AudiForm2.exe"),
+        );
+        let wait = c.find("timeout").unwrap();
+        let install = c.find("msiexec /i").unwrap();
+        let start = c.find("start \"\"").unwrap();
+        assert!(wait < install && install < start, "{c}");
+        assert!(c.contains("/passive /norestart"));
+        assert!(c.contains(r#""C:\Users\me\AppData\Local\Programs\AudiForm 2\AudiForm2.exe""#));
     }
 
     #[test]

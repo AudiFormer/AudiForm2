@@ -17,9 +17,19 @@ saved is lost.)
 
 ## Download
 
-Windows builds are on the
-[Releases](https://github.com/AudiFormer/AudiForm2/releases) page. They're
-marked as pre-releases while AudiForm 2 is in alpha.
+Builds are on the
+[Releases](https://github.com/AudiFormer/AudiForm2/releases) page. For
+Windows:
+
+- `AudiForm2-<version>-windows-x64.msi`: the installer. It installs for you
+  only (no admin prompt), adds a Start menu entry and the session file
+  types, and uninstalls from Apps & Features. Updates come through the
+  next installer.
+- `AudiForm2-<version>-windows-x64.exe`: the same program as one portable
+  file, with nothing to install.
+
+Both include ASIO support and keep their settings in `%APPDATA%\Audiform2`.
+macOS and Linux builds are on the same page.
 
 ## Build and run
 

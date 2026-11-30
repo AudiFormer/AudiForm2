@@ -32,6 +32,14 @@ on:
         description: "Leave out the Windows build"
         type: boolean
         default: false
+      skip_linux:
+        description: "Leave out the Linux builds (tar.gz, Flatpak, AppImage)"
+        type: boolean
+        default: false
+      skip_msi:
+        description: "Leave out the Windows installer (.msi)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -43,6 +51,7 @@ env:
 
 jobs:
   linux:
+    if: ${{ !inputs.skip_linux }}
     # 22.04: an older glibc, so the program runs on more distributions.
     runs-on: ubuntu-22.04
     steps:
@@ -254,3 +263,44 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "$env:TAG" (Get-Item AudiForm2-*-windows-x64-wasapi.zip).Name --clobber --repo "$env:GITHUB_REPOSITORY"
+
+  # The Windows installer: the ASIO program attached by hand to the release
+  # (AudiForm2-<version>-windows-x64.exe), wrapped by the WiX Toolset into
+  # AudiForm2-<version>-windows-x64.msi (packaging/windows/audiform2.wxs).
+  # It waits for that program to be on the release, as it is uploaded
+  # while the release is published. For an older tag whose source has no
+  # installer yet, run by hand with ref = main.
+  msi:
+    if: ${{ !inputs.skip_msi }}
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SRC }}
+      - name: The ASIO program from the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $V = $env:TAG -replace '^v', ''
+          $name = "AudiForm2-$V-windows-x64.exe"
+          for ($i = 0; $i -lt 60; $i++) {
+            gh release download "$env:TAG" --pattern $name --dir dist --clobber --repo "$env:GITHUB_REPOSITORY" 2>$null
+            if (Test-Path "dist/$name") { break }
+            Start-Sleep -Seconds 20
+          }
+          if (-not (Test-Path "dist/$name")) { throw "$name never appeared on the release" }
+      - name: WiX Toolset
+        run: dotnet tool install --global wix --version 5.0.2
+      - name: Build the installer
+        run: |
+          $V = $env:TAG -replace '^v', ''
+          wix build packaging/windows/audiform2.wxs -arch x64 `
+            -d Version=$V -d Exe="dist/AudiForm2-$V-windows-x64.exe" `
+            -o "AudiForm2-$V-windows-x64.msi"
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$env:TAG" (Get-Item AudiForm2-*-windows-x64.msi).Name --clobber --repo "$env:GITHUB_REPOSITORY"

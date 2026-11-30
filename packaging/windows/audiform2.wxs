@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SPDX-License-Identifier: GPL-3.0-or-later
+  Copyright (c) The Audiform2 contributors.
+
+  The Windows installer (.msi), built with the WiX Toolset v5:
+
+    wix build packaging/windows/audiform2.wxs -arch x64 ^
+      -d Version=2.3.0 -d Exe=path\to\AudiForm2-2.3.0-windows-x64.exe ^
+      -o AudiForm2-2.3.0-windows-x64.msi
+
+  It installs for the current user only (no admin prompt) into
+  %LOCALAPPDATA%\Programs\AudiForm 2, adds a Start menu entry and the
+  .audfrm / .audpack file types, and appears in Apps & Features with an
+  uninstaller. A newer installer replaces an older install in place.
+  Settings stay in %APPDATA%\Audiform2 and are never touched.
+
+  AudiForm2.msi-install beside the program tells the in-app updater that
+  this copy came from the installer, so it updates through the next .msi
+  (keeping Apps & Features' version right) instead of swapping the .exe.
+
+  The UpgradeCode below must never change: it is how one version's
+  installer finds and replaces another's.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="AudiForm 2"
+           Manufacturer="AudiFormer"
+           Version="$(Version)"
+           UpgradeCode="{60D8D79C-34E2-419C-8652-7726ED0145B5}"
+           Scope="perUser"
+           Compressed="yes">
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer AudiForm 2 is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="AppIcon" SourceFile="assets/icon/audiform2.ico" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/AudiFormer/AudiForm2" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/AudiFormer/AudiForm2/issues" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsDir" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="AudiForm 2" />
+      </Directory>
+    </StandardDirectory>
+
+    <!-- A per-user install keeps each part's key in HKCU (as Windows
+         Installer asks of files under the user's profile). -->
+    <ComponentGroup Id="Program" Directory="INSTALLFOLDER">
+      <Component Id="MainExe">
+        <File Id="AudiForm2Exe" Source="$(Exe)" Name="AudiForm2.exe" />
+        <RegistryValue Root="HKCU" Key="Software\AudiForm 2" Name="Installed"
+                       Type="integer" Value="1" KeyPath="yes" />
+        <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
+        <RemoveFolder Id="RemoveProgramsDir" Directory="ProgramsDir" On="uninstall" />
+      </Component>
+      <Component Id="Marker">
+        <File Id="MsiMarker" Source="packaging/windows/AudiForm2.msi-install" />
+        <RegistryValue Root="HKCU" Key="Software\AudiForm 2" Name="Marker"
+                       Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+      <Component Id="Licence">
+        <File Id="LicenceTxt" Source="LICENSE" Name="LICENSE.txt" />
+        <RegistryValue Root="HKCU" Key="Software\AudiForm 2" Name="Licence"
+                       Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+      <Component Id="FileTypes">
+        <!-- Per-user, Windows Installer writes these under
+             HKCU\Software\Classes. -->
+        <ProgId Id="AudiForm2.Session" Description="AudiForm session"
+                Icon="AudiForm2Exe" IconIndex="0">
+          <Extension Id="audfrm" ContentType="application/x-audiform-session">
+            <Verb Id="open" TargetFile="AudiForm2Exe" Argument="&quot;%1&quot;" />
+          </Extension>
+        </ProgId>
+        <ProgId Id="AudiForm2.SessionPack" Description="AudiForm session (one file)"
+                Icon="AudiForm2Exe" IconIndex="0">
+          <Extension Id="audpack" ContentType="application/x-audiform-session-pack">
+            <Verb Id="open" TargetFile="AudiForm2Exe" Argument="&quot;%1&quot;" />
+          </Extension>
+        </ProgId>
+        <RegistryValue Root="HKCU" Key="Software\AudiForm 2" Name="FileTypes"
+                       Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartMenu">
+        <Shortcut Id="StartMenuShortcut" Name="AudiForm 2"
+                  Description="Audio editor and multitrack"
+                  Target="[INSTALLFOLDER]AudiForm2.exe"
+                  WorkingDirectory="INSTALLFOLDER" />
+        <RegistryValue Root="HKCU" Key="Software\AudiForm 2" Name="StartMenu"
+                       Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="AudiForm 2">
+      <ComponentGroupRef Id="Program" />
+      <ComponentRef Id="StartMenu" />
+    </Feature>
+  </Package>
+</Wix>
