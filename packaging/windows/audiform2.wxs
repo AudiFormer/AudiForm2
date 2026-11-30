@@ -65,6 +65,12 @@
         <RegistryValue Root="HKCU" Key="Software\AudiForm 2" Name="Licence"
                        Type="integer" Value="1" KeyPath="yes" />
       </Component>
+      <Component Id="Copying" Guid="{E748C8DC-F2CE-4630-A84C-CB13B8C32F83}">
+        <!-- The GPL's full text (LICENSE above is the notice). -->
+        <File Id="CopyingTxt" Source="COPYING" Name="COPYING.txt" />
+        <RegistryValue Root="HKCU" Key="Software\AudiForm 2" Name="Copying"
+                       Type="integer" Value="1" KeyPath="yes" />
+      </Component>
       <Component Id="FileTypes">
         <!-- Per-user, Windows Installer writes these under
              HKCU\Software\Classes. -->
