@@ -2,18 +2,21 @@
 // Copyright (c) The Audiform2 contributors.
 
 //! Updates: a look at the project's latest GitHub release a few seconds
-//! after start (Preferences > General can turn this off) or from Help >
+//! after start (Settings > General can turn this off) or from Help >
 //! Check for Updates. A newer version shows a small window with its notes;
 //! on Windows "Update and Restart" downloads the release's program with the
 //! system's own `curl`, checks it against the SHA-256 GitHub lists for it,
 //! puts it in place of the running program (which Windows allows by
-//! renaming the running file aside) and starts it. Elsewhere it opens the
-//! release page. Nothing is sent but the request itself.
+//! renaming the running file aside) and starts it. A copy the Windows
+//! installer put in place updates through the release's installer instead
+//! (see [`route`]), which runs once AudiForm 2 closes. Elsewhere it opens
+//! the release page. Nothing is sent but the request itself.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 
+use crate::i18n::tr;
 use crate::state::State;
 
 /// The project's latest release, as GitHub's API gives it.
@@ -135,10 +138,12 @@ impl Updater {
         let phase = self.phase.clone();
         std::thread::spawn(move || {
             let p = match how {
-                Route::Swap((url, size, sha)) => match download_and_swap(&url, size, sha.as_deref()) {
-                    Ok(()) => Phase::Installed(r.version.clone()),
-                    Err(e) => Phase::Failed(e),
-                },
+                Route::Swap((url, size, sha)) => {
+                    match download_and_swap(&url, size, sha.as_deref()) {
+                        Ok(()) => Phase::Installed(r.version.clone()),
+                        Err(e) => Phase::Failed(e),
+                    }
+                }
                 Route::Installer((url, size, sha)) => {
                     let to = std::env::temp_dir()
                         .join(format!("AudiForm2-{}-windows-x64.msi", r.version));
@@ -417,7 +422,7 @@ pub fn ui(ctx: &egui::Context, st: &mut State) {
                 Phase::Idle | Phase::Checking => {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label("Looking for a newer version...");
+                        ui.label(tr("Looking for a newer version..."));
                     });
                 }
                 Phase::UpToDate => {
@@ -425,7 +430,7 @@ pub fn ui(ctx: &egui::Context, st: &mut State) {
                 }
                 Phase::Failed(e) => {
                     ui.label(e);
-                    if ui.button("Open the Releases Page").clicked() {
+                    if ui.button(tr("Open the Releases Page")).clicked() {
                         act = Some("page");
                     }
                 }
@@ -439,14 +444,14 @@ pub fn ui(ctx: &egui::Context, st: &mut State) {
                     if std::env::var_os("FLATPAK_ID").is_some() {
                         ui.label(
                             egui::RichText::new(
-                                "Installed as a Flatpak: download the new .flatpak from the release page and open it to update.",
+                                tr("Installed as a Flatpak: download the new .flatpak from the release page and open it to update."),
                             )
                             .small(),
                         );
                     } else if std::env::var_os("APPIMAGE").is_some() {
                         ui.label(
                             egui::RichText::new(
-                                "Running as an AppImage: download the new .AppImage from the release page and use it in place of this one.",
+                                tr("Running as an AppImage: download the new .AppImage from the release page and use it in place of this one."),
                             )
                             .small(),
                         );
@@ -458,37 +463,44 @@ pub fn ui(ctx: &egui::Context, st: &mut State) {
                     }
                     ui.add_space(6.0);
                     ui.horizontal_wrapped(|ui| {
-                        if cfg!(windows) && route(r, installed_by_msi()).is_some() {
+                        let how = if cfg!(windows) { route(r, installed_by_msi()) } else { None };
+                        if let Some(how) = how {
+                            // Said the way this copy updates: an installed
+                            // copy runs the new installer.
+                            let what = match how {
+                                Route::Installer(_) => tr("Downloads the new installer, checks it, closes AudiForm 2 to install it and starts the new version. Unsaved work is asked about first."),
+                                Route::Swap(_) => tr("Downloads the new version, checks it, replaces this one and starts it. Unsaved work is asked about first."),
+                            };
                             if ui
-                                .button(egui::RichText::new("Update and Restart").strong())
-                                .on_hover_text("Downloads the new version, checks it, replaces this one and starts it. Unsaved work is asked about first.")
+                                .button(egui::RichText::new(tr("Update and Restart")).strong())
+                                .on_hover_text(what)
                                 .clicked()
                             {
                                 act = Some("install");
                             }
-                        } else if ui.button("Download").clicked() {
+                        } else if ui.button(tr("Download")).clicked() {
                             act = Some("page");
                         }
-                        if ui.button("Release Notes").clicked() {
+                        if ui.button(tr("Release Notes")).clicked() {
                             act = Some("page");
                         }
                         if ui
-                            .button("Ignore Once")
-                            .on_hover_text("Asks again the next time AudiForm starts")
+                            .button(tr("Ignore Once"))
+                            .on_hover_text(tr("Asks again the next time AudiForm starts"))
                             .clicked()
                         {
                             act = Some("later");
                         }
                         if ui
-                            .button("Ignore This Version")
-                            .on_hover_text("Never asks about this version again; a newer one will ask")
+                            .button(tr("Ignore This Version"))
+                            .on_hover_text(tr("Never asks about this version again; a newer one will ask"))
                             .clicked()
                         {
                             act = Some("skip");
                         }
                         if ui
-                            .button("Stop Asking")
-                            .on_hover_text("No more checks at start-up. Help > Check for Updates still works, and Settings > General turns the checks back on.")
+                            .button(tr("Stop Asking"))
+                            .on_hover_text(tr("No more checks at start-up. Help > Check for Updates still works, and Settings > General turns the checks back on."))
                             .clicked()
                         {
                             act = Some("never");
@@ -561,7 +573,9 @@ fn run_installer(ctx: &egui::Context, st: &mut State, r: Release, msi: &Path) {
     st.updater.set(Phase::Idle);
     let started = start_installer(msi);
     if !started {
-        st.toast("The installer didn't start. Run it from the release page instead.");
+        st.toast(tr(
+            "The installer didn't start. Run it from the release page instead.",
+        ));
         ctx.open_url(egui::OpenUrl::new_tab(r.page));
         return;
     }
@@ -670,7 +684,11 @@ mod tests {
                 {"name": "AudiForm2-2.4.0-windows-x64-wasapi.zip", "browser_download_url": "https://github.com/x/z", "size": 7}
             ]}"#;
         let r = release_from_json(json, "2.3.0").unwrap().unwrap();
-        let msi = ("https://github.com/x/m".to_string(), 50, Some("aa".to_string()));
+        let msi = (
+            "https://github.com/x/m".to_string(),
+            50,
+            Some("aa".to_string()),
+        );
         let exe = ("https://github.com/x/w".to_string(), 42, None);
         assert_eq!(r.msi, Some(msi.clone()));
         assert_eq!(route(&r, true), Some(Route::Installer(msi)));
@@ -678,9 +696,16 @@ mod tests {
         assert_eq!(route(&r, false), Some(Route::Swap(exe.clone())));
         // The installer not on the release yet: an installed copy swaps
         // (its folder is the user's own).
-        let early = Release { msi: None, ..r.clone() };
+        let early = Release {
+            msi: None,
+            ..r.clone()
+        };
         assert_eq!(route(&early, true), Some(Route::Swap(exe)));
-        let none = Release { msi: None, asset: None, ..r };
+        let none = Release {
+            msi: None,
+            asset: None,
+            ..r
+        };
         assert_eq!(route(&none, true), None);
     }
 

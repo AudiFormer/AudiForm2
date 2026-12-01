@@ -529,6 +529,13 @@ fn gpu_id() -> egui::Id {
     egui::Id::new("af2-caustics-gpu")
 }
 
+/// For benches of a frame's CPU side: draw as with the wgpu renderer (the
+/// shader's callback) though no shader was built.
+#[cfg(test)]
+pub fn pretend_gpu(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(gpu_id(), true));
+}
+
 /// Builds the shader once, at start, when the renderer is wgpu.
 pub fn install(cc: &eframe::CreationContext) {
     let ok =

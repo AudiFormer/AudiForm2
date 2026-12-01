@@ -20,6 +20,9 @@ af2-separation.workspace = true
 af2-interop.workspace = true
 af2-fx = { path = "../crates/af2-fx" }
 af2-vst3 = { path = "../crates/af2-vst3" }
+# Native (Rust) plug-ins: the host, and the SDK they are built with.
+af2-native = { path = "../crates/af2-native" }
+af2-plugin = { path = "../crates/af2-plugin" }
 af2-space.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -62,6 +65,11 @@ libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
+# Turns on wgpu's DirectX 12 backend, which eframe leaves out (MIT or
+# Apache-2.0; the same wgpu eframe already uses), so machines with no Vulkan
+# driver still draw with the graphics card before falling back to OpenGL
+# (main.rs). Adds wgpu's `d3d12` and `range-alloc` crates (MIT or Apache-2.0).
+wgpu = { version = "22", default-features = false, features = ["dx12"] }
 
 [target.'cfg(windows)'.build-dependencies]
 # Builds the icon into the exe (MIT/Apache-2.0).
@@ -70,6 +78,8 @@ embed-resource = "3"
 [dev-dependencies]
 # Checks the caustics shader in tests (already in the tree through wgpu).
 naga = { version = "22", features = ["wgsl-in"] }
+# The example plug-in whose own panel the screenshot tests draw (ours).
+af2-drive = { path = "../plugins/drive" }
 
 [features]
 # ASIO on Windows (off by default): see docs/asio.md.

@@ -361,6 +361,7 @@ impl Effect {
                     steps: 0,
                     default: f64::from(self.get_param(i)),
                     hidden: false,
+                    module: String::new(),
                 }
             })
             .collect()
@@ -392,6 +393,7 @@ impl Effect {
             } else {
                 Vec::new()
             },
+            texts: false,
         }
     }
 
@@ -716,19 +718,10 @@ impl Vst2Plugin {
         struct View(Arc<Effect>);
         impl super::editor::View for View {
             unsafe fn on_size(&self, _w: i32, _h: i32) {}
-            unsafe fn key(&self, down: bool, ch: u16, code: i16, mods: i16) -> bool {
-                let op = if down {
-                    eff::EDIT_KEY_DOWN
-                } else {
-                    eff::EDIT_KEY_UP
-                };
-                self.0.dispatch(
-                    op,
-                    i32::from(ch),
-                    code as isize,
-                    std::ptr::null_mut(),
-                    f32::from(mods),
-                ) != 0
+            // Keys reach the plug-in's own window from Windows directly;
+            // none are passed on through the dispatcher.
+            unsafe fn key(&self, _down: bool, _ch: u16, _code: i16, _mods: i16) -> bool {
+                false
             }
             unsafe fn removed(&self) {
                 self.0

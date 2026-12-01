@@ -18,6 +18,7 @@ use af2_core::midi::{ClickSound, Subdivide};
 use af2_core::{Send, TrackId, TrackKind};
 use af2_engine::MASTER;
 
+use crate::i18n::{mark, tr};
 use crate::state::State;
 use crate::theme::{c, ca, lerp, Theme};
 
@@ -296,7 +297,7 @@ fn letter_resp(
             ink,
         );
     }
-    resp.on_hover_text(tip)
+    resp.on_hover_text(tr(tip))
 }
 
 /// The pre-render button on a track's header, beside polarity: the letter
@@ -438,12 +439,12 @@ fn monitor_key(ui: &mut egui::Ui, on: bool, armed: bool, th: &Theme) -> bool {
     }
     let tip = match (on, armed) {
         (false, _) => {
-            "Monitor input: off. Click to hear this track's input live through its effects, fader and pan while it is armed (R). Recordings stay dry. Use headphones: speakers feed back into the microphone. (Ctrl+Shift: every audio track)"
+            mark("Monitor input: off. Click to hear this track's input live through its effects, fader and pan while it is armed (R). Recordings stay dry. Use headphones: speakers feed back into the microphone. (Ctrl+Shift: every audio track)")
         }
-        (true, true) => "Monitor input: on, heard through the track's effects. Click to turn it off.",
-        (true, false) => "Monitor input: on, heard once the track is armed (R). Click to turn it off.",
+        (true, true) => mark("Monitor input: on, heard through the track's effects. Click to turn it off."),
+        (true, false) => mark("Monitor input: on, heard once the track is armed (R). Click to turn it off."),
     };
-    resp.on_hover_text(tip).clicked()
+    resp.on_hover_text(tr(tip)).clicked()
 }
 
 /// A click on a track's monitor button (Ctrl+Shift: every audio track).
@@ -751,7 +752,7 @@ fn glyph(p: &egui::Painter, g: Glyph, r: Rect, col: egui::Color32) {
 
 fn strip_button(ui: &mut egui::Ui, g: Glyph, on: bool, tip: &str, th: &Theme) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(24.0, 20.0), Sense::click());
-    let resp = resp.on_hover_text(tip);
+    let resp = resp.on_hover_text(tr(tip));
     let p = ui.painter_at(rect.expand(1.0));
     let hover = resp.hovered();
     if th.bevel.is_some() {
@@ -810,17 +811,17 @@ pub fn strip(ui: &mut egui::Ui, st: &mut State, rect: Rect) {
                     (
                         HeaderView::Mix,
                         Glyph::Mix,
-                        "Mix: level, pan, input and output",
+                        mark("Mix: level, pan, input and output"),
                     ),
                     (
                         HeaderView::Routing,
                         Glyph::Routing,
-                        "Routing: inputs, outputs, sends and sidechains",
+                        mark("Routing: inputs, outputs, sends and sidechains"),
                     ),
                     (
                         HeaderView::Effects,
                         Glyph::Effects,
-                        "Effects: every track's rack",
+                        mark("Effects: every track's rack"),
                     ),
                 ] {
                     if strip_button(ui, g, st.prefs.header_view == v, tip, &th).clicked() {
@@ -834,7 +835,7 @@ pub fn strip(ui: &mut egui::Ui, st: &mut State, rect: Rect) {
                     ui,
                     Glyph::Metronome,
                     m,
-                    "Metronome (shows its row above the tracks)",
+                    mark("Metronome (shows its row above the tracks)"),
                     &th,
                 )
                 .clicked()
@@ -847,7 +848,7 @@ pub fn strip(ui: &mut egui::Ui, st: &mut State, rect: Rect) {
                         ui,
                         Glyph::Video,
                         shown,
-                        "Video track (shows its row above the tracks; the Video panel plays it either way)",
+                        mark("Video track (shows its row above the tracks; the Video panel plays it either way)"),
                         &th,
                     )
                     .clicked()
@@ -859,7 +860,7 @@ pub fn strip(ui: &mut egui::Ui, st: &mut State, rect: Rect) {
                         st.commit_session(if shown { "Hide Video Track" } else { "Show Video Track" }, before);
                     }
                 }
-                if strip_button(ui, Glyph::Snap, st.prefs.snap_ruler, "Snapping", &th).clicked() {
+                if strip_button(ui, Glyph::Snap, st.prefs.snap_ruler, mark("Snapping"), &th).clicked() {
                     st.prefs.snap_ruler = !st.prefs.snap_ruler;
                     st.prefs.save();
                 }
@@ -867,7 +868,7 @@ pub fn strip(ui: &mut egui::Ui, st: &mut State, rect: Rect) {
                     ui,
                     Glyph::Stretch,
                     st.prefs.stretch_handles,
-                    "Stretch handles on clips",
+                    mark("Stretch handles on clips"),
                     &th,
                 )
                 .clicked()
@@ -934,7 +935,7 @@ pub fn header(ui: &mut egui::Ui, st: &mut State, ti: usize, rect: Rect) {
                         tr.armed,
                         "R",
                         th.accent_alt,
-                        "Arm for recording (Ctrl+Shift: every track)",
+                        mark("Arm for recording (Ctrl+Shift: every track)"),
                         &th,
                     )
                 {
@@ -945,7 +946,7 @@ pub fn header(ui: &mut egui::Ui, st: &mut State, ti: usize, rect: Rect) {
                     tr.solo,
                     "S",
                     th.accent,
-                    "Solo (Ctrl: this one only; Ctrl+Shift: every track)",
+                    mark("Solo (Ctrl: this one only; Ctrl+Shift: every track)"),
                     &th,
                 ) {
                     clicked = Some('S');
@@ -955,7 +956,7 @@ pub fn header(ui: &mut egui::Ui, st: &mut State, ti: usize, rect: Rect) {
                     tr.mute,
                     "M",
                     th.meter_mid,
-                    "Mute (Ctrl+Shift: every track)",
+                    mark("Mute (Ctrl+Shift: every track)"),
                     &th,
                 ) {
                     clicked = Some('M');
@@ -977,7 +978,7 @@ pub fn header(ui: &mut egui::Ui, st: &mut State, ti: usize, rect: Rect) {
                     let tr = &mut st.session.tracks[ti];
                     head_icon(ui, HeadIcon::Volume, &th);
                     if dial(ui, &mut tr.volume_db, -60.0..=12.0, 0.0, level_text, &th)
-                        .on_hover_text("Volume (dB). Double-click for 0 dB.")
+                        .on_hover_text(crate::i18n::tr("Volume (dB). Double-click for 0 dB."))
                         .changed()
                     {
                         live = true;
@@ -995,7 +996,7 @@ pub fn header(ui: &mut egui::Ui, st: &mut State, ti: usize, rect: Rect) {
                             |v| format!("{:.0}", if v.abs() < 0.5 { 0.0 } else { v }),
                             &th,
                         )
-                        .on_hover_text("Pan. Double-click for centre.")
+                        .on_hover_text(crate::i18n::tr("Pan. Double-click for centre."))
                         .changed()
                         {
                             tr.pan = pan / 100.0;
@@ -1091,10 +1092,10 @@ fn strip_options_row(ui: &mut egui::Ui, st: &mut State, ti: usize, th: &Theme) -
                 }
             })
             .response
-            .on_hover_text(
+            .on_hover_text(crate::i18n::tr(
                 "Automation: Read plays the lanes; Write, Latch and Touch record \
                  the volume and pan you move while playing.",
-            );
+            ));
         let tr = &st.session.tracks[ti];
         let shown = st.shown_lane(ti).is_some();
         let lane_names: Vec<String> = tr.lanes.iter().map(|l| l.target.label()).collect();
@@ -1103,23 +1104,25 @@ fn strip_options_row(ui: &mut egui::Ui, st: &mut State, ti: usize, th: &Theme) -
         // gets a volume lane); the arrow beside it picks and adds lanes.
         let toggle = ui
             .add(
-                egui::Button::new(RichText::new("Lanes").size(10.0))
+                egui::Button::new(RichText::new(crate::i18n::tr("Lanes")).size(10.0))
                     .selected(shown)
                     .min_size(vec2(0.0, 16.0)),
             )
-            .on_hover_text(
+            .on_hover_text(crate::i18n::tr(
                 "Show or hide this track's automation lanes over its clips (L; Alt+L: every \
                  track). The arrow picks which lane, adds one, or shows them on all tracks.",
-            );
+            ));
         if toggle.clicked() {
             st.toggle_lanes(ti);
         }
         ui.menu_button(RichText::new("\u{25BE}").size(10.0), |ui| {
             // Adding a lane comes first.
-            ui.menu_button("Add Lane", |ui| crate::mixing::lanes_menu(ui, st, ti));
+            ui.menu_button(crate::i18n::tr("Add Lane"), |ui| {
+                crate::mixing::lanes_menu(ui, st, ti)
+            });
             ui.separator();
             if ui
-                .selectable_label(shown, "Show Lanes over the Clips")
+                .selectable_label(shown, crate::i18n::tr("Show Lanes over the Clips"))
                 .clicked()
             {
                 st.toggle_lanes(ti);
@@ -1128,7 +1131,7 @@ fn strip_options_row(ui: &mut egui::Ui, st: &mut State, ti: usize, th: &Theme) -
             let all_on = !st.session.tracks.is_empty()
                 && (0..st.session.tracks.len()).all(|t| st.shown_lane(t).is_some());
             if ui
-                .selectable_label(all_on, "Show Lanes on All Tracks")
+                .selectable_label(all_on, crate::i18n::tr("Show Lanes on All Tracks"))
                 .clicked()
             {
                 st.set_all_lanes(!all_on);
@@ -1226,10 +1229,10 @@ fn mono_button(ui: &mut egui::Ui, st: &mut State, ti: usize, th: &Theme) {
     };
     let on = fold || input_on;
     let tip = match (fold, input_on) {
-        (true, true) => "Mono: input summed and folded after the effects. Click: off. Right-click: options",
-        (true, false) => "Mono: folded after the effects. Click: off. Right-click: options",
-        (false, true) => "Mono: input summed (before the effects). Click: off. Right-click: options",
-        (false, false) => "Mono: click to fold left and right together after the effects. Right-click: Mono Input or Fold after Effects",
+        (true, true) => mark("Mono: input summed and folded after the effects. Click: off. Right-click: options"),
+        (true, false) => mark("Mono: folded after the effects. Click: off. Right-click: options"),
+        (false, true) => mark("Mono: input summed (before the effects). Click: off. Right-click: options"),
+        (false, false) => mark("Mono: click to fold left and right together after the effects. Right-click: Mono Input or Fold after Effects"),
     };
     let r = letter_resp(ui, on, "Mo", th.accent, tip, th);
     let mut act: Option<(&str, Box<dyn FnOnce(&mut af2_core::Session) -> bool>)> = None;
@@ -1263,7 +1266,7 @@ fn mono_button(ui: &mut egui::Ui, st: &mut State, ti: usize, th: &Theme) {
             let mut v = input == Some(true);
             if ui
                 .add_enabled(enabled, egui::Checkbox::new(&mut v, label))
-                .on_hover_text("Each stereo clip plays both its channels, at half, to both sides (Source Channels; no audio is rewritten)")
+                .on_hover_text(tr("Each stereo clip plays both its channels, at half, to both sides (Source Channels; no audio is rewritten)"))
                 .clicked()
             {
                 act = Some((
@@ -1275,8 +1278,8 @@ fn mono_button(ui: &mut egui::Ui, st: &mut State, ti: usize, th: &Theme) {
         } else if t_kind == TrackKind::Midi {
             let mut v = t_mono_input;
             if ui
-                .checkbox(&mut v, "Mono Input (before Effects)")
-                .on_hover_text("The instrument's left and right folded into one centred signal before the track's effects")
+                .checkbox(&mut v, tr("Mono Input (before Effects)"))
+                .on_hover_text(tr("The instrument's left and right folded into one centred signal before the track's effects"))
                 .clicked()
             {
                 act = Some((
@@ -1291,8 +1294,8 @@ fn mono_button(ui: &mut egui::Ui, st: &mut State, ti: usize, th: &Theme) {
         }
         let mut f = fold;
         if ui
-            .checkbox(&mut f, "Fold to Mono after Effects")
-            .on_hover_text("Left and right folded into one centred signal after the track's effects (and a MIDI track's instrument), before fader and pan")
+            .checkbox(&mut f, tr("Fold to Mono after Effects"))
+            .on_hover_text(tr("Left and right folded into one centred signal after the track's effects (and a MIDI track's instrument), before fader and pan"))
             .clicked()
         {
             act = Some((
@@ -1400,7 +1403,7 @@ pub fn instrument_control(
         ui.spacing_mut().item_spacing.x = 2.0;
         if glyph {
             ui.label(RichText::new("♪").color(c(th.text_dim)))
-                .on_hover_text("Instrument");
+                .on_hover_text(tr("Instrument"));
         }
         let mut text = RichText::new(&shown).size(11.0);
         if stopped.is_some() {
@@ -1445,7 +1448,7 @@ pub fn instrument_control(
                         }
                     }
                     ui.separator();
-                    if ui.button("Another SoundFont...").clicked() {
+                    if ui.button(tr("Another SoundFont...")).clicked() {
                         font = true;
                         ui.memory_mut(|m| m.close_popup());
                     }
@@ -1523,7 +1526,7 @@ fn input_row(ui: &mut egui::Ui, st: &mut State, id: TrackId, th: &Theme) {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
                     let on = st.session.tracks[ti].polarity;
-                    if letter(ui, on, "Ø", th.accent, "Invert polarity", th) {
+                    if letter(ui, on, "Ø", th.accent, mark("Invert polarity"), th) {
                         let before = st.session.clone();
                         st.session.tracks[ti].polarity = !on;
                         st.commit_session("Polarity", before);
@@ -1573,7 +1576,7 @@ fn midi_input_pick(ui: &mut egui::Ui, st: &mut State, id: TrackId) {
         .width((ui.available_width() - 6.0).clamp(70.0, 420.0))
         .show_ui(ui, |ui| {
             if ui
-                .selectable_label(cur.is_none(), "All MIDI inputs")
+                .selectable_label(cur.is_none(), tr("All MIDI inputs"))
                 .clicked()
             {
                 pick = Some(None);
@@ -1621,13 +1624,13 @@ fn output_row(ui: &mut egui::Ui, st: &mut State, ti: usize, th: &Theme) -> bool 
             .selected_text(RichText::new(shown).size(11.0))
             .width((ui.available_width() - 6.0).clamp(70.0, 420.0))
             .show_ui(ui, |ui| {
-                if ui.selectable_label(cur.is_none(), "Master").clicked() {
+                if ui.selectable_label(cur.is_none(), tr("Master")).clicked() {
                     pick = Some(None);
                 }
                 for (id, name, ok) in &buses {
                     let r = ui
                         .add_enabled(*ok, egui::SelectableLabel::new(cur == Some(*id), name))
-                        .on_disabled_hover_text("It would feed back into this track");
+                        .on_disabled_hover_text(tr("It would feed back into this track"));
                     if r.clicked() {
                         pick = Some(Some(*id));
                     }
@@ -1670,7 +1673,7 @@ fn sends_rows(ui: &mut egui::Ui, st: &mut State, ti: usize, th: &Theme, room: us
             .find(|b| b.0 == s.bus)
             .map_or("(gone)".to_string(), |b| b.1.clone());
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Send").size(9.5).color(c(th.text_dim)));
+            ui.label(RichText::new(tr("Send")).size(9.5).color(c(th.text_dim)));
             ui.add_sized(
                 vec2(34.0, 18.0),
                 egui::Label::new(RichText::new(name).size(10.5)).truncate(),
@@ -1680,7 +1683,7 @@ fn sends_rows(ui: &mut egui::Ui, st: &mut State, ti: usize, th: &Theme, room: us
                 s.enabled,
                 "On",
                 th.accent,
-                "Send on or off (off still counts for routing)",
+                mark("Send on or off (off still counts for routing)"),
                 th,
             ) {
                 s.enabled = !s.enabled;
@@ -1694,7 +1697,7 @@ fn sends_rows(ui: &mut egui::Ui, st: &mut State, ti: usize, th: &Theme, room: us
                 |v| format!("{v:+.0}"),
                 th,
             )
-            .on_hover_text("Send level (dB). Double-click for 0 dB.")
+            .on_hover_text(tr("Send level (dB). Double-click for 0 dB."))
             .changed();
             let mut pan = s.pan * 100.0;
             if dial(
@@ -1713,13 +1716,13 @@ fn sends_rows(ui: &mut egui::Ui, st: &mut State, ti: usize, th: &Theme, room: us
                 },
                 th,
             )
-            .on_hover_text("Send pan (its own; the track's pan does not move it)")
+            .on_hover_text(tr("Send pan (its own; the track's pan does not move it)"))
             .changed()
             {
                 s.pan = pan / 100.0;
                 live = true;
             }
-            let pre = egui::Button::new(RichText::new("P").size(10.0).color(if s.pre_fader {
+            let pre = egui::Button::new(RichText::new(tr("P")).size(10.0).color(if s.pre_fader {
                 c(th.background)
             } else {
                 c(th.text_dim)
@@ -1732,13 +1735,17 @@ fn sends_rows(ui: &mut egui::Ui, st: &mut State, ti: usize, th: &Theme, room: us
             .min_size(vec2(16.0, 16.0));
             if ui
                 .add(pre)
-                .on_hover_text("Pre-fader: before the volume")
+                .on_hover_text(tr("Pre-fader: before the volume"))
                 .clicked()
             {
                 s.pre_fader = !s.pre_fader;
                 changed = true;
             }
-            if ui.small_button("✕").on_hover_text("Remove send").clicked() {
+            if ui
+                .small_button("✕")
+                .on_hover_text(tr("Remove send"))
+                .clicked()
+            {
                 remove = Some(k);
             }
         });
@@ -1767,10 +1774,10 @@ fn sends_rows(ui: &mut egui::Ui, st: &mut State, ti: usize, th: &Theme, room: us
     if n < room + 1 {
         ui.horizontal(|ui| {
             ui.menu_button(
-                RichText::new("+ Send").size(10.5).color(c(th.text_dim)),
+                RichText::new(tr("+ Send")).size(10.5).color(c(th.text_dim)),
                 |ui| {
                     if free.is_empty() {
-                        ui.label("Add a bus track first (right-click the tracks).");
+                        ui.label(tr("Add a bus track first (right-click the tracks)."));
                     }
                     for (id, name) in &free {
                         if ui.button(name).clicked() {
@@ -1817,13 +1824,16 @@ fn key_rows(ui: &mut egui::Ui, st: &mut State, ti: usize, th: &Theme) -> bool {
         let shown = cur.map_or("own input".into(), |id| name_of(st, id));
         let mut pick = None;
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Key").size(9.5).color(c(th.text_dim)))
-                .on_hover_text("Sidechain key");
+            ui.label(RichText::new(tr("Key")).size(9.5).color(c(th.text_dim)))
+                .on_hover_text(tr("Sidechain key"));
             egui::ComboBox::from_id_salt(("key-in", me, i))
                 .selected_text(RichText::new(format!("{name}: {shown}")).size(10.5))
                 .width((ui.available_width() - 6.0).clamp(70.0, 420.0))
                 .show_ui(ui, |ui| {
-                    if ui.selectable_label(cur.is_none(), "Own input").clicked() {
+                    if ui
+                        .selectable_label(cur.is_none(), tr("Own input"))
+                        .clicked()
+                    {
                         pick = Some(None);
                     }
                     let ids: Vec<TrackId> = st
@@ -1890,7 +1900,7 @@ fn key_rows(ui: &mut egui::Ui, st: &mut State, ti: usize, th: &Theme) -> bool {
     }
     if !can_key.is_empty() {
         ui.menu_button(
-            RichText::new("Sidechain to…")
+            RichText::new(tr("Sidechain to…"))
                 .size(10.5)
                 .color(c(th.text_dim)),
             |ui| {
@@ -1934,7 +1944,7 @@ fn rack_rows(ui: &mut egui::Ui, st: &mut State, ti: usize, h: f32, th: &Theme) {
                 .sense(Sense::click())
                 .truncate(),
             );
-            if r.on_hover_text("Open").clicked() {
+            if r.on_hover_text(tr("Open")).clicked() {
                 open = Some(i);
             }
         });
@@ -1947,7 +1957,7 @@ fn rack_rows(ui: &mut egui::Ui, st: &mut State, ti: usize, h: f32, th: &Theme) {
         );
     } else if n < af2_core::session::CHAIN_SLOTS {
         ui.menu_button(
-            RichText::new("+ Add effect")
+            RichText::new(tr("+ Add effect"))
                 .size(10.5)
                 .color(c(th.text_dim)),
             |ui| {
@@ -1984,7 +1994,7 @@ pub fn master_header(ui: &mut egui::Ui, st: &mut State, rect: Rect) {
     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(rect), |ui| {
         ui.spacing_mut().item_spacing = vec2(4.0, 3.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Master").strong().color(c(th.text)));
+            ui.label(RichText::new(tr("Master")).strong().color(c(th.text)));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let n = st.session.master_chain.len();
                 if ui
@@ -1992,7 +2002,7 @@ pub fn master_header(ui: &mut egui::Ui, st: &mut State, rect: Rect) {
                         egui::Button::new(RichText::new(format!("fx {n}")).size(10.5))
                             .min_size(vec2(30.0, 17.0)),
                     )
-                    .on_hover_text("The master effects rack")
+                    .on_hover_text(tr("The master effects rack"))
                     .clicked()
                 {
                     st.rack_tab = crate::rack::RackTab::Master;
@@ -2001,7 +2011,7 @@ pub fn master_header(ui: &mut egui::Ui, st: &mut State, rect: Rect) {
             });
         });
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Vol").size(9.5).color(c(th.text_dim)));
+            ui.label(RichText::new(tr("Vol")).size(9.5).color(c(th.text_dim)));
             changed |= dial(
                 ui,
                 &mut st.session.master_db,
@@ -2011,7 +2021,7 @@ pub fn master_header(ui: &mut egui::Ui, st: &mut State, rect: Rect) {
                 &th,
             )
             .changed();
-            ui.label(RichText::new("Pan").size(9.5).color(c(th.text_dim)));
+            ui.label(RichText::new(tr("Pan")).size(9.5).color(c(th.text_dim)));
             let mut pan = st.session.master_pan * 100.0;
             if dial(
                 ui,
@@ -2040,14 +2050,21 @@ pub fn master_header(ui: &mut egui::Ui, st: &mut State, rect: Rect) {
                 mono,
                 "Mono",
                 th.accent,
-                "Mono: sum the master to mono",
+                mark("Mono: sum the master to mono"),
                 &th,
             ) {
                 st.session.master_mono = !mono;
                 changed = true;
             }
             let inv = st.session.master_invert;
-            if letter(ui, inv, "Ø", th.accent, "Invert the master's polarity", &th) {
+            if letter(
+                ui,
+                inv,
+                "Ø",
+                th.accent,
+                mark("Invert the master's polarity"),
+                &th,
+            ) {
                 st.session.master_invert = !inv;
                 changed = true;
             }
@@ -2085,11 +2102,11 @@ pub fn metronome_header(ui: &mut egui::Ui, st: &mut State, rect: Rect) {
         ui.horizontal(|ui| {
             let (gr, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
             glyph(ui.painter(), Glyph::Metronome, gr, c(th.accent));
-            ui.label(RichText::new("Metronome").strong());
+            ui.label(RichText::new(tr("Metronome")).strong());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 ui.menu_button("…", |ui| metronome_menu(ui, st, &mut m, &mut changed));
-                if letter(ui, m.muted, "M", th.meter_mid, "Mute the click", &th) {
+                if letter(ui, m.muted, "M", th.meter_mid, mark("Mute the click"), &th) {
                     m.muted = !m.muted;
                     changed = true;
                 }
@@ -2104,7 +2121,7 @@ pub fn metronome_header(ui: &mut egui::Ui, st: &mut State, rect: Rect) {
                 |v| format!("{v:+.0} dB"),
                 &th,
             )
-            .on_hover_text("Click level")
+            .on_hover_text(tr("Click level"))
             .changed();
             egui::ComboBox::from_id_salt("metro-sound")
                 .selected_text(RichText::new(sound_name(m.sound)).size(11.0))
@@ -2160,7 +2177,7 @@ pub fn metronome_header(ui: &mut egui::Ui, st: &mut State, rect: Rect) {
             }
             if ui
                 .add(egui::Button::new(RichText::new(seg.meter_text()).size(11.0)).frame(false))
-                .on_hover_text("Time signature (opens Tempo and Time Signature)")
+                .on_hover_text(tr("Time signature (opens Tempo and Time Signature)"))
                 .clicked()
             {
                 st.tempo_ui.open = true;
@@ -2190,15 +2207,15 @@ pub fn metronome_menu(
     m: &mut af2_core::midi::MetronomeSettings,
     changed: &mut bool,
 ) {
-    ui.label(RichText::new("Click").small());
+    ui.label(RichText::new(tr("Click")).small());
     *changed |= ui
-        .radio_value(&mut m.recording_only, false, "Playback and recording")
+        .radio_value(&mut m.recording_only, false, tr("Playback and recording"))
         .changed();
     *changed |= ui
-        .radio_value(&mut m.recording_only, true, "Recording only")
+        .radio_value(&mut m.recording_only, true, tr("Recording only"))
         .changed();
     ui.separator();
-    ui.label(RichText::new("Between beats").small());
+    ui.label(RichText::new(tr("Between beats")).small());
     for (s, n) in [
         (Subdivide::None, "Beats only"),
         (Subdivide::Halves, "Halves"),
@@ -2209,10 +2226,13 @@ pub fn metronome_menu(
     }
     ui.separator();
     *changed |= ui
-        .checkbox(&mut m.accent, "Higher click on the first beat of each bar")
+        .checkbox(
+            &mut m.accent,
+            tr("Higher click on the first beat of each bar"),
+        )
         .changed();
     ui.separator();
-    if ui.button("Add Tempo Change at Nearest Bar").clicked() {
+    if ui.button(tr("Add Tempo Change at Nearest Bar")).clicked() {
         let before = st.session.clone();
         let t = &st.session.tempo;
         let bar = t.nearest_bar(t.beats(st.position().max(0.0)));
@@ -2222,7 +2242,7 @@ pub fn metronome_menu(
         st.tempo_ui.open = true;
         ui.close_menu();
     }
-    if ui.button("Turn Off Metronome").clicked() {
+    if ui.button(tr("Turn Off Metronome")).clicked() {
         st.session.tempo.metronome = false;
         st.live_metronome();
         ui.close_menu();
@@ -2348,7 +2368,7 @@ pub fn colour_menu(ui: &egui::Ui, st: &mut State, ti: usize) {
         .constrain(true)
         .show(ui.ctx(), |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
-                ui.label(RichText::new("Track Colour").small().strong());
+                ui.label(RichText::new(tr("Track Colour")).small().strong());
                 let per_row = 6;
                 for row in swatches.chunks(per_row) {
                     ui.horizontal(|ui| {
@@ -2372,11 +2392,11 @@ pub fn colour_menu(ui: &egui::Ui, st: &mut State, ti: usize) {
                     });
                 }
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Custom").small());
+                    ui.label(RichText::new(tr("Custom")).small());
                     let mut rgb = egui::Color32::from_rgb(now[0], now[1], now[2]);
                     if ui
                         .color_edit_button_srgba(&mut rgb)
-                        .on_hover_text("Any colour")
+                        .on_hover_text(tr("Any colour"))
                         .changed()
                     {
                         pick = Some([rgb.r(), rgb.g(), rgb.b()]);

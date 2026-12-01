@@ -54,7 +54,19 @@ pub(crate) struct Core {
     monitor: Option<Box<crate::monitor::Feed>>,
     /// A one-shot sound outside the transport ([`crate::chime`]).
     chime: Option<Box<crate::chime::Chime>>,
+    /// Frames in a row rendered silent while nothing could sound.
+    quiet: usize,
+    /// The last chunk was written as silence without mixing ([`Core::rest`]).
+    pub(crate) resting: bool,
+    /// Tests: always the full render, to compare the quiet path against.
+    #[cfg(test)]
+    pub(crate) never_rest: bool,
 }
+
+/// Silent this long (seconds) with nothing able to sound before the
+/// stopped engine rests: long enough for a SoundFont's reverb to die out
+/// and the meters to have seen the silence.
+pub(crate) const REST_AFTER_SECS: f64 = 0.25;
 
 impl Core {
     pub(crate) fn new(
@@ -91,12 +103,63 @@ impl Core {
             keys_rx: None,
             monitor: None,
             chime: None,
+            quiet: 0,
+            resting: false,
+            #[cfg(test)]
+            never_rest: false,
         }
+    }
+
+    /// Tests: notes played live come in through `rx`, as from a MIDI input.
+    #[cfg(test)]
+    pub(crate) fn set_notes(&mut self, rx: rtrb::Consumer<crate::LiveNote>) {
+        self.notes = Some(rx);
+    }
+
+    /// Tests: what the callback hands the interface.
+    #[cfg(test)]
+    pub(crate) fn shared_for_tests(&self) -> Arc<Shared> {
+        self.shared.clone()
+    }
+
+    /// Whether nothing can sound: stopped and not recording, no input
+    /// monitored, no plug-in instrument on the keys (its release tail is
+    /// unknown), no jingle, and no hand-played note down, held or
+    /// releasing. Anything here that changes comes in as a command.
+    fn calm(&self) -> bool {
+        !self.voice.playing
+            && !self.voice.recording
+            && self.monitor.is_none()
+            && self.keys.is_none()
+            && self.chime.is_none()
+            && self.voice.audition.as_ref().is_none_or(|a| !a.holding())
+    }
+
+    /// The quiet path: silence out without mixing. What a full render of
+    /// nothing would leave behind is kept: the audition's clock, the RMS
+    /// meters' frame count (so they settle), the position.
+    fn rest(&mut self, out: &mut [f32], frames: usize) {
+        // Events for a keys player that is not there go nowhere.
+        if let Some(rx) = &mut self.keys_rx {
+            while rx.pop().is_ok() {}
+        }
+        if let Some(a) = &mut self.voice.audition {
+            a.rest(frames, 1.0 / self.rate as f64);
+        }
+        let sh = &self.shared;
+        sh.mean_square.add(0.0, 0.0, frames as u64);
+        sh.playing.store(false, Ordering::Relaxed);
+        sh.pos.store(self.voice.t.to_bits(), Ordering::Relaxed);
+        out[..frames * self.channels].fill(0.0);
+        self.resting = true;
     }
 
     /// Fills `out` (interleaved device frames, at most [`CHUNK`]).
     pub(crate) fn process(&mut self, out: &mut [f32]) {
+        // Anything coming in gets the full render this chunk.
+        let mut woke = false;
         while let Ok(cmd) = self.rx.pop() {
+            woke = true;
             match cmd {
                 Cmd::Routes(r) => self.routes = r,
                 Cmd::Keys(p) => {
@@ -165,6 +228,7 @@ impl Core {
         }
         if let Some(rx) = &mut self.notes {
             while let Ok(n) = rx.pop() {
+                woke = true;
                 if let Some(a) = &mut self.voice.audition {
                     match n {
                         crate::LiveNote::On {
@@ -183,6 +247,14 @@ impl Core {
         }
         let ch = self.channels;
         let frames = (out.len() / ch).min(CHUNK);
+        let calm = self.calm();
+        #[cfg(test)]
+        let calm = calm && !self.never_rest;
+        if calm && !woke && self.quiet as f64 >= REST_AFTER_SECS * self.rate as f64 {
+            self.rest(out, frames);
+            return;
+        }
+        self.resting = false;
         // The bed goes out speaker by speaker only when the program's bed
         // is the one the routes were made for.
         let bed = self.routes.bed_len > 0
@@ -266,6 +338,12 @@ impl Core {
                 }
             }
         }
+        // Silent with nothing able to sound: one step nearer resting.
+        self.quiet = if calm && src.iter().all(|v| *v == 0.0) {
+            self.quiet.saturating_add(frames)
+        } else {
+            0
+        };
         if self.voice.playing {
             for f in src.chunks_exact(width) {
                 scope::push(f[0], f[1]);
@@ -295,7 +373,7 @@ impl Core {
     }
 
     /// The device callback for sample type `T`.
-    fn callback<T: SizedSample + FromSample<f32>>(
+    pub(crate) fn callback<T: SizedSample + FromSample<f32>>(
         &mut self,
         data: &mut [T],
         hush: &Hush,

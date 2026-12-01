@@ -1,0 +1,18 @@
+[package]
+name = "af2-native"
+description = "AudiForm 2 native (Rust) plug-in hosting: loads af2-plugin libraries and runs them in the engine's chains"
+version.workspace = true
+edition.workspace = true
+license = "GPL-3.0-or-later"
+authors.workspace = true
+
+[dependencies]
+af2-core.workspace = true
+af2-dsp.workspace = true
+af2-plugin = { path = "../af2-plugin" }
+# ISC: loads plug-in libraries (already in the tree through wgpu).
+libloading = "0.8"
+
+[dev-dependencies]
+af2-engine.workspace = true
+af2-interop.workspace = true

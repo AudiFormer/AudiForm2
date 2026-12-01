@@ -211,6 +211,23 @@ pub fn open_editor(st: &mut State, ti: usize) {
     let Some(slot) = slot_of(st, ti).cloned() else {
         return;
     };
+    // A native instrument: AudiForm's window with its controls (a crashed
+    // one is reloaded first).
+    if crate::native_plugins::is_native(&slot.effect) {
+        if crate::plugins::found(&slot.effect).is_none() {
+            st.toast(format!(
+                "{} is not in the plug-ins folder. The track is silent; its settings are kept.",
+                name(&slot)
+            ));
+            return;
+        }
+        if stopped(st, ti).is_some() {
+            restart(st, ti);
+            st.toast(format!("Reloading {} with its settings.", name(&slot)));
+        }
+        crate::native_plugins::open_instrument(st.session.tracks[ti].id);
+        return;
+    }
     let Some(f) = crate::plugins::found(&slot.effect) else {
         st.toast(format!(
             "{} is not installed here (or not scanned yet). The track is silent; its settings are kept.",
@@ -247,7 +264,14 @@ pub fn open_editor(st: &mut State, ti: usize) {
 
 /// Whether track `ti`'s instrument has stopped (crashed); the reason.
 pub fn stopped(st: &State, ti: usize) -> Option<String> {
-    let d = slot_of(st, ti)?.plugin_data();
+    let s = slot_of(st, ti)?;
+    let d = s.plugin_data();
+    if crate::native_plugins::is_native(&s.effect) {
+        return match crate::native_plugins::status(&d.inst)? {
+            Status::Stopped(why) => Some(why),
+            _ => None,
+        };
+    }
     match manager().get(&d.inst)?.status() {
         Status::Stopped(why) => Some(why),
         _ => None,
@@ -259,6 +283,8 @@ pub fn restart(st: &mut State, ti: usize) {
     if let Some(d) = slot_of(st, ti).map(|s| s.plugin_data()) {
         manager().restart(&d.inst);
         manager().restart(&format!("{}{KEYS}", d.inst));
+        crate::native_plugins::restart(&d.inst);
+        crate::native_plugins::restart(&format!("{}{KEYS}", d.inst));
         UI.with(|u| u.borrow_mut().keys = None);
         st.session_version += 1;
         st.rebuild_program();
@@ -298,6 +324,13 @@ pub fn keep(st: &State, keep: &mut HashSet<String>) {
         if let Some(i) = manager().get(&d.inst) {
             i.sync(&d);
         }
+        // A native instrument's copies (playback's and the keys') follow
+        // the slot too.
+        for key in [d.inst.clone(), format!("{}{KEYS}", d.inst)] {
+            if let Some(i) = af2_native::manager().get(&key) {
+                i.sync(&d);
+            }
+        }
         keep.insert(format!("{}{KEYS}", d.inst));
         keep.insert(d.inst);
     }
@@ -322,6 +355,17 @@ pub fn capture(st: &mut State) {
         let Some(d) = slot_of(st, ti).map(|s| s.plugin_data()) else {
             continue;
         };
+        if let Some(n) = af2_native::manager()
+            .get(&d.inst)
+            .filter(|n| !n.is_failed())
+        {
+            if let Some(s) = n.state_now() {
+                if d.state.as_deref() != Some(&s) {
+                    edit(st, ti, |d| d.state = Some(s));
+                }
+            }
+            continue;
+        }
         let Some(live) = manager().get(&d.inst).filter(|l| l.running()) else {
             continue;
         };

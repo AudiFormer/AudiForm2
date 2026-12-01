@@ -13,39 +13,39 @@ our own feature names.
 - ✅ Spectral display under the waveform (stacked per channel)
 - ⬜ Pitch contour view
 - 🟡 Channel display: all channels stacked ✅; turning single channels on or off for editing ⬜
-- 🟡 Time display formats: m:ss.mmm ✅; SMPTE, samples, bars and beats ⬜
+- ✅ Time display formats: m:ss.mmm, seconds, bars and beats, samples, timecode
 - ✅ Zoom at the pointer, zoom in/out/full, overview navigator
-- ⬜ Skip-selection preview
+- ✅ Skip-selection preview (Skip play mode)
 - ⬜ Disc assembly view (the reference product dropped its own in 2026)
 
 ## Panels
 - ✅ Files · ✅ Markers · ✅ Effects (one effect at a time) · ✅ History · ✅ Levels
 - ✅ Range (selection and view, editable) · ✅ Level Statistics · ✅ Phase Scope with correlation
 - ✅ Spectrum analyzer · ✅ Mixer · ✅ AI Stems (no counterpart in the reference product)
-- 🟡 Effect chains: 16 live slots per track, bus and master ✅; per clip ⬜
+- ✅ Effect chains: 16 live slots per track, bus, clip and master
 - ✅ Loudness meter (live momentary, short-term, integrated, LRA, true peak) · ⬜ Loudness matcher for many files
 - ✅ Repair scanner (Diagnostics: pauses, clicks, clipping, sound) · ⬜ Batch processor · ⬜ Quick actions / macros
-- ⬜ File browser · ⬜ Metadata editor · ⬜ Track manager · ⬜ Video preview
+- ⬜ File browser · ⬜ Metadata editor · ⬜ Track manager · ✅ Video preview (Video panel)
 - ⬜ Quick Mix Assistant (role-based one-click processing)
-- 🟡 Docking: drag, tab, split, float, close, saved layout ✅; named workspaces ⬜
+- ✅ Docking: drag, tab, split, float, close, saved layout, named workspaces
 
 ## Formats
 - ✅ Read WAV/BWF/RF64, AIFF, FLAC, MP3, MP2, Ogg, Opus, AAC/M4A/MP4, CAF, MKV/WebM
 - ✅ DTS in WAV and raw `.dts` · ✅ unencrypted `.mogg` · ✅ multichannel kept
 - 🟡 Write: WAV 8/16/24/32f with RF64, extensible masks, cue markers and INFO tags ✅; FLAC 16/24 (levels 0–8, Vorbis tags) ✅; MP3 (LAME: CBR 96–320 kbps or VBR V0–V9, ID3v2.3 tags and chapters, gapless info tag) ✅; Ogg, AAC export ⬜
 - ⬜ Raw PCM import · ⬜ APE, AU, IFF/8SVX · ⬜ audio from video files
-- ✅ `.sesx` import · ✅ `.audfrm`/`.altaudio` read **and write, lossless** · ⬜ `.sesx` export · ⬜ OMF, AAF, FCP XML
-- ⬜ Save session with copies of all media (collect files) · ⬜ session templates
+- ✅ `.sesx` import · ✅ `.audfrm`/`.altaudio` read **and write, lossless** · ✅ `.sesx` export (a copy) · ✅ `.aup3` import · ✅ OpenTimelineIO `.otio` import and export (a copy: audio tracks, clips, gaps, markers; gain and fades as `audiform` metadata) · 🟡 AAF: compound-file container read, object model ⬜ (does not open yet) · ⬜ OMF, FCP XML
+- ✅ Save session with copies of all media (Collect Session Media) · ✅ session templates · ✅ `.audpack` (session and audio in one file) · ✅ Export Session Audio (recordings, stems with and without effects, MIDI tracks through their instruments, or a trimmed `.audarc` copy)
 - ✅ Mixdown export (session, time selection, selected clip) · ✅ stems export · ✅ bounce track to new track · ✅ export dialog: rate, channels, depth, dither, FLAC level, MP3 mode and bitrate, loudness target with true-peak ceiling, read-back check
 
 ## Editing tools
 - ✅ Move (clips) · ✅ Razor · ✅ Time selection · ⬜ Slip
-- ⬜ Spectral rectangle, freeform and brush selection · ⬜ Spectral spot repair
+- ✅ Spectral rectangle, freeform and brush selection (Box, Lasso, Brush) · ⬜ Spectral spot repair
 - ⬜ Zero-crossing snap · 🟡 Snapping to clip edges and playhead ✅; markers and grid ⬜
 - ✅ Cut, copy, paste, crop, delete, insert silence
-- ⬜ Mix paste (overlap, modulate, crossfade) · ⬜ multiple clipboards · ⬜ copy to new file
-- ⬜ On-canvas gain control · 🟡 Clip fades: imported and played ✅; fade handles ⬜
-- ⬜ Ripple delete · ✅ Split · ⬜ Merge clips · ⬜ Repeat last command
+- ⬜ Mix paste (overlap, modulate, crossfade) · ✅ multiple clipboards (five) · ⬜ copy to new file
+- ⬜ On-canvas gain control · ✅ Clip fades with handles (straight, curve, bell; linked crossfades)
+- ✅ Ripple delete · ✅ Split · ⬜ Merge clips · 🟡 Repeat last command (Repeat Last Effect ✅)
 
 ## Effects
 **Amplitude and dynamics**: ✅ Amplify · ✅ Normalize · ✅ Match Loudness · ✅ Fade In/Out ·
@@ -76,15 +76,15 @@ our own feature names.
 **Generate**: ✅ Tone (sine, square, triangle, saw) · ✅ Noise (white, pink, brown) · ✅ Silence ·
 ⬜ Phone tones · ⬜ Multi-harmonic and sweep tones
 
-**Plug-ins**: ⬜ VST3 hosting · ⬜ CLAP hosting
+**Plug-ins**: ✅ VST3 hosting · ✅ VST 2 hosting · ✅ Plug-in Manager (scan, problems, folders) · ✅ pre-render · ⬜ CLAP hosting
 
 ## Multitrack
-- ✅ Audio tracks of any channel count · ✅ buses · ✅ pre/post sends · ✅ track outputs · ✅ MIDI tracks with a built-in synth and piano roll · ✅ 3D Space sessions
-- ✅ Mute, solo, arm, volume, pan · ⬜ safe solo · ⬜ monitor input
-- ⬜ Automation lanes and modes (read, write, latch, touch)
+- ✅ Audio tracks of any channel count · ✅ buses · ✅ pre/post sends · ✅ track outputs · ✅ MIDI tracks with a built-in synth, drum kits and piano roll (Drums view with key maps) · ✅ MIDI recording (MIDI keyboards and the computer keyboard) · ✅ 3D Space sessions
+- ✅ Mute, solo, arm, volume, pan · ✅ safe solo · ✅ monitor input
+- ✅ Automation lanes and modes (read, write, latch, touch)
 - 🟡 Clips: gain, fades, mute, colour, lock ✅; clip effects racks, clip automation (volume, pan, effect values), Source Channels ✅; loop, group ⬜
-- ⬜ Clip time stretch · ⬜ auto-length music fit · ✅ auto duck (Spoken Word > Auto Duck) · ✅ silence splitter (Strip Silence) · ✅ speaker balance
-- ⬜ Bounce to track · ⬜ punch-in · ✅ metronome · 🟡 tempo (one tempo; changes kept in files) · ⬜ latency compensation
+- ✅ Clip time stretch and pitch · ⬜ auto-length music fit · ✅ auto duck (Spoken Word > Auto Duck) · ✅ silence splitter (Strip Silence) · ✅ speaker balance
+- ✅ Bounce to track · ⬜ punch-in · ✅ metronome · ✅ tempo map (changes and gradual changes) · ✅ latency compensation
 
 ## Analysis and metering
 - ✅ Integrated loudness, true peak, sample peak, RMS, DC offset
@@ -93,8 +93,8 @@ our own feature names.
 
 ## Recording and the rest
 - 🟡 Recording: default input into a new file or onto an armed track ✅; device and driver picker, per-channel track inputs, output channel map ✅; ASIO behind the off-by-default `asio` feature (docs/asio.md) 🟡; punch-in ⬜
-- ⬜ Batch processing · ⬜ macros · ⬜ metadata editing · ⬜ video track
-- ✅ Session autosave every 2 minutes · ⬜ crash-recovery prompt
+- ⬜ Batch processing · ⬜ macros · ⬜ metadata editing · ✅ video track
+- ✅ Session autosave every 2 minutes · ✅ crash-recovery prompt
 - ✅ Themes (beyond the reference product's light/dark slider)
 
 ## Effects on surround and 3D Space

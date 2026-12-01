@@ -16,6 +16,7 @@ use egui::{vec2, RichText};
 use af2_core::session::{usual_channel_map, ChannelSend};
 use af2_core::{StretchKind, StretchMode};
 
+use crate::i18n::tr;
 use crate::state::State;
 use crate::theme::{c, Theme};
 
@@ -185,7 +186,7 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State) {
             return midi_panel(ui, st, ti, ci);
         }
         ui.add_space(8.0);
-        ui.label(RichText::new("Select a clip to see its properties.").color(c(th.text_dim)));
+        ui.label(RichText::new(tr("Select a clip to see its properties.")).color(c(th.text_dim)));
         return;
     };
     let before = st.session.clone();
@@ -296,7 +297,7 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State) {
                             }
                             if ui
                                 .small_button("×")
-                                .on_hover_text("Use the track's colour")
+                                .on_hover_text(tr("Use the track's colour"))
                                 .clicked()
                             {
                                 c2.props.color = None;
@@ -313,7 +314,7 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State) {
                                 egui::Stroke::new(1.5_f32, egui::Color32::from_rgb(220, 60, 60)),
                             );
                             if resp
-                                .on_hover_text("The track's colour. Click to give the clip its own")
+                                .on_hover_text(tr("The track's colour. Click to give the clip its own"))
                                 .clicked()
                             {
                                 c2.props.color = Some(st.session.tracks[ti].color);
@@ -323,13 +324,13 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State) {
                     }
                 });
                 ui.add_space(2.0);
-                done |= ui.checkbox(&mut c2.props.locked, "Lock in Time").changed();
+                done |= ui.checkbox(&mut c2.props.locked, tr("Lock in Time")).changed();
                 ui.add_enabled(false, egui::Checkbox::new(&mut false, "Loop"))
-                    .on_disabled_hover_text("Looping clips are coming: a clip that repeats its audio as you stretch its edge");
-                done |= ui.checkbox(&mut c2.muted, "Mute").changed();
-                done |= ui.checkbox(&mut c2.props.reversed, "Reverse").changed();
+                    .on_disabled_hover_text(tr("Looping clips are coming: a clip that repeats its audio as you stretch its edge"));
+                done |= ui.checkbox(&mut c2.muted, tr("Mute")).changed();
+                done |= ui.checkbox(&mut c2.props.reversed, tr("Reverse")).changed();
                 done |= ui
-                    .checkbox(&mut c2.props.inverted, "Invert Polarity")
+                    .checkbox(&mut c2.props.inverted, tr("Invert Polarity"))
                     .changed();
             });
 
@@ -364,7 +365,7 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State) {
                         });
                     if ui
                         .button("↺")
-                        .on_hover_text("Reset the stretch and pitch")
+                        .on_hover_text(tr("Reset the stretch and pitch"))
                         .clicked()
                     {
                         *s = Default::default();
@@ -398,7 +399,7 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State) {
                     ui.horizontal(|ui| {
                         ui.add_sized(
                             vec2(LABEL_W, 18.0),
-                            egui::Label::new(RichText::new("Duration").color(c(th.text_dim))),
+                            egui::Label::new(RichText::new(tr("Duration")).color(c(th.text_dim))),
                         );
                         let mut dur = src_len * s.ratio;
                         let r = ui.add(
@@ -449,7 +450,7 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State) {
                             done |= r.drag_stopped() || (r.changed() && !r.dragged());
                         }
                     });
-                    egui::CollapsingHeader::new("Advanced")
+                    egui::CollapsingHeader::new(tr("Advanced"))
                         .id_salt("clip-props-advanced")
                         .default_open(true)
                         .show(ui, |ui| {
@@ -459,10 +460,10 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State) {
                                     .width(combo_w(ui, 10.0))
                                     .show_ui(ui, |ui| {
                                         done |= ui
-                                            .selectable_value(&mut s.high_precision, true, "High")
+                                            .selectable_value(&mut s.high_precision, true, tr("High"))
                                             .changed();
                                         done |= ui
-                                            .selectable_value(&mut s.high_precision, false, "Medium")
+                                            .selectable_value(&mut s.high_precision, false, tr("Medium"))
                                             .changed();
                                     });
                             });
@@ -483,7 +484,7 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State) {
                                 live_drag |= r.dragged();
                             });
                             done |= ui
-                                .checkbox(&mut s.preserve_formants, "Preserve Formants")
+                                .checkbox(&mut s.preserve_formants, tr("Preserve Formants"))
                                 .changed();
                         });
                 });
@@ -564,7 +565,7 @@ fn source_channels(
         (2, 1) => "2: Right".to_string(),
         _ => format!("{}: Channel {}", k + 1, k + 1),
     };
-    ui.label(RichText::new("File to Clip Routing:").color(c(th.text_dim)));
+    ui.label(RichText::new(tr("File to Clip Routing:")).color(c(th.text_dim)));
     let mut edited = false;
     egui::Frame::none()
         .stroke(egui::Stroke::new(1.0_f32, c(th.border)))
@@ -612,7 +613,7 @@ fn source_channels(
                     }
                 });
         });
-    egui::CollapsingHeader::new("Levels")
+    egui::CollapsingHeader::new(tr("Levels"))
         .id_salt("clip-routing-levels")
         .default_open(false)
         .show(ui, |ui| {
@@ -644,7 +645,7 @@ fn source_channels(
                         let mut flip = s.flipped();
                         if ui
                             .checkbox(&mut flip, "Ø")
-                            .on_hover_text("Flip this channel's polarity")
+                            .on_hover_text(tr("Flip this channel's polarity"))
                             .changed()
                         {
                             s.left = -s.left;
@@ -667,7 +668,7 @@ fn source_channels(
             c2.props.fold_channels = true;
         }
     }
-    if c2.props.channel_map.is_some() && ui.small_button("Usual routing").clicked() {
+    if c2.props.channel_map.is_some() && ui.small_button(tr("Usual routing")).clicked() {
         c2.props.channel_map = None;
         c2.props.fold_channels = false;
         *done = true;
@@ -721,7 +722,7 @@ fn midi_panel(ui: &mut egui::Ui, st: &mut State, ti: usize, ci: usize) {
                 ui.label(format!("{}", clip.notes.len()));
             });
             ui.horizontal_wrapped(|ui| {
-                done |= ui.checkbox(&mut c2.muted, "Mute").changed();
+                done |= ui.checkbox(&mut c2.muted, tr("Mute")).changed();
             });
 
             section(
@@ -736,15 +737,15 @@ fn midi_panel(ui: &mut egui::Ui, st: &mut State, ti: usize, ci: usize) {
                     .width(140.0)
                     .show_ui(ui, |ui| {
                         done |= ui
-                            .selectable_value(&mut keep, false, "Follow tempo")
+                            .selectable_value(&mut keep, false, tr("Follow tempo"))
                             .on_hover_text(
-                                "Its notes are in the session's beats: it speeds up and slows down with tempo changes under it",
+                                tr("Its notes are in the session's beats: it speeds up and slows down with tempo changes under it"),
                             )
                             .changed();
                         done |= ui
-                            .selectable_value(&mut keep, true, "Keep speed")
+                            .selectable_value(&mut keep, true, tr("Keep speed"))
                             .on_hover_text(
-                                "It plays at its own tempo wherever it sits, the same length in seconds",
+                                tr("It plays at its own tempo wherever it sits, the same length in seconds"),
                             )
                             .changed();
                     });
@@ -752,7 +753,7 @@ fn midi_panel(ui: &mut egui::Ui, st: &mut State, ti: usize, ci: usize) {
             if let ClipTiming::KeepSpeed { bpm } = clip.timing {
                 row(ui, &th, "Own tempo", |ui| {
                     ui.label(format!("{} BPM", (bpm * 100.0).round() / 100.0))
-                        .on_hover_text("The tempo where it was when it was set to keep its speed");
+                        .on_hover_text(tr("The tempo where it was when it was set to keep its speed"));
                 });
             }
 
@@ -774,13 +775,13 @@ fn midi_panel(ui: &mut egui::Ui, st: &mut State, ti: usize, ci: usize) {
             });
             ui.horizontal(|ui| {
                 ui.add_space(100.0);
-                if ui.small_button("Reset").on_hover_text("Back to its own length").clicked() {
+                if ui.small_button(tr("Reset")).on_hover_text(tr("Back to its own length")).clicked() {
                     c2.stretch = 1.0;
                     done = true;
                 }
             });
             // The clip's pitch is set in the Piano Roll (Oct, Trans, Fine).
-            ui.label(RichText::new("Pitch: in the Piano Roll (Oct, Trans, Fine)").small().color(c(th.text_dim)));
+            ui.label(RichText::new(tr("Pitch: in the Piano Roll (Oct, Trans, Fine)")).small().color(c(th.text_dim)));
         });
 
     if keep != !c2.timing.is_follow() {

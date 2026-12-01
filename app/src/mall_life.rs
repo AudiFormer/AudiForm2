@@ -68,13 +68,6 @@ pub fn local_minutes() -> f32 {
     clock().unwrap_or(12.0 * 60.0)
 }
 
-/// How far into night it is for the Live themes now: where the sun is for
-/// the place (see `sun.rs`), so dusk and dawn come when they really do
-/// there, on this date.
-pub fn live_night(user_place: Option<[f64; 2]>) -> f32 {
-    crate::sun::night_mix(live_elevation(user_place))
-}
-
 /// The sun's height (degrees) for the Live themes now, at the place: or
 /// `AF2_LIVE_ELEVATION`, to preview the sky at a given height.
 pub fn live_elevation(user_place: Option<[f64; 2]>) -> f64 {
@@ -183,7 +176,9 @@ fn mix_value(a: &serde_json::Value, b: &serde_json::Value, m: f32) -> serde_json
 }
 
 /// `day` turned `m` of the way into `night`, with the sky's colour for
-/// the sun's height that gives `m` (see [`blend_at`]).
+/// the sun's height that gives `m` (see [`blend_at`]). For tests: the app
+/// blends by the sun's height since the Mall phases came in.
+#[cfg(test)]
 pub fn blend(day: &Theme, night: &Theme, m: f32) -> Theme {
     let m = m.clamp(0.0, 1.0);
     let tint = if m > 0.0 && m < 1.0 {
@@ -202,7 +197,8 @@ pub fn blend_at(day: &Theme, night: &Theme, h: f64) -> Theme {
 }
 
 /// What the live theme `day` (turning into `night`) looks like with the
-/// sun `h` degrees up: for previews and tests.
+/// sun `h` degrees up: for tests.
+#[cfg(test)]
 pub fn preview(day: &Theme, night: &Theme, h: f64) -> Theme {
     blend_at(day, night, h)
 }
@@ -244,6 +240,7 @@ fn blend_with(day: &Theme, night: &Theme, m: f32, tint: Option<([u8; 3], f32)>) 
 }
 
 /// The sun's height (degrees) at which `sun::night_mix` gives `m`.
+#[cfg(test)]
 fn elevation_for_mix(m: f32) -> f64 {
     let (mut hi, mut lo) = (20.0f64, -20.0f64);
     for _ in 0..40 {
@@ -388,12 +385,20 @@ fn dusk(out: &mut Theme, day: &Theme, night: &Theme, tint: ([u8; 3], f32)) {
     let wave_side = if light { day } else { night };
     out.wave_peak = wave_side.wave_peak;
     out.wave_centre = wave_side.wave_centre;
-    let wave_toward: [u8; 3] = if light { [58, 26, 150] } else { [255, 255, 255] };
+    let wave_toward: [u8; 3] = if light {
+        [58, 26, 150]
+    } else {
+        [255, 255, 255]
+    };
     let (panel, raised, wave_bg) = (out.panel, out.panel_raised, out.wave_background);
     for (c, grounds, min) in [
         (&mut out.text_dim, vec![panel, raised], LIVE_DIM_CONTRAST),
         (&mut out.accent, vec![panel, raised], LIVE_ACCENT_CONTRAST),
-        (&mut out.accent_alt, vec![panel, raised], LIVE_ACCENT_CONTRAST),
+        (
+            &mut out.accent_alt,
+            vec![panel, raised],
+            LIVE_ACCENT_CONTRAST,
+        ),
     ] {
         ease_until(c, &grounds, min, toward);
     }
@@ -498,7 +503,11 @@ impl Live {
             // A phase just turned off: back to the theme as chosen.
             let back = match (self.chosen.take(), self.shown.take()) {
                 (Some(c), Some(s)) if theme.live_blended && c.name == theme.name => {
-                    Some(if *theme == s { c.clone() } else { carry(&c, &s, theme) })
+                    Some(if *theme == s {
+                        c.clone()
+                    } else {
+                        carry(&c, &s, theme)
+                    })
                 }
                 _ => None,
             };
@@ -511,15 +520,17 @@ impl Live {
             }
             return false;
         }
-        let chosen = match (&self.chosen, &self.shown) {
+        // None: still the theme as chosen last time (most frames), kept
+        // without copying it.
+        let fresh = match (&self.chosen, &self.shown) {
             (Some(c), Some(s)) if theme.live_blended && c.name == theme.name => {
                 if theme == s {
-                    c.clone()
+                    None
                 } else {
-                    carry(c, s, theme)
+                    Some(carry(c, s, theme))
                 }
             }
-            _ => theme.clone(),
+            _ => Some(theme.clone()),
         };
         // The sun's height in twentieths of a degree, held still past the
         // sky's stages (full day, full night).
@@ -527,9 +538,16 @@ impl Live {
             .unwrap_or_else(|| linger(live_elevation(self.place)))
             .clamp(-13.0, 16.0);
         let step = ((h + 90.0) * 20.0).round() as u32;
-        if self.chosen.as_ref() == Some(&chosen) && step == self.step && theme.live_blended {
+        let same = match &fresh {
+            None => true,
+            Some(f) => self.chosen.as_ref() == Some(f),
+        };
+        if same && step == self.step && theme.live_blended {
             return false;
         }
+        let Some(chosen) = fresh.or_else(|| self.chosen.clone()) else {
+            return false;
+        };
         let night_name = if held.is_some() {
             Theme::mall_pastel_95_night().name
         } else {
@@ -665,6 +683,8 @@ pub fn hum(t: f64, life: f32) -> f32 {
 struct Sign {
     size: [usize; 2],
     rgba: Vec<u8>,
+    /// `rgba` premultiplied, as egui keeps it.
+    base: Vec<Color32>,
     /// Per pixel, how much each part's glow it holds (feathered).
     weight: Vec<[u8; 8]>,
     tex: TextureHandle,
@@ -719,7 +739,46 @@ fn feathered(map: &[u8], w: usize, h: usize) -> Vec<[u8; 8]> {
         .collect()
 }
 
-fn composite(size: [usize; 2], rgba: &[u8], weight: &[[u8; 8]], levels: &[f32; 8]) -> ColorImage {
+/// The sign with its letters lit as `levels` say. `base` is `rgba` as
+/// egui keeps it (premultiplied), made once: only the pixels a dimmed part
+/// reaches are worked out again.
+fn composite(
+    size: [usize; 2],
+    rgba: &[u8],
+    base: &[Color32],
+    weight: &[[u8; 8]],
+    levels: &[f32; 8],
+) -> ColorImage {
+    let mut pixels = base.to_vec();
+    for (i, w) in weight.iter().enumerate() {
+        let mut k = 0.0;
+        for p in 0..8 {
+            k += f32::from(w[p]) / 255.0 * levels[p];
+        }
+        if k >= 0.999 {
+            continue;
+        }
+        // Unlit, the glow goes but the glass tube stays, dim and dark.
+        let px = &rgba[i * 4..i * 4 + 4];
+        let a0 = f32::from(px[3]) / 255.0;
+        let tube = smooth(0.75, 0.97, a0);
+        let shade = 0.28 + 0.72 * k;
+        let ch = |c: usize| (f32::from(px[c]) * shade).round() as u8;
+        let a = (a0 * (k + (1.0 - k) * tube * 0.85) * 255.0).round() as u8;
+        pixels[i] = Color32::from_rgba_unmultiplied(ch(0), ch(1), ch(2), a);
+    }
+    ColorImage { size, pixels }
+}
+
+/// The sign composited as it was before `base` was kept: every pixel
+/// converted again each time (the check for [`composite`]).
+#[cfg(test)]
+fn composite_reference(
+    size: [usize; 2],
+    rgba: &[u8],
+    weight: &[[u8; 8]],
+    levels: &[f32; 8],
+) -> ColorImage {
     let mut out = rgba.to_vec();
     for (i, w) in weight.iter().enumerate() {
         let mut k = 0.0;
@@ -765,11 +824,13 @@ pub fn sign(
         let weight = feathered(map.as_raw(), w, h);
         let rgba = img.into_raw();
         let full = [1.0; 8];
-        let first = composite([w, h], &rgba, &weight, &full);
+        let base = ColorImage::from_rgba_unmultiplied([w, h], &rgba).pixels;
+        let first = composite([w, h], &rgba, &base, &weight, &full);
         let tex = ctx.load_texture(format!("neon-life-{name}"), first, opts());
         *st = Some(Sign {
             size: [w, h],
             rgba,
+            base,
             weight,
             tex,
             shown: full,
@@ -777,7 +838,7 @@ pub fn sign(
     }
     let s = st.as_mut()?;
     if s.shown != *levels {
-        let img = composite(s.size, &s.rgba, &s.weight, levels);
+        let img = composite(s.size, &s.rgba, &s.base, &s.weight, levels);
         s.tex.set(img, opts());
         s.shown = *levels;
     }
@@ -881,8 +942,17 @@ pub fn confetti(p: &Painter, rect: Rect, th: &Theme, t: f64, amount: f32) {
 /// thin bright threads where three slow, bent waves cross zero together.
 pub fn fountain_light(x: f32, y: f32, t: f32) -> f32 {
     let (u, v) = (x * 0.05, y * 0.11);
-    let a = (u * 1.7 + t * 0.9 + (v * 2.3 - t * 0.7).sin()).sin();
-    let b = (v * 1.9 - t * 1.1 + (u * 1.3 + t * 0.5).sin()).sin();
+    let across = (v * 2.3 - t * 0.7).sin();
+    let down = (u * 1.3 + t * 0.5).sin();
+    fountain_light_with(u, v, t, across, down)
+}
+
+/// [`fountain_light`] at `u`, `v` (x and y scaled) with its two inner
+/// waves given: `across` (from `v` alone) and `down` (from `u` alone).
+#[inline(always)]
+fn fountain_light_with(u: f32, v: f32, t: f32, across: f32, down: f32) -> f32 {
+    let a = (u * 1.7 + t * 0.9 + across).sin();
+    let b = (v * 1.9 - t * 1.1 + down).sin();
     let c = ((u + v) * 1.2 + t * 0.6).sin();
     let q = ((a + b + c) / 3.0).abs();
     (1.0 - q).max(0.0).powi(9)
@@ -902,9 +972,19 @@ pub fn fountain(p: &Painter, rect: Rect, t: f64, amount: f32) {
     let tf = t as f32;
     let k = amount.min(1.0);
     let mut px = Vec::with_capacity(size[0] * size[1]);
+    // `fountain_light` with its inner waves (one along each row, one down
+    // each column) worked out once per row and column, not per pixel.
+    let cols: Vec<(f32, f32)> = (0..size[0])
+        .map(|i| {
+            let u = i as f32 * step * 0.05;
+            (u, (u * 1.3 + tf * 0.5).sin())
+        })
+        .collect();
     for j in 0..size[1] {
-        for i in 0..size[0] {
-            let l = fountain_light(i as f32 * step, j as f32 * step, tf) * k;
+        let v = j as f32 * step * 0.11;
+        let across = (v * 2.3 - tf * 0.7).sin();
+        for &(u, down) in &cols {
+            let l = fountain_light_with(u, v, tf, across, down) * k;
             // Additive (alpha 0): pale aqua light.
             let c = |x: f32| (x * l * 255.0).min(255.0) as u8;
             px.push(Color32::from_rgba_premultiplied(
@@ -969,6 +1049,38 @@ pub fn fountain(p: &Painter, rect: Rect, t: f64, amount: f32) {
 mod tests {
     use super::*;
 
+    /// Keeping the premultiplied sign and redoing only the dimmed pixels
+    /// gives exactly the picture redoing every pixel gave.
+    #[test]
+    fn neon_composite_matches_the_full_rebuild() {
+        let img = image::load_from_memory(include_bytes!("../../assets/themes/mall-day-neon.png"))
+            .unwrap()
+            .to_rgba8();
+        let map =
+            image::load_from_memory(include_bytes!("../../assets/themes/mall-neon-letters.png"))
+                .unwrap()
+                .to_luma8();
+        let (w, h) = (img.width() as usize, img.height() as usize);
+        let weight = feathered(map.as_raw(), w, h);
+        let rgba = img.into_raw();
+        let base = ColorImage::from_rgba_unmultiplied([w, h], &rgba).pixels;
+        let mut sets = vec![[1.0f32; 8], [0.05; 8], [0.55; 8]];
+        for k in 0..8 {
+            let mut l = [1.0; 8];
+            l[k] = 0.05 + 0.1 * k as f32;
+            sets.push(l);
+        }
+        for t in 0..400 {
+            sets.push(letter_levels(t as f64 * 0.37, 1.0));
+        }
+        for l in &sets {
+            let a = composite([w, h], &rgba, &base, &weight, l);
+            let b = composite_reference([w, h], &rgba, &weight, l);
+            assert_eq!(a.size, b.size);
+            assert!(a.pixels == b.pixels, "levels {l:?}");
+        }
+    }
+
     #[test]
     fn dim_words_accents_and_the_wave_read_all_through_dusk() {
         let day = Theme::mall_pastel_95_live();
@@ -978,8 +1090,14 @@ mod tests {
             let t = blend_at(&day, &night, h);
             if sky_tint(h).is_some() {
                 for g in [t.panel, t.panel_raised] {
-                    assert!(contrast(t.text_dim, g) >= LIVE_DIM_CONTRAST - 0.05, "dim at {h}");
-                    assert!(contrast(t.accent, g) >= LIVE_ACCENT_CONTRAST - 0.05, "accent at {h}");
+                    assert!(
+                        contrast(t.text_dim, g) >= LIVE_DIM_CONTRAST - 0.05,
+                        "dim at {h}"
+                    );
+                    assert!(
+                        contrast(t.accent, g) >= LIVE_ACCENT_CONTRAST - 0.05,
+                        "accent at {h}"
+                    );
                 }
                 assert!(
                     contrast(t.wave_peak, t.wave_background) >= LIVE_WAVE_CONTRAST - 0.05,
@@ -1034,7 +1152,10 @@ mod tests {
         // Every phase reads.
         for (key, _, h) in PHASES {
             let t = blend_at(&day, &Theme::mall_pastel_95_night(), h);
-            assert!(contrast(t.text, t.panel) >= LIVE_MIN_CONTRAST - 0.01, "{key}");
+            assert!(
+                contrast(t.text, t.panel) >= LIVE_MIN_CONTRAST - 0.01,
+                "{key}"
+            );
         }
         assert_eq!(phase_elevation("day"), None);
         assert_eq!(phase_name("blue"), "Blue Hour");
@@ -1196,6 +1317,26 @@ mod tests {
         }
         // Some of the time, not most of it.
         assert!(dark > 200 && dark < 8000, "{dark}");
+    }
+
+    /// The fountain's rows and columns worked out once give each pixel
+    /// exactly the light the formula gives it.
+    #[test]
+    fn fountain_hoisted_waves_match_the_formula() {
+        let step = 2.0f32;
+        for t in [0.0f32, 1.3, 77.7, 1234.5] {
+            for j in 0..64 {
+                let v = j as f32 * step * 0.11;
+                let across = (v * 2.3 - t * 0.7).sin();
+                for i in 0..1600 {
+                    let u = i as f32 * step * 0.05;
+                    let down = (u * 1.3 + t * 0.5).sin();
+                    let a = fountain_light_with(u, v, t, across, down);
+                    let b = fountain_light(i as f32 * step, j as f32 * step, t);
+                    assert_eq!(a.to_bits(), b.to_bits(), "{i},{j} at {t}");
+                }
+            }
+        }
     }
 
     #[test]

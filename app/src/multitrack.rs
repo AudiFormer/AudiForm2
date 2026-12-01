@@ -24,6 +24,7 @@
 
 use egui::{pos2, vec2, Align2, Color32, FontId, Rect, RichText, Rounding, Sense, Stroke};
 
+use crate::i18n::tr;
 use crate::state::{State, Tool, View};
 use crate::theme::{c, ca, lerp};
 use crate::ui::Caches;
@@ -106,6 +107,15 @@ pub enum DragKind {
         clip: ClipId,
         left: bool,
     },
+    /// The Move tool on empty space: a box that selects every clip it
+    /// touches (Audition's marquee). `t0` and `y0` are where it began, in
+    /// time and in the rows (pixels from the first track's top, so it
+    /// holds while the tracks scroll); Ctrl or Shift add to the clips
+    /// selected before (kept in [`Drag::marquee_base`]).
+    Marquee {
+        t0: f64,
+        y0: f32,
+    },
 }
 
 /// A handle on a clip, under the pointer.
@@ -134,6 +144,37 @@ pub struct Drag {
     pub snap_line: Option<f64>,
     /// The clips a [`DragKind::MoveGroup`] drag moves.
     pub group: Option<crate::clip_ops::GroupDrag>,
+    /// The clips selected before a Ctrl/Shift marquee (it adds to them).
+    pub marquee_base: Vec<ClipId>,
+    /// The marquee box this frame, on screen, to draw.
+    pub marquee: Option<Rect>,
+}
+
+/// Every clip (audio and MIDI) that the box from `t0..t1` across the
+/// rows `y0..y1` (pixels from the first track's top) touches.
+fn clips_in_box(st: &State, t0: f64, t1: f64, y0: f32, y1: f32) -> Vec<ClipId> {
+    let (t0, t1) = (t0.min(t1), t0.max(t1));
+    let (y0, y1) = (y0.min(y1), y0.max(y1));
+    let tempo = &st.session.tempo;
+    let mut out = Vec::new();
+    let mut top = 0.0;
+    for tr in &st.session.tracks {
+        let bottom = top + tr.height;
+        if bottom > y0 && top < y1 {
+            for c in &tr.clips {
+                if c.start < t1 && c.end() > t0 {
+                    out.push(c.id);
+                }
+            }
+            for c in &tr.midi {
+                if tempo.secs(c.start) < t1 && c.end_secs(tempo) > t0 {
+                    out.push(c.id);
+                }
+            }
+        }
+        top = bottom;
+    }
+    out
 }
 
 /// The rectangle a clip fills in its row.
@@ -276,6 +317,79 @@ mod vzoom_tests {
             1600.0 - st.prefs.header_w - VBAR_W,
             crate::overview::STRIP_H + 22.0 + metro + video,
         )
+    }
+
+    #[test]
+    fn move_moves_clips_again_after_a_time_selection() {
+        let mut st = State::new();
+        st.mode = crate::state::Mode::Multitrack;
+        st.prefs.snap_ruler = false;
+        let doc = st.add_doc(
+            "t.wav".into(),
+            None,
+            af2_core::AudioBuffer::new(48_000, 1, 48_000 * 20),
+        );
+        let m = st.media_for_doc(doc).unwrap();
+        let tid = st.session.tracks[0].id;
+        let id = st.session.add_clip(tid, m, 2.0).unwrap();
+        {
+            let (ti, ci) = st.session.find_clip(id).unwrap();
+            st.session.tracks[ti].clips[ci].length = 4.0;
+        }
+        st.session_view = View { start: 0.0, len: 10.0 };
+        let ctx = egui::Context::default();
+        let mut caches = Caches::default();
+        frame(&ctx, &mut st, &mut caches, vec![]);
+        frame(&ctx, &mut st, &mut caches, vec![]);
+        let (left, width, top) = lanes_geom(&st);
+        let x_of = |t: f64| left + width * (t / 10.0) as f32;
+        let y = top + st.session.tracks[0].height * 0.5;
+        st.tool = Tool::TimeSelect;
+        drag(&ctx, &mut st, &mut caches, pos2(x_of(3.0), y), pos2(x_of(5.0), y));
+        eprintln!("sel {:?}", st.session_sel);
+        st.tool = Tool::Move;
+        drag(&ctx, &mut st, &mut caches, pos2(x_of(4.0), y), pos2(x_of(5.0), y));
+        let (ti, ci) = st.session.find_clip(id).unwrap();
+        let c = &st.session.tracks[ti].clips[ci];
+        assert!((c.start - 3.0).abs() < 0.05, "moved: {} sel {:?}", c.start, st.session_sel);
+    }
+
+    #[test]
+    fn the_move_tool_boxes_clips_and_leaves_time_alone() {
+        let mut st = State::new();
+        st.mode = crate::state::Mode::Multitrack;
+        st.prefs.snap_ruler = false;
+        let doc = st.add_doc(
+            "t.wav".into(),
+            None,
+            af2_core::AudioBuffer::new(48_000, 1, 48_000 * 20),
+        );
+        let m = st.media_for_doc(doc).unwrap();
+        let tid = st.session.tracks[0].id;
+        let a = st.session.add_clip(tid, m, 2.0).unwrap();
+        let b = st.session.add_clip(tid, m, 6.0).unwrap();
+        let far = st.session.add_clip(tid, m, 8.5).unwrap();
+        for id in [a, b, far] {
+            let (ti, ci) = st.session.find_clip(id).unwrap();
+            st.session.tracks[ti].clips[ci].length = 1.0;
+        }
+        st.session_view = View { start: 0.0, len: 10.0 };
+        let ctx = egui::Context::default();
+        let mut caches = Caches::default();
+        frame(&ctx, &mut st, &mut caches, vec![]);
+        frame(&ctx, &mut st, &mut caches, vec![]);
+        let (left, width, top) = lanes_geom(&st);
+        let x_of = |t: f64| left + width * (t / 10.0) as f32;
+        let y = top + st.session.tracks[0].height * 0.5;
+        assert_eq!(st.tool, Tool::Move);
+        // From empty space at 1 s across to 6.5 s: the first two clips.
+        drag(&ctx, &mut st, &mut caches, pos2(x_of(1.0), y), pos2(x_of(6.5), y + 4.0));
+        let mut sel = crate::clip_ops::selected(&st);
+        sel.sort();
+        let mut want = vec![a, b];
+        want.sort();
+        assert_eq!(sel, want);
+        assert_eq!(st.session_sel, None, "no time selection");
     }
 
     #[test]
@@ -1146,7 +1260,9 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                     st.selected_clip = Some(e.clip);
                     st.selected_track = Some(st.session.tracks[ti].id);
                     if locked(st, e.clip) {
-                        st.toast("This clip's position is locked (right-click > Unlock Position).");
+                        st.toast(tr(
+                            "This clip's position is locked (right-click > Unlock Position).",
+                        ));
                         None
                     } else if e.end {
                         Some(DragKind::TrimRight { clip: e.clip })
@@ -1157,7 +1273,9 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                 (Tool::Move, Some((ti, id, _, _))) if locked(st, id) => {
                     st.selected_clip = Some(id);
                     st.selected_track = Some(st.session.tracks[ti].id);
-                    st.toast("This clip's position is locked (right-click > Unlock Position).");
+                    st.toast(tr(
+                        "This clip's position is locked (right-click > Unlock Position).",
+                    ));
                     None
                 }
                 (Tool::Move, Some((ti, id, l, r))) => {
@@ -1183,6 +1301,20 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                     })
                 }
                 (Tool::Razor, _) => None,
+                // The Move tool selects clips with a box; time is the
+                // Time Selection tool's.
+                (Tool::Move, None) => {
+                    let add = ui.input(|i| i.modifiers.command || i.modifiers.ctrl || i.modifiers.shift);
+                    drag.marquee_base = if add {
+                        crate::clip_ops::selected(st)
+                    } else {
+                        Vec::new()
+                    };
+                    Some(DragKind::Marquee {
+                        t0: t,
+                        y0: pp.y - lanes.top() + scroll,
+                    })
+                }
                 _ => Some(DragKind::Select {
                     anchor: snapped(st, pp.x),
                 }),
@@ -1383,6 +1515,29 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                         st.session_version += 1;
                     }
                 }
+                Some(DragKind::Marquee { t0, y0 }) => {
+                    let y = pp.y - lanes.top() + drag.scroll_y;
+                    let mut ids = drag.marquee_base.clone();
+                    for id in clips_in_box(st, t0, t, y0, y) {
+                        if !ids.contains(&id) {
+                            ids.push(id);
+                        }
+                    }
+                    if let Some(&first) = ids.first() {
+                        if let Some(ti) = st
+                            .session
+                            .find_clip(first)
+                            .map(|p| p.0)
+                            .or(st.session.find_midi(first).map(|p| p.0))
+                        {
+                            st.selected_track = Some(st.session.tracks[ti].id);
+                        }
+                    }
+                    crate::clip_ops::select(st, ids);
+                    let x0 = time_to_x(&v, lanes, t0);
+                    let sy0 = y0 + lanes.top() - drag.scroll_y;
+                    drag.marquee = Some(Rect::from_two_pos(pos2(x0, sy0), pp));
+                }
                 Some(DragKind::Select { anchor }) => {
                     let t = snapped(st, pp.x);
                     st.session_sel = Some((anchor.min(t), anchor.max(t)));
@@ -1465,24 +1620,27 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
     }
     if resp.drag_stopped() {
         drag.snap_line = None;
+        drag.marquee = None;
         if let (Some(kind), Some(before)) = (drag.kind.take(), drag.before.take()) {
             if before != st.session && !matches!(kind, DragKind::Select { .. }) {
                 let label = match kind {
-                    DragKind::Move { .. } => "Move clip",
-                    DragKind::TrimLeft { .. } | DragKind::TrimRight { .. } => "Trim clip",
-                    DragKind::Select { .. } => "Select",
+                    DragKind::Move { .. } => crate::i18n::mark("Move clip"),
+                    DragKind::TrimLeft { .. } | DragKind::TrimRight { .. } => {
+                        crate::i18n::mark("Trim clip")
+                    }
+                    DragKind::Select { .. } | DragKind::Marquee { .. } => "Select",
                     DragKind::MoveGroup { .. } => {
                         let g = drag.group.as_ref();
                         let n = g.map_or(1, |g| g.ids.len());
                         match (g.is_some_and(|g| g.copies.is_some()), n > 1) {
-                            (true, true) => "Copy clips",
-                            (true, false) => "Copy clip",
-                            (false, true) => "Move clips",
-                            (false, false) => "Move clip",
+                            (true, true) => crate::i18n::mark("Copy clips"),
+                            (true, false) => crate::i18n::mark("Copy clip"),
+                            (false, true) => crate::i18n::mark("Move clips"),
+                            (false, false) => crate::i18n::mark("Move clip"),
                         }
                     }
-                    DragKind::TrimMidi { .. } => "Trim MIDI clip",
-                    DragKind::Fade { .. } => "Fade",
+                    DragKind::TrimMidi { .. } => crate::i18n::mark("Trim MIDI clip"),
+                    DragKind::Fade { .. } => crate::i18n::mark("Fade"),
                     DragKind::Gain { .. } => "Clip gain",
                     DragKind::Stretch { .. } => "Stretch clip",
                     DragKind::StretchMidi { .. } => "Stretch MIDI clip",
@@ -1564,6 +1722,7 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                 egui::CursorIcon::ResizeHorizontal
             }
             (Tool::Move, Some(_)) => egui::CursorIcon::Grab,
+            (Tool::Move, None) => egui::CursorIcon::Default,
             _ => egui::CursorIcon::Text,
         };
         if lanes.contains(hp) {
@@ -1806,6 +1965,19 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                     badges.push_str(&format!("{:+.1}st ", s.applied_pitch()));
                 }
             }
+            // The name's colour, once per clip: the theme's background
+            // where it reads on the title bar (and on the clip's waveform,
+            // which runs under it), else its text, and so on.
+            let name_col = {
+                use crate::theme::{over, readable, READ_TEXT};
+                let body = over(th.wave_background, ca(ccol, (alpha as f32 * 0.16) as u8));
+                let bar = over(body, ca(ccol, (alpha as f32 * 0.55) as u8));
+                c(readable(
+                    &[bar, over(body, ca(ccol, alpha as u8))],
+                    &[th.background, th.text, th.wave_background, th.panel],
+                    READ_TEXT,
+                ))
+            };
             let mut text_x = title.left() + if stretch_on { 13.0 } else { 5.0 };
             if linked {
                 let tp = lane_p.with_clip_rect(title.intersect(lane_p.clip_rect()));
@@ -1857,7 +2029,7 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                 Align2::LEFT_CENTER,
                 format!("{badges}{}", clip.name),
                 FontId::proportional(10.0),
-                c(th.background),
+                name_col,
             );
             if linked {
                 // A black and white dashed frame (like a marquee), clear on
@@ -1984,9 +2156,9 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                 let path = st.session.media(clip.media).and_then(|m| m.path.clone());
                 let loading = path.as_ref().is_some_and(|p| p.exists());
                 let msg = match (loading, &path) {
-                    (true, _) => "Loading…".to_string(),
-                    (false, Some(p)) => format!("Missing: {}", p.display()),
-                    (false, None) => "Missing media".to_string(),
+                    (true, _) => crate::i18n::tr("Loading…").to_string(),
+                    (false, Some(p)) => tr!("Missing: {0}", p.display()),
+                    (false, None) => crate::i18n::tr("Missing media").to_string(),
                 };
                 lane_p.text(
                     cr.center(),
@@ -2442,9 +2614,9 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
             }
             tab_r.clone().on_hover_text(ps.words());
         } else {
-            tab_r
-                .clone()
-                .on_hover_text("Drag to move the track. Double-click for its colour.");
+            tab_r.clone().on_hover_text(crate::i18n::tr(
+                "Drag to move the track. Double-click for its colour.",
+            ));
         }
         if tab_r.drag_started() {
             caches.drag.track_move = Some(tr.id);
@@ -2635,7 +2807,7 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
     if add_row.top() < headers.bottom() {
         let r = ui.put(
             add_row.shrink(3.0),
-            egui::Button::new(RichText::new("+ Add Track").color(c(th.text_dim))),
+            egui::Button::new(RichText::new(tr("+ Add Track")).color(c(th.text_dim))),
         );
         if r.clicked() {
             st.add_track();
@@ -2703,6 +2875,15 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
             );
         }
     }
+    if let Some(r) = caches
+        .drag
+        .marquee
+        .filter(|_| matches!(caches.drag.kind, Some(DragKind::Marquee { .. })))
+    {
+        let r = r.intersect(lanes);
+        lane_p.rect_filled(r, 0.0, ca(th.accent, 28));
+        lane_p.rect_stroke(r, 0.0, Stroke::new(1.0_f32, ca(th.accent, 200)));
+    }
     let x = time_to_x(&v, lanes, st.position());
     if x >= lanes.left() && x <= lanes.right() {
         playhead(&p, x, ruler.top(), lanes.bottom(), &th);
@@ -2733,11 +2914,11 @@ pub(crate) fn open_clip_source(st: &mut State, id: ClipId) {
     };
     let clip = st.session.tracks[ti].clips[ci].clone();
     let Some(doc) = st.media_docs.get(&clip.media).copied() else {
-        st.toast("This clip's file is not loaded");
+        st.toast(tr("This clip's file is not loaded"));
         return;
     };
     let Some(len) = st.doc_by_id(doc).map(|d| d.duration()) else {
-        st.toast("This clip's file is not loaded");
+        st.toast(tr("This clip's file is not loaded"));
         return;
     };
     let (a, b) = crate::overlap::source_range(&clip, len);
@@ -2892,24 +3073,24 @@ fn no_session(ui: &mut egui::Ui, st: &mut State) {
     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(col), |ui| {
         ui.vertical_centered(|ui| {
             ui.label(
-                RichText::new("No session open")
+                RichText::new(tr("No session open"))
                     .size(18.0)
                     .color(c(th.text)),
             );
             ui.add_space(6.0);
             ui.label(
-                RichText::new(
+                RichText::new(tr(
                     "Make a new session, open one, or drop audio here to start a session with it.",
-                )
+                ))
                 .color(c(th.text_dim)),
             );
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 ui.add_space(70.0);
-                if ui.button("New Multitrack Session...").clicked() {
+                if ui.button(tr("New Multitrack Session...")).clicked() {
                     crate::new_dialogs::open_new_session(st, None);
                 }
-                if ui.button("Open...").clicked() {
+                if ui.button(tr("Open...")).clicked() {
                     crate::ui::open_dialog(st);
                 }
             });
@@ -3239,7 +3420,7 @@ fn wheel(st: &mut State, drag: &mut Drag, a: &Areas, hp: egui::Pos2, w: crate::z
                         return;
                     };
                     let mut n = old.clone();
-                    n[ti] = crate::zoom::wheel_height(old[ti], notches);
+                    n[ti] = crate::zoom::alt_wheel_height(old[ti], notches);
                     n
                 }
             };
@@ -3249,6 +3430,16 @@ fn wheel(st: &mut State, drag: &mut Drag, a: &Areas, hp: egui::Pos2, w: crate::z
             let y = rows_y(st, drag.scroll_y);
             st.touch_track_heights();
             drag.scroll_y = crate::zoom::scroll_keeping_rows(&old, &new, drag.scroll_y, y);
+            if matches!(
+                crate::zoom::wheel_action(region, w.mods, w.sideways, true),
+                WheelAction::ResizeOneTrack
+            ) {
+                // Alt+wheel: the spot under the pointer also drifts toward
+                // the middle of the view, so the track being zoomed comes
+                // into the centre (the editor keeps the scroll in range).
+                let to = crate::zoom::toward_middle(y, a.lanes.height(), notches);
+                drag.scroll_y = (drag.scroll_y + (y - to)).max(0.0);
+            }
             for (t, h) in st.session.tracks.iter_mut().zip(new) {
                 t.height = h;
             }
@@ -3563,7 +3754,7 @@ fn fader(
         [pos2(cap.left() + 4.0, cy), pos2(cap.right() - 4.0, cy)],
         Stroke::new(2.0_f32, c(th.accent)),
     );
-    resp.on_hover_text("Drag; Shift for fine steps; double-click for 0 dB");
+    resp.on_hover_text(tr("Drag; Shift for fine steps; double-click for 0 dB"));
     changed
 }
 

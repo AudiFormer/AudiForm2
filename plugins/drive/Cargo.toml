@@ -1,0 +1,14 @@
+[package]
+name = "af2-drive"
+description = "Example native plug-in for AudiForm 2: a stereo saturator"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+# A library AudiForm 2 can load.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+af2-plugin = { path = "../../crates/af2-plugin" }

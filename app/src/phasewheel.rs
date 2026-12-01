@@ -21,6 +21,7 @@
 use egui::{pos2, vec2, Align2, Color32, FontId, Rect, RichText, Rounding, Sense, Stroke};
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::tr;
 use crate::state::{data_dir, State};
 use crate::theme::{c, Rgb};
 use af2_dsp::phase::{analyse, Bin, Signal, RATES, SIZES};
@@ -405,14 +406,14 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State, cache: &mut WheelCache) {
     p.text(
         pos2(mid.x, sq.top() + 11.0),
         Align2::CENTER_BOTTOM,
-        "in phase",
+        tr("in phase"),
         font.clone(),
         lab,
     );
     p.text(
         pos2(mid.x, sq.bottom() - 4.0),
         Align2::CENTER_BOTTOM,
-        "opposite",
+        tr("opposite"),
         font.clone(),
         lab,
     );
@@ -430,18 +431,19 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State, cache: &mut WheelCache) {
         font,
         lab,
     );
-    let resp = resp
-        .on_hover_text("Right-click for the colors and to show or hide the readouts and settings");
+    let resp = resp.on_hover_text(tr(
+        "Right-click for the colors and to show or hide the readouts and settings",
+    ));
     resp.context_menu(|ui| {
         let label = if roomy {
-            "Show Readouts and Settings"
+            tr("Show Readouts and Settings")
         } else {
-            "Show Readouts and Settings (hidden while the panel is small)"
+            tr("Show Readouts and Settings (hidden while the panel is small)")
         };
         if ui.checkbox(&mut st.phase.details, label).changed() {
             st.phase.save();
         }
-        if ui.button("Colors...").clicked() {
+        if ui.button(tr("Colors...")).clicked() {
             cache.colors_open = true;
             ui.close_menu();
         }
@@ -451,28 +453,29 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State, cache: &mut WheelCache) {
         crate::ui::popup(
             ui.ctx(),
             egui::Id::new(("af2-popup", "phasewheel.rs", 0)),
-            "Phase Wheel colors",
+            tr("Phase Wheel colors"),
         )
+        .id(egui::Id::new("af2-phase-wheel-colors"))
         .open(&mut open)
         .resizable(false)
         .show(ui.ctx(), |ui| {
             let mut lo = st.phase.low.unwrap_or(low);
             let mut hi = st.phase.high.unwrap_or(high);
             ui.horizontal(|ui| {
-                ui.label("Low notes (20 Hz)");
+                ui.label(tr("Low notes (20 Hz)"));
                 if ui.color_edit_button_srgb(&mut lo).changed() {
                     st.phase.low = Some(lo);
                     st.phase.save();
                 }
             });
             ui.horizontal(|ui| {
-                ui.label("High notes (20 kHz)");
+                ui.label(tr("High notes (20 kHz)"));
                 if ui.color_edit_button_srgb(&mut hi).changed() {
                     st.phase.high = Some(hi);
                     st.phase.save();
                 }
             });
-            if ui.button("Reset to the theme's colors").clicked() {
+            if ui.button(tr("Reset to the theme's colors")).clicked() {
                 st.phase.low = None;
                 st.phase.high = None;
                 st.phase.save();
@@ -486,7 +489,7 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State, cache: &mut WheelCache) {
     ui.add_space(6.0);
     // Legend: dot colours by frequency.
     ui.horizontal(|ui| {
-        ui.label(RichText::new("20 Hz").color(c(th.text_dim)).size(10.0));
+        ui.label(RichText::new(tr("20 Hz")).color(c(th.text_dim)).size(10.0));
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width() - 44.0, 6.0), Sense::hover());
         let mut mesh = egui::Mesh::default();
         let stops: Vec<usize> = (0..64).filter(|i| i % 8 == 0 || *i == 63).collect();
@@ -503,10 +506,12 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State, cache: &mut WheelCache) {
             }
         }
         ui.painter().add(egui::Shape::mesh(mesh));
-        ui.label(RichText::new("20 kHz").color(c(th.text_dim)).size(10.0));
+        ui.label(RichText::new(tr("20 kHz")).color(c(th.text_dim)).size(10.0));
     })
     .response
-    .on_hover_text("Dot colors by frequency. Right-click the wheel to change them.");
+    .on_hover_text(tr(
+        "Dot colors by frequency. Right-click the wheel to change them.",
+    ));
     // Correlation.
     let corr = cache.correlation;
     ui.horizontal(|ui| {
@@ -559,7 +564,9 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State, cache: &mut WheelCache) {
         ui.label(rt);
     })
     .response
-    .on_hover_text("Correlation: +1 the same in both, 0 unrelated, -1 opposite (cancels in mono)");
+    .on_hover_text(tr(
+        "Correlation: +1 the same in both, 0 unrelated, -1 opposite (cancels in mono)",
+    ));
     // Settings.
     let before = st.phase.clone();
     ui.horizontal_wrapped(|ui| {
@@ -570,18 +577,18 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State, cache: &mut WheelCache) {
                 }
             });
         };
-        ui.label(RichText::new("Signal").color(c(th.text_dim)));
+        ui.label(RichText::new(tr("Signal")).color(c(th.text_dim)));
         pick(ui, "pw-a", &mut st.phase.a);
-        ui.label(RichText::new("Compare to").color(c(th.text_dim)));
+        ui.label(RichText::new(tr("Compare to")).color(c(th.text_dim)));
         pick(ui, "pw-b", &mut st.phase.b);
-        ui.label(RichText::new("Samples").color(c(th.text_dim)))
-            .on_hover_text("Frames analysed each time. Fewer is lighter on slower computers and reacts faster; more shows low frequencies in finer detail.");
+        ui.label(RichText::new(tr("Samples")).color(c(th.text_dim)))
+            .on_hover_text(tr("Frames analysed each time. Fewer is lighter on slower computers and reacts faster; more shows low frequencies in finer detail."));
         egui::ComboBox::from_id_salt("pw-size").selected_text(st.phase.size.to_string()).width(64.0).show_ui(ui, |ui| {
             for n in SIZES {
                 ui.selectable_value(&mut st.phase.size, n, n.to_string());
             }
         });
-        ui.label(RichText::new("Refresh").color(c(th.text_dim))).on_hover_text("Pictures a second, at most. Lower is lighter on slower computers.");
+        ui.label(RichText::new(tr("Refresh")).color(c(th.text_dim))).on_hover_text(tr("Pictures a second, at most. Lower is lighter on slower computers."));
         egui::ComboBox::from_id_salt("pw-fps").selected_text(format!("{} fps", st.phase.fps)).width(64.0).show_ui(ui, |ui| {
             for r in RATES {
                 ui.selectable_value(&mut st.phase.fps, r, format!("{r} fps"));
@@ -593,9 +600,11 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State, cache: &mut WheelCache) {
         cache.still_key = None;
     }
     ui.label(
-        RichText::new("The app plays in stereo, so the choices are left, right, mid and side.")
-            .size(10.0)
-            .color(c(th.text_dim)),
+        RichText::new(tr(
+            "The app plays in stereo, so the choices are left, right, mid and side.",
+        ))
+        .size(10.0)
+        .color(c(th.text_dim)),
     );
 }
 

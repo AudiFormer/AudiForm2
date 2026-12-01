@@ -588,10 +588,28 @@ fn system_font(paths: &[&'static str]) -> Option<&'static [u8]> {
 /// MS Sans Serif of 1995), then Tahoma, read from the system at run time.
 pub fn install_fonts(ctx: &egui::Context, font: &str) {
     let id = egui::Id::new("af2-fonts-installed");
-    if ctx.data(|d| d.get_temp::<String>(id)).as_deref() == Some(font) {
+    // The interface language's script: a Chinese or Korean interface
+    // needs its own system font (read only once such a language is shown).
+    let script_id = egui::Id::new("af2-fonts-script");
+    let script = crate::i18n::cjk_script(crate::i18n::current()).unwrap_or("");
+    // The interface's script first; with the language list shown, the
+    // others too, so every language's own name draws there.
+    let mut scripts: Vec<&'static str> = vec![script];
+    if EVERY_SCRIPT.load(std::sync::atomic::Ordering::Relaxed) {
+        scripts.extend(["zh", "ko"]);
+    }
+    scripts.retain(|s| matches!(*s, "zh" | "ko"));
+    scripts.dedup();
+    let key = format!("{script}|{}", scripts.join(","));
+    if ctx.data(|d| d.get_temp::<String>(id)).as_deref() == Some(font)
+        && ctx.data(|d| d.get_temp::<String>(script_id)).as_deref() == Some(key.as_str())
+    {
         return;
     }
-    ctx.data_mut(|d| d.insert_temp(id, font.to_string()));
+    ctx.data_mut(|d| {
+        d.insert_temp(id, font.to_string());
+        d.insert_temp(script_id, key);
+    });
     let mut fonts = egui::FontDefinitions::default();
     let mut bold = fonts
         .families
@@ -649,6 +667,25 @@ pub fn install_fonts(ctx: &egui::Context, font: &str) {
             fonts.families.entry(fam).or_default().push("cjk".into());
         }
         bold.push("cjk".into());
+    }
+    for s in &scripts {
+        let Some((bytes, index)) = language_cjk_font(s) else {
+            continue;
+        };
+        // In front of the Japanese fallback, so a Chinese interface draws
+        // its Han characters in Chinese forms, and Hangul shows at all.
+        let name = format!("cjk-lang-{s}");
+        let mut data = egui::FontData::from_static(bytes);
+        data.index = index;
+        fonts.font_data.insert(name.clone(), data);
+        let put = |list: &mut Vec<String>| {
+            let at = list.iter().position(|f| f == "cjk").unwrap_or(list.len());
+            list.insert(at, name.clone());
+        };
+        for fam in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+            put(fonts.families.entry(fam).or_default());
+        }
+        put(&mut bold);
     }
     // Symbol fallbacks (arrows, shapes, Ø) for systems with no Japanese
     // font that has them, as on many Linux installs. Last, so they change
@@ -757,6 +794,70 @@ fn system_ui_font() -> Option<(Face, Option<Face>)> {
         let ((r, ri), bold) = crate::system_look::font_files()?;
         let leak = |b: Vec<u8>| -> &'static [u8] { Box::leak(b.into_boxed_slice()) };
         Some(((leak(r), ri), bold.map(|(b, bi)| (leak(b), bi))))
+    })
+}
+
+/// Set once the language list has been shown: the Chinese and Korean
+/// system fonts stay loaded from then on, so the list's own names draw.
+static EVERY_SCRIPT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Loads the fonts every language's name needs (Settings > Appearance >
+/// Language calls it while shown). Reads the Chinese and Korean system
+/// fonts the first time only.
+pub fn show_every_script(ctx: &egui::Context, theme_font: &str) {
+    if !EVERY_SCRIPT.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        install_fonts(ctx, &font_for(theme_font));
+    }
+}
+
+/// The system font for a Chinese ("zh") or Korean ("ko") interface, read
+/// once and only when that language is first shown; nothing is bundled.
+/// Japanese uses the fallback font every theme already has.
+fn language_cjk_font(script: &str) -> Option<(&'static [u8], u32)> {
+    type Slot = std::sync::OnceLock<Option<(&'static [u8], u32)>>;
+    static ZH: Slot = std::sync::OnceLock::new();
+    static KO: Slot = std::sync::OnceLock::new();
+    let (slot, candidates): (&Slot, &[(&str, u32)]) = match script {
+        "zh" => (
+            &ZH,
+            &[
+                ("C:/Windows/Fonts/msyh.ttc", 0),
+                ("C:/Windows/Fonts/simsun.ttc", 0),
+                ("/System/Library/Fonts/PingFang.ttc", 0),
+                ("/System/Library/Fonts/Hiragino Sans GB.ttc", 0),
+                // Noto Sans CJK's collection: face 2 is Simplified Chinese.
+                ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 2),
+                ("/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", 2),
+                (
+                    "/usr/share/fonts/google-noto-sans-cjk-fonts/NotoSansCJK-Regular.ttc",
+                    2,
+                ),
+                ("/usr/share/fonts/truetype/wqy/wqy-microhei.ttc", 0),
+            ],
+        ),
+        "ko" => (
+            &KO,
+            &[
+                ("C:/Windows/Fonts/malgun.ttf", 0),
+                ("C:/Windows/Fonts/gulim.ttc", 0),
+                ("/System/Library/Fonts/AppleSDGothicNeo.ttc", 0),
+                // Face 1 is Korean.
+                ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 1),
+                ("/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", 1),
+                (
+                    "/usr/share/fonts/google-noto-sans-cjk-fonts/NotoSansCJK-Regular.ttc",
+                    1,
+                ),
+                ("/usr/share/fonts/truetype/nanum/NanumGothic.ttf", 0),
+            ],
+        ),
+        _ => return None,
+    };
+    *slot.get_or_init(|| {
+        candidates.iter().find_map(|&(path, index)| {
+            let b = std::fs::read(path).ok()?;
+            Some((&*Box::leak(b.into_boxed_slice()), index))
+        })
     })
 }
 

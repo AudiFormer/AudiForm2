@@ -242,6 +242,26 @@ mod wave {
     }
 
     #[test]
+    fn paste_to_new_file_opens_the_copied_audio_on_its_own() {
+        let orig = ramp(8_000, 2, 8_000);
+        let (mut st, first) = wave_state(orig.clone());
+        assert!(!st.paste_to_new(), "nothing copied yet");
+        st.doc_mut().unwrap().sel = Some((0.25, 0.5));
+        st.edit_copy();
+        assert!(st.paste_to_new());
+        assert_eq!(st.docs.len(), 2);
+        assert_ne!(st.current, Some(first));
+        let d = doc(&st);
+        assert_eq!(d.buf.frames(), 2_000);
+        assert_eq!(d.buf.num_channels(), 2);
+        assert!(d.dirty, "closing it asks to save");
+        assert_eq!(d.buf.channels[0][0], orig.channels[0][2_000]);
+        // The first file is untouched.
+        let f = st.docs.iter().find(|d| d.id == first).unwrap();
+        assert_eq!(*f.buf, orig);
+    }
+
+    #[test]
     fn five_clipboards_each_keep_their_own_audio() {
         let orig = ramp(8_000, 1, 8_000);
         let (mut st, _) = wave_state(orig.clone());
@@ -1017,7 +1037,7 @@ mod prefs {
                     let b = serde_json::to_value(&back).unwrap();
                     // A one-off marker: a file from before it means "not done
                     // yet", unlike a new install.
-                    if k == "jingle_quieter" {
+                    if k == "jingle_quieter" || k == "backups_on_once" {
                         assert_eq!(b[k], Value::Bool(false));
                         continue;
                     }
@@ -1052,6 +1072,8 @@ mod prefs {
         // (The jingle marker reads as "not done yet" from an old file.)
         assert!(!p.jingle_quieter);
         p.jingle_quieter = true;
+        assert!(!p.backups_on_once);
+        p.backups_on_once = true;
         assert_eq!(p, Prefs::default());
         let p: Prefs =
             serde_json::from_str(r#"{"autosave_minutes": 5, "some_future_thing": [1, 2]}"#)
@@ -1614,6 +1636,46 @@ mod multi {
             (l3 - r3).abs() < 1e-4 && l3 > 0.05,
             "in the middle: {l3} {r3}"
         );
+    }
+
+    #[test]
+    fn an_otio_copy_keeps_unsaved_takes_and_midi_tracks() {
+        let mut st = empty_session();
+        let a = st.add_track_kind(TrackKind::Audio);
+        // A take with no file yet.
+        clip_of(&mut st, a, constant(48_000, &[0.25], 1.0), 0.5);
+        let m = st.add_track_kind(TrackKind::Midi);
+        let id = st.session.alloc_id();
+        let mut clip = af2_core::midi::MidiClip::new(id, "Riff", 2.0, 4.0);
+        clip.notes.push(af2_core::midi::MidiNote {
+            pitch: 60,
+            start: 0.0,
+            length: 2.0,
+            velocity: 110,
+            channel: 0,
+            pan: 0.0,
+            cents: 0.0,
+        });
+        st.session.track_mut(m).unwrap().midi.push(clip);
+        let dir = std::env::temp_dir().join(format!("af2-otio-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Show.otio");
+        let s = crate::session_save::otio_session(&mut st, &path).unwrap();
+        af2_interop::otio::export(&s, &path).unwrap();
+        // The session itself is untouched.
+        assert_eq!(st.session.track_mut(m).unwrap().kind, TrackKind::Midi);
+        let back = af2_interop::otio::import(&std::fs::read_to_string(&path).unwrap(), &dir)
+            .unwrap()
+            .session;
+        let clips: usize = back.tracks.iter().map(|t| t.clips.len()).sum();
+        assert_eq!(back.tracks.len(), 2, "the audio track and the MIDI one, as audio");
+        assert_eq!(clips, 2, "the take and the rendered notes");
+        for media in &back.media {
+            let p = media.path.as_ref().unwrap();
+            assert!(p.is_file(), "{} written beside the .otio", p.display());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -8,10 +8,15 @@
 //! * `.aup3`: an open-source editor's SQLite projects ([`aup3`]).
 //! * `.audfrm` / `.altaudio`: Audiform's JSON sessions ([`audfrm`]), and
 //!   the session inside an Audiform template (`.altemplate`).
+//! * `.otio`: OpenTimelineIO timelines from video editors, read and
+//!   written ([`otio`]).
+//! * `.aaf`: only its compound-file container is read so far ([`aaf`]);
+//!   AAF files do not open yet.
 //!
 //! Media durations and formats that a file does not state are filled in
 //! when the audio is loaded.
 
+pub mod aaf;
 pub mod audfrm;
 pub mod aup3;
 mod b64;

@@ -68,13 +68,13 @@ cargo build --release -p audiform2 --features asio
   - 16 slots on every track, bus, clip and the master.
   - Settings change live, with no dropouts.
   - Built-in presets, voice chains among them.
-  - **VST3** plug-ins, hosted outside the app so a crashing plug-in can't take AudiForm 2 down.
+  - **VST3** and **VST 2** plug-ins, hosted outside the app so a crashing plug-in can't take AudiForm 2 down, with an Audio Plug-In Manager for scanning and problems.
 - **Audiform effects**, with their original tuning:
   - Amp Model (`.nam` captures), Tube Preamp, Tube Master (multichannel), Opto Leveler, Vox Strip
   - Reverbs and Convolution Reverb, Modulation, Center Channel Extractor, Channel Mixer, Stereo Width, Phase Curve
   - Plus EQ, dynamics, restoration and more.
 - **3D Space sessions**: place tracks in a 5.1 to 7.1.4 room. Listen binaurally or folded to stereo.
-- **MIDI**: a piano roll and a built-in synth.
+- **MIDI**: a piano roll with a Drums view, a built-in synth and drum kits, and recording from a MIDI keyboard or the computer keyboard.
 - **Analysis**:
   - Level Statistics (LUFS, true peak), the Phase Wheel and a spectrum analyzer.
   - Levels meters with adjustable sensitivity.
@@ -96,6 +96,8 @@ cargo build --release -p audiform2 --features asio
 | --- | --- |
 | `.audfrm` / `.altaudio` | **The session format.** Read and written losslessly, so sessions go back and forth between Audiform and AudiForm 2. Anything AudiForm 2 doesn't use is saved back untouched. |
 | `.sesx` | Imports tracks, clips, fades, clip and track effects, I/O, automation and plug-in automation. Built-in effects are mapped to AudiForm 2's own. Also exports. See `docs/af2/project-files.md` |
+| `.audpack` | A session with all its audio inside one file |
+| `.otio` | OpenTimelineIO, for video editors: imports, and exports a copy (File > Export) |
 | `.af2` | A plain dump of AudiForm 2's own model |
 
 ## Themes

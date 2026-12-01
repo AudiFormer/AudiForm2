@@ -20,8 +20,53 @@ pub fn window_size() -> Option<[f32; 2]> {
     Some([w.trim().parse().ok()?, h.trim().parse().ok()?])
 }
 
+/// `AF2_FRAME_STATS=1`: prints the time to the first frame, then every two
+/// seconds the frames drawn and their average and longest gap (the whole
+/// frame, drawing and presenting included), for comparing renderers.
+fn frame_stats() {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var_os("AF2_FRAME_STATS").is_some()) {
+        return;
+    }
+    // (last frame, window start, frames, longest gap)
+    static S: Mutex<Option<(Instant, Instant, u32, Duration)>> = Mutex::new(None);
+    let now = Instant::now();
+    let mut s = S.lock().unwrap_or_else(|e| e.into_inner());
+    match s.as_mut() {
+        None => {
+            if let Some(t) = crate::STARTED.get() {
+                eprintln!(
+                    "frames: first after {:.0} ms",
+                    t.elapsed().as_secs_f64() * 1e3
+                );
+            }
+            *s = Some((now, now, 0, Duration::ZERO));
+        }
+        Some((last, start, n, long)) => {
+            *long = (*long).max(now - *last);
+            *last = now;
+            *n += 1;
+            let span = now - *start;
+            if span >= Duration::from_secs(2) {
+                eprintln!(
+                    "frames: {n} in {:.1} s, average {:.2} ms, longest {:.1} ms",
+                    span.as_secs_f64(),
+                    span.as_secs_f64() * 1e3 / f64::from(*n),
+                    long.as_secs_f64() * 1e3
+                );
+                *start = now;
+                *n = 0;
+                *long = Duration::ZERO;
+            }
+        }
+    }
+}
+
 /// Call once per frame with the seconds since start.
 pub fn tick(ctx: &egui::Context, since_start: f64) {
+    frame_stats();
     let Ok(path) = std::env::var("AF2_SCREENSHOT") else {
         return;
     };

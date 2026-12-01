@@ -316,6 +316,7 @@ impl Plugin {
                     steps: p.stepCount,
                     default: p.defaultNormalizedValue,
                     hidden: p.flags & hidden_mask != 0,
+                    module: String::new(),
                 });
             }
         }
@@ -418,6 +419,7 @@ impl Plugin {
                 values,
                 events: n_ev > 0,
                 controllers,
+                texts: false,
             },
         ))
     }

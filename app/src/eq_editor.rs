@@ -21,6 +21,7 @@ use std::cell::RefCell;
 use af2_fx::effects::parametric_eq::{self as eq, Kind, BANDS, SLOPES, SLOPE_ORDER};
 use egui::{pos2, vec2, Align2, Color32, FontId, Mesh, Pos2, Rect, RichText, Sense, Shape, Stroke};
 
+use crate::i18n::tr;
 use crate::rack::{chain_of, FILE};
 use crate::state::State;
 use crate::theme::{c, ca, lerp, Theme};
@@ -278,13 +279,13 @@ pub fn show(ui: &mut egui::Ui, st: &mut State, target: u16, i: usize, th: &Theme
     ui.add_space(2.0);
     ui.separator();
     ui.horizontal(|ui| {
-        ui.label(RichText::new("Constant:").small().color(c(th.text_dim)));
+        ui.label(RichText::new(tr("Constant:")).small().color(c(th.text_dim)));
         ui.radio_value(&mut view.octaves, false, "Q");
-        ui.radio_value(&mut view.octaves, true, "Width");
+        ui.radio_value(&mut view.octaves, true, tr("Width"));
         ui.separator();
-        ui.label(RichText::new("Range:").small().color(c(th.text_dim)));
-        ui.radio_value(&mut view.wide, false, "30 dB");
-        ui.radio_value(&mut view.wide, true, "96 dB");
+        ui.label(RichText::new(tr("Range:")).small().color(c(th.text_dim)));
+        ui.radio_value(&mut view.wide, false, tr("30 dB"));
+        ui.radio_value(&mut view.wide, true, tr("96 dB"));
     });
     ui.data_mut(|d| d.insert_temp(view_id, view));
 
@@ -327,7 +328,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut State, target: u16, i: usize, th: &Theme
 fn master(ui: &mut egui::Ui, v: &mut Values, h: f32, th: &Theme) {
     ui.vertical(|ui| {
         ui.set_width(58.0);
-        ui.label(RichText::new("Output").small().color(c(th.text_dim)));
+        ui.label(RichText::new(tr("Output")).small().color(c(th.text_dim)));
         let (lo, hi) = v.range(eq::GAIN);
         let g = v.get(eq::GAIN);
         // A fader: the rail, lit from 0 dB to the value, and its cap.
@@ -356,7 +357,7 @@ fn master(ui: &mut egui::Ui, v: &mut Values, h: f32, th: &Theme) {
             [pos2(cap.left() + 3.0, y1), pos2(cap.right() - 3.0, y1)],
             Stroke::new(1.0_f32, c(th.wave_background)),
         );
-        let r = r.on_hover_text("Output gain (double-click: 0 dB)");
+        let r = r.on_hover_text(tr("Output gain (double-click: 0 dB)"));
         if r.double_clicked() {
             v.set(eq::GAIN, 0.0, "Output");
             v.released = true;
@@ -867,7 +868,7 @@ fn table(ui: &mut egui::Ui, v: &mut Values, view: View, key: (u16, usize), th: &
                                 }
                             })
                             .response
-                            .on_hover_text("Slope, per octave");
+                            .on_hover_text(tr("Slope, per octave"));
                         if pick != cur {
                             v.set(sk, pick as f64, &format!("{} Slope", b.name));
                             v.released = true;

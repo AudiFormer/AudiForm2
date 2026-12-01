@@ -9,6 +9,14 @@
 //! a window shifted along instead of read in place); within rounding
 //! where sums are added in another order (Tube Master's filters).
 //!
+//! The fingerprints were taken on one Windows PC. `sin`, `exp`, `tanh`
+//! and the like round differently in the last bit on other machines (the
+//! system's maths library picks its code by CPU, and Linux and macOS have
+//! libraries of their own; the test signal itself uses `sin`), so by
+//! default every effect is checked within rounding. Bit for bit, as when
+//! checking a speed-up on the PC that took them:
+//! `AF2_STRICT_FINGERPRINTS=1 cargo test -p af2-fx --test same_sound`.
+//!
 //! `AF2_PRINT_FINGERPRINTS=1 cargo test -p af2-fx --test same_sound --
 //! --nocapture` prints the table afresh.
 
@@ -169,9 +177,10 @@ fn the_faster_effects_sound_as_they_did() {
         return;
     }
     assert_eq!(BEFORE.len(), CASES.len(), "a fingerprint for every case");
+    let strict = std::env::var_os("AF2_STRICT_FINGERPRINTS").is_some();
     for ((id, set, rate), (hash, energy, samples)) in CASES.iter().zip(BEFORE) {
         let p = fingerprint(id, set, *rate);
-        if ROUNDED.contains(id) {
+        if ROUNDED.contains(id) || !strict {
             assert!(
                 (p.energy - energy).abs() <= 1e-5 * energy.max(1e-9),
                 "{id} {set:?}: energy {} vs {energy}",

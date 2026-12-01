@@ -1,0 +1,5 @@
+# The Rust every build uses, here and on GitHub, so release builds are
+# reproducible. Move it forward deliberately (rustup shows the newest).
+[toolchain]
+channel = "1.99.1"
+components = ["rustfmt", "clippy"]

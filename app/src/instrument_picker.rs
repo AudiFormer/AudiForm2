@@ -16,6 +16,7 @@ use af2_core::drums::DrumKit;
 use af2_core::synth_model::SynthModel;
 use af2_vst3::manager;
 
+use crate::i18n::tr;
 use crate::plugin_view;
 use crate::state::State;
 use crate::theme::{c, Theme};
@@ -151,7 +152,7 @@ fn items(cur: &Current) -> (Vec<Item>, Vec<Item>) {
                     .position(|g| *g == group)
                     .unwrap_or(order.len());
                 let kind = f.instrument_kind().unwrap_or_else(|| "Instrument".into());
-                let format = if f.is_vst2() { "VST2" } else { "VST3" };
+                let format = f.format_name();
                 (
                     rank,
                     Item {
@@ -166,6 +167,20 @@ fn items(cur: &Current) -> (Vec<Item>, Vec<Item>) {
             })
             .collect()
     };
+    // Native (Rust) instruments, in a group of their own after the rest.
+    for (id, name, maker, kind) in crate::native_plugins::instruments() {
+        plugins.push((
+            order.len() + 1,
+            Item {
+                label: name,
+                hover: format!("{maker}  ·  {kind}  ·  {}", crate::native_plugins::FORMAT),
+                on: cur.plugin.as_deref().is_some_and(|p| same_id(p, &id)),
+                group: crate::native_plugins::MENU.to_string(),
+                choice: Choice::Plugin(id),
+                cid: None,
+            },
+        ));
+    }
     plugins.sort_by(|a, b| (a.0, a.1.label.to_lowercase()).cmp(&(b.0, b.1.label.to_lowercase())));
     (builtin, plugins.into_iter().map(|p| p.1).collect())
 }
@@ -193,7 +208,7 @@ pub fn button(
     let qid = id.with("query");
     let resp = ui
         .button(RichText::new("▾").size(11.0))
-        .on_hover_text("Pick the instrument");
+        .on_hover_text(tr("Pick the instrument"));
     if resp.clicked() {
         ui.memory_mut(|m| m.toggle_popup(id));
         ui.ctx().data_mut(|d| d.insert_temp(qid, String::new()));
@@ -238,7 +253,7 @@ fn panel(ui: &mut egui::Ui, qid: Id, th: &Theme, cur: &Current) -> Option<Choice
     ui.horizontal(|ui| {
         let te = ui.add(
             egui::TextEdit::singleline(&mut query)
-                .hint_text("\u{1f50d} Search instruments")
+                .hint_text(tr("\u{1f50d} Search instruments"))
                 .desired_width(260.0),
         );
         te.request_focus();
@@ -305,7 +320,7 @@ fn panel(ui: &mut egui::Ui, qid: Id, th: &Theme, cur: &Current) -> Option<Choice
         }
         if found.is_empty() {
             ui.label(
-                RichText::new("No instrument matches")
+                RichText::new(tr("No instrument matches"))
                     .italics()
                     .color(c(th.text_dim)),
             );
@@ -340,16 +355,16 @@ fn panel(ui: &mut egui::Ui, qid: Id, th: &Theme, cur: &Current) -> Option<Choice
                         ui.horizontal(|ui| {
                             heading(ui, th, "Plug-in instruments");
                             ui.label(
-                                RichText::new("right-click one to move it to a category")
+                                RichText::new(tr("right-click one to move it to a category"))
                                     .small()
                                     .color(c(th.text_dim)),
                             );
                         });
                         if plugins.is_empty() {
                             ui.label(
-                                RichText::new(
+                                RichText::new(tr(
                                     "None found yet: scan for them in the Audio Plug-In Manager.",
-                                )
+                                ))
                                 .color(c(th.text_dim)),
                             );
                             return;
@@ -370,24 +385,24 @@ fn panel(ui: &mut egui::Ui, qid: Id, th: &Theme, cur: &Current) -> Option<Choice
     }
     ui.separator();
     ui.horizontal(|ui| {
-        if ui.button("Audio Plug-In Manager...").clicked() {
+        if ui.button(tr("Audio Plug-In Manager...")).clicked() {
             out = Some(Choice::Manager);
         }
         if cur.plugin.is_some() {
             if cur.stopped {
-                if ui.button("Restart Instrument").clicked() {
+                if ui.button(tr("Restart Instrument")).clicked() {
                     out = Some(Choice::Restart);
                 }
-            } else if ui.button("Show Instrument Window").clicked() {
+            } else if ui.button(tr("Show Instrument Window")).clicked() {
                 out = Some(Choice::ShowWindow);
             }
             if let Some(on) = cur.drum_roll {
                 let mut v = on;
                 if ui
-                    .checkbox(&mut v, "Drum Roll")
-                    .on_hover_text(
+                    .checkbox(&mut v, tr("Drum Roll"))
+                    .on_hover_text(tr(
                         "Show this instrument's notes as named drum rows in the Piano Roll",
-                    )
+                    ))
                     .clicked()
                 {
                     out = Some(Choice::FlipDrumRoll);
@@ -466,7 +481,7 @@ pub fn ask_category(cid: &str, name: &str) {
 
 /// A plug-in instrument's right-click menu: moving it to a category.
 fn category_menu(ui: &mut egui::Ui, cid: &str, name: &str, now: &str) {
-    if ui.button("Move to Category...").clicked() {
+    if ui.button(tr("Move to Category...")).clicked() {
         ask_category(cid, name);
         ui.close_menu();
     }
@@ -488,7 +503,7 @@ fn category_menu(ui: &mut egui::Ui, cid: &str, name: &str, now: &str) {
         }
     }
     ui.separator();
-    if ui.button("Show in Plug-In Manager").clicked() {
+    if ui.button(tr("Show in Plug-In Manager")).clicked() {
         crate::plugin_manager::reveal(cid);
         ui.close_menu();
     }
@@ -516,7 +531,7 @@ pub fn windows(ctx: &egui::Context, st: &State) {
     crate::ui::popup(
         ctx,
         Id::new(("af2-popup", "instrument_picker.rs", 0)),
-        RichText::new("Instrument Category").strong(),
+        RichText::new(tr("Instrument Category")).strong(),
     )
     .id(Id::new("instrument-category"))
     .open(&mut open)
@@ -541,12 +556,12 @@ pub fn windows(ctx: &egui::Context, st: &State) {
         ui.horizontal(|ui| {
             let r = ui.add(
                 egui::TextEdit::singleline(&mut typed)
-                    .hint_text("New category")
+                    .hint_text(tr("New category"))
                     .desired_width(170.0),
             );
             let go = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if (ui
-                .add_enabled(!typed.trim().is_empty(), egui::Button::new("Move"))
+                .add_enabled(!typed.trim().is_empty(), egui::Button::new(tr("Move")))
                 .clicked()
                 || go)
                 && !typed.trim().is_empty()
@@ -555,7 +570,7 @@ pub fn windows(ctx: &egui::Context, st: &State) {
             }
         });
         ui.label(
-            RichText::new("Categories are yours: they are kept in your profile.")
+            RichText::new(tr("Categories are yours: they are kept in your profile."))
                 .small()
                 .color(c(th.text_dim)),
         );
@@ -570,7 +585,7 @@ pub fn windows(ctx: &egui::Context, st: &State) {
             {
                 set = Some(None);
             }
-            if ui.button("Close").clicked() {
+            if ui.button(tr("Close")).clicked() {
                 done = true;
             }
         });
@@ -588,12 +603,6 @@ pub fn windows(ctx: &egui::Context, st: &State) {
             }
         });
     }
-}
-
-/// Whether the category window is up (for tests).
-#[cfg(test)]
-pub fn asking() -> bool {
-    MOVE.with(|m| m.borrow().is_some())
 }
 
 #[cfg(test)]
@@ -663,7 +672,7 @@ mod tests {
         };
         let mut ui = Ui::new(1400.0, 900.0);
         let mut got = None;
-        let mut run = |ui: &mut Ui, ev: Vec<egui::Event>, got: &mut Option<Choice>| {
+        let run = |ui: &mut Ui, ev: Vec<egui::Event>, got: &mut Option<Choice>| {
             ui.panel(ev, |u| {
                 if let Some(c) = button(u, "t", &th, &cur) {
                     *got = Some(c);

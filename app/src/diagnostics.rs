@@ -15,6 +15,7 @@ use af2_core::{AudioBuffer, Marker};
 use af2_dsp::repair::{self, SilenceRule, Span};
 use egui::RichText;
 
+use crate::i18n::tr;
 use crate::state::{DocId, Mode, State};
 use crate::theme::c;
 
@@ -486,9 +487,11 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State) {
     });
     if stale {
         ui.label(
-            RichText::new("The file changed since the scan: scan again before fixing.")
-                .size(10.0)
-                .color(c(th.meter_high)),
+            RichText::new(tr(
+                "The file changed since the scan: scan again before fixing.",
+            ))
+            .size(10.0)
+            .color(c(th.meter_high)),
         );
     }
 
@@ -520,7 +523,7 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State) {
         if ui
             .add_enabled(
                 d.found.iter().any(|f| f.fixed),
-                egui::Button::new("Clear Done"),
+                egui::Button::new(tr("Clear Done")),
             )
             .clicked()
         {
@@ -600,7 +603,15 @@ fn apply(st: &mut State, d: &mut Diagnostics, all: bool, verb: &str) {
     let out = fix(&doc.buf, d.kind, &d.set, &items, first_no);
     let n = items.len();
     if let Some(b) = out.buf {
-        let label = format!("{verb} {} ({n})", d.kind.noun().to_lowercase());
+        // The undo name, in the interface's language.
+        let label = match (d.kind, verb) {
+            (Kind::Silence, "Delete") => tr!("Delete pause ({0})", n),
+            (Kind::Silence, "Turn Down") => tr!("Turn down pause ({0})", n),
+            (Kind::Silence, _) => tr!("Mark pause ({0})", n),
+            (Kind::Clicks, _) => tr!("Repair click ({0})", n),
+            (Kind::Clipping, _) => tr!("Repair clip ({0})", n),
+            (Kind::Audio, _) => tr!("Mark sound ({0})", n),
+        };
         doc.set_buffer(&label, b);
     }
     if !out.markers.is_empty() {
@@ -633,9 +644,9 @@ fn settings_ui(ui: &mut egui::Ui, st: &mut State, d: &mut Diagnostics) {
     egui::Grid::new("diag-set").num_columns(2).show(ui, |ui| match d.kind {
         Kind::Silence | Kind::Audio => {
             if d.kind == Kind::Silence {
-                ui.label("Preset");
+                ui.label(tr("Preset"));
                 egui::ComboBox::from_id_salt("diag-preset")
-                    .selected_text("Choose…")
+                    .selected_text(tr("Choose…"))
                     .show_ui(ui, |ui| {
                         for p in PAUSE_PRESETS {
                             if ui.selectable_label(false, p.0).clicked() {
@@ -651,7 +662,7 @@ fn settings_ui(ui: &mut egui::Ui, st: &mut State, d: &mut Diagnostics) {
             db_drag(ui, "Sound above", &mut s.sound_db, -96.0..=-3.0, " dB");
             db_drag(ui, "Sound for at least", &mut s.sound_ms, 10.0..=5000.0, " ms");
             ui.label("");
-            if ui.button("Find Levels").on_hover_text("Set the quiet and sound levels from this recording's own noise floor and speaking level").clicked() {
+            if ui.button(tr("Find Levels")).on_hover_text(tr("Set the quiet and sound levels from this recording's own noise floor and speaking level")).clicked() {
                 if let Some(doc) = st.doc() {
                     let r = doc.target();
                     match suggest(&doc.buf, r.start, r.end) {
@@ -659,13 +670,13 @@ fn settings_ui(ui: &mut egui::Ui, st: &mut State, d: &mut Diagnostics) {
                             s.quiet_db = q.round();
                             s.sound_db = l.round();
                         }
-                        None => st.toast("Not enough difference between speech and pauses to suggest levels."),
+                        None => st.toast(tr("Not enough difference between speech and pauses to suggest levels.")),
                     }
                 }
             }
             ui.end_row();
             if d.kind == Kind::Silence {
-                ui.label("Fixing");
+                ui.label(tr("Fixing"));
                 egui::ComboBox::from_id_salt("diag-fix")
                     .selected_text(s.pause_fix.name())
                     .show_ui(ui, |ui| {
@@ -683,15 +694,15 @@ fn settings_ui(ui: &mut egui::Ui, st: &mut State, d: &mut Diagnostics) {
         }
         Kind::Clicks => {
             db_drag(ui, "Sensitivity", &mut s.sensitivity, 0.0..=100.0, " %");
-            ui.label("Max click length");
+            ui.label(tr("Max click length"));
             ui.add(egui::DragValue::new(&mut s.click_ms).range(0.1..=3.0).speed(0.01).suffix(" ms"));
             ui.end_row();
         }
         Kind::Clipping => {
-            ui.label("Clip threshold");
+            ui.label(tr("Clip threshold"));
             ui.add(egui::DragValue::new(&mut s.clip_db).range(-12.0..=0.0).speed(0.01).suffix(" dB"));
             ui.end_row();
-            ui.label("Max flat length");
+            ui.label(tr("Max flat length"));
             ui.add(egui::DragValue::new(&mut s.clip_ms).range(0.1..=10.0).speed(0.01).suffix(" ms"));
             ui.end_row();
         }

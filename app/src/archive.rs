@@ -38,6 +38,7 @@ use af2_core::automation::LaneTarget;
 use af2_core::{AudioBuffer, MediaId, MediaItem, Session, TrackId, TrackKind};
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::tr;
 use crate::state::State;
 
 pub const EXT: &str = "audarc";
@@ -739,6 +740,43 @@ fn render(
     Some(buf)
 }
 
+/// A track's sound alone as audio, for formats that can't hold its notes
+/// or unsaved clips (the .otio copy): (where it starts on the timeline,
+/// the render). Before the fader, with its instrument and effects, as
+/// the archive commits it. Rendered on a thread of its own so the caller
+/// keeps its priority. None when the track has nothing to play.
+pub fn render_alone(
+    s: &Session,
+    id: TrackId,
+    get: &dyn Fn(MediaId) -> Option<Arc<AudioBuffer>>,
+) -> Option<(f64, AudioBuffer)> {
+    let t = s.tracks.iter().find(|t| t.id == id)?;
+    let (a, b) = extent(t)?;
+    let session = isolate(s, id);
+    let media: HashMap<MediaId, Arc<AudioBuffer>> = used_spans(&session)
+        .keys()
+        .filter_map(|m| get(*m).map(|b| (*m, b)))
+        .collect();
+    let r = Render {
+        task: Task::Commit(id),
+        session,
+        from: a,
+        to: b + TAIL,
+    };
+    let rate = s.rate;
+    let buf = std::thread::scope(|sc| {
+        sc.spawn(|| render(&r, &media, rate, &AtomicBool::new(false)))
+            .join()
+            .ok()
+            .flatten()
+    })?;
+    // The tail's silence goes; the start stays where the clip begins.
+    let last = (0..buf.frames())
+        .rev()
+        .find(|&i| buf.channels.iter().any(|c| c[i].abs() > SILENCE))?;
+    Some((a, slice(&buf, 0.0, (last + 1) as f64 / buf.rate as f64)))
+}
+
 pub struct Summary {
     pub bytes: u64,
     pub source_bytes: u64,
@@ -1233,7 +1271,7 @@ fn archive_id() -> String {
 /// Starts writing an archive of the open session to `out`.
 pub fn start(st: &mut State, opts: Options, out: PathBuf) {
     if st.export.job.is_some() {
-        st.error("An export is still running.");
+        st.error(tr("An export is still running."));
         return;
     }
     let p = match plan(st, opts, out.clone()) {
@@ -1649,7 +1687,7 @@ pub struct AudioJob {
 /// Starts exporting the session in front into `folder`.
 pub fn start_audio(st: &mut State, o: &AudioOptions, folder: PathBuf) {
     if st.archive.job.is_some() {
-        st.error("An export of the session's audio is still running.");
+        st.error(tr("An export of the session's audio is still running."));
         return;
     }
     crate::plugins::capture_all(st);
@@ -1718,7 +1756,7 @@ fn poll_audio(ctx: &egui::Context, st: &mut State) {
                     let text = format!("Exported {what} to {}", job.folder.display());
                     st.toast_file(text, job.folder.clone());
                 }
-                Err(e) if e == "Cancelled." => st.toast("Export cancelled."),
+                Err(e) if e == "Cancelled." => st.toast(tr("Export cancelled.")),
                 Err(e) => st.error(e),
             }
             return;
@@ -1726,7 +1764,7 @@ fn poll_audio(ctx: &egui::Context, st: &mut State) {
         Err(std::sync::mpsc::TryRecvError::Empty) => {}
         Err(_) => {
             st.archive.job = None;
-            st.error("The export stopped unexpectedly.");
+            st.error(tr("The export stopped unexpectedly."));
             return;
         }
     }
@@ -1741,7 +1779,7 @@ fn poll_audio(ctx: &egui::Context, st: &mut State) {
     .resizable(false)
     .show(ctx, |ui| {
         ui.add(egui::ProgressBar::new(frac.clamp(0.0, 1.0)).show_percentage());
-        cancel = ui.button("Cancel").clicked();
+        cancel = ui.button(tr("Cancel")).clicked();
     });
     if cancel {
         job.cancel.store(true, Ordering::Relaxed);
@@ -1796,7 +1834,7 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
         .resizable(false)
         .default_width(440.0)
         .show(ctx, |ui| {
-            ui.label("Writes the session's audio out as files, each kind in its own folder.");
+            ui.label(tr("Writes the session's audio out as files, each kind in its own folder."));
             ui.add_space(6.0);
             ui.checkbox(&mut a.media, format!("The recordings and imported files, as they are ({files})"))
                 .on_hover_text(format!("Each file the session holds, copied as it is, into \"{RECORDINGS_DIR}\". Audio with no file yet is written as FLAC (or 32-bit float WAV when it goes over full scale)."));
@@ -1807,52 +1845,52 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
             ui.add_enabled_ui(a.dry || a.wet, |ui| {
                 ui.horizontal(|ui| {
                     ui.add_space(20.0);
-                    ui.radio_value(&mut a.float_wav, false, "FLAC, 24-bit");
-                    ui.radio_value(&mut a.float_wav, true, "WAV, 32-bit float");
+                    ui.radio_value(&mut a.float_wav, false, tr("FLAC, 24-bit"));
+                    ui.radio_value(&mut a.float_wav, true, tr("WAV, 32-bit float"));
                 });
             });
-            ui.checkbox(&mut a.archive, "A small one-file copy of the session to send (.audarc)")
-                .on_hover_text("The session and the parts of its audio that clips play, in one small file that opens anywhere. Opening it unpacks it into a folder beside it.");
+            ui.checkbox(&mut a.archive, tr("A small one-file copy of the session to send (.audarc)"))
+                .on_hover_text(tr("The session and the parts of its audio that clips play, in one small file that opens anywhere. Opening it unpacks it into a folder beside it."));
             if a.archive {
                 ui.indent("af2-archive-opts", |ui| {
-                    ui.checkbox(&mut o.trim, "Leave out audio no clip plays")
-                        .on_hover_text("Only the parts of each file that clips play are kept, plus the handles below. Files nothing plays are left out.");
+                    ui.checkbox(&mut o.trim, tr("Leave out audio no clip plays"))
+                        .on_hover_text(tr("Only the parts of each file that clips play are kept, plus the handles below. Files nothing plays are left out."));
                     ui.add_enabled_ui(o.trim, |ui| {
                         ui.horizontal(|ui| {
                             ui.add_space(20.0);
-                            ui.label("Keep");
+                            ui.label(tr("Keep"));
                             ui.add(egui::DragValue::new(&mut o.handles).range(0.0..=30.0).speed(0.1).suffix(" s"));
-                            ui.label("either side, for later edits and fades");
+                            ui.label(tr("either side, for later edits and fades"));
                         });
                         ui.horizontal(|ui| {
                             ui.add_space(20.0);
-                            ui.checkbox(&mut o.drop_hidden, "Leave out parts of clips hidden under other clips")
-                                .on_hover_text("Where a clip lies on top of another, the one under it plays nothing: that part is cut away (keeping the handles above), and clips covered whole are left out.");
+                            ui.checkbox(&mut o.drop_hidden, tr("Leave out parts of clips hidden under other clips"))
+                                .on_hover_text(tr("Where a clip lies on top of another, the one under it plays nothing: that part is cut away (keeping the handles above), and clips covered whole are left out."));
                         });
                     });
-                    ui.checkbox(&mut o.exact_float, "Keep 32-bit float audio exact (bigger)")
-                        .on_hover_text("Audio stays bit for bit as FLAC when it came from 16- or 24-bit files. Float audio is stored as 24-bit FLAC unless this is on; audio that goes over full scale always stays float.");
-                    ui.checkbox(&mut o.include_files, "Include SoundFonts and impulse responses");
+                    ui.checkbox(&mut o.exact_float, tr("Keep 32-bit float audio exact (bigger)"))
+                        .on_hover_text(tr("Audio stays bit for bit as FLAC when it came from 16- or 24-bit files. Float audio is stored as 24-bit FLAC unless this is on; audio that goes over full scale always stays float."));
+                    ui.checkbox(&mut o.include_files, tr("Include SoundFonts and impulse responses"));
                     ui.checkbox(&mut o.commit, format!("Render track effects into the audio ({renders} tracks)"))
-                        .on_hover_text("Each track's effects, clip effects and MIDI instrument are rendered into its audio and taken off, so the session sounds the same where they aren't installed. Faders, pans, sends and buses stay live.");
+                        .on_hover_text(tr("Each track's effects, clip effects and MIDI instrument are rendered into its audio and taken off, so the session sounds the same where they aren't installed. Faders, pans, sends and buses stay live."));
                     ui.add_enabled_ui(o.commit, |ui| {
                         ui.horizontal(|ui| {
                             ui.add_space(20.0);
-                            ui.checkbox(&mut o.keep_originals, "Keep the original tracks too, muted");
+                            ui.checkbox(&mut o.keep_originals, tr("Keep the original tracks too, muted"));
                         });
                         ui.horizontal(|ui| {
                             ui.add_space(20.0);
                             ui.add_enabled(has_buses, egui::Checkbox::new(&mut o.bounce_buses, "Bounce each bus to a muted track after it"))
-                                .on_hover_text("What plays into each bus, through its effects, as a muted track with the bus's fader, pan and routing. Unmute it and mute the bus where the bus's effects aren't installed.");
+                                .on_hover_text(tr("What plays into each bus, through its effects, as a muted track with the bus's fader, pan and routing. Unmute it and mute the bus where the bus's effects aren't installed."));
                         });
                     });
                 });
             }
             ui.separator();
             ui.horizontal(|ui| {
-                ui.label("To:");
+                ui.label(tr("To:"));
                 ui.label(folder.display().to_string());
-                if ui.button("Choose...").clicked() {
+                if ui.button(tr("Choose...")).clicked() {
                     if let Some(f) = crate::file_dialog::FileDialog::new()
                         .set_directory(&folder)
                         .pick_folder()
@@ -1862,7 +1900,7 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
                 }
             });
             ui.label(
-                egui::RichText::new("Files of the same name there are replaced.")
+                egui::RichText::new(tr("Files of the same name there are replaced."))
                     .small()
                     .color(crate::theme::c(st.theme.text_dim)),
             );
@@ -1871,7 +1909,7 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
                 go = ui
                     .add_enabled(
                         a.any() && !busy,
-                        egui::Button::new(egui::RichText::new("Export").strong()),
+                        egui::Button::new(egui::RichText::new(tr("Export")).strong()),
                     )
                     .on_disabled_hover_text(if busy {
                         "An export is still running"
@@ -1879,7 +1917,7 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
                         "Choose something to export"
                     })
                     .clicked();
-                if ui.button("Cancel").clicked() {
+                if ui.button(tr("Cancel")).clicked() {
                     st.archive.open = false;
                 }
             });

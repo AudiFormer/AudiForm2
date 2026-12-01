@@ -5,9 +5,11 @@
 //! need no plug-in loaded (ids, reading a DLL's exports, MIDI packing).
 //!
 //! Written from public descriptions of the VST 2.4 binary interface (the
-//! `AEffect` layout, opcode numbers and event records, as documented by
-//! many open hosts); no part of Steinberg's VST 2 SDK is used or needed.
-//! Only what AudiForm 2 calls is named here.
+//! `AEffect` layout, opcode numbers and event records); no part of
+//! Steinberg's VST 2 SDK is used or needed. Only what AudiForm 2 calls is
+//! named here. Every value matches one of two open-source clean-room
+//! headers, VeSTige (LMMS) and FST (IEM), kept unmodified in
+//! `vst2-reference/` and checked by `tests/vst2_reference.rs`.
 //!
 //! VST 2 plug-ins are handed to the rest of the crate as if they were VST3
 //! classes: a class id of `56535432` ("VST2"), the plug-in's 4-character
@@ -75,7 +77,6 @@ pub mod flags {
     pub const CAN_REPLACING: i32 = 1 << 4;
     pub const PROGRAM_CHUNKS: i32 = 1 << 5;
     pub const IS_SYNTH: i32 = 1 << 8;
-    pub const NO_SOUND_IN_STOP: i32 = 1 << 9;
     pub const CAN_DOUBLE_REPLACING: i32 = 1 << 12;
 }
 
@@ -86,7 +87,6 @@ pub mod eff {
     pub const SET_PROGRAM: i32 = 2;
     pub const GET_PROGRAM: i32 = 3;
     pub const GET_PARAM_LABEL: i32 = 6;
-    pub const GET_PARAM_DISPLAY: i32 = 7;
     pub const GET_PARAM_NAME: i32 = 8;
     pub const SET_SAMPLE_RATE: i32 = 10;
     pub const SET_BLOCK_SIZE: i32 = 11;
@@ -98,7 +98,6 @@ pub mod eff {
     pub const GET_CHUNK: i32 = 23;
     pub const SET_CHUNK: i32 = 24;
     pub const PROCESS_EVENTS: i32 = 25;
-    pub const CAN_BE_AUTOMATED: i32 = 26;
     pub const GET_PLUG_CATEGORY: i32 = 35;
     pub const GET_EFFECT_NAME: i32 = 45;
     pub const GET_VENDOR_STRING: i32 = 47;
@@ -106,9 +105,6 @@ pub mod eff {
     pub const GET_VENDOR_VERSION: i32 = 49;
     pub const CAN_DO: i32 = 51;
     pub const GET_TAIL_SIZE: i32 = 52;
-    pub const GET_VST_VERSION: i32 = 58;
-    pub const EDIT_KEY_DOWN: i32 = 59;
-    pub const EDIT_KEY_UP: i32 = 60;
     pub const START_PROCESS: i32 = 71;
     pub const STOP_PROCESS: i32 = 72;
 }
@@ -148,8 +144,6 @@ pub const HOST_VERSION: isize = 2400;
 
 /// `VstEvent.type` of a MIDI event.
 pub const MIDI_TYPE: i32 = 1;
-/// `VstMidiEvent.flags`: played live.
-pub const MIDI_REALTIME: i32 = 1;
 
 /// One MIDI message for `effProcessEvents` (32 bytes).
 #[repr(C)]
@@ -324,7 +318,7 @@ impl EventBlock {
                 kind: MIDI_TYPE,
                 byte_size: std::mem::size_of::<VstMidiEvent>() as i32,
                 delta_frames: (off - at) as i32,
-                flags: MIDI_REALTIME,
+                flags: 0,
                 note_length: 0,
                 note_offset: 0,
                 midi_data: [bytes[0], bytes[1], bytes[2], 0],

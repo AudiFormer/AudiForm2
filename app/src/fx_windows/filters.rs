@@ -549,14 +549,25 @@ pub fn notch(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
             egui::Layout::right_to_left(egui::Align::Center),
             |ui| {
                 ui.add_space(6.0);
-                ui.label(RichText::new(t).size(11.0).color(c(th.text_dim)));
+                ui.label(
+                    RichText::new(crate::i18n::tr(t))
+                        .size(11.0)
+                        .color(c(th.text_dim)),
+                );
             },
         );
     };
     for row in 0..3 {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = vec2(gap, 4.0);
-            rowhead(ui, ["Frequency", "Depth", "Notch"][row]);
+            rowhead(
+                ui,
+                [
+                    crate::i18n::mark("Frequency"),
+                    crate::i18n::mark("Depth"),
+                    crate::i18n::mark("Notch"),
+                ][row],
+            );
             for (i, g, k) in &notches {
                 let on = fx.on(k[0]);
                 ui.allocate_ui_with_layout(

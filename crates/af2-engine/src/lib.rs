@@ -48,6 +48,8 @@ mod tests_mix;
 #[cfg(test)]
 mod tests_monitor;
 #[cfg(test)]
+mod tests_quiet;
+#[cfg(test)]
 mod tests_space;
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};

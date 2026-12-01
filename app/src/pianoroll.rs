@@ -35,6 +35,7 @@ use egui::{
     pos2, vec2, Align2, Color32, FontId, PointerButton, Rect, RichText, Rounding, Sense, Stroke,
 };
 
+use crate::i18n::tr;
 use crate::piano_snap::{Snap, SnapCtx};
 use crate::piano_tune;
 use crate::state::State;
@@ -262,14 +263,14 @@ fn play_typed(st: &mut State, ps: &mut PianoState, ti: usize, ci: usize) {
     }
     for (key, down) in keys {
         match typed_key(key) {
-            Some(Typed::OctaveDown) if down => ps.kb_octave = (ps.kb_octave - 1).max(-1),
-            Some(Typed::OctaveUp) if down => ps.kb_octave = (ps.kb_octave + 1).min(8),
+            Some(Typed::OctaveDown) if down => st.midi.kb_octave = (st.midi.kb_octave - 1).max(-1),
+            Some(Typed::OctaveUp) if down => st.midi.kb_octave = (st.midi.kb_octave + 1).min(8),
             Some(Typed::Note(n)) => {
                 if down {
                     if ps.typed.iter().any(|t| t.0 == key) {
                         continue;
                     }
-                    let pitch = typed_pitch(ps.kb_octave, n);
+                    let pitch = typed_pitch(st.midi.kb_octave, n);
                     // Heard at the clip's pitch, kept as played (playback
                     // transposes it the same way).
                     let shift = st.session.tracks[ti].midi[ci].pitch.round() as i32;
@@ -384,7 +385,7 @@ fn transport_row(ui: &mut egui::Ui, st: &mut State, ps: &mut PianoState, ti: usi
         if ui
             .button(mode)
             .on_hover_text(
-                "Overdub: a take adds to the notes already in the clip. Replace: it clears the notes in the stretch recorded over. Click to switch.",
+                tr("Overdub: a take adds to the notes already in the clip. Replace: it clears the notes in the stretch recorded over. Click to switch."),
             )
             .clicked()
         {
@@ -405,24 +406,24 @@ fn transport_row(ui: &mut egui::Ui, st: &mut State, ps: &mut PianoState, ti: usi
         }
         let mut m = st.session.tempo.metronome;
         if ui
-            .toggle_value(&mut m, "Click")
-            .on_hover_text("The click, while playing and recording")
+            .toggle_value(&mut m, tr("Click"))
+            .on_hover_text(tr("The click, while playing and recording"))
             .changed()
         {
             st.session.tempo.metronome = m;
             st.live_metronome();
         }
         ui.separator();
-        ui.toggle_value(&mut ps.typing_on, "Keys").on_hover_text(
+        ui.toggle_value(&mut ps.typing_on, tr("Keys")).on_hover_text(tr(
             "Play notes on the computer keyboard while the Piano Roll has the keys (click in it first): \
              Z to / and ' is one octave (sharps on S D G H J L ;), Q to ] the next (sharps on the number row and =); \
              Page Down and Page Up change the octave",
-        );
+        ));
         ui.add_enabled_ui(ps.typing_on, |ui| {
-            ui.label(RichText::new(format!("C{}", ps.kb_octave)).monospace())
-                .on_hover_text("The octave the letter keys start at: Z plays this C (Page Down / Page Up)");
+            ui.label(RichText::new(format!("C{}", st.midi.kb_octave)).monospace())
+                .on_hover_text(tr("The octave the letter keys start at: Z plays this C (Page Down / Page Up)"));
             ui.add(egui::DragValue::new(&mut ps.kb_velocity).range(1..=127).prefix("Vel "))
-                .on_hover_text("How hard typed notes play");
+                .on_hover_text(tr("How hard typed notes play"));
         });
         ui.separator();
         // The clip's pitch as three knobs: octaves, semitones and cents. It
@@ -455,13 +456,15 @@ fn clip_pitch_knobs(
     let before_oct = k[0];
     if ui
         .small_button("\u{2212}")
-        .on_hover_text("This clip an octave down")
+        .on_hover_text(tr("This clip an octave down"))
         .clicked()
     {
         k[0] = (k[0].round() - 1.0).max(-span);
     }
     let oct = ui.label(RichText::new(format!("Oct {:+}", k[0].round() as i32)).monospace());
-    let plus = ui.small_button("+").on_hover_text("This clip an octave up");
+    let plus = ui
+        .small_button("+")
+        .on_hover_text(tr("This clip an octave up"));
     if plus.clicked() {
         k[0] = (k[0].round() + 1.0).min(span);
     }
@@ -484,7 +487,7 @@ fn clip_pitch_knobs(
             |v| format!("Trans {:+}", v.round() as i32),
             th,
         )
-        .on_hover_text("Transposes this clip by semitones (double-click: none)"),
+        .on_hover_text(tr("Transposes this clip by semitones (double-click: none)")),
         dial(
             ui,
             &mut k[2],
@@ -493,7 +496,7 @@ fn clip_pitch_knobs(
             |v| format!("Fine {:+.0}c", v.round()),
             th,
         )
-        .on_hover_text("Fine-tunes this clip, in cents (double-click: none)"),
+        .on_hover_text(tr("Fine-tunes this clip, in cents (double-click: none)")),
     ];
     ps.knob_rects = [rs[0].rect, rs[1].rect];
     if rs.iter().any(|r| r.drag_started()) {
@@ -586,8 +589,6 @@ fn drum_row_h(row: f32, h: f32, n: usize) -> f32 {
     row.max((h / n.max(1) as f32).min(ROW_MAX))
 }
 
-/// The Drums view's top row pitch kept to its rows: never past the top
-/// row, and never so low that space shows under the kick (the bottom).
 /// Names track `ti`'s plug-in instrument's notes by key map `m`. One
 /// undo step.
 fn set_key_map(st: &mut State, ti: usize, m: crate::drum_roll::KeyMap) {
@@ -606,6 +607,8 @@ fn set_key_map(st: &mut State, ti: usize, m: crate::drum_roll::KeyMap) {
     st.commit_session("Key Map", before);
 }
 
+/// The Drums view's top row pitch kept to its rows: never past the top
+/// row, and never so low that space shows under the kick (the bottom).
 fn drum_top(top: f32, row: f32, h: f32, r: &crate::drum_roll::DrumRows) -> f32 {
     let shown = (h / row.max(1e-3)).floor();
     let lo = (r.bottom() + shown - 1.0).min(r.top());
@@ -883,8 +886,6 @@ pub struct PianoState {
     held: Option<u8>,
     /// The computer keyboard plays notes while the roll has the keys.
     typing_on: bool,
-    /// The octave of the bottom letter row (Z is C of it; 4: middle C).
-    kb_octave: i32,
     /// The clip pitch knobs' own positions (octaves, semitones, cents).
     pitch_knobs: [f32; 3],
     /// The session as a knob drag began (its undo step).
@@ -964,7 +965,6 @@ impl Default for PianoState {
             click_at: 0.0,
             held: None,
             typing_on: true,
-            kb_octave: 4,
             pitch_knobs: [0.0; 3],
             pitch_before: None,
             knob_rects: [Rect::NOTHING; 2],
@@ -1254,7 +1254,8 @@ fn mix(a: crate::theme::Rgb, b: crate::theme::Rgb, t: f32) -> crate::theme::Rgb 
 /// theme's text, or its background when that stands out more from the
 /// roll (so bands show on light and dark themes alike).
 fn drum_ink(th: &crate::theme::Theme) -> crate::theme::Rgb {
-    let lum = |x: crate::theme::Rgb| 0.299 * x[0] as f32 + 0.587 * x[1] as f32 + 0.114 * x[2] as f32;
+    let lum =
+        |x: crate::theme::Rgb| 0.299 * x[0] as f32 + 0.587 * x[1] as f32 + 0.114 * x[2] as f32;
     let bg = lum(th.wave_background);
     if (lum(th.text) - bg).abs() >= (lum(th.background) - bg).abs() {
         th.text
@@ -1266,9 +1267,8 @@ fn drum_ink(th: &crate::theme::Theme) -> crate::theme::Rgb {
 /// Whichever of the theme's text and background colours reads better on
 /// `fill` (a picked tab's accent, a drum name's row).
 fn ink_on(th: &crate::theme::Theme, fill: crate::theme::Rgb) -> Color32 {
-    let lum = |x: crate::theme::Rgb| {
-        0.299 * x[0] as f32 + 0.587 * x[1] as f32 + 0.114 * x[2] as f32
-    };
+    let lum =
+        |x: crate::theme::Rgb| 0.299 * x[0] as f32 + 0.587 * x[1] as f32 + 0.114 * x[2] as f32;
     let f = lum(fill);
     if (lum(th.text) - f).abs() >= (lum(th.background) - f).abs() {
         c(th.text)
@@ -1371,22 +1371,34 @@ fn lane_tabs(
     } else {
         format!("{} \u{25BE}", tab_name(ps.lane))
     };
-    let more = tab(ui, ui.id().with("piano-lane-more"), x + 4.0, &label, !shown_tab)
-        .on_hover_text("Every lane: the notes' values and all controllers");
+    let more = tab(
+        ui,
+        ui.id().with("piano-lane-more"),
+        x + 4.0,
+        &label,
+        !shown_tab,
+    )
+    .on_hover_text(tr("Every lane: the notes' values and all controllers"));
     let pid = ui.id().with("piano-lane-more-pop");
     if more.clicked() {
         ui.memory_mut(|m| m.toggle_popup(pid));
     }
-    egui::popup_below_widget(ui, pid, &more, egui::PopupCloseBehavior::CloseOnClick, |ui| {
-        ui.set_min_width(150.0);
-        lane_list(ui, ps, used);
-    });
+    egui::popup_below_widget(
+        ui,
+        pid,
+        &more,
+        egui::PopupCloseBehavior::CloseOnClick,
+        |ui| {
+            ui.set_min_width(150.0);
+            lane_list(ui, ps, used);
+        },
+    );
 }
 
 /// The lanes to pick from, each note's values first, then controllers.
 fn lane_list(ui: &mut egui::Ui, ps: &mut PianoState, used: &[u8]) {
     let (notes, ctls) = lane_choices(used);
-    ui.label(RichText::new("Each note").small().weak());
+    ui.label(RichText::new(tr("Each note")).small().weak());
     for l in notes {
         let tip = match l {
             Lane::Velocity => {
@@ -1399,10 +1411,11 @@ fn lane_list(ui: &mut egui::Ui, ps: &mut PianoState, used: &[u8]) {
             }
             _ => "Each note's place left to right: drag a stem",
         };
-        ui.selectable_value(&mut ps.lane, l, lane_name(l)).on_hover_text(tip);
+        ui.selectable_value(&mut ps.lane, l, lane_name(l))
+            .on_hover_text(tip);
     }
     ui.separator();
-    ui.label(RichText::new("Controllers").small().weak());
+    ui.label(RichText::new(tr("Controllers")).small().weak());
     for l in ctls {
         // A dot marks a controller the clip already uses.
         let mark = match l {
@@ -1417,7 +1430,7 @@ fn lane_list(ui: &mut egui::Ui, ps: &mut PianoState, used: &[u8]) {
 fn edit_menu(ui: &mut egui::Ui, ps: &PianoState) -> Option<PianoCmd> {
     let picked = !ps.sel.is_empty();
     let mut out = None;
-    ui.menu_button("Edit ▾", |ui| {
+    ui.menu_button(tr("Edit ▾"), |ui| {
         ui.set_min_width(200.0);
         let mut item = |ui: &mut egui::Ui, on: bool, label: &str, keys: &str, cmd: PianoCmd| {
             if ui
@@ -1430,17 +1443,31 @@ fn edit_menu(ui: &mut egui::Ui, ps: &PianoState) -> Option<PianoCmd> {
         };
         item(ui, picked, "Cut", "Ctrl+X", PianoCmd::Cut);
         item(ui, picked, "Copy", "Ctrl+C", PianoCmd::Copy);
-        item(ui, !ps.clipboard.is_empty(), "Paste at Playhead", "Ctrl+V", PianoCmd::Paste);
+        item(
+            ui,
+            !ps.clipboard.is_empty(),
+            "Paste at Playhead",
+            "Ctrl+V",
+            PianoCmd::Paste,
+        );
         item(ui, picked, "Duplicate", "Ctrl+D", PianoCmd::Duplicate);
         item(ui, picked, "Delete", "Del", PianoCmd::Delete);
         ui.separator();
         item(ui, true, "Select All Notes", "Ctrl+A", PianoCmd::SelectAll);
         ui.separator();
         item(ui, true, "Next Snap Value", "Ctrl+G", PianoCmd::SnapNext);
-        item(ui, true, "Previous Snap Value", "Ctrl+Shift+G", PianoCmd::SnapPrev);
+        item(
+            ui,
+            true,
+            "Previous Snap Value",
+            "Ctrl+Shift+G",
+            PianoCmd::SnapPrev,
+        );
     })
     .response
-    .on_hover_text("Cut, copy, paste, duplicate and delete notes; step the snap value");
+    .on_hover_text(tr(
+        "Cut, copy, paste, duplicate and delete notes; step the snap value",
+    ));
     out
 }
 
@@ -1634,9 +1661,12 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State, ps: &mut PianoState) {
     let th = st.theme.clone();
     let Some((ti, ci)) = st.piano_clip.and_then(|id| st.session.find_midi(id)) else {
         ui.add_space(8.0);
-        ui.label(RichText::new("No MIDI clip open.").strong());
-        ui.label(RichText::new("Double-click a MIDI clip in the Multitrack editor, or double-click an empty spot on a MIDI track to make one.").color(c(th.text_dim)));
-        if ui.button("➕ New MIDI Track with a 4-bar Clip").clicked() {
+        ui.label(RichText::new(tr("No MIDI clip open.")).strong());
+        ui.label(RichText::new(tr("Double-click a MIDI clip in the Multitrack editor, or double-click an empty spot on a MIDI track to make one.")).color(c(th.text_dim)));
+        if ui
+            .button(tr("➕ New MIDI Track with a 4-bar Clip"))
+            .clicked()
+        {
             let t = st.add_track_kind(af2_core::TrackKind::Midi);
             new_clip(st, t, 0.0);
         }
@@ -1709,13 +1739,13 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State, ps: &mut PianoState) {
         if can_switch {
             use crate::drum_roll::RollView;
             caption(ui, "VIEW");
-            ui.selectable_value(&mut view_to, RollView::Keys, "Keys")
-                .on_hover_text("Piano keys, labelled with the drums they play on a drum track");
-            ui.selectable_value(&mut view_to, RollView::Drums, "Drums")
-                .on_hover_text("The kit's drums as named rows; notes drawn as hits");
+            ui.selectable_value(&mut view_to, RollView::Keys, tr("Keys"))
+                .on_hover_text(tr("Piano keys, labelled with the drums they play on a drum track"));
+            ui.selectable_value(&mut view_to, RollView::Drums, tr("Drums"))
+                .on_hover_text(tr("The kit's drums as named rows; notes drawn as hits"));
             if view == RollView::Drums {
-                ui.checkbox(&mut ps.drums_hide, "Hide unused")
-                    .on_hover_text("Show only the drums this clip uses, and the core kit");
+                ui.checkbox(&mut ps.drums_hide, tr("Hide unused"))
+                    .on_hover_text(tr("Show only the drums this clip uses, and the core kit"));
             }
             // Which drum each key plays, for a plug-in instrument.
             let plugin = st.session.tracks[ti].instrument_plugin.is_some();
@@ -1729,20 +1759,20 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State, ps: &mut PianoState) {
                     })
                     .response
                     .on_hover_text(
-                        "How the drums are named: General MIDI, or Addictive Drums 2's own                          default map (picked for it by its name; AD2 can be set to GM                          itself). Keys off the map show their note names",
+                        tr("How the drums are named: General MIDI, or Addictive Drums 2's own                          default map (picked for it by its name; AD2 can be set to GM                          itself). Keys off the map show their note names"),
                     );
             }
             ui.separator();
         }
         caption(ui, "TOOL");
-        ui.selectable_value(&mut ps.tool, Tool::Draw, "✏ Draw")
-            .on_hover_text("Click empty space to add a note; keep the button down to move it");
-        ui.selectable_value(&mut ps.tool, Tool::Select, "⬚ Select")
+        ui.selectable_value(&mut ps.tool, Tool::Draw, tr("✏ Draw"))
+            .on_hover_text(tr("Click empty space to add a note; keep the button down to move it"));
+        ui.selectable_value(&mut ps.tool, Tool::Select, tr("⬚ Select"))
             .on_hover_text(
-                "Click a note to pick it; drag on empty space to pick every note in a box",
+                tr("Click a note to pick it; drag on empty space to pick every note in a box"),
             );
-        ui.selectable_value(&mut ps.tool, Tool::Erase, "⌫ Erase")
-            .on_hover_text("Click or drag over notes to remove them");
+        ui.selectable_value(&mut ps.tool, Tool::Erase, tr("⌫ Erase"))
+            .on_hover_text(tr("Click or drag over notes to remove them"));
         ui.separator();
         caption(ui, "SNAP");
         snap_button(ui, st, ps, &th);
@@ -1763,10 +1793,10 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State, ps: &mut PianoState) {
              or all when none are picked",
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.small_button("+").on_hover_text("Taller keys").clicked() {
+            if ui.small_button("+").on_hover_text(tr("Taller keys")).clicked() {
                 ps.row = (ps.row + 2.0).min(32.0);
             }
-            if ui.small_button("−").on_hover_text("Shorter keys").clicked() {
+            if ui.small_button("−").on_hover_text(tr("Shorter keys")).clicked() {
                 ps.row = (ps.row - 2.0).max(6.0);
             }
             caption(ui, "KEYS");
@@ -1776,7 +1806,7 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State, ps: &mut PianoState) {
                     .logarithmic(true)
                     .show_value(false),
             )
-            .on_hover_text("Time zoom (Ctrl+wheel)");
+            .on_hover_text(tr("Time zoom (Ctrl+wheel)"));
             caption(ui, "ZOOM");
         });
     });
@@ -1923,7 +1953,7 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State, ps: &mut PianoState) {
             ui.id().with("piano-ruler"),
             Sense::click_and_drag(),
         )
-        .on_hover_text("Click or drag to move the playhead");
+        .on_hover_text(tr("Click or drag to move the playhead"));
     if ruler.hovered() || ruler.dragged() {
         st.piano_hover = true;
     }
@@ -2057,7 +2087,17 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State, ps: &mut PianoState) {
             ps.top = r.top();
         }
     }
-    key_bar(ui, st, ps, &kbar, kbar_r, grid_r.height(), ti, ci, rows.as_ref());
+    key_bar(
+        ui,
+        st,
+        ps,
+        &kbar,
+        kbar_r,
+        grid_r.height(),
+        ti,
+        ci,
+        rows.as_ref(),
+    );
     if let Some(r) = &rows {
         // Scrolled and zoomed out no further than the rows go: the kick
         // is the lowest row, nothing shows past the top one.
@@ -2074,9 +2114,7 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State, ps: &mut PianoState) {
     let p_row = |y: f32| (top - ((y - grid_r.top()) / row_h).floor()).round() as i32;
     // By key: a note's row, and the key under a point.
     let y_of = |p: f32| match &rows {
-        Some(r) => r
-            .row_pitch(p as u8)
-            .map_or(-1.0e5, |v| y_of_row(v as f32)),
+        Some(r) => r.row_pitch(p as u8).map_or(-1.0e5, |v| y_of_row(v as f32)),
         None => y_of_row(p),
     };
     let p_of = |y: f32| match &rows {
@@ -2650,8 +2688,14 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State, ps: &mut PianoState) {
                         };
                         for i in along {
                             if let (Some(n), Some(o)) = (ns.get_mut(i), ps.orig.get(i)) {
-                                n.cents =
-                                    piano_tune::dragged_cents(0.0, o.cents, y0 - q.y, true, ctrl, alt);
+                                n.cents = piano_tune::dragged_cents(
+                                    0.0,
+                                    o.cents,
+                                    y0 - q.y,
+                                    true,
+                                    ctrl,
+                                    alt,
+                                );
                             }
                         }
                     } else if let Some(n) =
@@ -2664,6 +2708,9 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State, ps: &mut PianoState) {
                 NoteDrag::Control { .. } => {}
             }
         }
+    }
+    if resp.dragged() && ps.drag.is_some() {
+        st.note_dragging = true;
     }
     if resp.drag_stopped() {
         ps.drag = None;
@@ -2931,7 +2978,13 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State, ps: &mut PianoState) {
         |cents: f32| lane_r.center().y - piano_tune::lane_pos(cents) * lane_r.height() / 2.0;
     if ps.lane == Lane::Pitch {
         // None, quarter tones and semitones each way.
-        for (cents, strong) in [(0.0, true), (50.0, false), (-50.0, false), (100.0, true), (-100.0, true)] {
+        for (cents, strong) in [
+            (0.0, true),
+            (50.0, false),
+            (-50.0, false),
+            (100.0, true),
+            (-100.0, true),
+        ] {
             let y = y_of_cents(cents);
             lp.line_segment(
                 [pos2(lane_r.left(), y), pos2(lane_r.right(), y)],
@@ -3024,7 +3077,9 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State, ps: &mut PianoState) {
         let ns = &st.session.tracks[ti].midi[ci].notes;
         let shown = match ps.drag {
             Some(NoteDrag::Pitch {
-                grabbed, fine: true, ..
+                grabbed,
+                fine: true,
+                ..
             }) => grabbed,
             _ => resp
                 .hover_pos()
@@ -3195,7 +3250,11 @@ fn key_bar(
     // the Drums view each change of drum group (kicks and snares, hats,
     // toms, cymbals, percussion).
     let ticks: Vec<f32> = match rows {
-        Some(r) => r.group_starts().into_iter().map(|i| r.bottom() + i as f32).collect(),
+        Some(r) => r
+            .group_starts()
+            .into_iter()
+            .map(|i| r.bottom() + i as f32)
+            .collect(),
         None => (0..=10).map(|oct| oct as f32 * 12.0).collect(),
     };
     for k in ticks {
@@ -3320,7 +3379,10 @@ fn run_cmd(st: &mut State, ps: &mut PianoState, ti: usize, ci: usize, cmd: Piano
             };
             // On the snap (Events: a note's edge nearby).
             let edges = note_edges(&st.session.tracks[ti].midi[ci].notes, &[], clip_len);
-            let at = ps.snap.place(at, &ps.snap_cx, &edges, false, false).max(0.0);
+            let at = ps
+                .snap
+                .place(at, &ps.snap_cx, &edges, false, false)
+                .max(0.0);
             let copied = ps.clipboard.clone();
             paste_notes(st, ps, ti, ci, &copied, at, "Paste notes");
         }
@@ -3370,13 +3432,7 @@ fn paste_notes(
     }
 }
 
-fn tools_row(
-    ui: &mut egui::Ui,
-    st: &mut State,
-    ps: &mut PianoState,
-    ti: usize,
-    ci: usize,
-) {
+fn tools_row(ui: &mut egui::Ui, st: &mut State, ps: &mut PianoState, ti: usize, ci: usize) {
     let sel = ps.sel.clone();
     let on = if sel.is_empty() {
         "all notes"
@@ -3384,10 +3440,10 @@ fn tools_row(
         "picked notes"
     };
     ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new("Velocity").strong());
+        ui.label(RichText::new(tr("Velocity")).strong());
         ui.add(egui::DragValue::new(&mut ps.vel_set).range(1..=127));
         if ui
-            .button("Set")
+            .button(tr("Set"))
             .on_hover_text(format!("On the {on}"))
             .clicked()
         {
@@ -3402,8 +3458,10 @@ fn tools_row(
                 .suffix(" %"),
         );
         if ui
-            .button("Scale")
-            .on_hover_text("Harder (over 100%) or softer (under), keeping the differences")
+            .button(tr("Scale"))
+            .on_hover_text(tr(
+                "Harder (over 100%) or softer (under), keeping the differences",
+            ))
             .clicked()
         {
             let k = ps.vel_scale;
@@ -3413,7 +3471,7 @@ fn tools_row(
         }
         ui.label("±");
         ui.add(egui::DragValue::new(&mut ps.vel_rand).range(1.0..=127.0));
-        if ui.button("Randomize").clicked() {
+        if ui.button(tr("Randomize")).clicked() {
             let r = ps.vel_rand;
             let rng = &mut ps.rng;
             apply(st, ti, ci, &sel, "Randomize velocity", |ns, idx| {
@@ -3421,16 +3479,16 @@ fn tools_row(
             });
         }
         ui.separator();
-        ui.label(RichText::new("Pan").strong());
+        ui.label(RichText::new(tr("Pan")).strong());
         let mut pan = ps.pan_set * 100.0;
         if ui
             .add(egui::DragValue::new(&mut pan).range(-100.0..=100.0))
-            .on_hover_text("-100 is left, 0 the centre, 100 right")
+            .on_hover_text(tr("-100 is left, 0 the centre, 100 right"))
             .changed()
         {
             ps.pan_set = pan / 100.0;
         }
-        if ui.button("Set").clicked() {
+        if ui.button(tr("Set")).clicked() {
             let v = ps.pan_set;
             apply(st, ti, ci, &sel, "Set pan", |ns, idx| {
                 ops::set_pan(ns, idx, v)
@@ -3442,7 +3500,7 @@ fn tools_row(
                 .range(1.0..=100.0)
                 .suffix(" %"),
         );
-        if ui.button("Randomize").clicked() {
+        if ui.button(tr("Randomize")).clicked() {
             let r = ps.pan_rand / 100.0;
             let rng = &mut ps.rng;
             apply(st, ti, ci, &sel, "Randomize pan", |ns, idx| {
@@ -3450,7 +3508,7 @@ fn tools_row(
             });
         }
         ui.separator();
-        ui.label(RichText::new("Pitch").strong());
+        ui.label(RichText::new(tr("Pitch")).strong());
         ui.add(
             egui::DragValue::new(&mut ps.cents_set)
                 .range(-af2_core::midi::NOTE_CENTS_MAX..=af2_core::midi::NOTE_CENTS_MAX)
@@ -3458,8 +3516,10 @@ fn tools_row(
                 .max_decimals(1)
                 .suffix(" ct"),
         )
-        .on_hover_text("Tuning in cents off the key (100 a semitone, fractions allowed)");
-        if ui.button("Set").clicked() {
+        .on_hover_text(tr(
+            "Tuning in cents off the key (100 a semitone, fractions allowed)",
+        ));
+        if ui.button(tr("Set")).clicked() {
             let v = ps.cents_set;
             apply(st, ti, ci, &sel, "Set note pitch", |ns, idx| {
                 ops::set_cents(ns, idx, v)
@@ -3472,7 +3532,7 @@ fn tools_row(
                 .max_decimals(1)
                 .suffix(" ct"),
         );
-        if ui.button("Randomize").clicked() {
+        if ui.button(tr("Randomize")).clicked() {
             let r = ps.cents_rand;
             let rng = &mut ps.rng;
             apply(st, ti, ci, &sel, "Randomize note pitch", |ns, idx| {
@@ -3480,7 +3540,7 @@ fn tools_row(
             });
         }
         ui.separator();
-        ui.label(RichText::new("Channel").strong());
+        ui.label(RichText::new(tr("Channel")).strong());
         if ui
             .button(format!("Move to Channel {}", ps.channel + 1))
             .on_hover_text(format!("Puts the {on} on the channel picked above"))
@@ -3504,7 +3564,7 @@ fn quantize_row(
 ) {
     let sel = ps.sel.clone();
     ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new("Quantize").strong());
+        ui.label(RichText::new(tr("Quantize")).strong());
         grid_combo(ui, "quantize-grid", &mut ps.quant_grid);
         let mut strength = ps.quant.strength * 100.0;
         ui.add(
@@ -3521,9 +3581,11 @@ fn quantize_row(
                 .suffix(" %")
                 .prefix("Swing "),
         )
-        .on_hover_text("Delays every second grid line; 100% is the triplet feel");
+        .on_hover_text(tr(
+            "Delays every second grid line; 100% is the triplet feel",
+        ));
         ps.quant.swing = swing / 100.0;
-        ui.checkbox(&mut ps.quant.starts, "Starts");
+        ui.checkbox(&mut ps.quant.starts, tr("Starts"));
         egui::ComboBox::from_id_salt("quantize-ends")
             .selected_text(match ps.quant.ends {
                 Ends::Keep => "Ends: keep length",
@@ -3531,9 +3593,9 @@ fn quantize_row(
                 Ends::Length => "Lengths: whole steps",
             })
             .show_ui(ui, |ui| {
-                ui.selectable_value(&mut ps.quant.ends, Ends::Keep, "Ends: keep length");
-                ui.selectable_value(&mut ps.quant.ends, Ends::End, "Ends: to the grid");
-                ui.selectable_value(&mut ps.quant.ends, Ends::Length, "Lengths: whole steps");
+                ui.selectable_value(&mut ps.quant.ends, Ends::Keep, tr("Ends: keep length"));
+                ui.selectable_value(&mut ps.quant.ends, Ends::End, tr("Ends: to the grid"));
+                ui.selectable_value(&mut ps.quant.ends, Ends::Length, tr("Lengths: whole steps"));
             });
         let what = if sel.is_empty() {
             "Quantize Clip"
@@ -3551,7 +3613,7 @@ fn quantize_row(
             });
         }
         ui.separator();
-        ui.label(RichText::new("Humanize").strong());
+        ui.label(RichText::new(tr("Humanize")).strong());
         ui.label("±");
         ui.add(
             egui::DragValue::new(&mut ps.stray_ms)
@@ -3559,10 +3621,10 @@ fn quantize_row(
                 .suffix(" ms"),
         );
         if ui
-            .button("Humanize")
-            .on_hover_text(
+            .button(tr("Humanize"))
+            .on_hover_text(tr(
                 "Moves each start a little earlier or later at random, up to the amount set",
-            )
+            ))
             .clicked()
         {
             let clip_start = st.session.tracks[ti].midi[ci].start;
@@ -3899,10 +3961,31 @@ mod key_zoom_tests {
         st.piano_keys = vec![(egui::Key::Z, false), (egui::Key::PageUp, true)];
         play_typed(&mut st, &mut ps, ti, ci);
         assert_eq!(ps.typed.iter().map(|t| t.1).collect::<Vec<_>>(), vec![76]);
-        assert_eq!(ps.kb_octave, 5);
+        assert_eq!(st.midi.kb_octave, 5);
         ps.focused = false;
         play_typed(&mut st, &mut ps, ti, ci);
         assert!(ps.typed.is_empty());
+    }
+
+    #[test]
+    fn the_multitrack_keys_and_the_roll_share_one_octave() {
+        let (mut st, mut ps) = piano_state();
+        let (ti, ci) = st.session.find_midi(st.piano_clip.unwrap()).unwrap();
+        // Page Down twice while the Multitrack has the keys (the clip
+        // selected there)...
+        st.mode = crate::state::Mode::Multitrack;
+        st.selected_clip = st.piano_clip;
+        st.session_keys(
+            vec![(egui::Key::PageDown, true), (egui::Key::PageDown, true)],
+            true,
+        );
+        st.session_keys(vec![], false);
+        assert_eq!(st.midi.kb_octave, 2);
+        // ...and Z in the roll plays C2, not middle C.
+        ps.focused = true;
+        st.piano_keys = vec![(egui::Key::Z, true)];
+        play_typed(&mut st, &mut ps, ti, ci);
+        assert_eq!(ps.typed.iter().map(|t| t.1).collect::<Vec<_>>(), vec![36]);
     }
 
     #[test]
@@ -4281,7 +4364,7 @@ mod key_zoom_tests {
         ps.typing_on = true;
         st.piano_keys = vec![(PageDown, true); 12];
         play_typed(&mut st, &mut ps, ti, ci);
-        assert_eq!(ps.kb_octave, -1);
+        assert_eq!(st.midi.kb_octave, -1);
         st.piano_keys = vec![(Z, true)];
         play_typed(&mut st, &mut ps, ti, ci);
         assert_eq!(ps.typed.last().map(|t| t.1), Some(0), "the lowest C");
@@ -4289,7 +4372,7 @@ mod key_zoom_tests {
         play_typed(&mut st, &mut ps, ti, ci);
         st.piano_keys = vec![(PageUp, true); 20];
         play_typed(&mut st, &mut ps, ti, ci);
-        assert_eq!(ps.kb_octave, 8);
+        assert_eq!(st.midi.kb_octave, 8);
         st.piano_keys = vec![(CloseBracket, true)];
         play_typed(&mut st, &mut ps, ti, ci);
         assert_eq!(
@@ -4647,7 +4730,14 @@ mod pitch_and_snap_tests {
         assert_eq!(notes(&st)[0].cents, -50.0);
         // Shift: fine, a tenth of a cent a point from where it was.
         let a = stem(&ps, 1.0, -50.0);
-        drag(&ctx, &mut st, &mut ps, a, a - vec2(0.0, 15.0), Modifiers::SHIFT);
+        drag(
+            &ctx,
+            &mut st,
+            &mut ps,
+            a,
+            a - vec2(0.0, 15.0),
+            Modifiers::SHIFT,
+        );
         assert_eq!(notes(&st)[0].cents, -48.5);
         // Each drag is one undo step.
         st.undo();
@@ -4671,9 +4761,27 @@ mod pitch_and_snap_tests {
             pressed,
             modifiers: Modifiers::NONE,
         };
-        frame(&ctx, &mut st, &mut ps, vec![Event::PointerMoved(at)], Modifiers::NONE);
-        frame(&ctx, &mut st, &mut ps, vec![b(true), b(false)], Modifiers::NONE);
-        frame(&ctx, &mut st, &mut ps, vec![b(true), b(false)], Modifiers::NONE);
+        frame(
+            &ctx,
+            &mut st,
+            &mut ps,
+            vec![Event::PointerMoved(at)],
+            Modifiers::NONE,
+        );
+        frame(
+            &ctx,
+            &mut st,
+            &mut ps,
+            vec![b(true), b(false)],
+            Modifiers::NONE,
+        );
+        frame(
+            &ctx,
+            &mut st,
+            &mut ps,
+            vec![b(true), b(false)],
+            Modifiers::NONE,
+        );
         frame(&ctx, &mut st, &mut ps, vec![], Modifiers::NONE);
         assert_eq!(notes(&st)[1].cents, 0.0);
         assert_eq!(notes(&st)[0].cents, 100.0);
@@ -4720,7 +4828,14 @@ mod pitch_and_snap_tests {
         };
         let vel = |st: &State| notes(st).iter().map(|n| n.velocity).collect::<Vec<_>>();
         // Nothing picked: every note of the chord follows.
-        drag(&ctx, &mut st, &mut ps, at(1.0, 0.75), at(1.0, 0.25), Modifiers::NONE);
+        drag(
+            &ctx,
+            &mut st,
+            &mut ps,
+            at(1.0, 0.75),
+            at(1.0, 0.25),
+            Modifiers::NONE,
+        );
         let v = vel(&st);
         assert!(v[0] < 50 && v[0] == v[1] && v[1] == v[2], "{v:?}");
         assert_eq!(v[3], 100, "the lone note is untouched");
@@ -4728,13 +4843,27 @@ mod pitch_and_snap_tests {
         assert_eq!(vel(&st), vec![100; 4], "one undo step");
         // Two of the chord picked: only those change.
         ps.sel = vec![0, 2];
-        drag(&ctx, &mut st, &mut ps, at(1.0, 0.75), at(1.0, 0.25), Modifiers::NONE);
+        drag(
+            &ctx,
+            &mut st,
+            &mut ps,
+            at(1.0, 0.75),
+            at(1.0, 0.25),
+            Modifiers::NONE,
+        );
         let v = vel(&st);
         assert!(v[0] < 50 && v[0] == v[2], "{v:?}");
         assert_eq!((v[1], v[3]), (100, 100), "{v:?}");
         // Picked notes elsewhere: a drag over an unpicked stack sets nothing.
         ps.sel = vec![3];
-        drag(&ctx, &mut st, &mut ps, at(1.0, 0.9), at(1.0, 0.9), Modifiers::NONE);
+        drag(
+            &ctx,
+            &mut st,
+            &mut ps,
+            at(1.0, 0.9),
+            at(1.0, 0.9),
+            Modifiers::NONE,
+        );
         assert_eq!(vel(&st)[1], 100);
     }
 
@@ -4770,14 +4899,23 @@ mod pitch_and_snap_tests {
         let ctx = egui::Context::default();
         frame(&ctx, &mut st, &mut ps, vec![], Modifiers::NONE);
         frame(&ctx, &mut st, &mut ps, vec![], Modifiers::NONE);
-        let at = pos2(ps.lane_r.left() + 10.0, ps.lane_r.top() - TABS_H / 2.0 + 1.0);
+        let at = pos2(
+            ps.lane_r.left() + 10.0,
+            ps.lane_r.top() - TABS_H / 2.0 + 1.0,
+        );
         let b = |pressed| Event::PointerButton {
             pos: at,
             button: PointerButton::Primary,
             pressed,
             modifiers: Modifiers::NONE,
         };
-        frame(&ctx, &mut st, &mut ps, vec![Event::PointerMoved(at)], Modifiers::NONE);
+        frame(
+            &ctx,
+            &mut st,
+            &mut ps,
+            vec![Event::PointerMoved(at)],
+            Modifiers::NONE,
+        );
         frame(&ctx, &mut st, &mut ps, vec![b(true)], Modifiers::NONE);
         frame(&ctx, &mut st, &mut ps, vec![b(false)], Modifiers::NONE);
         frame(&ctx, &mut st, &mut ps, vec![], Modifiers::NONE);
@@ -4874,7 +5012,11 @@ mod pitch_and_snap_tests {
             frame(&ctx, &mut st, &mut ps, vec![b(false)], mods);
             let n = notes(&st);
             assert_eq!(n.len(), 1, "{snap:?}");
-            assert!((n[0].start - want).abs() < 0.02, "{snap:?} alt {alt}: {}", n[0].start);
+            assert!(
+                (n[0].start - want).abs() < 0.02,
+                "{snap:?} alt {alt}: {}",
+                n[0].start
+            );
         }
     }
 
@@ -4890,7 +5032,14 @@ mod pitch_and_snap_tests {
         frame(&ctx, &mut st, &mut ps, vec![], Modifiers::NONE);
         // Grab its middle and move it back to about 1.8.
         let a = at(&ps, 3.5, 72);
-        drag(&ctx, &mut st, &mut ps, a, a - vec2(1.2 * 80.0, 0.0), Modifiers::NONE);
+        drag(
+            &ctx,
+            &mut st,
+            &mut ps,
+            a,
+            a - vec2(1.2 * 80.0, 0.0),
+            Modifiers::NONE,
+        );
         assert_eq!(notes(&st)[1].start, 1.75);
         // Paste at a spot clicked (the playhead outside the clip) with
         // Beat: on the nearest beat.
@@ -5008,7 +5157,11 @@ mod drum_view_tests {
         // row in view, nothing below it.
         let q = pos2(g.right() + KBAR_W / 2.0, g.bottom() - 1.0);
         click(&ctx, &mut st, &mut ps, q);
-        assert_eq!(ps.top, rows.bottom() + shown - 1.0, "bottom row is the kick");
+        assert_eq!(
+            ps.top,
+            rows.bottom() + shown - 1.0,
+            "bottom row is the kick"
+        );
         // A click at the very top: the top row at the top, no further.
         let q = pos2(g.right() + KBAR_W / 2.0, g.top() + 1.0);
         click(&ctx, &mut st, &mut ps, q);
@@ -5016,8 +5169,15 @@ mod drum_view_tests {
         // Zoomed out, no more rows show than there are.
         ps.row = ROW_MIN;
         frame(&ctx, &mut st, &mut ps, vec![]);
-        assert!(ps.row >= (h / rows.len() as f32).min(ROW_MAX) - 1e-3, "{}", ps.row);
-        assert_eq!(rows.bottom(), drum_top(0.0, ps.row, h, &rows) + 1.0 - (h / ps.row).floor());
+        assert!(
+            ps.row >= (h / rows.len() as f32).min(ROW_MAX) - 1e-3,
+            "{}",
+            ps.row
+        );
+        assert_eq!(
+            rows.bottom(),
+            drum_top(0.0, ps.row, h, &rows) + 1.0 - (h / ps.row).floor()
+        );
     }
 
     #[test]

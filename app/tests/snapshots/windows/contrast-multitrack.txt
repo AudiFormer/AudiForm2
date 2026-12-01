@@ -1,0 +1,21 @@
+# Texts under 3:1 contrast, known (see docs/snapshots.md). Written by
+# AF2_SNAPSHOT_UPDATE=1; a fixed one drops out of the list.
+## Left as they are, by design:
+## - Grey Desktop '95, the panels' title bars (Files, Effects, History, Levels, Phase Wheel,
+##   3D Space, Range, "... - Editor"): light grey words on the dark grey bar of a window
+##   that is not focused, exactly as Windows 95 drew them (about 2.3-2.5:1). The focused
+##   window's navy bar is the one meant to be read.
+## - Mall Pastel '95, the Japanese footer at the right of the status bar: a decorative
+##   neon sign; it says nothing the rest of the window doesn't.
+## - Mall Pastel '95, the Effects panel's "Apply" (Waveform editor, empty rack): the
+##   button is disabled, and egui fades a disabled control toward the panel colour
+##   (WCAG exempts inactive controls). Enabled, its words read 5:1 on the accent.
+multitrack-grey-desktop-95	3D Space
+multitrack-grey-desktop-95	Effects
+multitrack-grey-desktop-95	Files
+multitrack-grey-desktop-95	History
+multitrack-grey-desktop-95	Levels
+multitrack-grey-desktop-95	Phase Wheel
+multitrack-grey-desktop-95	Range
+multitrack-grey-desktop-95	Untitled Session - Editor
+multitrack-mall-pastel-95	ショッピングモール ・ ａｅｓｔｈｅｔｉｃ

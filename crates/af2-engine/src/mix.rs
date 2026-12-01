@@ -237,6 +237,7 @@ fn clip_plug_lanes(c: &af2_core::Clip) -> Vec<PlugLane> {
                 points: lane.points.clone(),
                 last: f64::NAN,
                 live: false,
+                fine: false,
             })
         })
         .collect()
@@ -488,9 +489,61 @@ struct PlugLane {
     /// The value last sent (NaN: none yet).
     last: f64,
     live: bool,
+    /// A native plug-in's control: changes go at their own frame in the
+    /// block (see [`PlugLane::each`]), not once per block.
+    fine: bool,
 }
 
+/// How often (frames) a native plug-in hears a ramping lane move.
+const FINE_STEP: usize = 32;
+
 impl PlugLane {
+    /// The lane's changes over the block of `n` frames from `t0`: its
+    /// value every [`FINE_STEP`] frames and at each of its points, each
+    /// handed to `f` with its frame when it differs from the one last
+    /// sent. No allocation.
+    fn each(&mut self, t0: f64, dt: f64, n: usize, mut f: impl FnMut(u32, f64)) {
+        if self.live || self.points.is_empty() || n == 0 {
+            return;
+        }
+        // The first frame at or after time `t`.
+        let frame = |t: f64| (((t - t0) / dt - 1e-9).ceil().max(0.0) as usize).min(n);
+        let t1 = t0 + dt * n as f64;
+        let mut k = self.points.partition_point(|p| p.time < t0);
+        let mut grid = 0usize;
+        loop {
+            let pt = self
+                .points
+                .get(k)
+                .filter(|p| p.time < t1)
+                .map(|p| (frame(p.time), p.time));
+            // The frame, and the time to read the lane at (a point's own
+            // time, so rounding never reads just before it).
+            let (at, t) = match pt {
+                Some((x, pt)) if x <= grid || grid >= n => {
+                    k += 1;
+                    (x, pt.max(t0 + dt * x as f64))
+                }
+                _ if grid < n => {
+                    let g = grid;
+                    grid += FINE_STEP;
+                    (g, t0 + dt * g as f64)
+                }
+                _ => break,
+            };
+            if at >= n {
+                continue;
+            }
+            if let Some(v) = af2_core::automation::value_at(&self.points, t) {
+                let v = v.clamp(0.0, 1.0);
+                if (v - self.last).abs() > 1e-7 || self.last.is_nan() {
+                    self.last = v;
+                    f(at as u32, v);
+                }
+            }
+        }
+    }
+
     /// The lane's value at `t` when it differs from the one last sent.
     /// No allocation.
     fn next(&mut self, t: f64) -> Option<f64> {
@@ -747,6 +800,8 @@ pub struct Mix {
     pub metronome: bool,
     /// The tempo map's stretches, for the click.
     pub click: Vec<af2_core::midi::Segment>,
+    /// The tempo map, for plug-ins' transport.
+    tempo: af2_core::midi::Tempo,
     /// How late the whole mix is (frames); sources are read this far
     /// ahead.
     pub lead: usize,
@@ -958,10 +1013,17 @@ fn run_chain(t: &mut MixTrack, tracks: TrackPtr, n: usize, tin: f64, dt: f64) {
             *y = m;
         }
     }
+    chain.transport = chain.transport.at(tin);
     if let Some(a) = auto.as_deref_mut() {
         a.rack.apply(chain, tin);
         for p in &mut a.plug {
-            if let (Some(si), Some(v)) = (p.slot, p.next(tin)) {
+            let Some(si) = p.slot else {
+                continue;
+            };
+            if p.fine {
+                let id = p.id;
+                p.each(tin, dt, n, |at, v| chain.set_plugin_param_at(si, id, v, at));
+            } else if let Some(v) = p.next(tin) {
                 chain.set_plugin_param(si, p.id, v);
             }
         }
@@ -1041,11 +1103,15 @@ fn render_source(
         // Instrument lanes, at the notes' own time.
         if let Some(a) = t.auto.as_deref_mut() {
             for lane in a.plug.iter_mut().filter(|l| l.slot.is_none()) {
-                if let Some(v) = lane.next(ts) {
+                if lane.fine {
+                    let (id, inst) = (lane.id, &mut p.inst);
+                    lane.each(ts, dt, n, |at, v| inst.set_plugin_param_at(id, v, at));
+                } else if let Some(v) = lane.next(ts) {
                     p.inst.set_plugin_param(lane.id, v);
                 }
             }
         }
+        p.inst.set_transport(&t.chain.transport.at(ts));
         p.render(ts, dt, &mut t.l[..n], &mut t.r[..n]);
     }
     let MixTrack { clips, l, r, .. } = &mut *t;
@@ -1520,12 +1586,17 @@ fn strip_auto(t: &af2_core::Track) -> Option<Box<StripAuto>> {
                 // A plug-in control (`param` is its VST3 id): the
                 // instrument's or a chain plug-in's.
                 if let Some(slot) = plug_slot(t, slot) {
+                    let effect = match slot {
+                        Some(i) => t.chain.get(i).map(|s| s.effect.as_str()),
+                        None => t.instrument_plugin.as_ref().map(|s| s.effect.as_str()),
+                    };
                     a.plug.push(PlugLane {
                         slot,
                         id: *param as u32,
                         points: lane.points.clone(),
                         last: f64::NAN,
                         live: false,
+                        fine: effect.is_some_and(af2_core::plugin::is_native),
                     });
                     continue;
                 }
@@ -1796,6 +1867,7 @@ pub fn build(
         space: space_mix,
         metronome: session.tempo.metronome,
         click: session.tempo.segments().collect(),
+        tempo: session.tempo.clone(),
         lead,
         master_in,
         steer_lead,
@@ -2376,6 +2448,21 @@ impl Mix {
         }
     }
 
+    /// Where the session is at source time `ts`, for plug-ins. No
+    /// allocation.
+    fn transport(&self, ts: f64, playing: bool) -> af2_dsp::live::Transport {
+        let seg = self.tempo.seg_at_secs(ts.max(0.0));
+        let beats = seg.beats_at(ts);
+        af2_dsp::live::Transport {
+            tempo: seg.bpm_at(beats),
+            seconds: ts,
+            beats,
+            playing,
+            sig_num: seg.beats_per_bar,
+            sig_den: seg.beat_unit,
+        }
+    }
+
     /// Renders `n` frames (n <= BLOCK) from `t0` into `out`, interleaved
     /// with `out_channels` channels: 2 for listening, or the bed's own
     /// channel count for a multichannel export (`bed_out`).
@@ -2416,12 +2503,15 @@ impl Mix {
             sp.bed[..n * sp.channels].fill(0.0);
         }
         self.space_begin(t0 + dt * n as f64 * 0.5, n);
+        let transport = self.transport(ts, sources);
         for t in &mut self.tracks {
             if t.is_bus {
                 t.l[..n].fill(0.0);
                 t.r[..n].fill(0.0);
             }
+            t.chain.transport = transport;
         }
+        self.master_chain.transport = transport.at(ts - dt * self.master_in as f64);
         // Every strip's own work (its clips or notes and its effect chain)
         // is independent of the others in its level, so it is spread over
         // the engine's threads. Sends and outputs, which add into shared

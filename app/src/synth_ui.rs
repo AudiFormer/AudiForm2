@@ -18,6 +18,7 @@ use af2_core::synth_model::{
     FilterKind, FilterType, LfoShape, SynthModel, VoiceMode, MAX_UNISON, MAX_VOICES,
 };
 
+use crate::i18n::tr;
 use crate::state::State;
 use crate::theme::{c, ca, lerp, Theme};
 use crate::widgets;
@@ -88,7 +89,7 @@ pub fn window(ctx: &egui::Context, st: &mut State) {
             if font {
                 ui.label(
                     RichText::new(
-                        "This track plays a SoundFont. Pick the built-in synth as its instrument to shape it here.",
+                        tr("This track plays a SoundFont. Pick the built-in synth as its instrument to shape it here."),
                     )
                     .color(c(th.text_dim)),
                 );
@@ -206,7 +207,7 @@ fn model_group(m: SynthModel) -> &'static str {
 fn model_row(ui: &mut egui::Ui, th: &Theme, inst: &mut Instrument, ed: &mut Edit) {
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new("MODEL")
+            RichText::new(tr("MODEL"))
                 .size(12.0)
                 .strong()
                 .extra_letter_spacing(2.0)
@@ -234,9 +235,9 @@ fn model_row(ui: &mut egui::Ui, th: &Theme, inst: &mut Instrument, ed: &mut Edit
             ed.done = true;
         }
         if inst.model_edited() {
-            ui.label(RichText::new("edited").italics().color(c(th.text_dim)));
+            ui.label(RichText::new(tr("edited")).italics().color(c(th.text_dim)));
             if ui
-                .small_button("Revert")
+                .small_button(tr("Revert"))
                 .on_hover_text(format!("Back to {} as it comes", cur.name()))
                 .clicked()
             {
@@ -322,7 +323,7 @@ fn section(
                                 );
                             }
                             ui.label(
-                                RichText::new(title.to_uppercase())
+                                RichText::new(tr(title).to_uppercase())
                                     .size(11.0)
                                     .strong()
                                     .extra_letter_spacing(2.0)
@@ -385,7 +386,12 @@ fn caption_line(ui: &mut egui::Ui, th: &Theme, t: &str) {
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
             ui.set_min_height(SEG_H);
-            ui.label(RichText::new(t).size(10.5).italics().color(c(th.text_dim)));
+            ui.label(
+                RichText::new(tr(t))
+                    .size(10.5)
+                    .italics()
+                    .color(c(th.text_dim)),
+            );
         },
     );
 }
@@ -414,7 +420,7 @@ fn knob(
         f64::from(default),
         log,
         KNOB,
-        label,
+        tr(label),
         &[],
         fmt,
     );
@@ -518,18 +524,18 @@ fn steps<T: Copy + PartialEq>(
 }
 
 const WAVES: [(Wave, &str); 5] = [
-    (Wave::Sine, "Sine"),
-    (Wave::Triangle, "Tri"),
-    (Wave::Saw, "Saw"),
-    (Wave::Square, "Square"),
-    (Wave::Pulse, "Pulse"),
+    (Wave::Sine, crate::i18n::mark("Sine")),
+    (Wave::Triangle, crate::i18n::mark("Tri")),
+    (Wave::Saw, crate::i18n::mark("Saw")),
+    (Wave::Square, crate::i18n::mark("Square")),
+    (Wave::Pulse, crate::i18n::mark("Pulse")),
 ];
 
 /// A row's name in the accent colour, `w` wide.
 fn row_label(ui: &mut egui::Ui, th: &Theme, t: &str, w: f32, h: f32) {
     ui.add_sized(
         vec2(w, h),
-        egui::Label::new(RichText::new(t).size(11.0).strong().color(c(th.accent))),
+        egui::Label::new(RichText::new(tr(t)).size(11.0).strong().color(c(th.accent))),
     );
 }
 
@@ -608,11 +614,11 @@ fn oscillators(
             let mut w = inst.ext.osc2_wave;
             let items: [(Option<Wave>, &str); 6] = [
                 (None, "Same"),
-                (Some(Wave::Sine), "Sine"),
-                (Some(Wave::Triangle), "Tri"),
-                (Some(Wave::Saw), "Saw"),
-                (Some(Wave::Square), "Square"),
-                (Some(Wave::Pulse), "Pulse"),
+                (Some(Wave::Sine), crate::i18n::mark("Sine")),
+                (Some(Wave::Triangle), crate::i18n::mark("Tri")),
+                (Some(Wave::Saw), crate::i18n::mark("Saw")),
+                (Some(Wave::Square), crate::i18n::mark("Square")),
+                (Some(Wave::Pulse), crate::i18n::mark("Pulse")),
             ];
             steps(ui, ed, &mut w, &items, &["The same wave as oscillator 1"]);
             inst.ext.osc2_wave = w;
@@ -691,7 +697,7 @@ fn tone(ui: &mut egui::Ui, inst: &mut Instrument, ed: &mut Edit, iw: f32, kh: f3
         });
         cell_mid(ui, cw, kh, 20.0, |ui| {
             let r = widgets::switch(ui, &mut x.sync, "Sync")
-                .on_hover_text("Oscillator 2 restarts with every cycle of oscillator 1");
+                .on_hover_text(tr("Oscillator 2 restarts with every cycle of oscillator 1"));
             if r.changed() {
                 ed.changed = true;
                 ed.done = true;
@@ -760,9 +766,9 @@ fn filter(ui: &mut egui::Ui, th: &Theme, inst: &mut Instrument, ed: &mut Edit, i
             ed,
             &mut inst.ext.filter_type,
             &[
-                (FilterType::LowPass, "Low-pass"),
-                (FilterType::HighPass, "High-pass"),
-                (FilterType::BandPass, "Band-pass"),
+                (FilterType::LowPass, crate::i18n::mark("Low-pass")),
+                (FilterType::HighPass, crate::i18n::mark("High-pass")),
+                (FilterType::BandPass, crate::i18n::mark("Band-pass")),
             ],
             &[],
         );
@@ -958,7 +964,7 @@ fn amp(ui: &mut egui::Ui, th: &Theme, inst: &mut Instrument, ed: &mut Edit, iw: 
         });
         cell_mid(ui, cw, kh, 28.0, |ui| {
             ui.label(
-                RichText::new("loud notes\n(vel 100+)")
+                RichText::new(tr("loud notes\n(vel 100+)"))
                     .size(10.0)
                     .color(c(th.text_dim)),
             );
@@ -1112,11 +1118,11 @@ fn lfo(ui: &mut egui::Ui, inst: &mut Instrument, ed: &mut Edit, iw: f32, _kh: f3
         ed,
         &mut x.lfo_shape,
         &[
-            (LfoShape::Sine, "Sine"),
-            (LfoShape::Triangle, "Tri"),
-            (LfoShape::Square, "Square"),
-            (LfoShape::Saw, "Saw"),
-            (LfoShape::SampleHold, "S&H"),
+            (LfoShape::Sine, crate::i18n::mark("Sine")),
+            (LfoShape::Triangle, crate::i18n::mark("Tri")),
+            (LfoShape::Square, crate::i18n::mark("Square")),
+            (LfoShape::Saw, crate::i18n::mark("Saw")),
+            (LfoShape::SampleHold, crate::i18n::mark("S&H")),
         ],
         &[
             "",
@@ -1236,9 +1242,9 @@ fn voice(ui: &mut egui::Ui, inst: &mut Instrument, ed: &mut Edit, iw: f32, _kh: 
         ed,
         &mut x.mode,
         &[
-            (VoiceMode::Poly, "Poly"),
-            (VoiceMode::Mono, "Mono"),
-            (VoiceMode::Legato, "Legato"),
+            (VoiceMode::Poly, crate::i18n::mark("Poly")),
+            (VoiceMode::Mono, crate::i18n::mark("Mono")),
+            (VoiceMode::Legato, crate::i18n::mark("Legato")),
         ],
         &[
             "Every note its own voice",

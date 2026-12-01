@@ -9,6 +9,7 @@
 use af2_dsp::loudness::LiveLoudness;
 use egui::{pos2, vec2, RichText, Stroke};
 
+use crate::i18n::tr;
 use crate::state::State;
 use crate::theme::c;
 
@@ -115,8 +116,8 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State) {
                 }
             });
         if ui
-            .button("Reset")
-            .on_hover_text("Start the integrated reading, range and peak again")
+            .button(tr("Reset"))
+            .on_hover_text(tr("Start the integrated reading, range and peak again"))
             .clicked()
         {
             m.reset();
@@ -135,7 +136,11 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State) {
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
-            ui.label(RichText::new("INTEGRATED").size(10.0).color(c(th.text_dim)));
+            ui.label(
+                RichText::new(tr("INTEGRATED"))
+                    .size(10.0)
+                    .color(c(th.text_dim)),
+            );
             ui.label(
                 RichText::new(show(int))
                     .size(30.0)

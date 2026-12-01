@@ -9,6 +9,55 @@
 
 use std::path::{Path, PathBuf};
 
+/// The main window, as the owner native dialogs are given.
+struct Owner {
+    #[cfg(windows)]
+    hwnd: std::num::NonZeroIsize,
+}
+
+impl Owner {
+    #[cfg(windows)]
+    fn main() -> Option<Owner> {
+        std::num::NonZeroIsize::new(crate::app_icon::main_hwnd()).map(|hwnd| Owner { hwnd })
+    }
+
+    #[cfg(not(windows))]
+    fn main() -> Option<Owner> {
+        None
+    }
+}
+
+impl raw_window_handle::HasWindowHandle for Owner {
+    fn window_handle(
+        &self,
+    ) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
+        #[cfg(windows)]
+        {
+            let h = raw_window_handle::Win32WindowHandle::new(self.hwnd);
+            // SAFETY: the main window outlives every dialog it owns (they
+            // are modal and return before the app goes on).
+            Ok(unsafe {
+                raw_window_handle::WindowHandle::borrow_raw(raw_window_handle::RawWindowHandle::Win32(h))
+            })
+        }
+        #[cfg(not(windows))]
+        Err(raw_window_handle::HandleError::NotSupported)
+    }
+}
+
+impl raw_window_handle::HasDisplayHandle for Owner {
+    fn display_handle(
+        &self,
+    ) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
+        #[cfg(windows)]
+        {
+            Ok(raw_window_handle::DisplayHandle::windows())
+        }
+        #[cfg(not(windows))]
+        Err(raw_window_handle::HandleError::NotSupported)
+    }
+}
+
 #[derive(Default, Clone)]
 pub struct FileDialog {
     filters: Vec<(String, Vec<String>)>,
@@ -78,6 +127,11 @@ impl FileDialog {
 
     fn rfd(&self) -> rfd::FileDialog {
         let mut d = rfd::FileDialog::new();
+        // Owned by the main window: the dialog stays in front of it, and
+        // the app can't sit frozen behind a dialog hidden under it.
+        if let Some(p) = Owner::main() {
+            d = d.set_parent(&p);
+        }
         for (name, exts) in &self.filters {
             d = d.add_filter(name, exts);
         }
@@ -221,7 +275,11 @@ pub fn ask(title: &str, text: &str, labels: &[&str], cancel: bool, warning: bool
     if let Some(r) = kde_ask(title, text, labels, cancel, warning) {
         return r;
     }
-    let r = rfd::MessageDialog::new()
+    let mut m = rfd::MessageDialog::new();
+    if let Some(p) = Owner::main() {
+        m = m.set_parent(&p);
+    }
+    let r = m
         .set_title(title)
         .set_description(text)
         .set_level(if warning {

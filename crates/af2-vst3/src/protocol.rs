@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
 /// Bumped whenever a frame or message changes shape.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 pub const HELLO: u8 = 0;
 pub const CONTROL: u8 = 1;
@@ -98,7 +98,7 @@ pub fn read_frame(r: &mut impl Read) -> io::Result<Option<Frame>> {
 }
 
 /// One control of a plug-in.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct ParamInfo {
     pub id: u32,
     pub title: String,
@@ -111,6 +111,10 @@ pub struct ParamInfo {
     /// Read-only, hidden or the program changer: not shown as a control.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
+    /// The section the plug-in puts it in (a CLAP module path such as
+    /// `Filter/Envelope`); empty when it names none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub module: String,
 }
 
 /// One plug-in in a bundle, as a scan read it.
@@ -141,7 +145,8 @@ pub struct ClassInfo {
     /// Set when the plug-in was named but not read in full.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
-    /// "VST2" for a VST 2 plug-in (see [`crate::vst2`]); empty for VST3.
+    /// "VST2" for a VST 2 plug-in (see [`crate::vst2`]), "CLAP" for a
+    /// CLAP one (see [`crate::clap`]); empty for VST3.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub format: String,
 }
@@ -173,6 +178,9 @@ pub struct Loaded {
     /// MIDI mapping turns into controls, on the first channel.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub controllers: Vec<u8>,
+    /// It words its values ([`Request::ParamText`] answers).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub texts: bool,
 }
 
 /// To the host.
@@ -213,6 +221,11 @@ pub enum Request {
     /// The slot's power changed in the app: show it on the window's strip.
     ShowBypassed {
         bypassed: bool,
+    },
+    /// The plug-in's words for control values (normalized): answered
+    /// with [`Message::Texts`], one per value (empty: it has none).
+    ParamText {
+        values: Vec<(u32, f64)>,
     },
 }
 
@@ -257,6 +270,10 @@ pub enum Message {
     /// Space pressed in the plug-in's window (Shift+Space: record).
     SpacePressed {
         record: bool,
+    },
+    /// Answers [`Request::ParamText`].
+    Texts {
+        texts: Vec<String>,
     },
 }
 

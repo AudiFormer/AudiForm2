@@ -176,6 +176,15 @@ fn b(group: &'static str, name: &'static str, chain: Vec<EffectSlot>) -> Builtin
     Builtin { group, name, chain }
 }
 
+/// Every built-in preset's name and group, in list order: made once (the
+/// rack's preset list asks every frame, and building every chain to read
+/// its name took most of a frame).
+pub fn names() -> &'static [(&'static str, &'static str)] {
+    static NAMES: std::sync::OnceLock<Vec<(&'static str, &'static str)>> =
+        std::sync::OnceLock::new();
+    NAMES.get_or_init(|| all().into_iter().map(|p| (p.name, p.group)).collect())
+}
+
 /// Every built-in preset, in list order.
 pub fn all() -> Vec<Builtin> {
     const VOICE: &str = "Voice";
@@ -623,6 +632,12 @@ pub fn find(name: &str) -> Option<(Vec<EffectSlot>, Rack)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_list_every_preset_in_order() {
+        let from_all: Vec<_> = all().into_iter().map(|p| (p.name, p.group)).collect();
+        assert_eq!(names(), &from_all[..]);
+    }
 
     #[test]
     fn every_setting_names_a_real_control_inside_its_range() {

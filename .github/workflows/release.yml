@@ -58,24 +58,24 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.SRC }}
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.99.1
       - uses: Swatinem/rust-cache@v2
       - name: System libraries
         run: |
           sudo apt-get update
           sudo apt-get install -y libasound2-dev pkg-config libxkbcommon-dev libwayland-dev libudev-dev
-      - run: cargo build --release -p audiform2
+      - run: cargo build --profile dist -p audiform2
       # For the Flatpak job.
       - uses: actions/upload-artifact@v4
         with:
           name: audiform2-linux
-          path: target/release/audiform2
+          path: target/dist/audiform2
       - name: Package
         run: |
           V="${TAG#v}"
           D="AudiForm2-${V}-linux-x64"
           mkdir -p "$D"
-          cp target/release/audiform2 "$D/audiform2"
+          cp target/dist/audiform2 "$D/audiform2"
           cp assets/icon/audiform2-256.png "$D/audiform2.png"
           cp LICENSE "$D/"
           cat > "$D/README.txt" <<'EOF'
@@ -165,7 +165,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.SRC }}
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.99.1
         with:
           targets: aarch64-apple-darwin, x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
@@ -173,16 +173,16 @@ jobs:
         env:
           MACOSX_DEPLOYMENT_TARGET: "11.0"
         run: |
-          cargo build --release -p audiform2 --target aarch64-apple-darwin
-          cargo build --release -p audiform2 --target x86_64-apple-darwin
+          cargo build --profile dist -p audiform2 --target aarch64-apple-darwin
+          cargo build --profile dist -p audiform2 --target x86_64-apple-darwin
       - name: Make the app
         run: |
           V="${TAG#v}"
           APP="AudiForm 2.app"
           mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
           lipo -create \
-            target/aarch64-apple-darwin/release/audiform2 \
-            target/x86_64-apple-darwin/release/audiform2 \
+            target/aarch64-apple-darwin/dist/audiform2 \
+            target/x86_64-apple-darwin/dist/audiform2 \
             -output "$APP/Contents/MacOS/AudiForm2"
           # The icon from the 256 px picture (and its half sizes).
           ICON=icon.iconset
@@ -234,17 +234,17 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.SRC }}
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.99.1
       - uses: Swatinem/rust-cache@v2
       # The icon and version go into the .exe (app/build.rs, through the
       # Windows SDK the runner has).
-      - run: cargo build --release -p audiform2
+      - run: cargo build --profile dist -p audiform2
       - name: Package
         run: |
           $V = $env:TAG -replace '^v', ''
           $D = "AudiForm2-$V-windows-x64-wasapi"
           New-Item -ItemType Directory -Force -Path $D | Out-Null
-          Copy-Item target/release/audiform2.exe "$D/AudiForm2.exe"
+          Copy-Item target/dist/audiform2.exe "$D/AudiForm2.exe"
           Copy-Item LICENSE "$D/LICENSE.txt"
           @"
           AudiForm 2 for Windows (x64), without ASIO

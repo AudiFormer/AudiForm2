@@ -385,6 +385,17 @@ impl Plug {
         .map(|_| ())
     }
 
+    /// The plug-in's words for control values (normalized), one per value
+    /// (empty where it has none).
+    pub fn texts(&self, values: &[(u32, f64)]) -> Result<Vec<String>, String> {
+        match self.request(&Request::ParamText {
+            values: values.to_vec(),
+        })? {
+            Message::Texts { texts } => Ok(texts),
+            _ => Err("The plug-in host gave an odd answer.".into()),
+        }
+    }
+
     pub fn take_events(&self) -> Vec<Event> {
         self.events
             .lock()

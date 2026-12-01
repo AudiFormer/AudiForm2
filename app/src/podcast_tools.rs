@@ -22,6 +22,7 @@ use af2_core::{AudioBuffer, MediaId, Session, Track, TrackId, TrackKind};
 use af2_dsp::loudness::LiveLoudness;
 use egui::RichText;
 
+use crate::i18n::tr;
 use crate::state::State;
 use crate::theme::c;
 
@@ -460,12 +461,14 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
             .resizable(false)
             .show(ctx, |ui| {
                 ui.label(
-                    RichText::new("Writes volume automation that dips the beds under the talking.")
-                        .size(11.0)
-                        .color(c(th.text_dim)),
+                    RichText::new(tr(
+                        "Writes volume automation that dips the beds under the talking.",
+                    ))
+                    .size(11.0)
+                    .color(c(th.text_dim)),
                 );
                 ui.columns(2, |col| {
-                    col[0].label(RichText::new("Voices").strong());
+                    col[0].label(RichText::new(tr("Voices")).strong());
                     track_ticks(
                         &mut col[0],
                         "duck-v",
@@ -473,7 +476,7 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
                         &mut d.voices,
                         &d.ducked.clone(),
                     );
-                    col[1].label(RichText::new("Duck these").strong());
+                    col[1].label(RichText::new(tr("Duck these")).strong());
                     track_ticks(
                         &mut col[1],
                         "duck-m",
@@ -484,7 +487,7 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
                 });
                 egui::Grid::new("duck-set").num_columns(2).show(ui, |ui| {
                     let s = &mut d.duck;
-                    ui.label("Talking above");
+                    ui.label(tr("Talking above"));
                     ui.add(
                         egui::DragValue::new(&mut s.threshold_db)
                             .range(-80.0..=-10.0)
@@ -492,7 +495,7 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
                             .suffix(" dB"),
                     );
                     ui.end_row();
-                    ui.label("Turn down by");
+                    ui.label(tr("Turn down by"));
                     ui.add(
                         egui::DragValue::new(&mut s.reduce_db)
                             .range(-40.0..=-1.0)
@@ -500,7 +503,7 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
                             .suffix(" dB"),
                     );
                     ui.end_row();
-                    ui.label("Fade down");
+                    ui.label(tr("Fade down"));
                     ui.add(
                         egui::DragValue::new(&mut s.fade_down)
                             .range(0.0..=5.0)
@@ -508,7 +511,7 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
                             .suffix(" s"),
                     );
                     ui.end_row();
-                    ui.label("Fade up");
+                    ui.label(tr("Fade up"));
                     ui.add(
                         egui::DragValue::new(&mut s.fade_up)
                             .range(0.0..=10.0)
@@ -516,7 +519,7 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
                             .suffix(" s"),
                     );
                     ui.end_row();
-                    ui.label("Stay down through gaps under");
+                    ui.label(tr("Stay down through gaps under"));
                     ui.add(
                         egui::DragValue::new(&mut s.bridge)
                             .range(0.0..=10.0)
@@ -542,7 +545,7 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
                 if ui
                     .add_enabled(
                         !d.voices.is_empty() && !d.ducked.is_empty(),
-                        egui::Button::new("Duck"),
+                        egui::Button::new(tr("Duck")),
                     )
                     .clicked()
                 {
@@ -559,12 +562,12 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
         let mut open = true;
         let mut run = false;
         egui::Window::new("Speaker Balance").open(&mut open).resizable(false).show(ctx, |ui| {
-            ui.label(RichText::new("Brings every voice to the same loudness with clip gain, measured from the recordings themselves.").size(11.0).color(c(th.text_dim)));
+            ui.label(RichText::new(tr("Brings every voice to the same loudness with clip gain, measured from the recordings themselves.")).size(11.0).color(c(th.text_dim)));
             track_ticks(ui, "bal-t", &st.session, &mut d.balance_tracks, &[]);
             ui.horizontal(|ui| {
                 let mut fixed = d.balance_target.is_some();
-                ui.radio_value(&mut fixed, false, "Match the quietest");
-                ui.radio_value(&mut fixed, true, "Match");
+                ui.radio_value(&mut fixed, false, tr("Match the quietest"));
+                ui.radio_value(&mut fixed, true, tr("Match"));
                 if fixed {
                     let mut v = d.balance_target.unwrap_or(-19.0);
                     ui.add(egui::DragValue::new(&mut v).range(-40.0..=-6.0).speed(0.1).suffix(" LUFS"));
@@ -573,7 +576,7 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
                     d.balance_target = None;
                 }
             });
-            if ui.add_enabled(d.balance_tracks.len() >= if d.balance_target.is_some() { 1 } else { 2 }, egui::Button::new("Balance")).clicked() {
+            if ui.add_enabled(d.balance_tracks.len() >= if d.balance_target.is_some() { 1 } else { 2 }, egui::Button::new(tr("Balance"))).clicked() {
                 run = true;
             }
         });
@@ -587,27 +590,27 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
         let mut open = true;
         let mut run = false;
         egui::Window::new("Strip Silence").open(&mut open).resizable(false).show(ctx, |ui| {
-            ui.label(RichText::new("Splits clips where they go quiet, and can take the quiet parts out. Nothing moves.").size(11.0).color(c(th.text_dim)));
+            ui.label(RichText::new(tr("Splits clips where they go quiet, and can take the quiet parts out. Nothing moves.")).size(11.0).color(c(th.text_dim)));
             track_ticks(ui, "strip-t", &st.session, &mut d.balance_tracks, &[]);
             egui::Grid::new("strip-set").num_columns(2).show(ui, |ui| {
                 let s = &mut d.strip;
-                ui.label("Quiet below");
+                ui.label(tr("Quiet below"));
                 ui.add(egui::DragValue::new(&mut s.quiet_db).range(-96.0..=-6.0).speed(0.2).suffix(" dB"));
                 ui.end_row();
-                ui.label("Quiet for at least");
+                ui.label(tr("Quiet for at least"));
                 ui.add(egui::DragValue::new(&mut s.min_quiet).range(0.05..=30.0).speed(0.01).suffix(" s"));
                 ui.end_row();
-                ui.label("Sound above");
+                ui.label(tr("Sound above"));
                 ui.add(egui::DragValue::new(&mut s.sound_db).range(-96.0..=-3.0).speed(0.2).suffix(" dB"));
                 ui.end_row();
-                ui.label("Keep around each cut");
+                ui.label(tr("Keep around each cut"));
                 ui.add(egui::DragValue::new(&mut s.keep).range(0.0..=2.0).speed(0.01).suffix(" s"));
                 ui.end_row();
                 ui.label("");
-                ui.checkbox(&mut s.remove, "Take the quiet parts out");
+                ui.checkbox(&mut s.remove, tr("Take the quiet parts out"));
                 ui.end_row();
             });
-            if ui.add_enabled(!d.balance_tracks.is_empty(), egui::Button::new("Strip")).clicked() {
+            if ui.add_enabled(!d.balance_tracks.is_empty(), egui::Button::new(tr("Strip"))).clicked() {
                 run = true;
             }
         });
@@ -618,7 +621,7 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
             let mut s = before.clone();
             let n = strip_silence(&mut s, &ids, &|m| st.media_buffer(m), &set);
             if n == 0 {
-                st.toast("No silences found with these settings.");
+                st.toast(tr("No silences found with these settings."));
             } else {
                 st.session = s;
                 st.commit_session("Strip Silence", before);
@@ -653,7 +656,7 @@ fn run_duck(st: &mut State, d: &Dialogs) {
     }
     let runs = talking(&levels, from, &d.duck);
     if runs.is_empty() {
-        st.toast("No talking found above the level set: nothing ducked.");
+        st.toast(tr("No talking found above the level set: nothing ducked."));
         return;
     }
     let dip = duck_curve(&runs, &d.duck, from, to);
@@ -683,7 +686,7 @@ fn run_balance(st: &mut State, d: &Dialogs) {
         .collect();
     let changes = balance(&loud, d.balance_target);
     if changes.is_empty() {
-        st.toast("The voices are already within half a LU of each other.");
+        st.toast(tr("The voices are already within half a LU of each other."));
         return;
     }
     let before = st.session.clone();
@@ -718,7 +721,7 @@ pub fn add_podcast_tracks(st: &mut State) {
         }
     }
     st.commit_session("Add Podcast Tracks", before);
-    st.toast("Added Host, Guest, Music Bed and Sound Effects tracks");
+    st.toast(tr("Added Host, Guest, Music Bed and Sound Effects tracks"));
 }
 
 #[cfg(test)]

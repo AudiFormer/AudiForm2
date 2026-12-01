@@ -319,7 +319,10 @@ fn tempo_from(events: &[(u64, usize, MapEvent)], ppq: f64) -> (Tempo, usize) {
 /// Puts imported tracks into `session` as new MIDI tracks, each with one
 /// clip from the bar its first note is in to the bar after its last note
 /// ends. With `replace_tempo`, the file's tempo map replaces the
-/// session's (before the clips are placed, so bars come out right).
+/// session's (before the clips are placed, so bars come out right). A
+/// track on channel 10 (General MIDI's drums, where export puts a drum
+/// track's notes) plays the built-in drum kit, so it opens in the Drums
+/// view and sounds as drums.
 pub fn add_to_session(session: &mut Session, imp: &SmfImport, replace_tempo: bool) -> Vec<TrackId> {
     if replace_tempo {
         let metronome = session.tempo.metronome;
@@ -346,6 +349,9 @@ pub fn add_to_session(session: &mut Session, imp: &SmfImport, replace_tempo: boo
         let clip_id = session.alloc_id();
         let t = session.track_mut(id).expect("just added");
         t.name = tr.name.clone();
+        if tr.channel == 9 {
+            t.instrument.kit = Some(af2_core::drums::DrumKit::default());
+        }
         t.midi.push(MidiClip {
             id: clip_id,
             name: tr.name.clone(),
@@ -655,6 +661,16 @@ mod tests {
         assert!(drums[0].notes.iter().all(|n| n.channel == 9));
         // The plain track keeps its own channel.
         assert!(imp.tracks.iter().any(|t| t.channel == 0));
+        // Imported again, the drum track plays drums (the Drums view) and
+        // the other doesn't.
+        let mut back = Session::new("Song", 48_000, 0);
+        let ids = add_to_session(&mut back, &imp, true);
+        let drums: Vec<bool> = ids
+            .iter()
+            .map(|id| back.tracks.iter().find(|t| t.id == *id).unwrap().is_drums())
+            .collect();
+        assert_eq!(drums.iter().filter(|d| **d).count(), 1, "{drums:?}");
+        assert_eq!(drums.len(), 2);
     }
 
     #[test]

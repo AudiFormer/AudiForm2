@@ -26,6 +26,7 @@ use af2_core::automation::{
 use af2_core::{Session, TrackId, TrackKind};
 use egui::{pos2, vec2, Color32, Modifiers, Rect, Sense, Stroke};
 
+use crate::i18n::tr;
 use crate::state::State;
 use crate::state::View;
 use crate::waveform::{time_to_x, x_to_time};
@@ -301,6 +302,13 @@ impl Mixing {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Tests: plug-in moves are written as if the transport played (no
+    /// audio device needed).
+    pub(crate) static FAKE_PLAY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn now(st: &State) -> f64 {
     st.clock()
 }
@@ -402,6 +410,45 @@ impl State {
             .writer
             .moved(owner, target, mode, value, pos, clock);
         self.auto_live();
+    }
+
+    /// Control `id` of a plug-in on track `ti` moved to `value` (0..1):
+    /// chain slot `slot`, or the track's instrument (None). While playing
+    /// on a track in a writing mode, it is written into that control's
+    /// lane (the device panel and a native plug-in's own panel both come
+    /// here).
+    pub fn plugin_moved(&mut self, ti: usize, slot: Option<usize>, id: u32, value: f64) {
+        let playing = self.transport_playing();
+        #[cfg(test)]
+        let playing = playing || FAKE_PLAY.with(|f| f.get());
+        if !playing {
+            return;
+        }
+        let Some(t) = self.session.tracks.get(ti) else {
+            return;
+        };
+        let mode = t.automation;
+        if !mode.writes() {
+            return;
+        }
+        let target = match slot {
+            None => match t.instrument_plugin.as_ref() {
+                Some(s) => plugin_target(s, id, PENDING_INSTRUMENT),
+                None => return,
+            },
+            Some(si) => match t.chain.get(si) {
+                Some(s) => plugin_target(s, id, &format!("pending-{si}")),
+                None => return,
+            },
+        };
+        let owner = Owner::Track(t.id);
+        if self.mixing.pass_before.is_none() {
+            self.mixing.pass_before = Some(self.session.clone());
+        }
+        let (pos, clock) = (self.position(), now(self));
+        self.mixing
+            .writer
+            .moved(owner, target, mode, value.clamp(0.0, 1.0), pos, clock);
     }
 
     /// Play started at `from`: tracks in Write start writing every lane
@@ -595,8 +642,8 @@ pub fn view_items(
     }
     let mut vel = st.prefs.midi_velocity_lines;
     if ui
-        .checkbox(&mut vel, "MIDI Velocity on Clips")
-        .on_hover_text("Show each MIDI clip's note velocities over it in the Multitrack, to drag (a clip's own lanes menu can still show or hide it)")
+        .checkbox(&mut vel, tr("MIDI Velocity on Clips"))
+        .on_hover_text(tr("Show each MIDI clip's note velocities over it in the Multitrack, to drag (a clip's own lanes menu can still show or hide it)"))
         .changed()
     {
         st.prefs.midi_velocity_lines = vel;
@@ -759,7 +806,10 @@ pub fn lane_value_text_in(chain: &[af2_core::EffectSlot], target: &LaneTarget, v
         LaneTarget::Mute => if v >= 0.5 { "Muted" } else { "Heard" }.into(),
         LaneTarget::Effect { slot, param, .. } if plugin_in(chain, slot).is_some() => {
             let s = plugin_in(chain, slot).unwrap();
-            plugin_value_text(plugin_param(s, *param as u32).as_ref(), v)
+            // A native plug-in words its own values ("440 Hz").
+            crate::native_plugins::value_text(s, *param as u32, v)
+                .or_else(|| crate::plugins::value_text(s, *param as u32, v))
+                .unwrap_or_else(|| plugin_value_text(plugin_param(s, *param as u32).as_ref(), v))
         }
         _ => match effect_param(chain, target) {
             Some((_, unit, _)) => {
@@ -1519,6 +1569,7 @@ pub(crate) fn plugin_value(s: &af2_core::EffectSlot, id: u32) -> f64 {
     af2_vst3::manager()
         .get(&d.inst)
         .and_then(|i| i.value(id))
+        .or_else(|| af2_native::manager().get(&d.inst).and_then(|i| i.value(id)))
         .or_else(|| d.param(id))
         .or_else(|| plugin_param(s, id).map(|p| p.default))
         .unwrap_or(0.0)
@@ -1572,7 +1623,7 @@ pub(crate) fn plugin_lane_menu(
         let params: Vec<&af2_vst3::protocol::ParamInfo> =
             all.iter().filter(|p| !p.hidden).collect();
         if params.is_empty() {
-            ui.label("No controls to automate (the plug-in is not running or not installed).");
+            ui.label(tr("No controls to automate (the plug-in is not running or not installed)."));
             return;
         }
         let shown = |id: u32| {
@@ -1588,7 +1639,7 @@ pub(crate) fn plugin_lane_menu(
             Some(p) => {
                 if ui
                     .button(format!("Last touched: {}{}", p.title, shown(p.id)))
-                    .on_hover_text("The control you last moved in the plug-in's own window.")
+                    .on_hover_text(tr("The control you last moved in the plug-in's own window."))
                     .clicked()
                 {
                     picked = Some(p.id);
@@ -1598,7 +1649,7 @@ pub(crate) fn plugin_lane_menu(
             None => {
                 ui.label(
                     egui::RichText::new(
-                        "Move a control in the plug-in's window, then open this menu again to pick it.",
+                        tr("Move a control in the plug-in's window, then open this menu again to pick it."),
                     )
                     .small()
                     .weak(),
@@ -1611,7 +1662,7 @@ pub(crate) fn plugin_lane_menu(
         if params.len() > 12 {
             ui.add(
                 egui::TextEdit::singleline(&mut find)
-                    .hint_text("Find a control")
+                    .hint_text(tr("Find a control"))
                     .desired_width(180.0),
             );
             ui.data_mut(|d| d.insert_temp(fid, find.clone()));
@@ -1705,6 +1756,7 @@ mod plugin_lane_tests {
             steps,
             default: 0.5,
             hidden: false,
+            module: String::new(),
         };
         assert_eq!(plugin_value_text(Some(&info(1)), 0.7), "On");
         assert_eq!(plugin_value_text(Some(&info(1)), 0.2), "Off");

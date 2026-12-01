@@ -187,7 +187,7 @@ fn group_frame(th: &Theme, rect: Rect, title: &str, p: &egui::Painter) -> [Shape
     } else {
         let mut job = egui::text::LayoutJob::default();
         job.append(
-            &title.to_uppercase(),
+            &crate::i18n::tr(title).to_uppercase(),
             0.0,
             egui::TextFormat {
                 font_id: FontId::proportional(9.5),

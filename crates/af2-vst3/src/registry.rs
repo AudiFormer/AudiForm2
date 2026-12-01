@@ -74,10 +74,28 @@ impl Found {
         self.info.format == "VST2"
     }
 
-    /// The name for lists: VST 2 plug-ins are marked.
+    /// A CLAP plug-in (see [`crate::clap`]).
+    pub fn is_clap(&self) -> bool {
+        self.info.format == crate::clap::FORMAT
+    }
+
+    /// The format's name for lists and badges.
+    pub fn format_name(&self) -> &'static str {
+        if self.is_clap() {
+            "CLAP"
+        } else if self.is_vst2() {
+            "VST2"
+        } else {
+            "VST3"
+        }
+    }
+
+    /// The name for lists: VST 2 and CLAP plug-ins are marked.
     pub fn label(&self) -> String {
         if self.is_vst2() {
             format!("{} (VST2)", self.info.name)
+        } else if self.is_clap() {
+            format!("{} (CLAP)", self.info.name)
         } else {
             self.info.name.clone()
         }
@@ -138,11 +156,11 @@ impl Default for Registry {
     }
 }
 
-/// The standard VST3 folders of this system, then (on Windows) the usual
-/// VST 2 folders.
+/// The standard VST3 folders of this system, then the CLAP ones (and
+/// those `CLAP_PATH` names), then (on Windows) the usual VST 2 folders.
 pub fn standard_folders() -> Vec<PathBuf> {
     let mut out = vst3_folders();
-    for f in vst2_folders() {
+    for f in crate::clap::folders().into_iter().chain(vst2_folders()) {
         if !out.contains(&f) {
             out.push(f);
         }
@@ -261,9 +279,9 @@ fn vst3_folders() -> Vec<PathBuf> {
     out
 }
 
-/// Every `.vst3` bundle (folder or file) under `dir`, four levels deep,
-/// sorted, and every VST 2 plug-in DLL (64-bit, exporting its entry point;
-/// read from the file, not loaded).
+/// Every `.vst3` bundle (folder or file) and `.clap` under `dir`, four
+/// levels deep, sorted, and every VST 2 plug-in DLL (64-bit, exporting
+/// its entry point; read from the file, not loaded).
 pub fn find_bundles(dir: &Path) -> Vec<PathBuf> {
     fn walk(d: &Path, depth: usize, out: &mut Vec<PathBuf>) {
         let Ok(rd) = std::fs::read_dir(d) else {
@@ -275,7 +293,10 @@ pub fn find_bundles(dir: &Path) -> Vec<PathBuf> {
             let is_vst3 = p
                 .extension()
                 .is_some_and(|x| x.eq_ignore_ascii_case("vst3"));
-            if is_vst3 || (cfg!(windows) && crate::vst2::is_vst2_dll(&p)) {
+            if is_vst3
+                || crate::clap::is_clap_path(&p)
+                || (cfg!(windows) && crate::vst2::is_vst2_dll(&p))
+            {
                 out.push(p);
             } else if p.is_dir() && depth > 0 {
                 walk(&p, depth - 1, out);

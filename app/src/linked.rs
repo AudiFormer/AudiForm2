@@ -31,6 +31,7 @@ use std::time::UNIX_EPOCH;
 use af2_core::session::LinkedSession;
 use af2_core::{AudioBuffer, MediaId, Session, TrackId, TrackKind};
 
+use crate::i18n::tr;
 use crate::state::State;
 
 const FOLDER: &str = "Linked Sessions";
@@ -213,7 +214,7 @@ pub fn insert(st: &mut State, path: &Path, track: Option<TrackId>, at: f64) {
         return;
     }
     if st.session_path.as_deref().is_some_and(|p| same(p, path)) {
-        st.error("A session can't hold its own mix. Bring the other session to the front, then put this one in it.");
+        st.error(tr("A session can't hold its own mix. Bring the other session to the front, then put this one in it."));
         return;
     }
     let track = track.filter(|t| {
@@ -233,7 +234,9 @@ pub fn insert_parked(st: &mut State, i: usize, track: Option<TrackId>, at: f64) 
         return;
     };
     let Some(path) = parked.path.clone().or_else(|| parked.source.clone()) else {
-        st.error("Save that session first: a session clip follows its session's file.");
+        st.error(tr(
+            "Save that session first: a session clip follows its session's file.",
+        ));
         return;
     };
     let s = parked.session.clone();
@@ -254,7 +257,7 @@ pub fn insert_parked(st: &mut State, i: usize, track: Option<TrackId>, at: f64) 
 /// Multitrack > Insert Session as Clip...
 pub fn insert_dialog(st: &mut State) {
     let exts = ["audfrm", "af2", "sesx", "altaudio", "aup3"];
-    let mut d = crate::file_dialog::FileDialog::new().add_filter("Sessions", &exts);
+    let mut d = crate::file_dialog::FileDialog::new().add_filter(tr("Sessions"), &exts);
     if let Some(dir) = st.session_path.as_ref().and_then(|p| p.parent()) {
         d = d.set_directory(dir);
     }

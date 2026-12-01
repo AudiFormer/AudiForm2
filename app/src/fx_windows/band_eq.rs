@@ -340,7 +340,13 @@ fn sliders(ui: &mut egui::Ui, fx: &mut Fx, th: &Theme, w: f32, n: usize, fc: &[f
             ui.add_space(9.0);
             ui.vertical(|ui| {
                 ui.set_width(OUT_W);
-                text_in(ui, OUT_W, "Output".into(), 9.5, c(th.text_dim));
+                text_in(
+                    ui,
+                    OUT_W,
+                    crate::i18n::tr("Output").into(),
+                    9.5,
+                    c(th.text_dim),
+                );
                 let mut v = fx.get("output");
                 let r = ui
                     .horizontal(|ui| {

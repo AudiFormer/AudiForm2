@@ -1,14 +1,15 @@
 [workspace]
 resolver = "2"
 members = ["crates/*", "app"]
-exclude = ["vendor"]
+# plugins/: the native plug-in examples, a workspace of their own.
+exclude = ["vendor", "plugins"]
 
 [workspace.package]
 version = "2.3.0"
 edition = "2021"
 authors = ["The Audiform2 contributors"]
 repository = "https://github.com/AudiFormer/AudiForm2"
-rust-version = "1.80"
+rust-version = "1.99"
 
 [workspace.dependencies]
 af2-core = { path = "crates/af2-core" }
@@ -42,6 +43,14 @@ opt-level = 1
 [profile.release]
 lto = "thin"
 codegen-units = 4
+
+# Published builds: the whole program optimised as one (fat LTO, one
+# codegen unit). Slower to build, a little faster to run; test builds
+# keep `release`. `cargo build --profile dist -p audiform2`.
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
 
 # Symphonia's Vorbis decoder with one change: Ogg Vorbis with more than 8
 # channels (multitrack .mogg files) decodes instead of being refused.

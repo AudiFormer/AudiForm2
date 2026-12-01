@@ -488,6 +488,138 @@ fn playback_through_a_vst2_drum_instrument_needs_no_window() {
     assert!(at < 2.0, "heard from the first beats, not after {at} s");
 }
 
+/// A note placed while playing (the app rebuilds the mix on every edit):
+/// no block takes longer than it plays. Plays a held chord paced as the
+/// sound card would, swaps in a rebuilt mix with one note more every
+/// second, and prints each block's level around the swaps;
+/// `AF2_TRY_KEYS=1` also starts the Piano Roll's keys copy midway. Set `AF2_VST2_SYNTH`
+/// to a sustained instrument (Augmented STRINGS).
+#[test]
+#[ignore]
+fn a_note_placed_while_playing_does_not_dip() {
+    let Some(mut s) = ad2_session(&[]) else {
+        return;
+    };
+    let tid = s.tracks[0].id;
+    let chord = |s: &mut af2_core::Session, extra: usize| {
+        let c = &mut s.track_mut(tid).unwrap().midi[0];
+        c.notes.clear();
+        for p in [48u8, 55, 60, 64] {
+            c.notes.push(af2_core::midi::MidiNote {
+                pitch: p, start: 0.5, length: 15.0, velocity: 100, channel: 0, pan: 0.0, cents: 0.0,
+            });
+        }
+        for k in 0..extra {
+            c.notes.push(af2_core::midi::MidiNote {
+                pitch: 72, start: 14.0 + k as f64 * 0.1, length: 0.05, velocity: 90, channel: 0, pan: 0.0, cents: 0.0,
+            });
+        }
+    };
+    chord(&mut s, 0);
+    let build = |s: &af2_core::Session| match af2_engine::mix_program(s, &|_| None, 48_000) {
+        af2_engine::Program::Mix(m) => m,
+        _ => panic!("a mix"),
+    };
+    let mut m = build(&s);
+    std::thread::sleep(Duration::from_secs(8));
+    let rate = 48_000.0;
+    let n = af2_engine::BLOCK;
+    let mut out = vec![0.0f32; n * 2];
+    let start = Instant::now();
+    m.start(0.0);
+    let mut t = 0.0f64;
+    let mut levels: Vec<(f64, f32, bool)> = Vec::new();
+    let mut next_swap = 3.0;
+    let mut extra = 0;
+    let mut swapped = false;
+    let mut keys: Option<Box<dyn af2_dsp::instrument::Instrument>> = None;
+    let mut late = 0;
+    let mut gaps = 0u64;
+    let mut seen_late = af2_vst3::live::LATE_BLOCKS.load(std::sync::atomic::Ordering::Relaxed);
+    while t < 9.0 {
+        if t >= next_swap {
+            extra += 1;
+            chord(&mut s, extra);
+            let mut new = build(&s);
+            let kept = new.adopt(&mut m);
+            if !kept {
+                new.inherit_notes(&mut m);
+                new.prime(t);
+            }
+            if !kept { eprintln!("swap at {t:.3}: not adopted"); }
+            m = new;
+            next_swap += std::env::var("AF2_SWAP_EVERY").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(1.0);
+            swapped = true;
+        }
+        let b0 = Instant::now();
+        m.render(t, 1.0 / rate, n, &mut out, false);
+        let took = b0.elapsed().as_secs_f64();
+        if took > n as f64 / rate * 0.8 {
+            eprintln!("late block at {t:.3}: {:.1} ms (a block is {:.1} ms)", took * 1e3, n as f64 / rate * 1e3);
+            if t > 1.0 {
+                late += 1;
+            }
+        }
+        if t >= 4.5 && keys.is_none() && std::env::var_os("AF2_TRY_KEYS").is_some() {
+            // The Piano Roll's keys copy starting, as placing a note does.
+            let slot = s.tracks[0].instrument_plugin.clone().unwrap();
+            let k = af2_dsp::instrument::build_instrument(&slot, 48_000, af2_dsp::instrument::Use::Keys);
+            eprintln!("keys copy started at {t:.3}: {}", k.is_some());
+            keys = k;
+        }
+        if let Some(k) = keys.as_mut() {
+            let mut kl = vec![0.0f32; n];
+            let mut kr = vec![0.0f32; n];
+            // A drag up and down: the previous pitch off, the next on,
+            // every `AF2_KEYS_EVERY` blocks (default 40).
+            let every = std::env::var("AF2_KEYS_EVERY").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(40);
+            let ev = if levels.len() % every == 0 {
+                let step = (levels.len() / every) % 12;
+                let pitch = 66 + if step < 6 { step } else { 12 - step } as u8;
+                let prev = 66 + { let s = (levels.len() / every + 11) % 12; if s < 6 { s } else { 12 - s } } as u8;
+                vec![
+                    af2_dsp::instrument::Timed { offset: 0, event: af2_dsp::instrument::NoteEvent::Off { pitch: prev, channel: 0 } },
+                    af2_dsp::instrument::Timed { offset: 0, event: af2_dsp::instrument::NoteEvent::On { pitch, velocity: 0.7, channel: 0, tuning: 0.0 } },
+                ]
+            } else { Vec::new() };
+            let k0 = Instant::now();
+            k.render(&ev, &mut kl, &mut kr);
+            let kt = k0.elapsed().as_secs_f64();
+            if kt > 0.003 { eprintln!("keys block at {t:.3}: {:.1} ms", kt * 1e3); }
+        }
+        let now_late = af2_vst3::live::LATE_BLOCKS.load(std::sync::atomic::Ordering::Relaxed);
+        if now_late != seen_late {
+            eprintln!("plug-in late (silence) at {t:.3}: {} block(s)", now_late - seen_late);
+            if t > 1.0 {
+                gaps += now_late - seen_late;
+            }
+            seen_late = now_late;
+        }
+        let rms = (out.iter().map(|x| x * x).sum::<f32>() / out.len() as f32).sqrt();
+        levels.push((t, rms, std::mem::take(&mut swapped)));
+        t += n as f64 / rate;
+        let due = Duration::from_secs_f64(t);
+        if let Some(w) = due.checked_sub(start.elapsed()) {
+            std::thread::sleep(w);
+        }
+    }
+    // Levels around each rebuild, to read by ear-ish (a swelling patch
+    // moves on its own, so they are printed, not judged).
+    for i in 0..levels.len() {
+        if levels[i].2 {
+            let before = levels[i.saturating_sub(4)..i].iter().map(|l| l.1).fold(0.0, f32::max);
+            let after = levels[i..(i + 6).min(levels.len())].iter().map(|l| l.1).fold(f32::MAX, f32::min);
+            let ratio = if before > 0.0 { after / before } else { 1.0 };
+            eprintln!("t {:.3}: before {before:.4} lowest after {after:.4} ({ratio:.2})", levels[i].0);
+        }
+    }
+    assert_eq!(late, 0, "blocks rendered slower than they play");
+    // Paced by sleeping, this loop is less steady than a sound card, so
+    // the pump runs late now and then even with no edits: printed to
+    // compare runs (with and without rebuilds or the keys copy), not judged.
+    eprintln!("plug-in late blocks after the first second: {gaps}");
+}
+
 /// Windows of the plug-in window titled `title`: (what, awareness, dpi,
 /// rect in physical pixels, x/y/w/h), and a screenshot of it as a BMP.
 mod geometry {

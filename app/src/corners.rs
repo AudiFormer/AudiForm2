@@ -3,13 +3,21 @@
 
 //! Four-corner (and T) dragging: where a vertical divider between panels
 //! meets a horizontal one, grabbing the meeting point moves both at once,
-//! in every direction, as Audiform did.
+//! in every direction, as Audiform did. Where dividers end on both sides of
+//! a vertical one at about the same height, the grab takes them all; each
+//! still moves alone when grabbed away from the meeting point (the layouts
+//! are built columns first so that every column's dividers are its own).
 
 use egui::{CursorIcon, Pos2, Rect, Sense, Vec2};
 use egui_dock::{DockState, Node, NodeIndex};
 
 /// How near the meeting point the pointer must be, in points.
 const GRAB: f32 = 7.0;
+
+/// The least a panel is made by a divider, in points: its tab bar and a
+/// strip under it. The dock's dividers use it too (`Style::separator.extra`),
+/// so no panel's floor holds another panel up.
+pub const PANEL_MIN: f32 = 40.0;
 
 /// A divider: the split node it belongs to, whether it is vertical (a
 /// left/right split), and its line.
@@ -72,18 +80,41 @@ fn split_rect<T>(dock: &DockState<T>, i: usize) -> Option<Rect> {
     dock.main_surface().iter().nth(i).and_then(|n| n.rect())
 }
 
-fn nudge<T>(dock: &mut DockState<T>, i: usize, by: f32) {
+/// Moves split `i`'s divider by `by` points along its `span` (the split's
+/// width or height), keeping `PANEL_MIN` on each side as the dock does.
+fn nudge<T>(dock: &mut DockState<T>, i: usize, by: f32, span: f32) {
     if let Node::Horizontal { fraction, .. } | Node::Vertical { fraction, .. } =
         &mut dock.main_surface_mut()[NodeIndex(i)]
     {
-        *fraction = (*fraction + by).clamp(0.05, 0.95);
+        let min = (PANEL_MIN / span).min(0.5);
+        *fraction = (*fraction + by / span).clamp(min, 1.0 - min);
     }
+}
+
+/// The dividers to move for a grab at junction `k` of `list`: every
+/// vertical and horizontal one meeting there, including those of another
+/// junction at (nearly) the same point, as when a divider ends on each side
+/// of a vertical one at the same height. Verticals, then horizontals.
+fn grabbed(list: &[(Pos2, usize, usize)], k: usize) -> (Vec<usize>, Vec<usize>) {
+    let at = list[k].0;
+    let (mut vs, mut hs) = (Vec::new(), Vec::new());
+    for (p, v, h) in list {
+        if (p.x - at.x).abs() <= GRAB && (p.y - at.y).abs() <= GRAB {
+            if !vs.contains(v) {
+                vs.push(*v);
+            }
+            if !hs.contains(h) {
+                hs.push(*h);
+            }
+        }
+    }
+    (vs, hs)
 }
 
 /// Call right after the dock is shown, inside the same `Ui`.
 pub fn corners<T>(ui: &mut egui::Ui, dock: &mut DockState<T>) {
     let mem = egui::Id::new("af2-corner-drag");
-    let held: Option<(usize, usize)> = ui.memory(|m| m.data.get_temp(mem));
+    let held: Option<(Vec<usize>, Vec<usize>)> = ui.memory(|m| m.data.get_temp(mem));
     let list = junctions(dock);
     for (k, (p, v, h)) in list.iter().enumerate() {
         let area = Rect::from_center_size(*p, Vec2::splat(GRAB * 2.0));
@@ -92,24 +123,29 @@ pub fn corners<T>(ui: &mut egui::Ui, dock: &mut DockState<T>) {
             ui.ctx().set_cursor_icon(CursorIcon::Move);
         }
         if resp.drag_started() {
-            ui.memory_mut(|m| m.data.insert_temp(mem, (*v, *h)));
+            let g = grabbed(&list, k);
+            ui.memory_mut(|m| m.data.insert_temp(mem, g));
         }
     }
-    // Move both dividers of the held meeting point by the pointer's motion.
-    if let Some((v, h)) = held {
+    // Move the dividers of the held meeting point by the pointer's motion.
+    if let Some((vs, hs)) = held {
         let down = ui.input(|i| i.pointer.primary_down());
         if !down {
-            ui.memory_mut(|m| m.data.remove::<(usize, usize)>(mem));
+            ui.memory_mut(|m| m.data.remove::<(Vec<usize>, Vec<usize>)>(mem));
             return;
         }
         ui.ctx().set_cursor_icon(CursorIcon::Move);
         let d = ui.input(|i| i.pointer.delta());
-        if let (Some(rv), Some(rh)) = (split_rect(dock, v), split_rect(dock, h)) {
-            if d.x != 0.0 && rv.width() > 1.0 {
-                nudge(dock, v, d.x / rv.width());
+        for v in vs {
+            match split_rect(dock, v) {
+                Some(r) if d.x != 0.0 && r.width() > 1.0 => nudge(dock, v, d.x, r.width()),
+                _ => {}
             }
-            if d.y != 0.0 && rh.height() > 1.0 {
-                nudge(dock, h, d.y / rh.height());
+        }
+        for h in hs {
+            match split_rect(dock, h) {
+                Some(r) if d.y != 0.0 && r.height() > 1.0 => nudge(dock, h, d.y, r.height()),
+                _ => {}
             }
         }
     }
@@ -152,6 +188,21 @@ mod tests {
         assert_eq!(meeting(&v, &cross), Some(Pos2::new(100.0, 50.0)));
         assert_eq!(meeting(&v, &tee), Some(Pos2::new(100.0, 200.0)));
         assert_eq!(meeting(&v, &apart), None);
+    }
+
+    #[test]
+    fn a_grab_takes_every_divider_meeting_at_that_point() {
+        // A vertical (node 0) with a divider ending on it from the left
+        // (1) and one from the right (2) two points lower; another
+        // junction far away.
+        let list = [
+            (Pos2::new(100.0, 50.0), 0, 1),
+            (Pos2::new(100.0, 52.0), 0, 2),
+            (Pos2::new(300.0, 50.0), 3, 4),
+        ];
+        assert_eq!(grabbed(&list, 0), (vec![0], vec![1, 2]));
+        assert_eq!(grabbed(&list, 1), (vec![0], vec![1, 2]));
+        assert_eq!(grabbed(&list, 2), (vec![3], vec![4]));
     }
 
     #[test]

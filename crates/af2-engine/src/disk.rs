@@ -61,6 +61,8 @@ pub struct DiskStream {
     /// Blocks played as silence because their chunk was not loaded.
     pub misses: AtomicU64,
     dead: AtomicBool,
+    /// Times the reader thread has gone round (for the tests).
+    rounds: AtomicU64,
 }
 
 impl DiskStream {
@@ -99,6 +101,7 @@ impl DiskStream {
             wake: (Mutex::new(false), Condvar::new()),
             misses: AtomicU64::new(0),
             dead: AtomicBool::new(false),
+            rounds: AtomicU64::new(0),
         });
         let weak = Arc::downgrade(&s);
         std::thread::Builder::new()
@@ -172,17 +175,29 @@ impl Drop for DiskStream {
     }
 }
 
+/// The reader thread's longest rest while nothing changes (a reader that
+/// moves on pokes it awake; this only bounds a poke that was missed).
+const QUIET_WAIT: Duration = Duration::from_millis(100);
+/// Its rest right after something changed.
+const BUSY_WAIT: Duration = Duration::from_millis(8);
+
 fn reader_thread(weak: Weak<DiskStream>, mut load: Loader) {
+    let mut wait = BUSY_WAIT;
+    let mut last_places: Vec<usize> = Vec::new();
     loop {
         let Some(s) = weak.upgrade() else { return };
         if s.dead.load(Ordering::Relaxed) {
             return;
         }
+        s.rounds.fetch_add(1, Ordering::Relaxed);
         // Chunks readers let go of are freed here.
+        let mut freed = false;
         {
             let mut rets = s.returns.lock().unwrap_or_else(|e| e.into_inner());
             for r in rets.iter_mut() {
-                while r.pop().is_ok() {}
+                while r.pop().is_ok() {
+                    freed = true;
+                }
             }
             rets.retain(|r| !(r.is_abandoned() && r.is_empty()));
         }
@@ -218,6 +233,14 @@ fn reader_thread(weak: Weak<DiskStream>, mut load: Loader) {
             m.retain(|k, _| keep.contains(k));
             order.iter().copied().find(|k| !m.contains_key(k))
         };
+        // Idle (the same places, nothing loaded or freed): rest longer
+        // each time, up to QUIET_WAIT, instead of waking 125 times a second.
+        if missing.is_some() || freed || places != last_places {
+            wait = BUSY_WAIT;
+        } else {
+            wait = (wait * 2).min(QUIET_WAIT);
+        }
+        last_places = places;
         if let Some(k) = missing {
             match load(k) {
                 Some(data) => {
@@ -234,9 +257,12 @@ fn reader_thread(weak: Weak<DiskStream>, mut load: Loader) {
         let mut w = lock.lock().unwrap_or_else(|e| e.into_inner());
         if !*w {
             w = cv
-                .wait_timeout(w, Duration::from_millis(8))
+                .wait_timeout(w, wait)
                 .map(|r| r.0)
                 .unwrap_or_else(|e| e.into_inner().0);
+        }
+        if *w {
+            wait = BUSY_WAIT;
         }
         *w = false;
     }
@@ -409,6 +435,29 @@ mod tests {
         )
         .unwrap();
         (s, loads)
+    }
+
+    #[test]
+    fn an_idle_stream_rests_and_a_reader_moving_on_wakes_it() {
+        let (s, _) = ramp(20_000, 500);
+        let mut r = s.reader();
+        r.fill(9_000, 10);
+        std::thread::sleep(Duration::from_millis(100));
+        let before = s.rounds.load(Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(1000));
+        let idle = s.rounds.load(Ordering::Relaxed) - before;
+        // At 8 ms a round it was about 125 a second.
+        assert!(idle <= 20, "{idle} rounds in a second while idle");
+        // Moving on is still served at once.
+        let t = std::time::Instant::now();
+        loop {
+            let b = r.fill(15_000, 10);
+            if b.channels[0][9] == 15_009.0 {
+                break;
+            }
+            assert!(t.elapsed() < Duration::from_millis(500), "not woken");
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     #[test]

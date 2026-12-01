@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use crate::i18n::tr;
 use crate::state::State;
 use crate::theme::c;
 
@@ -98,8 +99,10 @@ pub fn apply_prefs(st: &mut State, v: &Value) -> Vec<String> {
         p.autosave_minutes = x.clamp(1, 60) as u32;
         note("Autosave");
     }
-    if let Some(x) = b(&a["backups"]) {
-        p.backups = x;
+    // Audiform 1 had backups off unless turned on, so its "off" is only
+    // carried over as the keep count: they stay on here.
+    if b(&a["backups"]) == Some(true) {
+        p.backups = true;
     }
     if let Some(x) = u(&a["backupCount"]) {
         p.backups_keep = x.clamp(1, 50) as u32;
@@ -473,7 +476,7 @@ pub fn open(st: &mut State) -> bool {
             true
         }
         None => {
-            st.toast("Audiform 1's settings were not found on this computer.");
+            st.toast(tr("Audiform 1's settings were not found on this computer."));
             false
         }
     }
@@ -506,23 +509,23 @@ pub fn window(ctx: &egui::Context, st: &mut State) {
         .show(ctx, |ui| {
             ui.set_width(420.0);
             if let Some(rep) = &pr.report {
-                ui.label(egui::RichText::new("Brought over:").strong());
+                ui.label(egui::RichText::new(tr("Brought over:")).strong());
                 for line in rep {
                     ui.label(format!("• {line}"));
                 }
                 ui.add_space(8.0);
-                if ui.button("  Done  ").clicked() {
+                if ui.button(format!("  {}  ", tr("Done"))).clicked() {
                     keep = false;
                 }
                 return;
             }
-            ui.label("Audiform 1 is installed on this computer. Bring its setup over to AudiForm 2?");
+            ui.label(tr("Audiform 1 is installed on this computer. Bring its setup over to AudiForm 2?"));
             ui.add_space(6.0);
             ui.add_enabled_ui(pr.found.prefs.is_some(), |ui| {
-                ui.checkbox(&mut pr.settings, "Settings");
+                ui.checkbox(&mut pr.settings, tr("Settings"));
             });
             ui.label(
-                egui::RichText::new("Audio devices and driver, autosave and backups, session media, metronome, zoom and wheel, snapping, time display, colours, Phase Wheel, new file and session defaults, export format and folder, workspace.")
+                egui::RichText::new(tr("Audio devices and driver, autosave and backups, session media, metronome, zoom and wheel, snapping, time display, colours, Phase Wheel, new file and session defaults, export format and folder, workspace."))
                     .size(10.5)
                     .color(c(th.text_dim)),
             );
@@ -535,7 +538,7 @@ pub fn window(ctx: &egui::Context, st: &mut State) {
                 ui.checkbox(&mut pr.plugins, plug_text);
             });
             ui.label(
-                egui::RichText::new("Plug-ins appear in the Effects menus right away; a rescan only reads bundles that changed since.")
+                egui::RichText::new(tr("Plug-ins appear in the Effects menus right away; a rescan only reads bundles that changed since."))
                     .size(10.5)
                     .color(c(th.text_dim)),
             );
@@ -548,13 +551,13 @@ pub fn window(ctx: &egui::Context, st: &mut State) {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 let ok = egui::Button::new(
-                    egui::RichText::new("  Import  ").strong().color(c(th.background)),
+                    egui::RichText::new(format!("  {}  ", tr("Import"))).strong().color(th.on_accent()),
                 )
                 .fill(c(th.accent));
                 if ui.add_enabled(pr.settings || pr.plugins, ok).clicked() {
                     go = true;
                 }
-                if ui.button("Not now").on_hover_text("Settings > General can import later").clicked() {
+                if ui.button(tr("Not now")).on_hover_text(tr("Settings > General can import later")).clicked() {
                     keep = false;
                 }
             });

@@ -13,6 +13,7 @@
 
 use egui::{pos2, Align2, FontId, PointerButton, Rect, Response, Rounding, Shape, Stroke};
 
+use crate::i18n::tr;
 use crate::state::{State, View};
 use crate::theme::{c, ca, Theme};
 use crate::transport::TimeCtx;
@@ -173,15 +174,15 @@ pub fn input(
         }
     }
     r.context_menu(|ui| {
-        ui.menu_button("Time Display", |ui| crate::ui::time_display_items(ui, st));
+        ui.menu_button(tr("Time Display"), |ui| crate::ui::time_display_items(ui, st));
         let mut snap_on = st.prefs.snap_ruler;
-        if ui.checkbox(&mut snap_on, "Snap to Ruler Marks").changed() {
+        if ui.checkbox(&mut snap_on, tr("Snap to Ruler Marks")).changed() {
             st.prefs.snap_ruler = snap_on;
             st.prefs.save();
             ui.close_menu();
         }
         ui.separator();
-        if ui.button("Add Marker").clicked() {
+        if ui.button(tr("Add Marker")).clicked() {
             let t = ui
                 .data(|d| d.get_temp::<f64>(at_id))
                 .unwrap_or_else(|| st.position());
@@ -194,8 +195,8 @@ pub fn input(
                 .unwrap_or_else(|| st.position());
             ui.separator();
             if ui
-                .button("Add Tempo Change Here")
-                .on_hover_text("An immediate tempo or time signature change at the nearest bar line")
+                .button(tr("Add Tempo Change Here"))
+                .on_hover_text(tr("An immediate tempo or time signature change at the nearest bar line"))
                 .clicked()
             {
                 let beats = st.session.tempo.beats(t);
@@ -203,8 +204,8 @@ pub fn input(
                 ui.close_menu();
             }
             if ui
-                .button("Add Gradual Tempo Change Here")
-                .on_hover_text("A ritardando or accelerando starting at the nearest bar line and arriving four bars later")
+                .button(tr("Add Gradual Tempo Change Here"))
+                .on_hover_text(tr("A ritardando or accelerando starting at the nearest bar line and arriving four bars later"))
                 .clicked()
             {
                 let beats = st.session.tempo.beats(t);

@@ -100,7 +100,7 @@ fn steps_w(ui: &egui::Ui, names: &[&str]) -> f32 {
 fn text_w(ui: &egui::Ui, t: &str) -> f32 {
     ui.painter()
         .layout_no_wrap(
-            t.to_string(),
+            crate::i18n::tr(t).to_string(),
             FontId::proportional(11.5),
             egui::Color32::WHITE,
         )
@@ -164,7 +164,7 @@ fn top(ui: &mut egui::Ui, fx: &mut Fx, env: &Env, kind: usize) {
         let sp = ui.spacing().item_spacing.x;
         fx.choice(ui, "kind", &KIND_TIPS);
         let right = if kind == SIMPLE {
-            steps_w(ui, &["ms", "Samples"])
+            steps_w(ui, &["ms", crate::i18n::mark("Samples")])
         } else {
             switch_w(ui, "Tempo") + sp + switch_w(ui, "Ping-pong")
         };
@@ -292,18 +292,34 @@ fn echoes(ui: &mut egui::Ui, fx: &mut Fx, env: &Env, th: &Theme, kind: usize) {
         _ => fx.knob(ui, "feedback", HERO, "Feedback", &[0.0, 60.0, 120.0]),
     });
     ui.add_space(GAP);
-    let depth = if kind == TAPE { "Wow" } else { "Depth" };
-    let modulation = [("depth", depth), ("rate", "Rate")];
-    let filters = [("low_cut", "Lo cut"), ("tone", "Hi cut")];
-    let machine = [("analog", "Analog")];
-    let room = [("spread", "Spread")];
-    let output = [("drive", "Drive"), ("dry", "Dry"), ("wet", "Echo")];
-    let mut first: Vec<(&str, &[(&str, &str)])> =
-        vec![("Modulation", &modulation), ("Filters", &filters)];
+    let depth = if kind == TAPE {
+        crate::i18n::mark("Wow")
+    } else {
+        crate::i18n::mark("Depth")
+    };
+    let modulation = [("depth", depth), ("rate", crate::i18n::mark("Rate"))];
+    let filters = [
+        ("low_cut", crate::i18n::mark("Lo cut")),
+        ("tone", crate::i18n::mark("Hi cut")),
+    ];
+    let machine = [("analog", crate::i18n::mark("Analog"))];
+    let room = [("spread", crate::i18n::mark("Spread"))];
+    let output = [
+        ("drive", crate::i18n::mark("Drive")),
+        ("dry", crate::i18n::mark("Dry")),
+        ("wet", crate::i18n::mark("Echo")),
+    ];
+    let mut first: Vec<(&str, &[(&str, &str)])> = vec![
+        (crate::i18n::mark("Modulation"), &modulation),
+        (crate::i18n::mark("Filters"), &filters),
+    ];
     if kind == TAPE || kind == BBD {
-        first.push(("Machine", &machine));
+        first.push((crate::i18n::mark("Machine"), &machine));
     }
-    let second: [(&str, &[(&str, &str)]); 2] = [("Room", &room), ("Output", &output)];
+    let second: [(&str, &[(&str, &str)]); 2] = [
+        (crate::i18n::mark("Room"), &room),
+        (crate::i18n::mark("Output"), &output),
+    ];
     let analog_fmt =
         |v: f64| ANALOG[(v.round().max(0.0) as usize).min(ANALOG.len() - 1)].to_string();
     let rows: [&[(&str, &[(&str, &str)])]; 2] = [&first, &second];
@@ -349,27 +365,36 @@ fn simple(ui: &mut egui::Ui, fx: &mut Fx, env: &Env, th: &Theme) {
         ("l_time", "l_mix", "l_invert"),
         ("r_time", "r_mix", "r_invert"),
     ];
-    layout::groups(ui, th, W, &[("Left", 1.0), ("Right", 1.0)], |ui, g| {
-        let (time, mix, invert) = sides[g];
-        let iw = ui.available_width();
-        layout::cells(ui, iw, 2, |ui, i| {
-            if i == 0 {
-                fx.knob_fmt(ui, time, SIMPLE_KNOB, "Time", &[-500.0, 0.0, 500.0], &tt);
-            } else {
-                fx.knob(ui, mix, SIMPLE_KNOB, "Mix", &[0.0, 50.0, 100.0]);
-            }
-        });
-        ui.add_space(GAP_S / 2.0);
-        layout::centred(ui, iw, |ui| {
-            let mut on = fx.on(invert);
-            if widgets::switch(ui, &mut on, "Invert")
-                .on_hover_text("Flip this side's polarity")
-                .changed()
-            {
-                fx.set(invert, f64::from(u8::from(on)));
-            }
-        });
-    });
+    layout::groups(
+        ui,
+        th,
+        W,
+        &[
+            (crate::i18n::mark("Left"), 1.0),
+            (crate::i18n::mark("Right"), 1.0),
+        ],
+        |ui, g| {
+            let (time, mix, invert) = sides[g];
+            let iw = ui.available_width();
+            layout::cells(ui, iw, 2, |ui, i| {
+                if i == 0 {
+                    fx.knob_fmt(ui, time, SIMPLE_KNOB, "Time", &[-500.0, 0.0, 500.0], &tt);
+                } else {
+                    fx.knob(ui, mix, SIMPLE_KNOB, "Mix", &[0.0, 50.0, 100.0]);
+                }
+            });
+            ui.add_space(GAP_S / 2.0);
+            layout::centred(ui, iw, |ui| {
+                let mut on = fx.on(invert);
+                if widgets::switch(ui, &mut on, "Invert")
+                    .on_hover_text("Flip this side's polarity")
+                    .changed()
+                {
+                    fx.set(invert, f64::from(u8::from(on)));
+                }
+            });
+        },
+    );
 }
 
 /// Simple's lit display: the left time on the left, the right on the

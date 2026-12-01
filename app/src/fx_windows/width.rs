@@ -61,7 +61,7 @@ fn pan_text(v: f64) -> String {
 
 fn width_text(v: f64) -> String {
     match v.round() {
-        w if w <= 0.0 => "Mono".into(),
+        w if w <= 0.0 => crate::i18n::tr("Mono").into(),
         w => format!("{w}%"),
     }
 }
@@ -73,7 +73,7 @@ pub fn panel(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
         fx,
         env,
         "pan",
-        "Center Pan",
+        crate::i18n::mark("Center Pan"),
         ("L", "R"),
         &PAN,
         pan_text,
@@ -85,8 +85,8 @@ pub fn panel(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
         fx,
         env,
         "width",
-        "Width",
-        ("Mono", "300%"),
+        crate::i18n::mark("Width"),
+        (crate::i18n::mark("Mono"), "300%"),
         &WIDTH,
         width_text,
         "Narrower to the left (down to mono), wider to the right. The notch is 100%: unchanged.",
@@ -109,7 +109,7 @@ fn slider(
     let th = &env.th;
     let v = fx.get(key);
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(name).color(c(th.text)));
+        ui.label(egui::RichText::new(crate::i18n::tr(name)).color(c(th.text)));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             // A value box: drag it, or double-click it to type a value.
             if let Some(ctl) = fx.ctl(key).cloned() {
@@ -133,7 +133,7 @@ fn slider(
     });
     let w = ui.available_width().max(120.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 30.0), Sense::click_and_drag());
-    let resp = resp.on_hover_text(tip);
+    let resp = resp.on_hover_text(crate::i18n::tr(tip));
     let track = Rect::from_min_max(
         pos2(rect.left() + 10.0, rect.center().y - 2.0),
         pos2(rect.right() - 10.0, rect.center().y + 2.0),
@@ -183,14 +183,14 @@ fn slider(
     p.text(
         pos2(track.left(), rect.bottom()),
         Align2::LEFT_BOTTOM,
-        ends.0,
+        crate::i18n::tr(ends.0),
         font.clone(),
         c(th.text_dim),
     );
     p.text(
         pos2(track.right(), rect.bottom()),
         Align2::RIGHT_BOTTOM,
-        ends.1,
+        crate::i18n::tr(ends.1),
         font,
         c(th.text_dim),
     );

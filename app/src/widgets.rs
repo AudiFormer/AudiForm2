@@ -16,6 +16,7 @@ use egui::emath::Numeric;
 use egui::{pos2, vec2, Color32, Rect, Response, Rounding, Sense, Shape, Stroke, Ui, Widget};
 use std::ops::RangeInclusive;
 
+use crate::i18n::tr;
 use crate::theme::{c, ca, lerp, Theme};
 
 pub struct Slider<'a, T: Numeric> {
@@ -332,7 +333,7 @@ pub fn value_box(
     if resp.double_clicked() {
         ui.ctx().data_mut(|d| d.insert_temp(id, fmt(v)));
     } else if resp.dragged() {
-        let fine = ui.input(|i| i.modifiers.shift);
+        let fine = ui.input(|i| i.modifiers.shift || i.modifiers.command);
         let dy = -resp.drag_delta().y as f64 * if fine { 0.1 } else { 1.0 };
         if dy != 0.0 {
             v = from_pos(to_pos(v, lo, hi, log) + dy / 250.0, lo, hi, log);
@@ -365,9 +366,29 @@ pub fn value_box(
         egui::Align2::CENTER_CENTER,
         fmt(*value),
         egui::FontId::monospace(10.5),
-        c(th.accent),
+        readout(&th),
     );
-    resp.on_hover_text("Drag up or down, or turn the wheel (Shift: fine). Double-click to type.")
+    resp.on_hover_text(tr(
+        "Drag up or down, or turn the wheel (Shift: fine). Double-click to type.",
+    ))
+}
+
+/// The value boxes' number colour: the accent where it reads on the box's
+/// ground (the waveform's), else the first colour that does.
+fn readout(th: &Theme) -> Color32 {
+    let ground = th.wave_background;
+    let pale = crate::theme::rgb(lerp(th.accent, [255, 255, 255], 0.5));
+    [
+        th.accent,
+        pale,
+        th.text,
+        th.wave_peak,
+        [255, 255, 255],
+        [0, 0, 0],
+    ]
+    .into_iter()
+    .find(|col| crate::mall_life::contrast(*col, ground) >= 4.5)
+    .map_or(c(th.text), c)
 }
 
 /// One wheel notch over a control moves it 1% of the way (Shift: 0.2%).
@@ -663,7 +684,7 @@ pub fn knob(
         if resp.double_clicked() {
             v = default;
         } else if resp.dragged() {
-            let fine = ui.input(|i| i.modifiers.shift);
+            let fine = ui.input(|i| i.modifiers.shift || i.modifiers.command);
             let d = resp.drag_delta();
             let px = (d.x - d.y) as f64 * if fine { 0.1 } else { 1.0 };
             if px != 0.0 {
@@ -803,6 +824,7 @@ pub fn segmented(ui: &mut Ui, current: &mut usize, names: &[&str], tips: &[&str]
         ui.spacing_mut().item_spacing.x = 0.0;
         let mut out: Option<Response> = None;
         for (k, n) in names.iter().enumerate() {
+            let n = crate::i18n::tr(n);
             let on = *current == k;
             let tw = ui
                 .painter()
@@ -840,16 +862,25 @@ pub fn segmented(ui: &mut Ui, current: &mut usize, names: &[&str], tips: &[&str]
             p.text(
                 r.center(),
                 egui::Align2::CENTER_CENTER,
-                *n,
+                n,
                 egui::FontId::proportional(11.5),
-                if on { c(th.accent) } else { c(th.text) },
+                if on {
+                    // The accent where it reads on the chosen fill.
+                    c(crate::theme::readable(
+                        &[crate::theme::over(th.wave_background, ca(th.accent, 55))],
+                        &[th.accent, th.text, th.background],
+                        crate::theme::READ_TEXT,
+                    ))
+                } else {
+                    c(th.text)
+                },
             );
             if resp.clicked() && !on {
                 *current = k;
                 resp.mark_changed();
             }
             if let Some(t) = tips.get(k) {
-                resp = resp.on_hover_text(*t);
+                resp = resp.on_hover_text(crate::i18n::tr(t));
             }
             out = Some(match out {
                 Some(o) => o.union(resp),
@@ -863,6 +894,7 @@ pub fn segmented(ui: &mut Ui, current: &mut usize, names: &[&str], tips: &[&str]
 
 /// A lit on/off switch with its name.
 pub fn switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
+    let label = crate::i18n::tr(label);
     let th = theme(ui);
     let tw = ui
         .painter()

@@ -17,6 +17,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use super::clap::{ClapAudio, ClapPlugin};
 use super::com::Edit;
 use super::editor;
 use super::module::Module;
@@ -24,16 +25,18 @@ use super::plugin::{Audio, Plugin};
 use super::vst2::{Vst2Audio, Vst2Plugin};
 use crate::protocol::*;
 
-/// A running plug-in's main-thread half: VST3 or VST 2.
+/// A running plug-in's main-thread half: VST3, VST 2 or CLAP.
 enum AnyPlugin {
     V3(Plugin),
     V2(Vst2Plugin),
+    Clap(ClapPlugin),
 }
 
 /// A running plug-in's audio half.
 enum AnyAudio {
     V3(Audio),
     V2(Vst2Audio),
+    Clap(ClapAudio),
 }
 
 impl AnyAudio {
@@ -48,6 +51,7 @@ impl AnyAudio {
         match self {
             AnyAudio::V3(a) => a.process(input, key, changes, events, out),
             AnyAudio::V2(a) => a.process(input, changes, events, out),
+            AnyAudio::Clap(a) => a.process(input, key, changes, events, out),
         }
     }
 
@@ -55,6 +59,7 @@ impl AnyAudio {
         match self {
             AnyAudio::V3(a) => a.reset(),
             AnyAudio::V2(a) => a.reset(),
+            AnyAudio::Clap(a) => a.reset(),
         }
     }
 
@@ -63,6 +68,8 @@ impl AnyAudio {
             AnyAudio::V3(a) => a.queue(changes),
             // The main thread sets a VST 2 plug-in's controls directly.
             AnyAudio::V2(_) => {}
+            // Flushed into a CLAP plug-in at once (the audio role's job).
+            AnyAudio::Clap(a) => a.queue(changes),
         }
     }
 }
@@ -72,6 +79,7 @@ impl AnyPlugin {
         match self {
             AnyPlugin::V3(p) => &p.window,
             AnyPlugin::V2(p) => &p.window,
+            AnyPlugin::Clap(p) => &p.window,
         }
     }
 
@@ -79,6 +87,7 @@ impl AnyPlugin {
         match self {
             AnyPlugin::V3(p) => &mut p.window,
             AnyPlugin::V2(p) => &mut p.window,
+            AnyPlugin::Clap(p) => &mut p.window,
         }
     }
 
@@ -86,6 +95,8 @@ impl AnyPlugin {
         match self {
             AnyPlugin::V3(p) => p.set_params(changes),
             AnyPlugin::V2(p) => p.set_params(changes),
+            // The audio thread has flushed them in already.
+            AnyPlugin::Clap(_) => {}
         }
     }
 
@@ -101,6 +112,7 @@ impl AnyPlugin {
         match self {
             AnyPlugin::V3(p) => p.take_edits(),
             AnyPlugin::V2(p) => p.take_edits(),
+            AnyPlugin::Clap(p) => p.take_edits(),
         }
     }
 
@@ -118,6 +130,7 @@ impl AnyPlugin {
         match self {
             AnyPlugin::V3(p) => p.latency(),
             AnyPlugin::V2(p) => p.latency(),
+            AnyPlugin::Clap(p) => p.latency(),
         }
     }
 
@@ -125,6 +138,7 @@ impl AnyPlugin {
         match self {
             AnyPlugin::V3(p) => p.state(),
             AnyPlugin::V2(p) => p.state(),
+            AnyPlugin::Clap(p) => p.state(),
         }
     }
 
@@ -132,12 +146,30 @@ impl AnyPlugin {
         match self {
             AnyPlugin::V3(p) => p.set_state(b),
             AnyPlugin::V2(p) => p.set_state(b),
+            AnyPlugin::Clap(p) => p.set_state(b),
         }
     }
 
     fn idle(&self) {
-        if let AnyPlugin::V2(p) = self {
-            p.idle();
+        match self {
+            AnyPlugin::V2(p) => p.idle(),
+            AnyPlugin::Clap(p) => p.idle(),
+            AnyPlugin::V3(_) => {}
+        }
+    }
+
+    /// Its words for control values, when it has them (CLAP).
+    fn texts(&self, values: &[(u32, f64)]) -> Option<Vec<String>> {
+        match self {
+            AnyPlugin::Clap(p) => Some(p.texts(values)),
+            _ => None,
+        }
+    }
+
+    /// Its window was hidden or shown again.
+    fn shown(&self, on: bool) {
+        if let AnyPlugin::Clap(p) = self {
+            p.shown(on);
         }
     }
 }
@@ -335,6 +367,7 @@ fn main_loop(out: Out, rx: mpsc::Receiver<ToMain>, audio_tx: mpsc::Sender<(u32, 
                     Edit::EditorClosed => {
                         // Hidden (by the window itself), kept a while.
                         l.hidden = Some(Instant::now());
+                        l.plugin.shown(false);
                         Message::EditorClosed
                     }
                     Edit::Bypass(b) => Message::BypassPicked { bypassed: b },
@@ -377,6 +410,29 @@ fn handle(
             params,
         } => {
             let path = PathBuf::from(path);
+            if crate::clap::is_clap_path(&path) {
+                let blob = state.as_deref().and_then(base64_decode);
+                let answer =
+                    match ClapPlugin::load(&path, &cid, rate, blob.as_deref(), &params, &|_| {}) {
+                        Ok((plugin, audio, info)) => {
+                            // The audio half first: the app may send audio
+                            // as soon as it hears back.
+                            let _ = audio_tx.send((id, AnyAudio::Clap(audio)));
+                            plugins.insert(
+                                id,
+                                Loaded {
+                                    plugin: AnyPlugin::Clap(plugin),
+                                    params: info.params.clone(),
+                                    hidden: None,
+                                },
+                            );
+                            Message::Loaded(info)
+                        }
+                        Err(e) => err(&e),
+                    };
+                reply(out, id, rid, &answer);
+                return;
+            }
             if crate::vst2::is_vst2_path(&path) {
                 let blob = state.as_deref().and_then(base64_decode);
                 let answer = match Vst2Plugin::load(&path, rate, blob.as_deref(), &params, &|_| {})
@@ -475,6 +531,7 @@ fn handle(
                     #[cfg(not(windows))]
                     let _ = w;
                     l.hidden.get_or_insert_with(Instant::now);
+                    l.plugin.shown(false);
                 }
             }
             Message::Ok
@@ -488,6 +545,13 @@ fn handle(
             }
             Message::Ok
         }
+        Request::ParamText { values } => match plugins.get(&id) {
+            Some(l) => match l.plugin.texts(&values) {
+                Some(texts) => Message::Texts { texts },
+                None => err("This plug-in does not word its values."),
+            },
+            None => err("The plug-in is not running."),
+        },
         Request::Reset => Message::Ok,
     };
     let _ = plugins.get(&id).map(|l| l.params.len());
@@ -501,6 +565,7 @@ fn open_editor(l: &mut Loaded, title: &str, owner: u64, bypassed: bool) -> Messa
         w.set_title(title);
         w.show();
         l.hidden = None;
+        l.plugin.shown(true);
         return Message::Ok;
     }
     let opened = match &l.plugin {
@@ -513,6 +578,7 @@ fn open_editor(l: &mut Loaded, title: &str, owner: u64, bypassed: bool) -> Messa
             editor::Window::open(&c, title, owner, bypassed, p.edits.clone())
         }
         AnyPlugin::V2(p) => p.open_editor(title, owner, bypassed),
+        AnyPlugin::Clap(p) => p.open_editor(title, owner, bypassed),
     };
     match opened {
         Ok(w) => {

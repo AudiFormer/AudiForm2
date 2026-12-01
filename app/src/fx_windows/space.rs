@@ -122,13 +122,13 @@ type Group<'a> = (&'a str, &'a [(&'a str, &'a str)]);
 /// The Reverb window's tabs: the made spaces, then the recorded one
 /// (Impulse Response turns the slot into the Convolution Reverb).
 pub(super) const TABS: [&str; 7] = [
-    "Room",
-    "Hall",
-    "Plate",
-    "Spring",
-    "Tape",
-    "Impulse Response",
-    "Studio",
+    crate::i18n::mark("Room"),
+    crate::i18n::mark("Hall"),
+    crate::i18n::mark("Plate"),
+    crate::i18n::mark("Spring"),
+    crate::i18n::mark("Tape"),
+    crate::i18n::mark("Impulse Response"),
+    crate::i18n::mark("Studio"),
 ];
 /// The order the tabs are shown in: Studio first, the recorded space last.
 const TAB_ORDER: [usize; 7] = [STUDIO_TAB, 0, 1, 2, 3, 4, IMPULSE];
@@ -318,7 +318,7 @@ pub(super) fn plate(ui: &mut egui::Ui, th: &Theme, w: f32, add: impl FnOnce(&mut
 fn key_text(ui: &egui::Ui, label: &str, col: Color32) -> Arc<egui::Galley> {
     let mut job = egui::text::LayoutJob::default();
     job.append(
-        &label.to_uppercase(),
+        &crate::i18n::tr(label).to_uppercase(),
         0.0,
         egui::TextFormat {
             font_id: FontId::proportional(11.0),
@@ -608,25 +608,37 @@ pub fn verb(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
             let rows: [[Group; 2]; 2] = [
                 [
                     (
-                        "Space",
+                        crate::i18n::mark("Space"),
                         &[
-                            ("predelay", "Pre-delay"),
-                            ("early", "Early"),
-                            ("width", "Width"),
+                            ("predelay", crate::i18n::mark("Pre-delay")),
+                            ("early", crate::i18n::mark("Early")),
+                            ("width", crate::i18n::mark("Width")),
                         ],
                     ),
                     (
-                        "Character",
+                        crate::i18n::mark("Character"),
                         &[
-                            ("damping", "Damping"),
-                            ("diffusion", "Diffusion"),
-                            ("modulation", "Motion"),
+                            ("damping", crate::i18n::mark("Damping")),
+                            ("diffusion", crate::i18n::mark("Diffusion")),
+                            ("modulation", crate::i18n::mark("Motion")),
                         ],
                     ),
                 ],
                 [
-                    ("Filters", &[("low_cut", "Lo cut"), ("high_cut", "Hi cut")]),
-                    ("Output", &[("dry", "Dry"), ("wet", "Wet")]),
+                    (
+                        crate::i18n::mark("Filters"),
+                        &[
+                            ("low_cut", crate::i18n::mark("Lo cut")),
+                            ("high_cut", crate::i18n::mark("Hi cut")),
+                        ],
+                    ),
+                    (
+                        crate::i18n::mark("Output"),
+                        &[
+                            ("dry", crate::i18n::mark("Dry")),
+                            ("wet", crate::i18n::mark("Wet")),
+                        ],
+                    ),
                 ],
             ];
             for (r, groups) in rows.iter().enumerate() {
@@ -903,15 +915,27 @@ pub fn convolution(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
             // of one width.
             let groups: [Group; 3] = [
                 (
-                    "Response",
+                    crate::i18n::mark("Response"),
                     &[
-                        ("predelay", "Pre-delay"),
-                        ("length", "Length"),
-                        ("width", "Width"),
+                        ("predelay", crate::i18n::mark("Pre-delay")),
+                        ("length", crate::i18n::mark("Length")),
+                        ("width", crate::i18n::mark("Width")),
                     ],
                 ),
-                ("Filters", &[("low_cut", "Lo cut"), ("high_cut", "Hi cut")]),
-                ("Output", &[("dry", "Dry"), ("wet", "Wet")]),
+                (
+                    crate::i18n::mark("Filters"),
+                    &[
+                        ("low_cut", crate::i18n::mark("Lo cut")),
+                        ("high_cut", crate::i18n::mark("Hi cut")),
+                    ],
+                ),
+                (
+                    crate::i18n::mark("Output"),
+                    &[
+                        ("dry", crate::i18n::mark("Dry")),
+                        ("wet", crate::i18n::mark("Wet")),
+                    ],
+                ),
             ];
             let items: Vec<(&str, f32)> = groups
                 .iter()

@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use af2_core::space::SpaceLayout;
 
+use crate::i18n::tr;
 use crate::state::State;
 use crate::theme::c;
 
@@ -168,8 +169,9 @@ pub fn open_new_session(st: &mut State, template: Option<PathBuf>) {
 }
 
 fn label(ui: &mut egui::Ui, text: &str) {
+    let text = tr(text);
     ui.add_sized(
-        vec2(104.0, 20.0),
+        vec2(crate::i18n::fit_width(ui, text, 104.0), 20.0),
         egui::Label::new(RichText::new(text)).halign(egui::Align::Max),
     );
 }
@@ -199,7 +201,7 @@ fn bits_box(ui: &mut egui::Ui, id: &str, bits: &mut u16) {
                 ui.selectable_value(bits, b, name(b));
             }
         });
-    ui.label("bits");
+    ui.label(tr("bits"));
 }
 
 fn channels_name(n: usize) -> &'static str {
@@ -227,11 +229,15 @@ fn buttons(ui: &mut egui::Ui, th: &crate::theme::Theme, enter: bool) -> (bool, b
         vec2(w, 26.0),
         egui::Layout::right_to_left(egui::Align::Center),
         |ui| {
-            if ui.button("  Cancel  ").clicked() {
+            if ui.button(format!("  {}  ", tr("Cancel"))).clicked() {
                 cancel = true;
             }
-            let b = egui::Button::new(RichText::new("    OK    ").strong().color(c(th.background)))
-                .fill(c(th.accent));
+            let b = egui::Button::new(
+                RichText::new(format!("    {}    ", tr("OK")))
+                    .strong()
+                    .color(th.on_accent()),
+            )
+            .fill(c(th.accent));
             if ui.add(b).clicked() || enter {
                 ok = true;
             }
@@ -254,9 +260,9 @@ fn new_file_window(ctx: &egui::Context, st: &mut State) {
         ctx,
         egui::Id::new(("af2-popup", "new_dialogs.rs", 0)),
         if d.record_after {
-            "New Audio File to Record"
+            tr("New Audio File to Record")
         } else {
-            "New Audio File"
+            tr("New Audio File")
         },
     )
     .open(&mut open)
@@ -295,10 +301,10 @@ fn new_file_window(ctx: &egui::Context, st: &mut State) {
                 ui.horizontal(|ui| bits_box(ui, "nf-bits", &mut d.bits));
                 ui.end_row();
             });
-        ui.checkbox(&mut d.make_default, "Make these my defaults")
-            .on_hover_text("Unticked, new files start at 48 kHz, stereo, 24-bit");
+        ui.checkbox(&mut d.make_default, tr("Make these my defaults"))
+            .on_hover_text(tr("Unticked, new files start at 48 kHz, stereo, 24-bit"));
         ui.label(
-            RichText::new("Saved as FLAC by default (lossless and compressed).")
+            RichText::new(tr("Saved as FLAC by default (lossless and compressed)."))
                 .size(10.5)
                 .color(c(th.text_dim)),
         );
@@ -349,7 +355,7 @@ fn new_session_window(ctx: &egui::Context, st: &mut State) {
     let mut open = true;
     let mut result = None;
     let templates = crate::sessions::list_templates();
-    crate::ui::popup(ctx, egui::Id::new(("af2-popup", "new_dialogs.rs", 1)), "New Multitrack Session")
+    crate::ui::popup(ctx, egui::Id::new(("af2-popup", "new_dialogs.rs", 1)), tr("New Multitrack Session"))
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
@@ -378,7 +384,7 @@ fn new_session_window(ctx: &egui::Context, st: &mut State) {
                         {
                             d.folder = PathBuf::from(text);
                         }
-                        if ui.button("Browse...").clicked() {
+                        if ui.button(tr("Browse...")).clicked() {
                             if let Some(p) = crate::file_dialog::FileDialog::new()
                                 .set_directory(&d.folder)
                                 .pick_folder()
@@ -398,7 +404,7 @@ fn new_session_window(ctx: &egui::Context, st: &mut State) {
                         .selected_text(tname(&d.template))
                         .width(300.0)
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut d.template, None, "None");
+                            ui.selectable_value(&mut d.template, None, tr("None"));
                             for t in &templates {
                                 let some = Some(t.clone());
                                 let label = tname(&some);
@@ -431,7 +437,7 @@ fn new_session_window(ctx: &egui::Context, st: &mut State) {
                 });
             if d.template.is_some() {
                 ui.label(
-                    RichText::new("The template's tracks and settings are used; its sample rate is replaced by the one above.")
+                    RichText::new(tr("The template's tracks and settings are used; its sample rate is replaced by the one above."))
                         .size(10.5)
                         .color(c(th.text_dim)),
                 );

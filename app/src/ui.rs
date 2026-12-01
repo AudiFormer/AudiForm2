@@ -9,6 +9,7 @@ use egui::{RichText, Rounding};
 use egui_dock::{DockArea, DockState, Style, TabViewer};
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::{mark, tr};
 use crate::keymap::{Cmd, Keymap};
 use crate::state::{data_dir, Mode, State, Tool};
 use crate::theme::c;
@@ -196,14 +197,12 @@ pub struct Caches {
 
 /// Each workspace keeps its own arrangement, as the user left it.
 fn layout_path(w: crate::workspace::Workspace) -> std::path::PathBuf {
-    data_dir().join(format!("layout3-{}-v{}.json", w.key(), w.version()))
+    data_dir().join(crate::workspace::layout_file(w, w.version()))
 }
 
 fn load_layout(w: crate::workspace::Workspace) -> DockState<Tab> {
-    let saved: Option<DockState<Tab>> = std::fs::read_to_string(layout_path(w))
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok());
-    match saved {
+    // This version's file, or the one before it carried over.
+    match crate::workspace::read_saved(&data_dir(), w) {
         Some(mut d) => {
             // Once: the Video panel joins an arrangement saved before it
             // existed, behind History (closing it later is kept).
@@ -520,7 +519,7 @@ impl App {
         // than run shortcuts (with no Ctrl, Alt or Command held).
         crate::midi_in::take_note_keys(&mut self.st, ctx, typing);
         for cmd in self.keymap.pressed(ctx, typing) {
-            self.run_cmd(cmd);
+            self.run_cmd(ctx, cmd);
         }
         // Held Left / Right scrub at 4x (not while typing).
         if !typing {
@@ -538,9 +537,106 @@ impl App {
     }
 
     /// Does what a command does, from a key or a menu.
-    fn run_cmd(&mut self, cmd: Cmd) {
+    fn run_cmd(&mut self, ctx: &egui::Context, cmd: Cmd) {
+        if cmd == Cmd::ResetLayout {
+            self.dock = self.st.workspace.build();
+            return;
+        }
+        let tab = match cmd {
+            Cmd::ShowEditor => Some(Tab::Editor),
+            Cmd::ShowMixer => Some(Tab::Mixer),
+            Cmd::ShowProperties => Some(Tab::Properties),
+            Cmd::ShowLoudness => Some(Tab::Loudness),
+            Cmd::ShowRange => Some(Tab::Selection),
+            Cmd::ShowLevels => Some(Tab::Levels),
+            Cmd::ShowMarkers => Some(Tab::Markers),
+            Cmd::ShowFiles => Some(Tab::Files),
+            Cmd::ShowEffects => Some(Tab::Effects),
+            Cmd::ShowPhase => Some(Tab::Phase),
+            Cmd::ShowSpectrum => Some(Tab::Spectrum),
+            Cmd::ShowStatistics => Some(Tab::Statistics),
+            _ => None,
+        };
+        if let Some(t) = tab {
+            self.show_tab(t);
+            return;
+        }
         let st = &mut self.st;
         match cmd {
+            Cmd::ResetLayout => {}
+            Cmd::NewSession => crate::new_dialogs::open_new_session(st, None),
+            Cmd::Close => match st.mode {
+                Mode::Waveform => close_current_file(st),
+                Mode::Multitrack => {
+                    if !st.front_is_blank() {
+                        st.close_front();
+                    }
+                }
+            },
+            Cmd::CloseFile => close_current_file(st),
+            Cmd::CloseAllFiles => {
+                let ids: Vec<_> = st.docs.iter().map(|d| d.id).collect();
+                let (used, free): (Vec<_>, Vec<_>) = ids.into_iter().partition(|&d| st.doc_used(d));
+                if !free.is_empty() {
+                    crate::files_panel::close_files(st, free);
+                }
+                if !used.is_empty() {
+                    st.toast(tr("Files an open session plays stay open"));
+                }
+            }
+            Cmd::CloseSession => {
+                if !st.front_is_blank() {
+                    st.close_front();
+                }
+            }
+            Cmd::CloseAllSessions => {
+                st.close_all_sessions();
+            }
+            Cmd::SaveAll => st.save_all(),
+            Cmd::ImportFiles => insert_files_as_tracks(st),
+            Cmd::ImportMidi => import_midi_file(st),
+            Cmd::RestoreBackup => {
+                if st.session_path.is_some() {
+                    crate::sessions::open_restore(st);
+                } else {
+                    st.toast(tr("Save the session first"));
+                }
+            }
+            Cmd::SessionProperties => open_props(st),
+            Cmd::ShowInFileManager => {
+                let shown = match st.mode {
+                    Mode::Multitrack => st.session_path.clone(),
+                    Mode::Waveform => st.doc().and_then(|d| d.path.clone()),
+                };
+                match shown {
+                    Some(p) => crate::sessions::reveal(&p),
+                    None => st.toast(tr("Not saved yet")),
+                }
+            }
+            Cmd::ExportOtio => crate::session_save::open_as(st, crate::session_save::Format::Otio),
+            Cmd::ExportMidi => export_midi_file(st),
+            Cmd::Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Cmd::PasteToNew => {
+                st.paste_to_new();
+            }
+            Cmd::CaptureNoisePrint => {
+                if st.doc().is_some() {
+                    crate::noise_print::capture(st);
+                }
+            }
+            Cmd::ReduceNoise => {
+                if st.doc().is_some() {
+                    st.noise_print.open = true;
+                }
+            }
+            Cmd::GenerateNoise => st.generate.noise_open = true,
+            Cmd::GenerateTones => st.generate.tones_open = true,
+            Cmd::GenerateSilence => generate_silence(st),
+            Cmd::InsertSessionClip => crate::linked::insert_dialog(st),
+            Cmd::ReportProblem => ctx.open_url(egui::OpenUrl::new_tab(
+                "https://github.com/AudiFormer/AudiForm2/issues/new",
+            )),
+            Cmd::About => st.show_about = true,
             Cmd::NewFile => crate::new_dialogs::open_new_file(st),
             Cmd::Open => open_dialog(st),
             Cmd::Save => save(st),
@@ -569,7 +665,11 @@ impl App {
             Cmd::Paste => st.edit_paste(),
             Cmd::Crop => st.edit_crop(),
             Cmd::SelectAll => st.select_all(),
-            Cmd::Delete => st.edit_delete("Delete"),
+            Cmd::Delete => {
+                if !crate::spectral_select::delete_key(st) {
+                    st.edit_delete("Delete")
+                }
+            }
             Cmd::AddMarker => st.add_marker(),
             Cmd::ClearSelection => match st.mode {
                 Mode::Waveform => {
@@ -587,13 +687,13 @@ impl App {
             Cmd::SplitAtPlayhead => st.split_at_playhead(),
             Cmd::DuplicateClips => {
                 if st.mode == Mode::Multitrack && !crate::clip_ops::duplicate(st) {
-                    st.toast("Select clips to duplicate first");
+                    st.toast(tr("Select clips to duplicate first"));
                 }
             }
             Cmd::CopyClipsUp | Cmd::CopyClipsDown if st.mode == Mode::Multitrack => {
                 match crate::clip_ops::copy_to_next_track(st, cmd == Cmd::CopyClipsDown) {
-                    None => st.toast("Select clips to copy first"),
-                    Some(false) => st.toast("There's no track above to copy to"),
+                    None => st.toast(tr("Select clips to copy first")),
+                    Some(false) => st.toast(tr("There's no track above to copy to")),
                     Some(true) => {}
                 }
             }
@@ -606,7 +706,7 @@ impl App {
                 st.effect = Effect::MatchLoudness;
                 st.effect_dialog = true;
             }
-            Cmd::AutoHeal => st.toast(AUTO_HEAL_NOTE),
+            Cmd::AutoHeal => st.toast(tr(AUTO_HEAL_NOTE)),
             Cmd::PlayStop => st.toggle_play(),
             Cmd::Pause => st.toggle_pause(),
             Cmd::ReturnOnStop => {
@@ -635,6 +735,122 @@ impl App {
                 let l = st.program_len();
                 st.jump_to(l);
             }
+            Cmd::ShowEditor
+            | Cmd::ShowMixer
+            | Cmd::ShowProperties
+            | Cmd::ShowLoudness
+            | Cmd::ShowRange
+            | Cmd::ShowLevels
+            | Cmd::ShowMarkers
+            | Cmd::ShowFiles
+            | Cmd::ShowEffects
+            | Cmd::ShowPhase
+            | Cmd::ShowSpectrum
+            | Cmd::ShowStatistics => {}
+            Cmd::ToggleEditors => {
+                st.mode = match st.mode {
+                    Mode::Waveform => Mode::Multitrack,
+                    Mode::Multitrack => Mode::Waveform,
+                }
+            }
+            Cmd::ToggleSpectral => {
+                if st.mode == Mode::Waveform {
+                    if let Some(d) = st.doc_mut() {
+                        d.spectral = !d.spectral;
+                    }
+                }
+            }
+            Cmd::PrevMarker | Cmd::NextMarker => {
+                let now = st.position();
+                let marks = marker_times(st);
+                let t = if cmd == Cmd::PrevMarker {
+                    marks.iter().rev().copied().find(|&m| m < now - 1e-3)
+                } else {
+                    marks.iter().copied().find(|&m| m > now + 1e-3)
+                };
+                if let Some(t) = t {
+                    st.jump_to(t);
+                }
+            }
+            Cmd::PlayheadToSelStart | Cmd::PlayheadToSelEnd => {
+                if let Some((a, b)) = st.selection() {
+                    st.jump_to(if cmd == Cmd::PlayheadToSelStart { a } else { b });
+                }
+            }
+            Cmd::RippleDeleteClips => {
+                if st.mode == Mode::Multitrack {
+                    if let Some(c) = st.selected_clip.take() {
+                        crate::lane_menu::edit(st, "Ripple delete", |s| {
+                            s.ripple_delete_clips(&[c]);
+                            true
+                        });
+                    }
+                }
+            }
+            Cmd::RippleDeleteTime => {
+                if st.mode == Mode::Multitrack {
+                    if let Some((a, b)) = st.session_sel {
+                        crate::lane_menu::edit(st, "Ripple delete", |s| {
+                            s.ripple_delete_time(a, b, None);
+                            true
+                        });
+                        st.session_sel = None;
+                    }
+                }
+            }
+            Cmd::ToggleSnapping => {
+                st.prefs.snap_ruler = !st.prefs.snap_ruler;
+                st.prefs.save();
+                st.toast(if st.prefs.snap_ruler { tr("Snapping on") } else { tr("Snapping off") });
+            }
+            Cmd::FollowPlayhead => {
+                let f = !st.prefs.follow_playhead;
+                st.prefs.follow_playhead = f;
+                st.follow.set_on(f);
+                st.prefs.save();
+                st.toast(if f { tr("Follow Playhead on") } else { tr("Follow Playhead off") });
+            }
+            Cmd::AddAudioTrack | Cmd::AddBusTrack => {
+                st.mode = Mode::Multitrack;
+                st.add_track_kind(if cmd == Cmd::AddBusTrack {
+                    af2_core::TrackKind::Bus
+                } else {
+                    af2_core::TrackKind::Audio
+                });
+            }
+            Cmd::DuplicateTrack => {
+                if let Some(t) = st.selected_track.filter(|_| st.mode == Mode::Multitrack) {
+                    crate::lane_menu::edit(st, "Duplicate track", |s| s.duplicate_track(t).is_some());
+                }
+            }
+            Cmd::MuteClip => {
+                if let Some(clip) = st.selected_clip.filter(|_| st.mode == Mode::Multitrack) {
+                    crate::lane_menu::edit(st, "Mute clip", |s| {
+                        let Some((ti, ci)) = s.find_clip(clip) else {
+                            return false;
+                        };
+                        let c = &mut s.tracks[ti].clips[ci];
+                        c.muted = !c.muted;
+                        true
+                    });
+                }
+            }
+            Cmd::ResetMeters => {
+                st.levels.clear_clips();
+                for k in crate::meters::MeterKind::ALL {
+                    st.levels.reset_holds(k);
+                }
+            }
+            Cmd::BoxSelectTool | Cmd::LassoTool | Cmd::BrushTool | Cmd::SpotHealTool => {
+                if st.mode == Mode::Waveform {
+                    st.choose_tool(match cmd {
+                        Cmd::BoxSelectTool => Tool::BoxSelect,
+                        Cmd::LassoTool => Tool::LassoSelect,
+                        Cmd::BrushTool => Tool::BrushSelect,
+                        _ => Tool::SpotRepair,
+                    });
+                }
+            }
             Cmd::WaveformView => st.mode = Mode::Waveform,
             Cmd::MultitrackView => st.mode = Mode::Multitrack,
             Cmd::ZoomIn => zoom(st, 0.5),
@@ -658,7 +874,7 @@ impl App {
                     st.effect = e;
                     st.effect_dialog = true;
                 }
-                None => st.toast("No effect to repeat yet"),
+                None => st.toast(tr("No effect to repeat yet")),
             },
             Cmd::SaveSelectionAs => crate::export::open_save_selection(st),
             Cmd::SelStartLeft => st.adjust_selection(false, -1.0),
@@ -703,11 +919,36 @@ impl App {
             Cmd::ToggleLanes if st.mode == Mode::Multitrack => st.toggle_selected_lanes(),
             Cmd::ToggleAllLanes if st.mode == Mode::Multitrack => st.toggle_all_lanes(),
             Cmd::ToggleLanes | Cmd::ToggleAllLanes => {}
+            Cmd::ToggleLevelHud => {
+                let on = !st.level_hud.prefs.shown;
+                st.level_hud.set_shown(on);
+            }
+            Cmd::PluginManager => crate::plugins::open_manager(),
+            Cmd::ExportSessionAudio => st.archive.open = true,
+            Cmd::CheckForUpdates => st.updater.check(true),
+            Cmd::Prerender => toggle_prerender(st),
         }
     }
 }
 
-const AUTO_HEAL_NOTE: &str = "Auto Heal is coming: there is no healing effect yet";
+/// Pre-render (Selected Track): switches pre-rendering on the selected
+/// track, as its R button and its menu do (buses have none).
+fn toggle_prerender(st: &mut State) {
+    let ti = st
+        .selected_track
+        .and_then(|id| st.session.track_index(id))
+        .filter(|&i| st.session.tracks[i].kind != af2_core::TrackKind::Bus);
+    let Some(ti) = ti else {
+        st.toast(tr("Select an audio or MIDI track to pre-render first"));
+        return;
+    };
+    let before = st.session.clone();
+    let t = &mut st.session.tracks[ti];
+    t.prerender = !t.prerender;
+    st.commit_session("Pre-render", before);
+}
+
+const AUTO_HEAL_NOTE: &str = mark("Auto Heal is coming: there is no healing effect yet");
 
 /// Effects > Repeat Last Effect (Shift+R): the last effect, with the
 /// settings it was applied with, on the selection (or the whole file).
@@ -717,7 +958,7 @@ pub fn repeat_effect(st: &mut State) {
             st.effect_values.insert(e, vals);
             apply_now(st, e);
         }
-        None => st.toast("No effect to repeat yet"),
+        None => st.toast(tr("No effect to repeat yet")),
     }
 }
 
@@ -850,10 +1091,10 @@ pub fn open_dialog(st: &mut State) {
         crate::sessions::pack::EXT,
     ]);
     if let Some(paths) = crate::file_dialog::FileDialog::new()
-        .add_filter("Audio and sessions", &all)
-        .add_filter("Audio", AUDIO_FILTER)
+        .add_filter(tr("Audio and sessions"), &all)
+        .add_filter(tr("Audio"), AUDIO_FILTER)
         .add_filter(
-            "Sessions",
+            tr("Sessions"),
             &[
                 "af2",
                 "af27",
@@ -896,7 +1137,7 @@ fn save_as(st: &mut State) {
 /// Multitrack > Insert Files as Tracks.
 fn insert_files_as_tracks(st: &mut State) {
     if let Some(paths) = crate::file_dialog::FileDialog::new()
-        .add_filter("Audio", AUDIO_FILTER)
+        .add_filter(tr("Audio"), AUDIO_FILTER)
         .pick_files()
     {
         st.import_paths(paths, crate::sessions::Layout::AsTracks);
@@ -921,7 +1162,7 @@ fn cmd_item(
 ) -> egui::Response {
     let r = ui.add_enabled(
         enabled,
-        egui::Button::new(label).shortcut_text(km.text(cmd)),
+        egui::Button::new(tr(label)).shortcut_text(km.text(cmd)),
     );
     if r.clicked() {
         *out = Some(cmd);
@@ -930,13 +1171,44 @@ fn cmd_item(
     r
 }
 
-/// A submenu that cannot open yet, and why.
-fn disabled_submenu(ui: &mut egui::Ui, label: &str, why: &str) {
-    ui.add_enabled_ui(false, |ui| {
-        ui.menu_button(label, |_| {})
-            .response
-            .on_disabled_hover_text(why);
-    });
+/// Closes the file open in the Waveform editor, asking to save its edits.
+fn close_current_file(st: &mut State) {
+    if let Some(id) = st.current {
+        crate::files_panel::close_files(st, vec![id]);
+    }
+}
+
+/// File > Import > MIDI File.
+fn import_midi_file(st: &mut State) {
+    if let Some(p) = crate::file_dialog::FileDialog::new()
+        .add_filter("MIDI files", &["mid", "midi", "smf"])
+        .pick_file()
+    {
+        crate::tempo::import_midi(st, p);
+    }
+}
+
+/// Effects > Generate > Silence (5 s), at the cursor.
+fn generate_silence(st: &mut State) {
+    let (rate, ch) = st
+        .doc()
+        .map_or((48_000, 2), |d| (d.buf.rate, d.buf.num_channels()));
+    st.insert_buffer(
+        mark("Insert silence"),
+        af2_dsp::generate::silence(rate, ch, 5.0),
+    );
+}
+
+/// File > Export and Multitrack > Export: the session's MIDI tracks as a
+/// MIDI file, picked in a save dialog.
+fn export_midi_file(st: &mut State) {
+    if let Some(p) = crate::file_dialog::FileDialog::new()
+        .set_file_name(format!("{}.mid", st.session.name))
+        .add_filter("MIDI file", &["mid"])
+        .save_file()
+    {
+        crate::tempo::export_midi(st, p);
+    }
 }
 
 fn menus(app: &mut App, ui: &mut egui::Ui) {
@@ -945,20 +1217,14 @@ fn menus(app: &mut App, ui: &mut egui::Ui) {
     let mut open_tab = None;
     let mut cmd: Option<Cmd> = None;
     egui::menu::bar(ui, |ui| {
-        ui.menu_button("File", |ui| {
+        ui.menu_button(tr("File"), |ui| {
             cmd_item(ui, km, Cmd::NewFile, "New Audio File", true, &mut cmd);
-            if ui
-                .button("New Multitrack Session...")
-                .on_hover_text("The session open now is set aside, not closed")
-                .clicked()
-            {
-                crate::new_dialogs::open_new_session(st, None);
-                ui.close_menu();
-            }
-            ui.menu_button("New Session from Template", |ui| {
+            cmd_item(ui, km, Cmd::NewSession, "New Multitrack Session...", true, &mut cmd)
+                .on_hover_text(tr("The session open now is set aside, not closed"));
+            ui.menu_button(tr("New Session from Template"), |ui| {
                 let templates = crate::sessions::list_templates();
                 if templates.is_empty() {
-                    ui.label("No templates yet: File > Save as Session Template.");
+                    ui.label(tr("No templates yet: File > Save as Session Template."));
                 }
                 for t in templates {
                     let name = t
@@ -971,7 +1237,7 @@ fn menus(app: &mut App, ui: &mut egui::Ui) {
                     }
                 }
                 ui.separator();
-                if ui.button("Open Templates Folder").clicked() {
+                if ui.button(tr("Open Templates Folder")).clicked() {
                     let dir = crate::sessions::templates_dir();
                     let _ = std::fs::create_dir_all(&dir);
                     crate::sessions::reveal(&dir);
@@ -979,10 +1245,10 @@ fn menus(app: &mut App, ui: &mut egui::Ui) {
                 }
             });
             cmd_item(ui, km, Cmd::Open, "Open...", true, &mut cmd);
-            ui.menu_button("Open Recent", |ui| {
+            ui.menu_button(tr("Open Recent"), |ui| {
                 let recent = st.sessions.recent.clone();
                 if recent.is_empty() {
-                    ui.label("No sessions yet.");
+                    ui.label(tr("No sessions yet."));
                 }
                 let mut gone = None;
                 for (i, p) in recent.iter().enumerate() {
@@ -1010,31 +1276,17 @@ fn menus(app: &mut App, ui: &mut egui::Ui) {
                 }
                 if !recent.is_empty() {
                     ui.separator();
-                    if ui.button("Clear Recent").clicked() {
+                    if ui.button(tr("Clear Recent")).clicked() {
                         st.sessions.recent.clear();
                         crate::sessions::save_recent(&st.sessions.recent);
                         ui.close_menu();
                     }
                 }
             });
-            ui.menu_button("Import", |ui| {
-                if ui
-                    .button("Files as Tracks...")
-                    .on_hover_text("Each file on its own new track at the start, named without a leading speaker number")
-                    .clicked()
-                {
-                    ui.close_menu();
-                    insert_files_as_tracks(st);
-                }
-                if ui.button("MIDI File...").clicked() {
-                    ui.close_menu();
-                    if let Some(p) = crate::file_dialog::FileDialog::new()
-                        .add_filter("MIDI files", &["mid", "midi", "smf"])
-                        .pick_file()
-                    {
-                        crate::tempo::import_midi(st, p);
-                    }
-                }
+            ui.menu_button(tr("Import"), |ui| {
+                cmd_item(ui, km, Cmd::ImportFiles, "Files as Tracks...", true, &mut cmd)
+                    .on_hover_text(tr("Each file on its own new track at the start, named without a leading speaker number"));
+                cmd_item(ui, km, Cmd::ImportMidi, "MIDI File...", true, &mut cmd);
             });
             ui.separator();
             cmd_item(ui, km, Cmd::Save, "Save", true, &mut cmd);
@@ -1045,40 +1297,28 @@ fn menus(app: &mut App, ui: &mut egui::Ui) {
             cmd_item(ui, km, Cmd::SaveAs, "Save As...", can, &mut cmd).on_hover_text(what);
             let has_sel = st.mode == Mode::Waveform && st.doc().is_some_and(|d| d.sel.is_some());
             cmd_item(ui, km, Cmd::SaveSelectionAs, "Save Selection As...", has_sel, &mut cmd);
-            if ui
-                .button("Save All")
-                .on_hover_text("Every open session with unsaved changes")
-                .clicked()
-            {
-                ui.close_menu();
-                st.save_all();
-            }
-            if ui.button("Save as Session Template...").clicked() {
+            cmd_item(ui, km, Cmd::SaveAll, "Save All", true, &mut cmd)
+                .on_hover_text(tr("Every open session with unsaved changes"));
+            if ui.button(tr("Save as Session Template...")).clicked() {
                 ui.close_menu();
                 st.save_template();
             }
+            cmd_item(ui, km, Cmd::RestoreBackup, "Restore From Backup...", st.session_path.is_some(), &mut cmd)
+                .on_hover_text(tr("Open one of the session's backups as a new session"))
+                .on_disabled_hover_text(tr("Save the session first"));
             ui.separator();
-            if ui.button("Close File").clicked() {
-                if let Some(id) = st.current {
-                    st.close_doc(id);
-                }
-                ui.close_menu();
-            }
-            if ui
-                .add_enabled(!st.front_is_blank(), egui::Button::new("Close Session"))
-                .clicked()
-            {
-                ui.close_menu();
-                st.close_front();
-            }
-            if ui.button("Close All Sessions").clicked() {
-                ui.close_menu();
-                st.close_all_sessions();
-            }
+            cmd_item(ui, km, Cmd::Close, "Close", true, &mut cmd)
+                .on_hover_text(tr("The file in the Waveform editor, or the session in the Multitrack"));
+            cmd_item(ui, km, Cmd::CloseFile, "Close File", st.current.is_some(), &mut cmd);
+            cmd_item(ui, km, Cmd::CloseAllFiles, "Close All Files", !st.docs.is_empty(), &mut cmd)
+                .on_hover_text(tr("Every open file no open session plays; asks to save edited ones"));
+            let blank = st.front_is_blank();
+            cmd_item(ui, km, Cmd::CloseSession, "Close Session", !blank, &mut cmd);
+            cmd_item(ui, km, Cmd::CloseAllSessions, "Close All Sessions", true, &mut cmd);
             ui.separator();
             if ui
-                .button("Remove Unused Files")
-                .on_hover_text("Close every file no clip in an open session plays")
+                .button(tr("Remove Unused Files"))
+                .on_hover_text(tr("Close every file no clip in an open session plays"))
                 .clicked()
             {
                 ui.close_menu();
@@ -1087,42 +1327,31 @@ fn menus(app: &mut App, ui: &mut egui::Ui) {
             if ui
                 .add_enabled(
                     st.session_path.is_some(),
-                    egui::Button::new("Collect Session Media"),
+                    egui::Button::new(tr("Collect Session Media")),
                 )
-                .on_hover_text("Copy every file the session uses into its folder")
-                .on_disabled_hover_text("Save the session first")
+                .on_hover_text(tr("Copy every file the session uses into its folder"))
+                .on_disabled_hover_text(tr("Save the session first"))
                 .clicked()
             {
                 ui.close_menu();
                 st.collect_media();
             }
             if ui
-                .button("Export Session Audio...")
-                .on_hover_text("The recordings and imported files, and each track with or without effects, as files; or a small one-file copy to send")
+                .button(tr("Export Session Audio..."))
+                .on_hover_text(tr("The recordings and imported files, and each track with or without effects, as files; or a small one-file copy to send"))
                 .clicked()
             {
                 ui.close_menu();
                 st.archive.open = true;
             }
-            if ui.button("Session Properties...").clicked() {
-                open_props(st);
-                ui.close_menu();
-            }
+            cmd_item(ui, km, Cmd::SessionProperties, "Session Properties...", true, &mut cmd);
             let shown = match st.mode {
                 Mode::Multitrack => st.session_path.clone(),
                 Mode::Waveform => st.doc().and_then(|d| d.path.clone()),
             };
-            if ui
-                .add_enabled(shown.is_some(), egui::Button::new("Show in File Manager"))
-                .clicked()
-            {
-                if let Some(p) = shown {
-                    crate::sessions::reveal(&p);
-                }
-                ui.close_menu();
-            }
+            cmd_item(ui, km, Cmd::ShowInFileManager, "Show in File Manager", shown.is_some(), &mut cmd);
             ui.separator();
-            ui.menu_button("Export", |ui| {
+            ui.menu_button(tr("Export"), |ui| {
                 cmd_item(
                     ui,
                     km,
@@ -1132,23 +1361,25 @@ fn menus(app: &mut App, ui: &mut egui::Ui) {
                     &mut cmd,
                 );
                 cmd_item(ui, km, Cmd::ExportStems, "Track Stems...", true, &mut cmd);
-                if ui.button("Multitrack Session (.sesx)...").clicked() {
+                if ui.button(tr("Multitrack Session (.sesx)...")).clicked() {
                     crate::export::export_sesx(st);
                     ui.close_menu();
                 }
+                // The same copy Save As makes as OpenTimelineIO.
+                cmd_item(ui, km, Cmd::ExportOtio, "Timeline for Video Editors (.otio)...", true, &mut cmd)
+                    .on_hover_text(tr("A copy of the session for Kdenlive, Resolve and other video editors: clips, gaps and markers"));
+                cmd_item(ui, km, Cmd::ExportMidi, "MIDI File...", true, &mut cmd);
                 if st.session.space.is_some()
-                    && ui.button("3D Speaker Bed (multichannel)...").clicked()
+                    && ui.button(tr("3D Speaker Bed (multichannel)...")).clicked()
                 {
                     crate::export::open_bed(st);
                     ui.close_menu();
                 }
             });
             ui.separator();
-            if ui.button("Exit").clicked() {
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-            }
+            cmd_item(ui, km, Cmd::Exit, "Exit", true, &mut cmd);
         });
-        ui.menu_button("Edit", |ui| {
+        ui.menu_button(tr("Edit"), |ui| {
             let ul = match st.mode {
                 Mode::Waveform => st
                     .doc()
@@ -1156,8 +1387,8 @@ fn menus(app: &mut App, ui: &mut egui::Ui) {
                 Mode::Multitrack => st.session_history.undo_label().map(str::to_string),
             };
             let undo = match &ul {
-                Some(l) => format!("Undo {l}"),
-                None => "Undo".to_string(),
+                Some(l) => tr!("Undo {0}", tr(l)),
+                None => tr("Undo").to_string(),
             };
             cmd_item(ui, km, Cmd::Undo, &undo, ul.is_some(), &mut cmd);
             cmd_item(ui, km, Cmd::Redo, "Redo", true, &mut cmd);
@@ -1166,6 +1397,7 @@ fn menus(app: &mut App, ui: &mut egui::Ui) {
                 Cmd::Cut,
                 Cmd::Copy,
                 Cmd::Paste,
+                Cmd::PasteToNew,
                 Cmd::Crop,
                 Cmd::Delete,
                 Cmd::SelectAll,
@@ -1173,7 +1405,7 @@ fn menus(app: &mut App, ui: &mut egui::Ui) {
             ] {
                 cmd_item(ui, km, c, c.label(), true, &mut cmd);
             }
-            ui.menu_button("Set Current Clipboard", |ui| {
+            ui.menu_button(tr("Set Current Clipboard"), |ui| {
                 for (n, c) in [
                     Cmd::Clipboard1,
                     Cmd::Clipboard2,
@@ -1193,7 +1425,7 @@ fn menus(app: &mut App, ui: &mut egui::Ui) {
                         .shortcut_text(km.text(c));
                     if ui
                         .add(b)
-                        .on_hover_text("Copy and Paste in the Waveform editor use this one")
+                        .on_hover_text(tr("Copy and Paste in the Waveform editor use this one"))
                         .clicked()
                     {
                         cmd = Some(c);
@@ -1201,7 +1433,7 @@ fn menus(app: &mut App, ui: &mut egui::Ui) {
                     }
                 }
             });
-            ui.menu_button("Adjust Selection", |ui| {
+            ui.menu_button(tr("Adjust Selection"), |ui| {
                 for c in [
                     Cmd::SelStartLeft,
                     Cmd::SelStartRight,
@@ -1209,7 +1441,7 @@ fn menus(app: &mut App, ui: &mut egui::Ui) {
                     Cmd::SelEndRight,
                 ] {
                     cmd_item(ui, km, c, c.label(), true, &mut cmd)
-                        .on_hover_text("One pixel at the zoom on screen");
+                        .on_hover_text(tr("One pixel at the zoom on screen"));
                 }
             });
             ui.separator();
@@ -1221,30 +1453,31 @@ fn menus(app: &mut App, ui: &mut egui::Ui) {
                 true,
                 &mut cmd,
             );
-            cmd_item(ui, km, Cmd::Preferences, "Preferences...", true, &mut cmd);
+            cmd_item(
+                ui,
+                km,
+                Cmd::Preferences,
+                Cmd::Preferences.label(),
+                true,
+                &mut cmd,
+            );
         });
-        ui.menu_button("Multitrack", |ui| {
+        ui.menu_button(tr("Multitrack"), |ui| {
             crate::lane_menu::multitrack_menu_top(ui, st);
-            if ui
-                .button("Insert Session as Clip...")
-                .on_hover_text("Another session's whole mix as one clip, at the playhead on the picked track. It follows that session's saves.")
-                .clicked()
-            {
-                ui.close_menu();
-                crate::linked::insert_dialog(st);
-            }
+            cmd_item(ui, km, Cmd::InsertSessionClip, "Insert Session as Clip...", true, &mut cmd)
+                .on_hover_text(tr("Another session's whole mix as one clip, at the playhead on the picked track. It follows that session's saves."));
             let has_clips = !crate::clip_ops::selected(st).is_empty();
-            ui.menu_button("Nudge", |ui| {
+            ui.menu_button(tr("Nudge"), |ui| {
                 for c in [Cmd::NudgeLeft, Cmd::NudgeRight, Cmd::NudgeLeft5, Cmd::NudgeRight5] {
                     cmd_item(ui, km, c, c.label(), has_clips, &mut cmd)
-                        .on_hover_text("Selected clips, audio and MIDI: in Bars and Beats a 1/16 note (big step: a beat); otherwise one pixel at the zoom on screen (big step: five)");
+                        .on_hover_text(tr("Selected clips, audio and MIDI: in Bars and Beats a 1/16 note (big step: a beat); otherwise one pixel at the zoom on screen (big step: five)"));
                 }
             });
             playback_menu_items(ui, st, km, &mut cmd);
-            ui.menu_button("Spoken Word", |ui| {
+            ui.menu_button(tr("Spoken Word"), |ui| {
                 if ui
-                    .button("Add Podcast Tracks")
-                    .on_hover_text("Host and Guest tracks with a voice clean-up chain, plus Music Bed and Sound Effects")
+                    .button(tr("Add Podcast Tracks"))
+                    .on_hover_text(tr("Host and Guest tracks with a voice clean-up chain, plus Music Bed and Sound Effects"))
                     .clicked()
                 {
                     crate::podcast_tools::add_podcast_tracks(st);
@@ -1252,40 +1485,34 @@ fn menus(app: &mut App, ui: &mut egui::Ui) {
                 }
                 ui.separator();
                 if ui
-                    .button("Auto Duck...")
-                    .on_hover_text("Dip music and effects tracks under the talking with volume automation")
+                    .button(tr("Auto Duck..."))
+                    .on_hover_text(tr("Dip music and effects tracks under the talking with volume automation"))
                     .clicked()
                 {
                     st.podcast.duck_open = true;
                     ui.close_menu();
                 }
                 if ui
-                    .button("Strip Silence...")
-                    .on_hover_text("Split clips where they go quiet and take the quiet parts out")
+                    .button(tr("Strip Silence..."))
+                    .on_hover_text(tr("Split clips where they go quiet and take the quiet parts out"))
                     .clicked()
                 {
                     st.podcast.strip_open = true;
                     ui.close_menu();
                 }
                 if ui
-                    .button("Speaker Balance...")
-                    .on_hover_text("Bring every voice track to the same loudness with clip gain")
+                    .button(tr("Speaker Balance..."))
+                    .on_hover_text(tr("Bring every voice track to the same loudness with clip gain"))
                     .clicked()
                 {
                     st.podcast.balance_open = true;
                     ui.close_menu();
                 }
             });
-            ui.menu_button("Export", |ui| {
-                if ui.button("MIDI File...").clicked() {
+            ui.menu_button(tr("Export"), |ui| {
+                if ui.button(tr("MIDI File...")).clicked() {
                     ui.close_menu();
-                    if let Some(p) = crate::file_dialog::FileDialog::new()
-                        .set_file_name(format!("{}.mid", st.session.name))
-                        .add_filter("MIDI file", &["mid"])
-                        .save_file()
-                    {
-                        crate::tempo::export_midi(st, p);
-                    }
+                    export_midi_file(st);
                 }
             });
             ui.separator();
@@ -1305,14 +1532,14 @@ fn menus(app: &mut App, ui: &mut egui::Ui) {
                 st.selected_clip.is_some(),
                 &mut cmd,
             );
-            if ui.button("Delete Selected Clip").clicked() {
+            if ui.button(tr("Delete Selected Clip")).clicked() {
                 st.delete_clip();
                 ui.close_menu();
             }
             ui.separator();
             if ui
-                .button("Insert Files as Tracks...")
-                .on_hover_text("Each file on its own new track at the start, named without a leading speaker number")
+                .button(tr("Insert Files as Tracks..."))
+                .on_hover_text(tr("Each file on its own new track at the start, named without a leading speaker number"))
                 .clicked()
             {
                 ui.close_menu();
@@ -1320,8 +1547,8 @@ fn menus(app: &mut App, ui: &mut egui::Ui) {
             }
             let picked = st.files_ui.selected.len();
             if ui
-                .add_enabled(picked > 0, egui::Button::new("Insert Selected Files as Tracks"))
-                .on_disabled_hover_text("Pick files in the Files panel first")
+                .add_enabled(picked > 0, egui::Button::new(tr("Insert Selected Files as Tracks")))
+                .on_disabled_hover_text(tr("Pick files in the Files panel first"))
                 .clicked()
             {
                 let order: Vec<_> = st.docs.iter().map(|d| d.id).collect();
@@ -1329,7 +1556,7 @@ fn menus(app: &mut App, ui: &mut egui::Ui) {
                 st.import_docs(docs, crate::sessions::Layout::AsTracks);
                 ui.close_menu();
             }
-            if ui.button("Insert Current File at Playhead").clicked() {
+            if ui.button(tr("Insert Current File at Playhead")).clicked() {
                 if let (Some(d), Some(t)) = (
                     st.current,
                     st.selected_track
@@ -1341,26 +1568,26 @@ fn menus(app: &mut App, ui: &mut egui::Ui) {
                 ui.close_menu();
             }
             ui.separator();
-            if ui.button("Session Properties...").clicked() {
+            if ui.button(tr("Session Properties...")).clicked() {
                 open_props(st);
                 ui.close_menu();
             }
         });
-        ui.menu_button("Effects", |ui| {
+        ui.menu_button(tr("Effects"), |ui| {
             effects_menu(ui, st, km, &mut cmd, &mut open_tab);
         });
-        ui.menu_button("Favorites", |ui| {
+        ui.menu_button(tr("Favorites"), |ui| {
             let mut asked = crate::favorites::Asked::default();
             crate::favorites::menu(ui, st, &mut asked);
             cmd = cmd.or(asked.cmd);
             open_tab = open_tab.or(asked.tab);
         });
-        ui.menu_button("View", |ui| {
+        ui.menu_button(tr("View"), |ui| {
             for (c, m) in [
                 (Cmd::WaveformView, Mode::Waveform),
                 (Cmd::MultitrackView, Mode::Multitrack),
             ] {
-                let b = egui::Button::new(c.label())
+                let b = egui::Button::new(tr(c.label()))
                     .selected(st.mode == m)
                     .shortcut_text(km.text(c));
                 if ui.add(b).clicked() {
@@ -1370,12 +1597,12 @@ fn menus(app: &mut App, ui: &mut egui::Ui) {
             }
             ui.separator();
             if let Some(d) = st.doc_mut() {
-                ui.checkbox(&mut d.spectral, "Spectral Display");
+                ui.checkbox(&mut d.spectral, tr("Spectral Display"));
             }
             let mut hud = st.level_hud.prefs.shown;
             if ui
-                .checkbox(&mut hud, "Show HUD")
-                .on_hover_text("The level knob floating over the Waveform editor")
+                .checkbox(&mut hud, tr("Show HUD"))
+                .on_hover_text(tr("The level knob floating over the Waveform editor"))
                 .changed()
             {
                 st.level_hud.set_shown(hud);
@@ -1397,7 +1624,7 @@ fn menus(app: &mut App, ui: &mut egui::Ui) {
                 if ui
                     .add_enabled(
                         enabled,
-                        egui::Button::new(c.label()).shortcut_text(km.text(c)),
+                        egui::Button::new(tr(c.label())).shortcut_text(km.text(c)),
                     )
                     .clicked()
                 {
@@ -1405,21 +1632,21 @@ fn menus(app: &mut App, ui: &mut egui::Ui) {
                 }
             }
             crate::mixing::view_items(ui, st, km, &mut cmd);
-            ui.menu_button("Time Display", |ui| time_display_items(ui, st));
+            ui.menu_button(tr("Time Display"), |ui| time_display_items(ui, st));
             let mut follow = st.prefs.follow_playhead;
-            if ui.checkbox(&mut follow, "Follow Playhead").changed() {
+            if ui.checkbox(&mut follow, tr("Follow Playhead")).changed() {
                 st.prefs.follow_playhead = follow;
                 st.follow.set_on(follow);
                 st.prefs.save();
             }
             ui.separator();
-            ui.menu_button("Visual Effects", |ui| {
+            ui.menu_button(tr("Visual Effects"), |ui| {
                 for (m, label, tip) in [
-                    (0u8, "Auto", "Full effects, cut back on their own if this device draws slowly"),
-                    (1, "Full", "Every effect, always"),
-                    (2, "Lite", "No moving backdrop, glow or scan lines: lightest on slow or battery-powered devices"),
+                    (0u8, mark("Auto"), mark("Full effects, cut back on their own if this device draws slowly")),
+                    (1, mark("Full"), mark("Every effect, always")),
+                    (2, mark("Lite"), mark("No moving backdrop, glow or scan lines: lightest on slow or battery-powered devices")),
                 ] {
-                    if ui.radio(st.visuals_mode == m, label).on_hover_text(tip).clicked() {
+                    if ui.radio(st.visuals_mode == m, tr(label)).on_hover_text(tr(tip)).clicked() {
                         st.visuals_mode = m;
                         st.visuals_lite = false;
                         let _ = std::fs::create_dir_all(data_dir());
@@ -1428,29 +1655,29 @@ fn menus(app: &mut App, ui: &mut egui::Ui) {
                     }
                 }
                 if st.visuals_mode == 0 && st.visuals_lite {
-                    ui.label(RichText::new("Auto chose Lite for this device").small().color(c(st.theme.text_dim)));
+                    ui.label(RichText::new(tr("Auto chose Lite for this device")).small().color(c(st.theme.text_dim)));
                 }
             });
             crate::pointers::menu_toggle(ui);
-            ui.menu_button("Theme Colors", |ui| {
+            ui.menu_button(tr("Theme Colors"), |ui| {
                 ui.label(
-                    RichText::new(format!("Your own hues for {}", st.theme_base.name))
+                    RichText::new(tr!("Your own hues for {0}", st.theme_base.name))
                         .small()
                         .color(c(st.theme.text_dim)),
                 );
                 let mut h = st.hues.unwrap_or_else(|| st.theme_base.hues());
                 let mut changed = false;
                 for (label, value, sat, val) in [
-                    ("Main light", &mut h.primary, 1.0, 1.0),
-                    ("Second light", &mut h.secondary, 0.82, 1.0),
-                    ("Base tint", &mut h.surface, 0.6, 0.35),
+                    (mark("Main light"), &mut h.primary, 1.0, 1.0),
+                    (mark("Second light"), &mut h.secondary, 0.82, 1.0),
+                    (mark("Base tint"), &mut h.surface, 0.6, 0.35),
                 ] {
                     ui.horizontal(|ui| {
                         let sw = crate::theme::from_hsv(*value, sat, val);
                         let (r, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
                         ui.painter().rect_filled(r, 2.0, c(sw));
                         changed |= ui
-                            .add(crate::widgets::Slider::new(value, 0.0..=359.0).suffix("°").text(label))
+                            .add(crate::widgets::Slider::new(value, 0.0..=359.0).suffix("°").text(tr(label)))
                             .changed();
                     });
                 }
@@ -1459,23 +1686,23 @@ fn menus(app: &mut App, ui: &mut egui::Ui) {
                 }
                 ui.horizontal(|ui| {
                     for (name, p, s, u) in [
-                        ("Ice", 187.0, 325.0, 228.0),
-                        ("Toxic", 105.0, 285.0, 150.0),
-                        ("Ember", 22.0, 350.0, 15.0),
-                        ("Ultraviolet", 275.0, 190.0, 260.0),
-                        ("Gold", 45.0, 200.0, 220.0),
+                        (mark("Ice"), 187.0, 325.0, 228.0),
+                        (mark("Toxic"), 105.0, 285.0, 150.0),
+                        (mark("Ember"), 22.0, 350.0, 15.0),
+                        (mark("Ultraviolet"), 275.0, 190.0, 260.0),
+                        (mark("Gold"), 45.0, 200.0, 220.0),
                     ] {
-                        if ui.small_button(name).clicked() {
+                        if ui.small_button(tr(name)).clicked() {
                             st.set_hues(Some(crate::theme::Hues { primary: p, secondary: s, surface: u }));
                         }
                     }
                 });
-                if ui.button("Back to the theme's own colors").clicked() {
+                if ui.button(tr("Back to the theme's own colors")).clicked() {
                     st.set_hues(None);
                     ui.close_menu();
                 }
             });
-            ui.menu_button("Theme", |ui| {
+            ui.menu_button(tr("Theme"), |ui| {
                 for (head, idx) in crate::theme::grouped(&st.themes) {
                     // A hidden theme is listed only while it is in use.
                     let shown: Vec<usize> = idx
@@ -1492,12 +1719,12 @@ fn menus(app: &mut App, ui: &mut egui::Ui) {
                     for i in shown {
                         let n = st.themes[i].name.clone();
                         let on = st.theme_base.name == n;
-                        let label = if st.themes[i].hidden { "Secret Theme" } else { n.as_str() };
+                        let label = if st.themes[i].hidden { tr("Secret Theme") } else { n.as_str() };
                         let mut r = ui.radio(on, label);
                         if crate::theme::is_system(&st.themes[i]) {
-                            r = r.on_hover_text("Your desktop's colors, light or dark, following its settings as they change");
+                            r = r.on_hover_text(tr("Your desktop's colors, light or dark, following its settings as they change"));
                         } else if st.themes[i].author == "Audiform" && !st.themes[i].hidden {
-                            r = r.on_hover_text("From the original Audiform");
+                            r = r.on_hover_text(tr("From the original Audiform"));
                         }
                         if r.clicked() {
                             let t = st.themes[i].clone();
@@ -1523,13 +1750,13 @@ fn menus(app: &mut App, ui: &mut egui::Ui) {
                     );
                 }
                 ui.separator();
-                if ui.button("Save Current Theme As...").clicked() {
+                if ui.button(tr("Save Current Theme As...")).clicked() {
                     let dir = data_dir().join("themes");
                     let _ = std::fs::create_dir_all(&dir);
                     if let Some(p) = crate::file_dialog::FileDialog::new()
                         .set_directory(&dir)
                         .set_file_name(format!("{}.af2theme", st.theme.name))
-                        .add_filter("AudiForm 2 theme", &["af2theme"])
+                        .add_filter(tr("AudiForm 2 theme"), &["af2theme"])
                         .save_file()
                     {
                         let mut t = st.theme.clone();
@@ -1542,81 +1769,81 @@ fn menus(app: &mut App, ui: &mut egui::Ui) {
                     }
                     ui.close_menu();
                 }
-                if ui.button("Reload Themes").clicked() {
+                if ui.button(tr("Reload Themes")).clicked() {
                     st.themes = crate::theme::load_all(&data_dir().join("themes"));
                     ui.close_menu();
                 }
-                ui.add(crate::widgets::Slider::new(&mut st.theme.glow, 0.0..=2.0).text("Glow"));
+                ui.add(crate::widgets::Slider::new(&mut st.theme.glow, 0.0..=2.0).text(tr("Glow")));
                 if ui
-                    .add(crate::widgets::Slider::new(&mut st.theme.rounding, 0.0..=14.0).text("Rounding"))
+                    .add(crate::widgets::Slider::new(&mut st.theme.rounding, 0.0..=14.0).text(tr("Rounding")))
                     .changed()
                 {
                     st.theme_changed = true;
                 }
                 if ui
-                    .add(crate::widgets::Slider::new(&mut st.theme.font_scale, 0.8..=1.4).text("Text size"))
+                    .add(crate::widgets::Slider::new(&mut st.theme.font_scale, 0.8..=1.4).text(tr("Text size")))
                     .changed()
                 {
                     st.theme_changed = true;
                 }
                 ui.separator();
-                ui.label(RichText::new("HUD").small().color(c(st.theme.text_dim)));
+                ui.label(RichText::new(tr("HUD")).small().color(c(st.theme.text_dim)));
                 ui.horizontal(|ui| {
-                    for g in ["perspective", "hex", "dots", "lines", "none"] {
-                        if ui.selectable_label(st.theme.grid_style == g, g).clicked() {
+                    for g in [mark("perspective"), mark("hex"), mark("dots"), mark("lines"), mark("none")] {
+                        if ui.selectable_label(st.theme.grid_style == g, tr(g)).clicked() {
                             st.theme.grid_style = g.into();
                         }
                     }
                 });
-                ui.add(crate::widgets::Slider::new(&mut st.theme.grid_strength, 0.0..=2.0).text("Grid"));
-                ui.add(crate::widgets::Slider::new(&mut st.theme.glass, 0.3..=1.0).text("Glass"));
-                ui.add(crate::widgets::Slider::new(&mut st.theme.chamfer, 0.0..=20.0).text("Corner cut"));
-                ui.add(crate::widgets::Slider::new(&mut st.theme.scanlines, 0.0..=0.6).text("Scan lines"));
-                ui.add(crate::widgets::Slider::new(&mut st.theme.motion, 0.0..=2.0).text("Motion"));
-                ui.add(crate::widgets::Slider::new(&mut st.theme.reactive, 0.0..=1.5).text("Reacts to music"));
-                ui.checkbox(&mut st.theme.brackets, "Corner brackets");
-                ui.checkbox(&mut st.theme.intro, "Boot sequence");
+                ui.add(crate::widgets::Slider::new(&mut st.theme.grid_strength, 0.0..=2.0).text(tr("Grid")));
+                ui.add(crate::widgets::Slider::new(&mut st.theme.glass, 0.3..=1.0).text(tr("Glass")));
+                ui.add(crate::widgets::Slider::new(&mut st.theme.chamfer, 0.0..=20.0).text(tr("Corner cut")));
+                ui.add(crate::widgets::Slider::new(&mut st.theme.scanlines, 0.0..=0.6).text(tr("Scan lines")));
+                ui.add(crate::widgets::Slider::new(&mut st.theme.motion, 0.0..=2.0).text(tr("Motion")));
+                ui.add(crate::widgets::Slider::new(&mut st.theme.reactive, 0.0..=1.5).text(tr("Reacts to music")));
+                ui.checkbox(&mut st.theme.brackets, tr("Corner brackets"));
+                ui.checkbox(&mut st.theme.intro, tr("Boot sequence"));
                 if !st.theme.columns.is_empty() {
-                    ui.checkbox(&mut st.theme.realistic, "Realistic marble and tile");
+                    ui.checkbox(&mut st.theme.realistic, tr("Realistic marble and tile"));
                 }
             });
         });
-        ui.menu_button("Window", |ui| {
+        ui.menu_button(tr("Window"), |ui| {
             for t in Tab::ALL {
-                if ui.button(t.title()).clicked() {
+                if ui.button(tr(t.title())).clicked() {
                     open_tab = Some(t);
                     ui.close_menu();
                 }
             }
             ui.separator();
-            if ui.button("Reset Layout").clicked() {
-                app.dock = st.workspace.build();
-                ui.close_menu();
-            }
+            cmd_item(ui, km, Cmd::ResetLayout, "Reset Layout", true, &mut cmd);
         });
-        ui.menu_button("Help", |ui| {
-            if ui.button("Report a Problem...").clicked() {
-                ui.ctx().open_url(egui::OpenUrl::new_tab(
-                    "https://github.com/AudiFormer/AudiForm2/issues/new",
-                ));
-                ui.close_menu();
-            }
-            if ui.button("Check for Updates...").clicked() {
-                st.updater.check(true);
-                ui.close_menu();
-            }
+        ui.menu_button(tr("Help"), |ui| {
+            cmd_item(
+                ui,
+                km,
+                Cmd::ReportProblem,
+                "Report a Problem...",
+                true,
+                &mut cmd,
+            );
+            cmd_item(
+                ui,
+                km,
+                Cmd::CheckForUpdates,
+                "Check for Updates...",
+                true,
+                &mut cmd,
+            );
             crate::desktop_entry::menu_item(ui, st);
-            if ui.button("About AudiForm 2").clicked() {
-                st.show_about = true;
-                ui.close_menu();
-            }
+            cmd_item(ui, km, Cmd::About, "About AudiForm 2", true, &mut cmd);
         });
     });
     if let Some(t) = open_tab {
         app.show_tab(t);
     }
     if let Some(c) = cmd {
-        app.run_cmd(c);
+        app.run_cmd(ui.ctx(), c);
     }
 }
 
@@ -1630,10 +1857,13 @@ fn effects_menu(
 ) {
     let last = st.last_effect.as_ref().map(|(e, _)| e.name());
     let (repeat, adjust) = match last {
-        Some(n) => (format!("Repeat {n}"), format!("Repeat {n} with Changes...")),
+        Some(n) => (
+            tr!("Repeat {0}", tr(n)),
+            tr!("Repeat {0} with Changes...", tr(n)),
+        ),
         None => (
-            "Repeat Last Effect".to_string(),
-            "Repeat Last Effect with Changes...".to_string(),
+            tr("Repeat Last Effect").to_string(),
+            tr("Repeat Last Effect with Changes...").to_string(),
         ),
     };
     cmd_item(ui, km, Cmd::RepeatEffect, &repeat, last.is_some(), cmd);
@@ -1655,10 +1885,10 @@ fn effects_menu(
     if ui
         .add_enabled(
             multi && clip_track.is_some(),
-            egui::Button::new("Edit Clip Effects in Effects Rack"),
+            egui::Button::new(tr("Edit Clip Effects in Effects Rack")),
         )
-        .on_hover_text("The clip's own effects, which run before its track's")
-        .on_disabled_hover_text("Select a clip in the Multitrack editor")
+        .on_hover_text(tr("The clip's own effects, which run before its track's"))
+        .on_disabled_hover_text(tr("Select a clip in the Multitrack editor"))
         .clicked()
     {
         st.selected_track = clip_track;
@@ -1669,9 +1899,9 @@ fn effects_menu(
     if ui
         .add_enabled(
             multi && st.selected_track.is_some(),
-            egui::Button::new("Edit Track Effects in Effects Rack"),
+            egui::Button::new(tr("Edit Track Effects in Effects Rack")),
         )
-        .on_disabled_hover_text("Select a track in the Multitrack editor")
+        .on_disabled_hover_text(tr("Select a track in the Multitrack editor"))
         .clicked()
     {
         *open_tab = Some(Tab::Inspector);
@@ -1679,86 +1909,50 @@ fn effects_menu(
     }
     ui.separator();
     let has_doc = st.doc().is_some();
-    let no_doc = "Open a file in the Waveform editor first";
+    let no_doc = tr("Open a file in the Waveform editor first");
     for c in [Cmd::Invert, Cmd::Reverse, Cmd::Silence] {
         cmd_item(ui, km, c, c.label(), has_doc, cmd).on_disabled_hover_text(no_doc);
     }
-    ui.menu_button("Generate", |ui| {
-        if ui.button("Noise...").clicked() {
-            st.generate.noise_open = true;
-            ui.close_menu();
-        }
-        if ui.button("Tones...").clicked() {
-            st.generate.tones_open = true;
-            ui.close_menu();
-        }
-        if ui.button("Silence (5 s)").clicked() {
-            let (rate, ch) = st
-                .doc()
-                .map_or((48_000, 2), |d| (d.buf.rate, d.buf.num_channels()));
-            st.insert_buffer("Insert silence", af2_dsp::generate::silence(rate, ch, 5.0));
-            ui.close_menu();
-        }
+    ui.menu_button(tr("Generate"), |ui| {
+        cmd_item(ui, km, Cmd::GenerateNoise, "Noise...", true, cmd);
+        cmd_item(ui, km, Cmd::GenerateTones, "Tones...", true, cmd);
+        cmd_item(ui, km, Cmd::GenerateSilence, "Silence (5 s)", true, cmd);
     });
-    ui.menu_button("Spectrum", |ui| {
+    ui.menu_button(tr("Spectrum"), |ui| {
         crate::spectral_select::effects_submenu(ui, st)
     });
     ui.separator();
     cmd_item(ui, km, Cmd::MatchLoudness, "Match Loudness", true, cmd);
-    if ui
-        .add_enabled(has_doc, egui::Button::new("Capture Noise Print"))
-        .on_hover_text("Learn the background noise from the selection (select only noise)")
-        .on_disabled_hover_text(no_doc)
-        .clicked()
-    {
-        crate::noise_print::capture(st);
-        ui.close_menu();
-    }
-    if ui
-        .add_enabled(has_doc, egui::Button::new("Reduce Noise with Print..."))
-        .on_disabled_hover_text(no_doc)
-        .clicked()
-    {
-        st.noise_print.open = true;
-        ui.close_menu();
-    }
+    cmd_item(
+        ui,
+        km,
+        Cmd::CaptureNoisePrint,
+        "Capture Noise Print",
+        has_doc,
+        cmd,
+    )
+    .on_hover_text(tr(
+        "Learn the background noise from the selection (select only noise)",
+    ))
+    .on_disabled_hover_text(no_doc);
+    cmd_item(
+        ui,
+        km,
+        Cmd::ReduceNoise,
+        "Reduce Noise with Print...",
+        has_doc,
+        cmd,
+    )
+    .on_disabled_hover_text(no_doc);
     ui.add_enabled(
         false,
-        egui::Button::new("Auto Heal Selection").shortcut_text(km.text(Cmd::AutoHeal)),
+        egui::Button::new(tr("Auto Heal Selection")).shortcut_text(km.text(Cmd::AutoHeal)),
     )
-    .on_disabled_hover_text(AUTO_HEAL_NOTE);
+    .on_disabled_hover_text(tr(AUTO_HEAL_NOTE));
     ui.separator();
     let show = st.prefs.show_effects_on_pick;
-    for (cat, items) in crate::fx_menu::categories() {
-        if items.is_empty() {
-            disabled_submenu(ui, cat, "Nothing here yet");
-            continue;
-        }
-        ui.menu_button(cat, |ui| {
-            for item in items {
-                if ui.button(item.name()).clicked() {
-                    pick_effect(st, item, show, open_tab, cmd);
-                    ui.close_menu();
-                }
-            }
-        });
-    }
-    ui.separator();
-    ui.menu_button("VST 3 and VST 2", |ui| {
-        if let Some(id) = crate::plugins::picker_items(ui) {
-            let name = crate::plugins::name(&id);
-            pick_effect(
-                st,
-                crate::fx_menu::Item::Plugin(id, name),
-                show,
-                open_tab,
-                cmd,
-            );
-        }
-    });
-    if ui.button("Audio Plug-In Manager...").clicked() {
-        crate::plugins::open_manager();
-        ui.close_menu();
+    if let Some(item) = crate::fx_menu::effect_list(ui, false) {
+        pick_effect(st, item, show, open_tab, cmd);
     }
 }
 
@@ -1802,7 +1996,7 @@ pub(crate) fn pick_effect(
         Item::Plugin(id, _) => {
             if !add_to_track_rack(st, Some(id.clone())) {
                 if st.file_chain.len() >= 16 {
-                    st.toast("The file's rack is full (16 effects).");
+                    st.toast(tr("The file's rack is full (16 effects)."));
                     return;
                 }
                 // The Waveform editor: into the file's rack.
@@ -1837,7 +2031,7 @@ fn add_to_track_rack(st: &mut State, id: Option<String>) -> bool {
         return false;
     };
     if st.session.tracks[ti].chain.len() >= af2_core::session::CHAIN_SLOTS {
-        st.toast("This track's rack is full (16 effects).");
+        st.toast(tr("This track's rack is full (16 effects)."));
         return true;
     }
     let before = st.session.clone();
@@ -2113,7 +2307,7 @@ fn spectral_tools(ui: &mut egui::Ui, st: &mut State) {
         ),
         (
             Tool::BrushSelect,
-            "Brush Select: paint over a sound in the spectrum (Shift adds)",
+            "Brush Select: paint over a sound in the spectrum (Shift adds, Alt erases, the wheel sizes the brush)",
         ),
         (
             Tool::SpotRepair,
@@ -2125,7 +2319,7 @@ fn spectral_tools(ui: &mut egui::Ui, st: &mut State) {
             .add_enabled_ui(wave, |ui| tool_button(ui, tool, on, &th))
             .inner
             .on_hover_text(tip)
-            .on_disabled_hover_text("Spectral tools work in the Waveform editor")
+            .on_disabled_hover_text(tr("Spectral tools work in the Waveform editor"))
             .clicked()
         {
             st.choose_tool(tool);
@@ -2142,7 +2336,7 @@ fn spectral_tools(ui: &mut egui::Ui, st: &mut State) {
                 egui::Button::new(RichText::new(label).small()).selected(st.harmonics != HARM_OFF),
                 |ui| {
                     ui.label(
-                        RichText::new("Copies of each selection at whole multiples of its frequency")
+                        RichText::new(tr("Copies of each selection at whole multiples of its frequency"))
                             .small()
                             .color(c(th.text_dim)),
                     );
@@ -2162,16 +2356,16 @@ fn spectral_tools(ui: &mut egui::Ui, st: &mut State) {
                     let odd: u64 = (1..64).step_by(2).map(|k| 1u64 << k).sum();
                     let even: u64 = (2..64).step_by(2).map(|k| 1u64 << k).sum();
                     ui.horizontal(|ui| {
-                        if ui.button("All").on_hover_text("Every harmonic up to the top of the spectrum").clicked() {
+                        if ui.button(tr("All")).on_hover_text(tr("Every harmonic up to the top of the spectrum")).clicked() {
                             set = HARM_ALL;
                         }
-                        if ui.button("Odd").on_hover_text("1, 3, 5, 7... (as a clarinet's)").clicked() {
+                        if ui.button(tr("Odd")).on_hover_text(tr("1, 3, 5, 7... (as a clarinet's)")).clicked() {
                             set = odd;
                         }
-                        if ui.button("Even").on_hover_text("2, 4, 6, 8... (leaving out the shape itself)").clicked() {
+                        if ui.button(tr("Even")).on_hover_text(tr("2, 4, 6, 8... (leaving out the shape itself)")).clicked() {
                             set = even;
                         }
-                        if ui.button("Off").on_hover_text("Just the shape you draw").clicked() {
+                        if ui.button(tr("Off")).on_hover_text(tr("Just the shape you draw")).clicked() {
                             set = HARM_OFF;
                         }
                     });
@@ -2194,7 +2388,7 @@ fn spectral_tools(ui: &mut egui::Ui, st: &mut State) {
                 .integer()
                 .suffix(" px"),
         )
-        .on_hover_text("Brush size");
+        .on_hover_text(tr("Brush size"));
     }
 }
 
@@ -2204,25 +2398,36 @@ fn toolbar(ui: &mut egui::Ui, st: &mut State) {
         let fx = st.fx.clone();
         let th = st.theme.clone();
         let cur = if st.mode == Mode::Waveform { 0 } else { 1 };
-        match crate::hud::segmented(ui, "af2-mode", &["Waveform", "Multitrack"], cur, &th, &fx) {
+        match crate::hud::segmented(
+            ui,
+            "af2-mode",
+            &[tr("Waveform"), tr("Multitrack")],
+            cur,
+            &th,
+            &fx,
+        ) {
             Some(0) => st.mode = Mode::Waveform,
             Some(1) => st.mode = Mode::Multitrack,
             _ => {}
         }
         ui.add_space(14.0);
         for (tool, tip) in [
-            (Tool::Move, "Move (V)"),
-            (Tool::Razor, "Razor (R)"),
-            (Tool::TimeSelect, "Time Selection (T)"),
+            (Tool::Move, mark("Move (V)")),
+            (Tool::Razor, mark("Razor (R)")),
+            (Tool::TimeSelect, mark("Time Selection (T)")),
         ] {
             if tool_button(ui, tool, st.tool == tool, &th)
-                .on_hover_text(tip)
+                .on_hover_text(tr(tip))
                 .clicked()
             {
                 st.tool = tool;
             }
         }
-        spectral_tools(ui, st);
+        // Box, lasso, brush and spot repair work on an audio file's
+        // spectrum: only shown in the Waveform editor.
+        if st.mode == Mode::Waveform {
+            spectral_tools(ui, st);
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add_space(6.0);
             // A theme with its own title shows it in the menu bar instead.
@@ -2235,9 +2440,9 @@ fn toolbar(ui: &mut egui::Ui, st: &mut State) {
             let mut reset = false;
             egui::ComboBox::from_id_salt("af2-workspace")
                 .selected_text(if crate::retro::on(&th) {
-                    RichText::new(st.workspace.name())
+                    RichText::new(tr(st.workspace.name()))
                 } else {
-                    RichText::new(st.workspace.name().to_uppercase())
+                    RichText::new(tr(st.workspace.name()).to_uppercase())
                         .size(11.0)
                         .extra_letter_spacing(1.2)
                         .color(c(th.accent))
@@ -2245,21 +2450,21 @@ fn toolbar(ui: &mut egui::Ui, st: &mut State) {
                 .width(150.0)
                 .show_ui(ui, |ui| {
                     for w in crate::workspace::Workspace::ALL {
-                        ui.selectable_value(&mut pick, w, w.name())
-                            .on_hover_text(w.about());
+                        ui.selectable_value(&mut pick, w, tr(w.name()))
+                            .on_hover_text(tr(w.about()));
                     }
                     ui.separator();
-                    if ui.button("Reset to Saved Layout").clicked() {
+                    if ui.button(tr("Reset to Saved Layout")).clicked() {
                         reset = true;
                     }
                 })
                 .response
-                .on_hover_text("Workspace");
+                .on_hover_text(tr("Workspace"));
             if crate::retro::on(&th) {
-                ui.label("Workspace:");
+                ui.label(tr("Workspace:"));
             } else {
                 ui.label(
-                    RichText::new("WORKSPACE")
+                    RichText::new(tr("WORKSPACE"))
                         .size(9.5)
                         .extra_letter_spacing(1.5)
                         .color(c(th.text_dim)),
@@ -2306,7 +2511,7 @@ fn enter_time(st: &mut State, text: &str) {
         let _ = std::fs::create_dir_all(data_dir());
         let _ = std::fs::write(data_dir().join("theme.txt"), &t.name);
         st.set_theme(t);
-        st.toast("Secret Theme found");
+        st.toast(tr("Secret Theme found"));
     } else if let Some(t) = st.time_ctx().parse(text) {
         st.jump_to(t);
     }
@@ -2329,7 +2534,7 @@ fn marker_times(st: &State) -> Vec<f64> {
 /// right-click menus).
 pub fn time_display_items(ui: &mut egui::Ui, st: &mut State) {
     for f in crate::transport::TimeFormat::ALL {
-        if ui.radio(st.prefs.time_format == f, f.label()).clicked() {
+        if ui.radio(st.prefs.time_format == f, tr(f.label())).clicked() {
             st.prefs.time_format = f;
             st.prefs.save();
             ui.close_menu();
@@ -2340,7 +2545,7 @@ pub fn time_display_items(ui: &mut egui::Ui, st: &mut State) {
 /// Pause, the Loop / Skip mode and Return to Start on Stop (Multitrack menu).
 fn playback_menu_items(ui: &mut egui::Ui, st: &mut State, km: &Keymap, cmd: &mut Option<Cmd>) {
     ui.separator();
-    let pause = egui::Button::new("Pause")
+    let pause = egui::Button::new(tr("Pause"))
         .selected(st.paused)
         .shortcut_text(km.text(Cmd::Pause));
     if ui
@@ -2351,18 +2556,20 @@ fn playback_menu_items(ui: &mut egui::Ui, st: &mut State, km: &Keymap, cmd: &mut
         ui.close_menu();
     }
     play_mode_items(ui, st, km);
-    let stop = egui::Button::new("Stop at End of Selection")
+    let stop = egui::Button::new(tr("Stop at End of Selection"))
         .selected(st.prefs.stop_at_sel_end)
         .shortcut_text(km.text(Cmd::StopAtSelectionEnd));
     if ui
         .add(stop)
-        .on_hover_text("Normal playback started inside the selection stops at its end")
+        .on_hover_text(tr(
+            "Normal playback started inside the selection stops at its end",
+        ))
         .clicked()
     {
         *cmd = Some(Cmd::StopAtSelectionEnd);
         ui.close_menu();
     }
-    let ret = egui::Button::new("Return to Start on Stop")
+    let ret = egui::Button::new(tr("Return to Start on Stop"))
         .selected(st.return_on_stop)
         .shortcut_text(km.text(Cmd::ReturnOnStop));
     if ui.add(ret).clicked() {
@@ -2380,7 +2587,7 @@ fn play_mode_items(ui: &mut egui::Ui, st: &mut State, km: &Keymap) {
         } else {
             String::new()
         };
-        let b = egui::Button::new(m.label())
+        let b = egui::Button::new(tr(m.label()))
             .selected(st.play_mode() == m)
             .shortcut_text(key);
         if ui.add(b).clicked() {
@@ -2429,7 +2636,7 @@ fn transport(ui: &mut egui::Ui, st: &mut State) {
             }
         } else {
             let r = crate::hud::readout(ui, &t, caption, &th, &fx, st.meter)
-                .on_hover_text("Click to type a time; right-click for the time display");
+                .on_hover_text(tr("Click to type a time; right-click for the time display"));
             if r.clicked() {
                 st.time_edit = Some(tc.format(st.cursor()));
             }
@@ -2442,9 +2649,9 @@ fn transport(ui: &mut egui::Ui, st: &mut State) {
                 egui::vec2(34.0, 26.0),
                 egui::Button::new(RichText::new(f.short()).monospace().small()),
             )
-            .on_hover_text(format!(
-                "Time Display: {} (click for the next format)",
-                f.label()
+            .on_hover_text(tr!(
+                "Time Display: {0} (click for the next format)",
+                tr(f.label())
             ))
             .clicked()
         {
@@ -2482,7 +2689,7 @@ fn transport(ui: &mut egui::Ui, st: &mut State) {
         let r = if glide {
             r.on_disabled_hover_text(crate::tempo::glide_text(st))
         } else {
-            r.on_hover_text("Tempo where the playhead is: drag, or double-click to type")
+            r.on_hover_text(tr("Tempo where the playhead is: drag, or double-click to type"))
         };
         if r.drag_started() {
             st.gesture_before = Some(st.session.clone());
@@ -2511,7 +2718,7 @@ fn transport(ui: &mut egui::Ui, st: &mut State) {
                 egui::Button::new(seg.meter_text()).frame(false),
             )
             .on_hover_text(
-                "Time signature where the playhead is (Multitrack > Tempo and Time Signature...)",
+                tr("Time signature where the playhead is (Multitrack > Tempo and Time Signature...)"),
             )
             .clicked()
         {
@@ -2533,20 +2740,20 @@ fn transport(ui: &mut egui::Ui, st: &mut State) {
         use crate::hud::{transport_button as tb, Icon};
         let playing = st.transport_playing();
         let rec = st.is_recording();
-        if tb(ui, Icon::Stop, "Stop (Space)", false, th.text, &th).clicked() {
+        if tb(ui, Icon::Stop, tr("Stop (Space)"), false, th.text, &th).clicked() {
             if rec {
                 st.stop_recording();
             } else {
                 st.stop();
             }
         }
-        if tb(ui, Icon::Play, "Play (Space)", playing, th.accent, &th).clicked() && !playing {
+        if tb(ui, Icon::Play, tr("Play (Space)"), playing, th.accent, &th).clicked() && !playing {
             st.play();
         }
         if tb(
             ui,
             Icon::Pause,
-            "Pause: the playhead and start marker stay; Pause or Play continues",
+            tr("Pause: the playhead and start marker stay; Pause or Play continues"),
             st.paused,
             th.accent,
             &th,
@@ -2559,7 +2766,7 @@ fn transport(ui: &mut egui::Ui, st: &mut State) {
         if tb(
             ui,
             Icon::ToStart,
-            "Move Playhead to Previous (marker, or the start)",
+            tr("Move Playhead to Previous (marker, or the start)"),
             false,
             th.text,
             &th,
@@ -2584,7 +2791,7 @@ fn transport(ui: &mut egui::Ui, st: &mut State) {
         if tb(
             ui,
             Icon::Rewind,
-            "Rewind 5 s (1 s with Shift)",
+            tr("Rewind 5 s (1 s with Shift)"),
             false,
             th.text,
             &th,
@@ -2597,7 +2804,7 @@ fn transport(ui: &mut egui::Ui, st: &mut State) {
         if tb(
             ui,
             Icon::FastForward,
-            "Fast Forward 5 s (1 s with Shift)",
+            tr("Fast Forward 5 s (1 s with Shift)"),
             false,
             th.text,
             &th,
@@ -2610,7 +2817,7 @@ fn transport(ui: &mut egui::Ui, st: &mut State) {
         if tb(
             ui,
             Icon::ToEnd,
-            "Move Playhead to Next (marker, or the end)",
+            tr("Move Playhead to Next (marker, or the end)"),
             false,
             th.text,
             &th,
@@ -2629,7 +2836,7 @@ fn transport(ui: &mut egui::Ui, st: &mut State) {
         if tb(
             ui,
             Icon::Record,
-            "Record (Shift+Space)",
+            tr("Record (Shift+Space)"),
             rec,
             th.accent_alt,
             &th,
@@ -2651,9 +2858,9 @@ fn transport(ui: &mut egui::Ui, st: &mut State) {
         } else {
             th.accent
         };
-        let tip = format!(
-            "{} (click: Normal, Loop, Skip Selection; right-click to pick; Ctrl+L loops)",
-            mode.label()
+        let tip = tr!(
+            "{0} (click: Normal, Loop, Skip Selection; right-click to pick; Ctrl+L loops)",
+            tr(mode.label())
         );
         let r = tb(ui, Icon::Loop, &tip, mode != PlayMode::Normal, col, &th);
         if r.clicked() {
@@ -2661,7 +2868,7 @@ fn transport(ui: &mut egui::Ui, st: &mut State) {
         }
         r.context_menu(|ui| {
             for m in PlayMode::ALL {
-                if ui.radio(st.play_mode() == m, m.label()).clicked() {
+                if ui.radio(st.play_mode() == m, tr(m.label())).clicked() {
                     st.set_play_mode(m);
                     ui.close_menu();
                 }
@@ -2672,7 +2879,7 @@ fn transport(ui: &mut egui::Ui, st: &mut State) {
             ui.data_mut(|d| d.insert_temp(group_id, measured));
             ui.ctx().request_repaint();
         }
-        // A surround file: how it is heard (also Preferences > Playback).
+        // A surround file: how it is heard (also Settings > Playback and Recording).
         if st.mode == Mode::Waveform {
             surround_button(ui, st);
         }
@@ -2681,14 +2888,14 @@ fn transport(ui: &mut egui::Ui, st: &mut State) {
         if let Some(name) = st.session_keys_name() {
             ui.add_space(10.0);
             ui.label(
-                RichText::new(format!("Keys play {name}"))
+                RichText::new(tr!("Keys play {0}", name))
                     .small()
                     .color(c(th.text_dim)),
             )
             .on_hover_text(
-                "The letter and number keys play this MIDI track's instrument, as in the Piano Roll \
+                tr("The letter and number keys play this MIDI track's instrument, as in the Piano Roll \
                  (Z is middle C; Page Down and Page Up change the octave), so their shortcuts are off. \
-                 Click empty space or another clip to give them back.",
+                 Click empty space or another clip to give them back."),
             );
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2696,21 +2903,21 @@ fn transport(ui: &mut egui::Ui, st: &mut State) {
             // Zoom In, then the amplitude and (Multitrack) track heights.
             let multitrack = st.mode == Mode::Multitrack;
             for (s, tip, which) in [
-                ("⛶", "Zoom Out Full (|)", 0u8),
-                ("[ ]", "Zoom to Selection", 1),
-                ("−", "Zoom Out (-)", 2),
-                ("+", "Zoom In (=)", 3),
-                ("A−", "Amplitude Out (display only)", 4),
-                ("A+", "Amplitude In (display only)", 5),
-                ("H−", "Shorter Tracks (Alt+-)", 6),
-                ("H+", "Taller Tracks (Alt+=)", 7),
+                ("⛶", mark("Zoom Out Full (|)"), 0u8),
+                ("[ ]", mark("Zoom to Selection"), 1),
+                ("−", mark("Zoom Out (-)"), 2),
+                ("+", mark("Zoom In (=)"), 3),
+                ("A−", mark("Amplitude Out (display only)"), 4),
+                ("A+", mark("Amplitude In (display only)"), 5),
+                ("H−", mark("Shorter Tracks (Alt+-)"), 6),
+                ("H+", mark("Taller Tracks (Alt+=)"), 7),
             ] {
                 if which >= 6 && !multitrack {
                     continue;
                 }
                 if ui
                     .button(RichText::new(s).size(if which >= 4 { 12.0 } else { 16.0 }))
-                    .on_hover_text(tip)
+                    .on_hover_text(tr(tip))
                     .clicked()
                 {
                     match which {
@@ -2774,7 +2981,7 @@ fn surround_button(ui: &mut egui::Ui, st: &mut State) {
         })
         .response;
     r.on_hover_text(format!(
-        "How this {n}-channel file plays: {} (Preferences > Playback)",
+        "How this {n}-channel file plays: {} (Settings > Playback and Recording)",
         mode.describe()
     ));
 }
@@ -2798,6 +3005,18 @@ fn caption_title(st: &State, tab: Tab) -> String {
 fn status(ui: &mut egui::Ui, st: &State) {
     ui.horizontal(|ui| {
         let th = &st.theme;
+        // The dim words: the theme's dim colour where it reads on the bar
+        // (its background, or under a bar picture its raised panel), else
+        // its text.
+        let dim = c(crate::theme::readable(
+            &[if th.bar_picture.is_empty() {
+                th.background
+            } else {
+                th.panel_raised
+            }],
+            &[th.text_dim, th.text],
+            crate::theme::READ_TEXT,
+        ));
         if let Some(t) = st.toasts.last() {
             let col = if t.error {
                 c(th.accent_alt)
@@ -2807,8 +3026,8 @@ fn status(ui: &mut egui::Ui, st: &State) {
             ui.label(RichText::new(&t.text).color(col));
             if let Some(p) = &t.reveal {
                 if ui
-                    .small_button("Show File")
-                    .on_hover_text("Show it in the file manager")
+                    .small_button(tr("Show File"))
+                    .on_hover_text(tr("Show it in the file manager"))
                     .clicked()
                 {
                     crate::sessions::reveal(p);
@@ -2823,31 +3042,32 @@ fn status(ui: &mut egui::Ui, st: &State) {
         } else if let Some(e) = &st.engine_error {
             ui.label(RichText::new(e).color(c(th.accent_alt)));
         } else {
-            ui.label(RichText::new("Ready").color(c(th.text_dim)));
+            ui.label(RichText::new(tr("Ready")).color(dim));
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             crate::skin::status_line(ui, th);
-            let dim = c(th.text_dim);
             if let Some(e) = &st.engine {
-                ui.label(RichText::new(format!("Out: {} @ {} Hz", e.device, e.rate)).color(dim));
+                ui.label(RichText::new(tr!("Out: {0} @ {1} Hz", e.device, e.rate)).color(dim));
             }
             ui.separator();
             match st.mode {
                 Mode::Waveform => {
                     if let Some(d) = st.doc() {
                         let ch = match d.buf.num_channels() {
-                            1 => "Mono".to_string(),
-                            2 => "Stereo".to_string(),
+                            1 => tr("Mono").to_string(),
+                            2 => tr("Stereo").to_string(),
                             6 => "5.1".to_string(),
                             8 => "7.1".to_string(),
-                            n => format!("{n} ch"),
+                            n => tr!("{0} ch", n),
                         };
                         let mb = (d.buf.frames() * d.buf.num_channels() * 4) as f64 / 1_048_576.0;
                         ui.label(
-                            RichText::new(format!(
-                                "{} Hz • 32-bit float • {ch} • {} • {mb:.1} MB",
+                            RichText::new(tr!(
+                                "{0} Hz • 32-bit float • {1} • {2} • {3} MB",
                                 d.buf.rate,
-                                format_time(d.duration())
+                                ch,
+                                format_time(d.duration()),
+                                format!("{mb:.1}")
                             ))
                             .color(dim),
                         );
@@ -2855,8 +3075,8 @@ fn status(ui: &mut egui::Ui, st: &State) {
                 }
                 Mode::Multitrack => {
                     ui.label(
-                        RichText::new(format!(
-                            "{} Hz session • {} tracks • {}",
+                        RichText::new(tr!(
+                            "{0} Hz session • {1} tracks • {2}",
                             st.session.rate,
                             st.session.tracks.len(),
                             format_time(st.session.duration())
@@ -2871,15 +3091,15 @@ fn status(ui: &mut egui::Ui, st: &State) {
 
 fn about_window(ctx: &egui::Context, st: &mut State) {
     let mut open = st.show_about;
-    crate::ui::popup(ctx, egui::Id::new(("af2-popup", "ui.rs", 2)), "About AudiForm 2").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+    crate::ui::popup(ctx, egui::Id::new(("af2-popup", "ui.rs", 2)), tr("About AudiForm 2")).id(egui::Id::new("af2-about")).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
         let (r, _) = ui.allocate_exact_size(egui::vec2(120.0, 120.0), egui::Sense::hover());
         crate::hud::logo_mark(ui.painter(), r, &st.theme, &st.fx, 1.0);
         ui.label(RichText::new("AUDIFORM 2").size(28.0).strong().extra_letter_spacing(6.0).color(c(st.theme.accent)));
-        ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
-        ui.hyperlink_to("Report a problem (GitHub Issues)", "https://github.com/AudiFormer/AudiForm2/issues");
-        ui.label("A fast, themeable audio editor written entirely in Rust.");
-        ui.label("Free software under the GNU General Public License, version 3 or later (see LICENSE and COPYING). The DTS decoder (af2-dts) is LGPL-2.1-or-later, ported from FFmpeg.");
-        ui.label("The sequel to Audiform, by the same project lead.");
+        ui.label(tr!("Version {0}", env!("CARGO_PKG_VERSION")));
+        ui.hyperlink_to(tr("Report a problem (GitHub Issues)"), "https://github.com/AudiFormer/AudiForm2/issues");
+        ui.label(tr("A fast, themeable audio editor written entirely in Rust."));
+        ui.label(tr("Free software under the GNU General Public License, version 3 or later (see LICENSE and COPYING). The DTS decoder (af2-dts) is LGPL-2.1-or-later, ported from FFmpeg."));
+        ui.label(tr("The sequel to Audiform, by the same project lead."));
         if let Some(credit) = af2_engine::ASIO_CREDIT {
             ui.label(credit);
         }
@@ -2926,7 +3146,7 @@ impl App {
         // panel once at start.
         if !self.shown_env_tab {
             self.shown_env_tab = true;
-            // AF2_OPEN=new-file | new-session | multitrack | favorites | generate-noise |
+            // AF2_OPEN=new-file | new-session | multitrack | favorites | shortcuts | generate-noise |
             // generate-tones | overlap-demo | archive | spatialize | fx:<effect id>[?key=value&...] |
             // master-fx:<effect id>, for shots. AF2_FX_SET=key=value,... sets
             // the opened effect's controls (by key; `session_tempo` sets the
@@ -2937,6 +3157,7 @@ impl App {
                 Ok("new-session") => crate::new_dialogs::open_new_session(&mut self.st, None),
                 Ok("multitrack") => self.st.mode = Mode::Multitrack,
                 Ok("favorites") => self.show_tab(Tab::Favorites),
+                Ok("shortcuts") => self.shortcuts.open = true,
                 Ok("overlap-demo") => crate::overlap::demo(&mut self.st),
                 Ok(v) if v.starts_with("video:") => {
                     // A session with this video dropped on its first track,
@@ -3210,7 +3431,10 @@ impl App {
             // Mall Pastel '95 Night is now Mall Pastel '95's Night phase.
             let night = crate::theme::Theme::mall_pastel_95_night().name;
             if self.st.theme_base.name == night && self.st.theme.name == night {
-                if let Some(day) = themes.iter().find(|t| crate::mall_life::takes_phase(&t.name)) {
+                if let Some(day) = themes
+                    .iter()
+                    .find(|t| crate::mall_life::takes_phase(&t.name))
+                {
                     self.st.prefs.mall_phase = "night".into();
                     self.st.prefs.save();
                     let day = day.clone();
@@ -3308,8 +3532,9 @@ impl App {
             && self.pace > 0.055_f32.max(1.25 * anim_gap(self.st.prefs.anim_fps).as_secs_f32())
         {
             self.st.visuals_lite = true;
-            self.st
-                .toast("Visual effects reduced for this device (View > Visual Effects)");
+            self.st.toast(tr(
+                "Visual effects reduced for this device (View > Visual Effects)",
+            ));
         }
         let lite = self.st.visuals_mode == 2 || (self.st.visuals_mode == 0 && self.st.visuals_lite);
         let mut th = self.st.theme.clone();
@@ -3491,6 +3716,9 @@ impl App {
         style.separator.color_hovered = crate::theme::ca(th.accent, 160);
         style.separator.color_dragged = c(th.accent_alt);
         style.separator.width = 6.0;
+        // A panel goes down to its tab bar and a strip (egui_dock's own
+        // floor is 175 points, which kept Levels tall).
+        style.separator.extra = crate::corners::PANEL_MIN;
         style.overlay.selection_color = crate::theme::ca(th.accent, 60);
 
         let mut open_tab = None;
@@ -3690,7 +3918,7 @@ impl App {
         crate::af1_import::window(ctx, &mut self.st);
         crate::plugins::windows(ctx, &mut self.st);
         if let Some(c) = self.st.favorites_cmd.take() {
-            self.run_cmd(c);
+            self.run_cmd(ctx, c);
         }
         effect_dialog(ctx, &mut self.st);
         crate::generate_ui::windows(ctx, &mut self.st);

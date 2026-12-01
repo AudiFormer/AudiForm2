@@ -21,6 +21,7 @@ use af2_engine::MASTER;
 use af2_vst3::live::{Instance, Notice, Status};
 use af2_vst3::{manager, Found};
 
+use crate::i18n::tr;
 use crate::state::{data_dir, State};
 use crate::theme::{c, Theme};
 
@@ -34,7 +35,6 @@ struct Ui {
     /// session before them.
     pending: Option<(Session, Instant)>,
     synced_version: u64,
-    filter: HashMap<String, String>,
     /// `.vstpreset` files per plug-in, read when its window first shows.
     presets: HashMap<String, Vec<PathBuf>>,
 }
@@ -78,12 +78,35 @@ fn cid(effect: &str) -> &str {
 }
 
 pub fn found(effect: &str) -> Option<Found> {
+    if crate::native_plugins::is_native(effect) {
+        return crate::native_plugins::found(effect);
+    }
     manager().find(cid(effect))
+}
+
+/// What a plug-in that is not here is called.
+fn missing(effect: &str) -> &'static str {
+    if crate::native_plugins::is_native(effect) {
+        "Native plug-in (not installed)"
+    } else if af2_vst3::clap::is_clap_cid(cid(effect)) {
+        "CLAP plug-in (not installed)"
+    } else {
+        "VST3 plug-in (not installed)"
+    }
+}
+
+/// A running copy's state, native or VST.
+fn status_of(effect: &str, inst: &str) -> Option<Status> {
+    if crate::native_plugins::is_native(effect) {
+        crate::native_plugins::status(inst)
+    } else {
+        manager().get(inst).map(|i| i.status())
+    }
 }
 
 /// A plug-in's name for menus and slots.
 pub fn name(effect: &str) -> String {
-    found(effect).map_or_else(|| "VST3 plug-in (not installed)".into(), |f| f.info.name)
+    found(effect).map_or_else(|| missing(effect).into(), |f| f.info.name)
 }
 
 /// A slot's name: the plug-in's, or the saved one with a note when it is
@@ -91,13 +114,13 @@ pub fn name(effect: &str) -> String {
 pub fn slot_name(s: &EffectSlot) -> String {
     match found(&s.effect) {
         Some(f) => {
-            let status = manager().get(&s.plugin_data().inst).map(|i| i.status());
+            let status = status_of(&s.effect, &s.plugin_data().inst);
             crash_label(&f.info.name, status.as_ref())
         }
         None => {
             let d = s.plugin_data();
             if d.name.is_empty() {
-                "VST3 plug-in (not installed)".into()
+                missing(&s.effect).into()
             } else {
                 format!("{} (not installed)", d.name)
             }
@@ -126,7 +149,7 @@ pub fn crash_label(name: &str, status: Option<&Status>) -> String {
 pub fn slot_crashed(st: &State, target: u16, i: usize) -> bool {
     slot_at(st, target, i)
         .filter(|s| is_plugin(&s.effect))
-        .is_some_and(|s| needs_reload(manager().get(&s.plugin_data().inst).map(|i| i.status()).as_ref()))
+        .is_some_and(|s| needs_reload(status_of(&s.effect, &s.plugin_data().inst).as_ref()))
 }
 
 /// Starts a crashed plug-in slot again: its process is forgotten and the
@@ -140,7 +163,11 @@ pub fn reload_slot(st: &mut State, target: u16, i: usize) -> bool {
     let Some(slot) = slot_at(st, target, i) else {
         return false;
     };
-    manager().restart(&slot.plugin_data().inst);
+    if crate::native_plugins::is_native(&slot.effect) {
+        crate::native_plugins::restart(&slot.plugin_data().inst);
+    } else {
+        manager().restart(&slot.plugin_data().inst);
+    }
     st.session_version += 1;
     st.rebuild_program();
     st.toast(format!("Reloading {} with its settings.", slot_name(&slot)));
@@ -174,13 +201,6 @@ pub fn new_slot(effect: &str) -> EffectSlot {
 
 // ------------------------------------------------------------ menus
 
-/// VST3 ▸ category ▸ maker ▸ plug-in. Returns the effect id picked.
-pub fn picker(ui: &mut egui::Ui) -> Option<String> {
-    let mut picked = None;
-    ui.menu_button("VST3", |ui| picked = picker_items(ui));
-    picked
-}
-
 /// The menu group a plug-in's own category goes in. Plug-ins name their
 /// categories many ways ("Dynamics - Multiband", "Spatial + Panner",
 /// "Channel Strip"); near-duplicates share one group so the menu stays
@@ -189,7 +209,7 @@ pub fn menu_group(raw: &str) -> &'static str {
     let s = raw.to_lowercase();
     let has = |w: &[&str]| w.iter().any(|x| s.contains(x));
     if has(&["dynamic", "drum", "compress", "limit", "gate", "transient"]) {
-        "Dynamics"
+        crate::i18n::mark("Dynamics")
     } else if has(&[
         "spatial",
         "stereo",
@@ -199,31 +219,31 @@ pub fn menu_group(raw: &str) -> &'static str {
         "imag",
         "ambison",
     ]) {
-        "Spatial and Stereo"
+        crate::i18n::mark("Spatial and Stereo")
     } else if has(&["channel strip", "effect"]) {
-        "Effects"
+        crate::i18n::mark("Effects")
     } else if has(&["eq", "filter"]) {
-        "EQ and Filter"
+        crate::i18n::mark("EQ and Filter")
     } else if has(&["distort", "guitar", "bass", "amp", "saturat"]) {
-        "Distortion and Amps"
+        crate::i18n::mark("Distortion and Amps")
     } else if has(&["pitch", "time"]) {
-        "Pitch and Time"
+        crate::i18n::mark("Pitch and Time")
     } else if has(&["reverb"]) {
-        "Reverb"
+        crate::i18n::mark("Reverb")
     } else if has(&["delay", "echo"]) {
-        "Delay"
+        crate::i18n::mark("Delay")
     } else if has(&["modulation", "chorus", "flanger", "phaser"]) {
-        "Modulation"
+        crate::i18n::mark("Modulation")
     } else if has(&["restor", "noise", "repair"]) {
-        "Restoration"
+        crate::i18n::mark("Restoration")
     } else if has(&["master"]) {
-        "Mastering"
+        crate::i18n::mark("Mastering")
     } else if has(&["vocal", "voice"]) {
-        "Vocals"
+        crate::i18n::mark("Vocals")
     } else if has(&["analy", "tool", "generator", "meter", "utility"]) {
-        "Tools and Analyzers"
+        crate::i18n::mark("Tools and Analyzers")
     } else {
-        "Other"
+        crate::i18n::mark("Other")
     }
 }
 
@@ -270,11 +290,11 @@ pub fn picker_items(ui: &mut egui::Ui) -> Option<String> {
         t
     };
     if tree.is_empty() {
-        ui.label("No VST3 plug-ins found yet.");
+        ui.label(tr("No plug-ins found yet."));
     }
     tall_list(ui, "vst3-groups", |ui| {
         for (cat, makers) in &tree {
-            ui.menu_button(*cat, |ui| {
+            ui.menu_button(tr(cat), |ui| {
                 tall_list(ui, ("vst3-makers", cat), |ui| {
                     for (maker, list) in makers {
                         ui.menu_button(maker, |ui| {
@@ -293,7 +313,7 @@ pub fn picker_items(ui: &mut egui::Ui) -> Option<String> {
         }
     });
     ui.separator();
-    if ui.button("Audio Plug-In Manager...").clicked() {
+    if ui.button(tr("Audio Plug-In Manager...")).clicked() {
         open_manager();
         ui.close_menu();
     }
@@ -311,6 +331,13 @@ fn rate_of(st: &State) -> u32 {
 }
 
 /// The running copy of a slot, started if need be.
+/// A running plug-in's own words for value `v` (0..1) of control `id`
+/// (CLAP plug-ins word theirs); None while it has not said, or never
+/// does.
+pub fn value_text(slot: &EffectSlot, id: u32, v: f64) -> Option<String> {
+    manager().get(&slot.plugin_data().inst)?.value_text(id, v)
+}
+
 fn instance(st: &State, slot: &EffectSlot) -> Option<Arc<Instance>> {
     let d = slot.plugin_data();
     manager()
@@ -358,47 +385,59 @@ pub fn show_bypassed(st: &State, target: u16, i: usize) {
     }
 }
 
+/// A plug-in slot's presets (VST or native), for the effect window's top
+/// row.
+pub fn top_presets(ui: &mut egui::Ui, st: &mut State, target: u16, i: usize) {
+    let Some(slot) = slot_at(st, target, i) else {
+        return;
+    };
+    if crate::native_plugins::is_native(&slot.effect) {
+        crate::native_plugins::top_presets(ui, st, target, i, &slot);
+        return;
+    }
+    if let Some(f) = found(&slot.effect) {
+        let inst = instance(st, &slot);
+        presets_row(ui, st, target, i, &slot, &f, inst.as_ref());
+    }
+}
+
 /// A plug-in slot's effect window: its own window, its state, and a
-/// control for every parameter.
+/// control for every parameter (its presets sit in the window's top row).
 pub fn slot_controls(ui: &mut egui::Ui, st: &mut State, target: u16, i: usize, th: &Theme) {
     let Some(slot) = slot_at(st, target, i) else {
         return;
     };
+    if crate::native_plugins::is_native(&slot.effect) {
+        crate::native_plugins::slot_controls(ui, st, target, i, th, &slot);
+        return;
+    }
     let Some(f) = found(&slot.effect) else {
         ui.label(
             RichText::new(
-                "This plug-in is not installed here (or not scanned yet). It stays in the chain with its settings and is skipped when playing.",
+                tr("This plug-in is not installed here (or not scanned yet). It stays in the chain with its settings and is skipped when playing."),
             )
             .color(c(th.text_dim)),
         );
-        if ui.button("Audio Plug-In Manager...").clicked() {
+        if ui.button(tr("Audio Plug-In Manager...")).clicked() {
             open_manager();
         }
         return;
     };
     let inst = instance(st, &slot);
     let status = inst.as_ref().map(|i| i.status());
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(f.maker()).color(c(th.text_dim)));
-        match &status {
-            Some(Status::Running) => {
-                ui.label(RichText::new("Running").color(c(th.accent)));
-            }
-            Some(Status::Starting) => {
-                ui.spinner();
-                ui.label("Starting...");
-                ui.ctx().request_repaint_after(Duration::from_millis(200));
-            }
-            Some(Status::Stopped(_)) | None => {
-                ui.label(RichText::new("Stopped").color(egui::Color32::from_rgb(230, 90, 80)));
-            }
-        }
-    });
+    let run = match &status {
+        Some(Status::Running) => crate::plugin_face::Run::Running,
+        Some(Status::Starting) => crate::plugin_face::Run::Starting,
+        Some(Status::Stopped(_)) | None => crate::plugin_face::Run::Stopped,
+    };
+    let details = crate::plugin_face::info_shown(ui.ctx(), target, i);
+    crate::plugin_face::header_details(ui, th, &f, run, details);
+    crate::native_plugins::stand_in_row(ui, st, target, i, th, &slot);
     if let Some(Status::Stopped(why)) = &status {
         ui.label(RichText::new(why).color(c(th.text_dim)));
         if ui
-            .button(RichText::new("Crashed: Click to Reload").strong())
-            .on_hover_text("Starts the plug-in again with its saved settings (and opens its window, if it has one)")
+            .button(RichText::new(tr("Crashed: Click to Reload")).strong())
+            .on_hover_text(tr("Starts the plug-in again with its saved settings (and opens its window, if it has one)"))
             .clicked()
         {
             open_editor(st, target, i);
@@ -420,24 +459,28 @@ pub fn slot_controls(ui: &mut egui::Ui, st: &mut State, target: u16, i: usize, t
             {
                 open_editor(st, target, i);
             }
-            if open && ui.button("Close it").clicked() {
+            if open && ui.button(tr("Close it")).clicked() {
                 if let Some(inst) = &inst {
                     inst.close_editor();
                 }
             }
         } else {
-            ui.label(RichText::new("No window of its own").color(c(th.text_dim)));
+            ui.label(RichText::new(tr("No window of its own")).color(c(th.text_dim)));
         }
     });
-    presets_row(ui, st, target, i, &slot, &f, inst.as_ref());
-    // The plug-in's own window is the main way in; the generic list waits
-    // under a closed heading (open at once for plug-ins with no window).
-    egui::CollapsingHeader::new(RichText::new("Controls").color(c(th.text_dim)))
-        .id_salt(("vst-controls", target, i))
-        .default_open(!f.info.has_editor)
-        .show(ui, |ui| {
-            generic_controls(ui, st, target, i, th, &slot, &f, &inst)
-        });
+    // The plug-in's own window is the main way in; the generic panel waits
+    // under a closed heading (shown at once for plug-ins with no window).
+    if f.info.has_editor {
+        egui::CollapsingHeader::new(RichText::new(tr("Controls")).color(c(th.text_dim)))
+            .id_salt(("vst-controls", target, i))
+            .default_open(false)
+            .show(ui, |ui| {
+                generic_controls(ui, st, target, i, th, &slot, &f, &inst)
+            });
+    } else {
+        ui.add_space(4.0);
+        generic_controls(ui, st, target, i, th, &slot, &f, &inst);
+    }
 }
 
 /// A plug-in slot's generic controls: its delay and one control per
@@ -453,7 +496,8 @@ fn generic_controls(
     f: &Found,
     inst: &Option<Arc<Instance>>,
 ) {
-    if let Some(inst) = inst {
+    let details = crate::plugin_face::info_shown(ui.ctx(), target, i);
+    if let Some(inst) = inst.as_ref().filter(|_| details) {
         let own = inst.plugin_latency();
         let text = if inst.offline || inst.pipeline == 0 {
             format!("Delay: {own} samples")
@@ -466,85 +510,52 @@ fn generic_controls(
         ui.label(RichText::new(text).size(10.5).color(c(th.text_dim)));
     }
     // Generic controls (every plug-in has them; they also reach plug-ins
-    // with no window, and stopped ones keep their values).
-    let params: Vec<_> = inst
-        .as_ref()
-        .map_or_else(|| f.info.params.clone(), |i| i.params())
-        .into_iter()
-        .filter(|p| !p.hidden)
-        .collect();
-    if params.is_empty() {
-        ui.label(RichText::new("No controls to show.").color(c(th.text_dim)));
-        return;
-    }
-    let key = slot.plugin_data().inst;
-    let mut filter = UI.with(|u| u.borrow().filter.get(&key).cloned().unwrap_or_default());
-    if params.len() > 12 {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Find").color(c(th.text_dim)));
-            ui.add(egui::TextEdit::singleline(&mut filter).desired_width(160.0));
-            ui.label(
-                RichText::new(format!("{} controls", params.len()))
-                    .size(10.5)
-                    .color(c(th.text_dim)),
-            );
-        });
-        UI.with(|u| u.borrow_mut().filter.insert(key.clone(), filter.clone()));
-    }
-    let needle = filter.to_lowercase();
+    // with no window, and stopped ones keep their values). The list is
+    // read again only when the running copy changes or starts.
     let d = slot.plugin_data();
-    let before = st.session.clone();
-    let mut changed: Option<(u32, f64)> = None;
-    let mut released = false;
-    egui::ScrollArea::vertical()
-        .id_salt(("vst-params", target, i))
-        .max_height(360.0)
-        .show(ui, |ui| {
-            let mut shown = 0;
-            for p in &params {
-                if !needle.is_empty() && !p.title.to_lowercase().contains(&needle) {
-                    continue;
-                }
-                shown += 1;
-                if shown > 400 {
-                    ui.label(
-                        RichText::new("More controls: narrow the search.").color(c(th.text_dim)),
-                    );
-                    break;
-                }
-                let cur = inst
-                    .as_ref()
-                    .and_then(|i| i.value(p.id))
-                    .or_else(|| d.param(p.id))
-                    .unwrap_or(p.default);
-                let r = if p.steps == 1 {
-                    let mut on = cur >= 0.5;
-                    let r = ui.checkbox(&mut on, &p.title);
-                    if r.changed() {
-                        changed = Some((p.id, if on { 1.0 } else { 0.0 }));
-                        released = true;
-                    }
-                    r
-                } else {
-                    let mut v = cur as f32;
-                    let mut s = crate::widgets::Slider::new(&mut v, 0.0..=1.0).text(&p.title);
-                    if p.steps > 1 {
-                        s = s.step_by(1.0 / p.steps as f64);
-                    }
-                    if !p.units.is_empty() {
-                        s = s.suffix(format!(" ({})", p.units));
-                    }
-                    let r = ui.add(s);
-                    if r.changed() {
-                        changed = Some((p.id, v as f64));
-                    }
-                    released |= r.drag_stopped() || (r.changed() && !r.dragged());
-                    r
-                };
-                let _ = r;
-            }
-        });
+    let key = d.inst.clone();
+    let sig = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        inst.as_ref().map(|i| Arc::as_ptr(i) as usize).hash(&mut h);
+        inst.as_ref().map(|i| i.running()).hash(&mut h);
+        f.info.params.len().hash(&mut h);
+        h.finish()
+    };
+    let fetch = || {
+        inst.as_ref()
+            .map_or_else(|| f.info.params.clone(), |i| i.params())
+    };
+    let value = |p: &af2_vst3::protocol::ParamInfo| {
+        inst.as_ref()
+            .and_then(|i| i.value(p.id))
+            .or_else(|| d.param(p.id))
+            .unwrap_or(p.default)
+    };
+    let src = crate::plugin_face::Source {
+        key: &key,
+        sig,
+        fetch: &fetch,
+        value: &value,
+    };
+    // A plug-in that words its values (CLAP) shows its own text, and one
+    // that names sections (CLAP module paths) gets them.
+    let words = inst.as_ref().is_some_and(|i| i.words_values());
+    let text = |p: &af2_vst3::protocol::ParamInfo, v: f64| inst.as_ref()?.value_text(p.id, v);
+    let section = |p: &af2_vst3::protocol::ParamInfo| p.module.replace('/', " / ");
+    let named = f.info.params.iter().any(|p| !p.module.is_empty());
+    let extra = crate::plugin_face::Extra {
+        text: words.then_some(&text as &crate::plugin_face::TextFn),
+        sections: named.then_some(&section as &crate::plugin_face::SectionFn),
+    };
+    let out = crate::plugin_face::panel_with(ui, th, &src, extra);
+    if words && inst.as_ref().is_some_and(|i| i.text_pending()) {
+        ui.ctx().request_repaint_after(Duration::from_millis(30));
+    }
+    let (changed, released) = (out.changed, out.released);
     if let Some((id, v)) = changed {
+        // The session as it was, for the undo step (taken only on a change).
+        let before = st.session.clone();
         if let Some(inst) = inst {
             inst.set_param(id, v);
         }
@@ -583,7 +594,7 @@ fn load_preset(st: &mut State, target: u16, i: usize, path: &std::path::Path) {
                 inst.push_state(&b64);
             }
         }
-        Ok(_) => st.toast("That preset is for another plug-in."),
+        Ok(_) => st.toast(tr("That preset is for another plug-in.")),
         Err(e) => st.toast(format!("The preset could not be read: {e}")),
     }
 }
@@ -632,7 +643,7 @@ fn save_preset(st: &mut State, slot: &EffectSlot, f: &Found, inst: Option<&Arc<I
                 }
             }
         }
-        None => st.toast("The plug-in has no settings to save yet."),
+        None => st.toast(tr("The plug-in has no settings to save yet.")),
     }
 }
 
@@ -681,12 +692,12 @@ fn presets_row(
         ) {
             load = Some(list[k].clone());
         }
-        if ui.small_button("Load...").clicked() {
+        if ui.small_button(tr("Load...")).clicked() {
             load = pick_preset(f);
         }
         if ui
-            .small_button("Save...")
-            .on_hover_text("Save the plug-in's settings as a .vstpreset")
+            .small_button(tr("Save..."))
+            .on_hover_text(tr("Save the plug-in's settings as a .vstpreset"))
             .clicked()
         {
             save_preset(st, slot, f, inst);
@@ -717,14 +728,19 @@ pub fn slot_menu(ui: &mut egui::Ui, st: &mut State, target: u16, i: usize) {
     let Some(slot) = slot_at(st, target, i) else {
         return;
     };
+    if crate::native_plugins::is_native(&slot.effect) {
+        crate::native_plugins::slot_menu(ui, st, target, i, &slot);
+        return;
+    }
+    crate::native_plugins::stand_in_menu(ui, st, target, i, &slot);
     let Some(f) = found(&slot.effect) else {
         return;
     };
     let mut load: Option<PathBuf> = None;
-    ui.menu_button("Presets", |ui| {
+    ui.menu_button(tr("Presets"), |ui| {
         let list = preset_list(&f);
         if list.is_empty() {
-            ui.label("No presets found.");
+            ui.label(tr("No presets found."));
         }
         tall_list(ui, ("vst-preset-menu", target, i), |ui| {
             for p in &list {
@@ -739,13 +755,13 @@ pub fn slot_menu(ui: &mut egui::Ui, st: &mut State, target: u16, i: usize) {
             }
         });
     });
-    if ui.button("Load Preset...").clicked() {
+    if ui.button(tr("Load Preset...")).clicked() {
         ui.close_menu();
         load = pick_preset(&f);
     }
     if ui
-        .button("Save Preset...")
-        .on_hover_text("Save the plug-in's settings as a .vstpreset")
+        .button(tr("Save Preset..."))
+        .on_hover_text(tr("Save the plug-in's settings as a .vstpreset"))
         .clicked()
     {
         ui.close_menu();
@@ -757,8 +773,10 @@ pub fn slot_menu(ui: &mut egui::Ui, st: &mut State, target: u16, i: usize) {
     }
     if f.info.has_editor
         && ui
-            .button("Generic Controls...")
-            .on_hover_text("Audiform's window for this plug-in: a control per parameter")
+            .button(tr("Generic Controls..."))
+            .on_hover_text(tr(
+                "Audiform's window for this plug-in: a control per parameter",
+            ))
             .clicked()
     {
         ui.close_menu();
@@ -813,6 +831,7 @@ fn unique_insts(chains: &mut [&mut Vec<EffectSlot>]) -> bool {
 /// Every frame: what plug-ins reported goes into the session; after an
 /// edit or undo, running plug-ins catch up with the session.
 pub fn tick(st: &mut State) {
+    crate::native_plugins::tick(st);
     manager().set_device_buffer(st.engine.as_ref().and_then(|e| e.buffer));
     // What plug-ins reported goes in first, so the catch-up below never
     // sends a plug-in a value older than one it just reported (a knob
@@ -850,7 +869,11 @@ pub fn tick(st: &mut State) {
             .collect();
         for s in all.into_iter().filter(|s| is_plugin(&s.effect)) {
             let d = s.plugin_data();
-            if let Some(inst) = manager().get(&d.inst) {
+            if crate::native_plugins::is_native(&s.effect) {
+                if let Some(inst) = af2_native::manager().get(&d.inst) {
+                    inst.sync(&d);
+                }
+            } else if let Some(inst) = manager().get(&d.inst) {
                 inst.sync(&d);
             }
             keep.insert(d.inst);
@@ -875,6 +898,7 @@ pub fn tick(st: &mut State) {
         // MIDI tracks' instruments (and the keys' copies).
         crate::instruments::keep(st, &mut keep);
         manager().retain(&keep);
+        af2_native::manager().retain(&keep);
     }
 }
 
@@ -1031,6 +1055,16 @@ fn edit_slot(st: &mut State, target: u16, i: usize, f: impl FnOnce(&mut PluginDa
 pub fn capture_all(st: &mut State) {
     let at = slots_by_inst(st);
     for (inst, (t, i)) in at {
+        if let Some(n) = af2_native::manager().get(&inst).filter(|n| !n.is_failed()) {
+            if let Some(s) = n.state_now() {
+                edit_slot(st, t, i, |d| {
+                    if d.state.as_deref() != Some(&s) {
+                        d.state = Some(s);
+                    }
+                });
+            }
+            continue;
+        }
         let Some(live) = manager().get(&inst).filter(|l| l.running()) else {
             continue;
         };
@@ -1083,6 +1117,7 @@ fn shots(st: &mut State) {
 pub fn windows(ctx: &egui::Context, st: &mut State) {
     shots(st);
     crate::plugin_manager::window(ctx, st);
+    crate::native_plugins::windows(ctx, st);
     crate::drums_ui::window(ctx, st);
     crate::instrument_picker::windows(ctx, st);
 }
@@ -1100,7 +1135,10 @@ mod tests {
         assert!(!needs_reload(None));
         let label = crash_label("Big Verb", Some(&crashed));
         assert!(label.starts_with("Crashed"), "{label}");
-        assert!(label.contains("click to reload") && label.ends_with("Big Verb"), "{label}");
+        assert!(
+            label.contains("click to reload") && label.ends_with("Big Verb"),
+            "{label}"
+        );
         assert_eq!(crash_label("Big Verb", Some(&Status::Running)), "Big Verb");
         // A slot that is no plug-in (or no slot at all) has nothing to reload.
         let mut st = State::new();
@@ -1119,7 +1157,9 @@ mod tests {
         assert!(!slot_crashed(&st, MASTER, 0));
         assert!(!reload_slot(&mut st, MASTER, 0));
         // A plug-in that never started (none running for it) has not crashed.
-        st.session.master_chain.push(slot("vst3:00000000000000000000000000000000"));
+        st.session
+            .master_chain
+            .push(slot("vst3:00000000000000000000000000000000"));
         assert!(!slot_crashed(&st, MASTER, 1));
         assert!(!reload_slot(&mut st, MASTER, 1));
     }
@@ -1196,5 +1236,40 @@ mod tests {
         let mut c = vec![crate::rack::new_slot("compressor")];
         assert!(!unique_insts(&mut [&mut c]));
         assert!(c[0].data.is_none());
+    }
+
+    #[test]
+    fn a_clap_slot_round_trips_through_sessions_and_packs() {
+        let effect = format!("vst3:{}", af2_vst3::clap::cid_for("org.example.verb"));
+        assert_eq!(missing(&effect), "CLAP plug-in (not installed)");
+        let mut slot = new_slot(&effect);
+        let mut d = slot.plugin_data();
+        d.name = "Example Verb".into();
+        d.vendor = "Example".into();
+        d.state = Some(af2_vst3::protocol::base64_encode(b"clap state \x00\xff"));
+        d.set_param(7, 0.25);
+        slot.set_plugin_data(&d);
+        let mut s = Session::new("clap", 48_000, 0);
+        s.master_chain.push(slot.clone());
+        // A .audfrm is the session's JSON.
+        let back = Session::from_json(&s.to_json()).unwrap();
+        assert_eq!(back.master_chain[0].effect, effect);
+        let bd = back.master_chain[0].plugin_data();
+        assert_eq!((bd.param(7), bd.state), (Some(0.25), d.state.clone()));
+        // Not installed here: kept, named from what was saved.
+        assert_eq!(
+            slot_name(&back.master_chain[0]),
+            "Example Verb (not installed)"
+        );
+        // A .audpack carries the same JSON.
+        let dir = std::env::temp_dir().join(format!("af2-clap-pack-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let pack = dir.join("s.audpack");
+        crate::sessions::pack::write(&pack, &s.to_json(), &[]).unwrap();
+        let json = crate::sessions::pack::read(&pack, &dir.join("out")).unwrap();
+        let back = Session::from_json(&json).unwrap();
+        assert_eq!(back.master_chain[0].plugin_data().state, d.state);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -10,6 +10,8 @@ use af2_core::space::{Monitor, SpaceLayout};
 use af2_core::Session;
 use af2_io::export::Container;
 
+use crate::i18n::tr;
+
 /// What the bed export writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BedTarget {
@@ -102,7 +104,7 @@ impl BedOptions {
             BedTarget::Layout(l) => l.label().to_string(),
             BedTarget::Binaural => "Headphones (binaural stereo)".to_string(),
         };
-        ui.label("Speakers");
+        ui.label(tr("Speakers"));
         egui::ComboBox::from_id_salt("export-bed-target")
             .selected_text(label(self.target))
             .width(220.0)
@@ -123,19 +125,21 @@ impl BedOptions {
                 );
             })
             .response
-            .on_hover_text("Spots are kept in the room, so any layout can be written");
+            .on_hover_text(tr(
+                "Spots are kept in the room, so any layout can be written",
+            ));
         ui.end_row();
         if self
             .layout(session)
             .and_then(af2_space::pan::film_order)
             .is_some()
         {
-            ui.label("Channel order");
+            ui.label(tr("Channel order"));
             ui.vertical(|ui| {
-                ui.radio_value(&mut self.film_order, false, "WAV order (rears before sides)")
-                    .on_hover_text("L R C LFE Lrs Rrs Lss Rss ..., with the speaker mask: any reader that honours the mask places every channel");
-                ui.radio_value(&mut self.film_order, true, "Film order (sides before rears)")
-                    .on_hover_text("L R C LFE Lss Rss Lrs Rrs ..., as many film tools expect; written without a speaker mask");
+                ui.radio_value(&mut self.film_order, false, tr("WAV order (rears before sides)"))
+                    .on_hover_text(tr("L R C LFE Lrs Rrs Lss Rss ..., with the speaker mask: any reader that honours the mask places every channel"));
+                ui.radio_value(&mut self.film_order, true, tr("Film order (sides before rears)"))
+                    .on_hover_text(tr("L R C LFE Lss Rss Lrs Rrs ..., as many film tools expect; written without a speaker mask"));
             });
             ui.end_row();
         }

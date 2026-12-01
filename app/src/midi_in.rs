@@ -18,6 +18,7 @@ use af2_core::midi_live::{curve_event, KeyEvent, Keys, Take};
 use af2_core::{TrackId, TrackKind};
 use af2_engine::LiveNote;
 
+use crate::i18n::tr;
 use crate::state::State;
 
 const CLIENT: &str = "Audiform";
@@ -132,7 +133,9 @@ pub struct MidiIn {
     /// frame (shown on the transport); see [`State::session_keys`].
     pub keys_track: Option<TrackId>,
     /// The octave of its bottom letter row (Z is C of it; 4: middle C).
-    kb_octave: i32,
+    /// One octave for the computer keyboard everywhere: the Piano Roll's
+    /// keys use it too, so Page Up there carries over to the Multitrack.
+    pub kb_octave: i32,
     /// Keys held: (key, pitch played, pitch heard, channel).
     kb_held: Vec<(egui::Key, u8, u8, u8)>,
 }
@@ -175,7 +178,9 @@ impl MidiIn {
 
     /// A MIDI keyboard is in use: it played a note within [`DEVICE_HOLD`].
     pub fn device_playing(&self) -> bool {
-        self.lock().device_note.is_some_and(|t| t.elapsed() < DEVICE_HOLD)
+        self.lock()
+            .device_note
+            .is_some_and(|t| t.elapsed() < DEVICE_HOLD)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Shared> {
@@ -289,10 +294,19 @@ impl State {
             .filter(|(_, t)| t.midi_in.as_deref() != Some("none"))
             .map(|(i, t)| (i, t.id, t.midi_in.clone()))
             .collect();
-        let rescan = match self.midi.scanned {
-            Some(t) => t.elapsed() > RESCAN,
-            None => true,
-        };
+        // The inputs are listed only for MIDI tracks (their input menus
+        // and arming): a session without one never scans (a scan takes
+        // milliseconds on this thread).
+        let has_midi = self
+            .session
+            .tracks
+            .iter()
+            .any(|t| t.kind == TrackKind::Midi);
+        let rescan = has_midi
+            && match self.midi.scanned {
+                Some(t) => t.elapsed() > RESCAN,
+                None => true,
+            };
         if armed.is_empty() && self.midi.conns.is_empty() && !rescan {
             return;
         }
@@ -408,9 +422,9 @@ impl State {
         }
         if !armed.is_empty() && self.midi.ports.is_empty() && !self.midi.error_shown {
             self.midi.error_shown = true;
-            self.error(
+            self.error(tr(
                 "No MIDI input was found. Plug in a MIDI keyboard to play armed MIDI tracks.",
-            );
+            ));
         }
         if self.midi.recording {
             let pos = self.position();
@@ -818,6 +832,17 @@ mod tests {
     use super::*;
     use crate::state::{Mode, RecordTarget};
     use af2_core::AudioBuffer;
+
+    #[test]
+    fn inputs_are_scanned_only_with_a_midi_track() {
+        let mut st = State::new();
+        st.session.tracks.retain(|t| t.kind != TrackKind::Midi);
+        st.midi_tick();
+        assert!(st.midi.scanned.is_none(), "no MIDI track: no scan");
+        st.session.add_track_of(TrackKind::Midi);
+        st.midi_tick();
+        assert!(st.midi.scanned.is_some(), "a MIDI track lists the inputs");
+    }
 
     /// A MIDI keyboard on every input played into `track`.
     fn listen(st: &State, track: TrackId) {

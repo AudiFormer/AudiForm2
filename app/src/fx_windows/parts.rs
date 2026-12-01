@@ -36,9 +36,9 @@ pub fn faceplate(
                 ui.vertical(add);
                 return;
             }
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(
-                    RichText::new(title.to_uppercase())
+                    RichText::new(crate::i18n::tr(title).to_uppercase())
                         .size(13.0)
                         .strong()
                         .extra_letter_spacing(3.0)
@@ -46,7 +46,7 @@ pub fn faceplate(
                 );
                 if !sub.is_empty() {
                     ui.label(
-                        RichText::new(sub)
+                        RichText::new(crate::i18n::tr(sub))
                             .size(10.5)
                             .italics()
                             .color(c(th.text_dim)),

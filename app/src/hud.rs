@@ -17,6 +17,7 @@ use egui::{
     Align2, Color32, FontId, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, Vec2,
 };
 
+use crate::i18n::tr;
 use crate::theme::{ca, Rgb, Theme};
 
 /// Per-frame motion and music state for the chrome.
@@ -157,6 +158,8 @@ fn blob(p: &Painter, centre: Pos2, radius: f32, rgb: Rgb, k: f32) {
 
 /// The living background behind every panel.
 pub fn backdrop(p: &Painter, rect: Rect, th: &Theme, fx: &Fx) {
+    // Pictures of themes no longer shown leave the GPU.
+    crate::pictures::sweep(p.ctx(), &th.name);
     if crate::retro::on(th) {
         // A plain desktop: one flat colour.
         p.rect_filled(rect, 0.0, crate::theme::c(th.backdrop_top));
@@ -1010,7 +1013,7 @@ pub fn readout(
             }
         }
         p.text(at, Align2::LEFT_CENTER, text, font, crate::theme::c(digits));
-        return resp.on_hover_text("Click to type a time to move the playhead to");
+        return resp.on_hover_text(tr("Click to type a time to move the playhead to"));
     }
     let pts = chamfer(rect, 5.0);
     gradient_poly(&p, &pts, ca(th.wave_background, 235), ca(th.panel, 235));
@@ -1069,7 +1072,7 @@ pub fn readout(
             );
         }
     }
-    resp.on_hover_text("Click to type a time to move the playhead to")
+    resp.on_hover_text(tr("Click to type a time to move the playhead to"))
 }
 
 /// The time display's size: as tall as a transport button.
@@ -1668,7 +1671,11 @@ mod tests {
 /// that reads on the picked fill, else the accent, else the theme's text.
 fn picked_text(th: &crate::theme::Theme) -> Color32 {
     let rgb = |c: Color32| [c.r(), c.g(), c.b()];
-    let ground = rgb(crate::theme::lerp(th.wave_background, th.accent, 46.0 / 255.0));
+    let ground = rgb(crate::theme::lerp(
+        th.wave_background,
+        th.accent,
+        46.0 / 255.0,
+    ));
     let pale = rgb(crate::theme::lerp(th.accent, [255, 255, 255], 0.35));
     [pale, th.accent, th.text]
         .into_iter()

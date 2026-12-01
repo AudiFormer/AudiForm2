@@ -22,6 +22,7 @@
 use egui::{pos2, vec2, Align2, Color32, FontId, Pos2, Rect, Rounding, Sense, Shape, Stroke, Vec2};
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::tr;
 use crate::state::{data_dir, DocId, State};
 use crate::theme::{c, ca, lerp, Theme};
 
@@ -145,9 +146,9 @@ pub fn readout(db: f64) -> String {
     }
 }
 
-/// The undo name of a level change.
+/// The undo name of a level change, in the interface's language.
 pub fn label(db: f64) -> String {
-    format!("Amplify {db:+.1} dB")
+    tr!("Amplify {0} dB", format!("{db:+.1}"))
 }
 
 /// Applies the HUD's waiting level to the selection (or the whole file)
@@ -284,7 +285,7 @@ pub fn show(ctx: &egui::Context, st: &mut State, wave: Rect, th: &Theme) {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
             }
             grip_dots(ui.painter(), grip, th, g.hovered() || g.dragged());
-            let _ = g.on_hover_text("Drag to move the HUD");
+            let _ = g.on_hover_text(tr("Drag to move the HUD"));
             // The level icon.
             level_icon(ui.painter(), pos2(rect.left() + 25.0, mid), th);
             // The knob.
@@ -560,7 +561,17 @@ fn readout_box(
         Align2::CENTER_CENTER,
         readout(db),
         FontId::monospace(10.0),
-        if clip { c(th.meter_high) } else { c(th.accent) },
+        if clip {
+            c(th.meter_high)
+        } else {
+            // The accent where it reads on the readout's ground, else the
+            // waveform's colour, else the theme's text.
+            c(crate::theme::readable(
+                &[th.wave_background],
+                &[th.accent, th.wave_centre, th.text, th.panel],
+                crate::theme::READ_TEXT,
+            ))
+        },
     );
     let tip = if clip {
         "Over 0 dBFS: the loudest part will clip. Turn it down, or Normalize instead."
@@ -792,7 +803,12 @@ mod tests {
                 vec![Event::PointerMoved(at + vec2(0.0, 20.0 * k as f32))],
             );
         }
-        run(&ctx, &mut st, &mut caches, vec![press(at + vec2(0.0, 600.0), false)]);
+        run(
+            &ctx,
+            &mut st,
+            &mut caches,
+            vec![press(at + vec2(0.0, 600.0), false)],
+        );
         run(&ctx, &mut st, &mut caches, vec![]);
         let area = ctx.memory(|m| m.area_rect(id())).expect("the HUD is up");
         assert!(area.top() > 480.0, "over the spectrum: {area:?}");

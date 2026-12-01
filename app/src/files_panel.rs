@@ -34,6 +34,7 @@ use std::path::{Path, PathBuf};
 
 use egui::{pos2, vec2, Align2, FontId, Rect, RichText, Rounding, Sense, Stroke};
 
+use crate::i18n::{mark, tr};
 use crate::sessions::Layout;
 use crate::state::{DocId, Mode, State};
 use crate::theme::{c, ca};
@@ -82,15 +83,15 @@ impl Col {
 
     pub fn label(self) -> &'static str {
         match self {
-            Col::Name => "Name",
-            Col::Status => "Status",
-            Col::Duration => "Duration",
-            Col::Rate => "Sample Rate",
-            Col::Channels => "Channels",
-            Col::Bits => "Bit Depth",
-            Col::Format => "Source Format",
-            Col::Media => "Media Type",
-            Col::Path => "File Path",
+            Col::Name => mark("Name"),
+            Col::Status => mark("Status"),
+            Col::Duration => mark("Duration"),
+            Col::Rate => mark("Sample Rate"),
+            Col::Channels => mark("Channels"),
+            Col::Bits => mark("Bit Depth"),
+            Col::Format => mark("Source Format"),
+            Col::Media => mark("Media Type"),
+            Col::Path => mark("File Path"),
         }
     }
 
@@ -274,9 +275,15 @@ pub fn range_select<T: Copy + PartialEq>(order: &[T], a: T, b: T) -> Vec<T> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Kind {
     /// `parked`: its index among the sessions set aside (None: in front).
-    Session { parked: Option<usize> },
-    Doc { session_clip: bool },
-    Midi { track: TrackId },
+    Session {
+        parked: Option<usize>,
+    },
+    Doc {
+        session_clip: bool,
+    },
+    Midi {
+        track: TrackId,
+    },
 }
 
 struct Row {
@@ -362,13 +369,18 @@ impl Columns {
         if saved.is_empty() {
             return Columns {
                 name: Col::Name.default_width(),
-                cols: DEFAULT_COLS.iter().map(|c| (*c, c.default_width())).collect(),
+                cols: DEFAULT_COLS
+                    .iter()
+                    .map(|c| (*c, c.default_width()))
+                    .collect(),
             };
         }
         let name = saved
             .iter()
             .find(|(k, _)| k == Col::Name.key())
-            .map_or(Col::Name.default_width(), |(_, w)| w.clamp(NAME_MIN, COL_MAX));
+            .map_or(Col::Name.default_width(), |(_, w)| {
+                w.clamp(NAME_MIN, COL_MAX)
+            });
         let cols = saved
             .iter()
             .filter_map(|(k, w)| Col::from_key(k).map(|c| (c, w.clamp(COL_MIN, COL_MAX))))
@@ -432,7 +444,8 @@ fn probe_bits(path: &Path) -> Option<String> {
         b.get(i..i + 4)
             .map(|x| u32::from_be_bytes([x[0], x[1], x[2], x[3]]))
     };
-    if b.len() >= 12 && (b.starts_with(b"RIFF") || b.starts_with(b"RF64") || b.starts_with(b"BW64")) {
+    if b.len() >= 12 && (b.starts_with(b"RIFF") || b.starts_with(b"RF64") || b.starts_with(b"BW64"))
+    {
         let mut at = 12;
         while at + 8 <= b.len() {
             let id = &b[at..at + 4];
@@ -663,22 +676,24 @@ pub fn files(ui: &mut egui::Ui, st: &mut State) {
     }
     ui.horizontal_wrapped(|ui| {
         if ui
-            .button("New Audio File")
-            .on_hover_text("New empty audio file, listed here")
+            .button(tr("New Audio File"))
+            .on_hover_text(tr("New empty audio file, listed here"))
             .clicked()
         {
             crate::new_dialogs::open_new_file(st);
         }
         if ui
-            .button("New Session")
-            .on_hover_text("New Multitrack session (the one open is set aside, not closed)")
+            .button(tr("New Session"))
+            .on_hover_text(tr(
+                "New Multitrack session (the one open is set aside, not closed)",
+            ))
             .clicked()
         {
             crate::new_dialogs::open_new_session(st, None);
         }
         if ui
-            .button("Open")
-            .on_hover_text("Open audio or a session (Ctrl+O)")
+            .button(tr("Open"))
+            .on_hover_text(tr("Open audio or a session (Ctrl+O)"))
             .clicked()
         {
             crate::ui::open_dialog(st);
@@ -686,7 +701,7 @@ pub fn files(ui: &mut egui::Ui, st: &mut State) {
     });
     ui.add(
         egui::TextEdit::singleline(&mut st.files_ui.filter)
-            .hint_text("Filter by name")
+            .hint_text(tr("Filter by name"))
             .desired_width(f32::INFINITY),
     );
     ui.add_space(2.0);
@@ -758,7 +773,7 @@ pub fn files(ui: &mut egui::Ui, st: &mut State) {
                     .text(
                         pos2(head.left() + x0 + if col == Col::Name { INDENT } else { 4.0 }, head.center().y),
                         Align2::LEFT_CENTER,
-                        format!("{}{mark}", col.label()),
+                        format!("{}{mark}", tr(col.label())),
                         FontId::proportional(11.0),
                         c(th.text_dim),
                     );
@@ -777,9 +792,9 @@ pub fn files(ui: &mut egui::Ui, st: &mut State) {
                         }
                     }
                 }
-                let hresp = hresp.on_hover_text(
+                let hresp = hresp.on_hover_text(tr(
                     "Click to sort the files; right-click to choose the columns; drag a heading's edge to size it",
-                );
+                ));
                 // Drag the divider at a column's right edge to size that
                 // column (the ones right of it move along).
                 for (i, &(col, _, x1)) in spans.iter().enumerate() {
@@ -799,12 +814,12 @@ pub fn files(ui: &mut egui::Ui, st: &mut State) {
                     }
                 }
                 hresp.context_menu(|ui| {
-                    ui.label(RichText::new("Columns").strong());
+                    ui.label(RichText::new(tr("Columns")).strong());
                     let mut v = cols.clone();
                     let mut changed = false;
                     for col in Col::OPTIONAL {
                         let mut on = v.iter().any(|c| c.0 == col);
-                        if ui.checkbox(&mut on, col.label()).changed() {
+                        if ui.checkbox(&mut on, tr(col.label())).changed() {
                             changed = true;
                             if on {
                                 // In Audition's order.
@@ -830,8 +845,8 @@ pub fn files(ui: &mut egui::Ui, st: &mut State) {
                     }
                     ui.separator();
                     if ui
-                        .button("Default Columns")
-                        .on_hover_text("The usual columns at their usual widths")
+                        .button(tr("Default Columns"))
+                        .on_hover_text(tr("The usual columns at their usual widths"))
                         .clicked()
                     {
                         reset_cols = true;
@@ -925,7 +940,7 @@ pub fn files(ui: &mut egui::Ui, st: &mut State) {
                         if rows.is_empty() && st.jobs.is_empty() && st.files_ui.filter.is_empty() {
                             ui.add_space(6.0);
                             ui.label(
-                                RichText::new("Drop audio files or folders anywhere in the window.")
+                                RichText::new(tr("Drop audio files or folders anywhere in the window."))
                                     .color(c(th.text_dim)),
                             );
                         }
@@ -1012,17 +1027,41 @@ fn draw_row(
     let picked = st.files_ui.is_picked(row.item);
     let on = active == Some(row.item);
     let name_w = spans[0].2;
+    // The row's wash, and words that read on it: the theme's own colours
+    // where they do, else its background (dark words on a bright wash).
+    let wash = if on {
+        Some(ca(th.selection, 120))
+    } else if picked {
+        Some(ca(th.selection, th.selection_alpha.max(55)))
+    } else {
+        None
+    };
+    let (name_col, dim_col) = match wash {
+        Some(w) => {
+            use crate::theme::{over, readable, READ_TEXT};
+            let g = [over(th.panel, w)];
+            (
+                c(readable(&g, &[th.text, th.background, th.panel], READ_TEXT)),
+                c(readable(
+                    &g,
+                    &[th.text_dim, th.text, th.background],
+                    READ_TEXT,
+                )),
+            )
+        }
+        None => (c(th.text), c(th.text_dim)),
+    };
     let paint = |ui: &mut egui::Ui, rect: Rect| {
         let p = ui.painter_at(rect);
+        if let Some(w) = wash {
+            p.rect_filled(rect, Rounding::same(3.0), w);
+        }
         if on {
-            p.rect_filled(rect, Rounding::same(3.0), ca(th.selection, 120));
             p.rect_filled(
                 Rect::from_min_size(rect.min, vec2(3.0, rect.height())),
                 Rounding::same(1.5),
                 c(th.selection),
             );
-        } else if picked {
-            p.rect_filled(rect, Rounding::same(3.0), ca(th.selection, th.selection_alpha.max(55)));
         }
         for &(col, x0, x1) in spans {
             let mut clip = Rect::from_min_max(
@@ -1042,30 +1081,35 @@ fn draw_row(
                         row.name,
                         if row.dirty { " *" } else { "" }
                     ),
-                    c(th.text),
+                    name_col,
                     12.5,
                 ),
-                (Col::Name, Kind::Midi { .. }) => (format!("\u{266a} MIDI {}", row.name), c(th.text), 12.0),
+                (Col::Name, Kind::Midi { .. }) => {
+                    (format!("\u{266a} MIDI {}", row.name), name_col, 12.0)
+                }
                 (Col::Name, Kind::Doc { session_clip }) => {
                     if session_clip {
                         // The stack of tracks a session clip shows.
                         let y = clip.center().y;
                         for (k, w) in [11.0_f32, 8.5, 6.0].iter().enumerate() {
                             p.rect_filled(
-                                Rect::from_min_size(pos2(clip.left(), y - 5.0 + k as f32 * 3.8), vec2(*w, 2.4)),
+                                Rect::from_min_size(
+                                    pos2(clip.left(), y - 5.0 + k as f32 * 3.8),
+                                    vec2(*w, 2.4),
+                                ),
                                 Rounding::same(1.0),
-                                c(th.text_dim),
+                                dim_col,
                             );
                         }
                         clip.min.x += 15.0;
                     }
                     (
                         format!("{}{}", row.name, if row.dirty { " *" } else { "" }),
-                        c(th.text),
+                        name_col,
                         12.5,
                     )
                 }
-                (col, _) => (row.cell(col), c(th.text_dim), 11.0),
+                (col, _) => (row.cell(col), dim_col, 11.0),
             };
             if text.is_empty() || clip.width() <= 0.0 {
                 continue;
@@ -1081,17 +1125,20 @@ fn draw_row(
     };
     let (rect, resp) = match row.kind {
         Kind::Doc { .. } => {
-            let Item::Doc(id) = row.item else { unreachable!() };
+            let Item::Doc(id) = row.item else {
+                unreachable!()
+            };
             let payload = if picked {
                 st.files_ui.picked_in(doc_order)
             } else {
                 vec![id]
             };
-            let ir = ui.dnd_drag_source(egui::Id::new(("af2-file", id)), DragFiles(payload), |ui| {
-                let (rect, _) = ui.allocate_exact_size(vec2(cw, ROW_H), Sense::hover());
-                paint(ui, rect);
-                rect
-            });
+            let ir =
+                ui.dnd_drag_source(egui::Id::new(("af2-file", id)), DragFiles(payload), |ui| {
+                    let (rect, _) = ui.allocate_exact_size(vec2(cw, ROW_H), Sense::hover());
+                    paint(ui, rect);
+                    rect
+                });
             (ir.inner, ir.response.interact(Sense::click()))
         }
         Kind::Session { parked } => {
@@ -1109,7 +1156,9 @@ fn draw_row(
             (rect, r)
         }
         Kind::Midi { .. } => {
-            let Item::Midi(id) = row.item else { unreachable!() };
+            let Item::Midi(id) = row.item else {
+                unreachable!()
+            };
             // The picked MIDI clips when this is one of them, in list order.
             let payload: Vec<ClipId> = if picked {
                 order
@@ -1122,11 +1171,15 @@ fn draw_row(
             } else {
                 vec![id]
             };
-            let ir = ui.dnd_drag_source(egui::Id::new(("af2-file-midi", id)), DragMidi(payload), |ui| {
-                let (rect, _) = ui.allocate_exact_size(vec2(cw, ROW_H), Sense::hover());
-                paint(ui, rect);
-                rect
-            });
+            let ir = ui.dnd_drag_source(
+                egui::Id::new(("af2-file-midi", id)),
+                DragMidi(payload),
+                |ui| {
+                    let (rect, _) = ui.allocate_exact_size(vec2(cw, ROW_H), Sense::hover());
+                    paint(ui, rect);
+                    rect
+                },
+            );
             (ir.inner, ir.response.interact(Sense::click()))
         }
     };
@@ -1135,26 +1188,37 @@ fn draw_row(
     let mut toggle_open = false;
     if let (Kind::Doc { .. }, Item::Doc(id)) = (row.kind, row.item) {
         let open = st.files_ui.expanded.contains(&id);
-        let er = Rect::from_center_size(pos2(rect.left() + 7.0, rect.center().y), vec2(14.0, ROW_H));
+        let er =
+            Rect::from_center_size(pos2(rect.left() + 7.0, rect.center().y), vec2(14.0, ROW_H));
         let e = ui.interact(er, ui.id().with(("af2-files-expand", id)), Sense::click());
         ui.painter().text(
             er.center(),
             Align2::CENTER_CENTER,
             if open { "▾" } else { "▸" },
             FontId::proportional(11.0),
-            if e.hovered() { c(th.text) } else { c(th.text_dim) },
+            if e.hovered() { name_col } else { dim_col },
         );
-        if e
-            .on_hover_text(if open { "Hide the channels" } else { "Show the channels" })
-            .clicked()
+        if e.on_hover_text(if open {
+            "Hide the channels"
+        } else {
+            "Show the channels"
+        })
+        .clicked()
         {
             toggle_open = true;
         }
     }
 
     // ×: closes this row, or every picked row when it is one of them.
-    let xr = Rect::from_center_size(pos2(rect.left() + name_w - 10.0, rect.center().y), vec2(16.0, 16.0));
-    let x = ui.interact(xr, ui.id().with(("af2-files-close", row.item)), Sense::click());
+    let xr = Rect::from_center_size(
+        pos2(rect.left() + name_w - 10.0, rect.center().y),
+        vec2(16.0, 16.0),
+    );
+    let x = ui.interact(
+        xr,
+        ui.id().with(("af2-files-close", row.item)),
+        Sense::click(),
+    );
     ui.painter().text(
         xr.center(),
         Align2::CENTER_CENTER,
@@ -1163,7 +1227,7 @@ fn draw_row(
         if x.hovered() {
             c(th.accent_alt)
         } else {
-            ca(th.text_dim, 200)
+            ca(crate::theme::rgb(dim_col), 200)
         },
     );
     let n = st.files_ui.picked_items().len();
@@ -1173,7 +1237,9 @@ fn draw_row(
         match row.kind {
             Kind::Session { .. } => "Close this session".to_string(),
             Kind::Doc { .. } => "Close this file".to_string(),
-            Kind::Midi { .. } => "Remove this MIDI clip from the session (Undo brings it back)".to_string(),
+            Kind::Midi { .. } => {
+                "Remove this MIDI clip from the session (Undo brings it back)".to_string()
+            }
         }
     };
     if x.on_hover_text(close_tip).clicked() {
@@ -1195,11 +1261,11 @@ fn draw_row(
             row.ch,
             if row.status == "In use" { " • in a session" } else { "" }
         )),
-        Kind::Session { parked: None } => resp.on_hover_text("The session in the Multitrack. Double-click to show it."),
+        Kind::Session { parked: None } => resp.on_hover_text(tr("The session in the Multitrack. Double-click to show it.")),
         Kind::Session { .. } => resp.on_hover_text(
-            "Set aside with its unsaved changes. Double-click to bring it to the front, or drag it onto a track to put its mix in as a session clip.",
+            tr("Set aside with its unsaved changes. Double-click to bring it to the front, or drag it onto a track to put its mix in as a session clip."),
         ),
-        Kind::Midi { .. } => resp.on_hover_text("Double-click to open it in the Piano Roll"),
+        Kind::Midi { .. } => resp.on_hover_text(tr("Double-click to open it in the Piano Roll")),
     };
     if resp.clicked() {
         st.files_ui.click(order, row.item, m.command, m.shift);
@@ -1219,13 +1285,13 @@ fn draw_row(
         (Kind::Doc { .. }, Item::Doc(id)) => {
             let n = st.files_ui.selected.len().max(1);
             let files = if n == 1 { "File".to_string() } else { format!("{n} Files") };
-            if ui.button("Edit in Waveform Editor").clicked() {
+            if ui.button(tr("Edit in Waveform Editor")).clicked() {
                 *act = Some(Action::OpenDoc(id));
                 ui.close_menu();
             }
             if ui
                 .button(format!("Insert {files} at Playhead"))
-                .on_hover_text("On the selected track, one after another")
+                .on_hover_text(tr("On the selected track, one after another"))
                 .clicked()
             {
                 *act = Some(Action::AtPlayhead);
@@ -1233,7 +1299,7 @@ fn draw_row(
             }
             if ui
                 .button(format!("Insert {files} as Tracks"))
-                .on_hover_text("Each on its own new track at the start, named without a leading speaker number")
+                .on_hover_text(tr("Each on its own new track at the start, named without a leading speaker number"))
                 .clicked()
             {
                 *act = Some(Action::AsTracks);
@@ -1250,16 +1316,16 @@ fn draw_row(
                 *act = Some(Action::Close(if all.is_empty() { vec![row.item] } else { all }));
                 ui.close_menu();
             }
-            if ui.button("Remove Unused Files").clicked() {
+            if ui.button(tr("Remove Unused Files")).clicked() {
                 *act = Some(Action::RemoveUnused);
                 ui.close_menu();
             }
-            if ui.button("Select All").clicked() {
+            if ui.button(tr("Select All")).clicked() {
                 *act = Some(Action::SelectAll);
                 ui.close_menu();
             }
             if let Some(p) = st.doc_by_id(id).and_then(|d| d.path.clone()) {
-                if ui.button("Show in File Manager").clicked() {
+                if ui.button(tr("Show in File Manager")).clicked() {
                     crate::sessions::reveal(&p);
                     ui.close_menu();
                 }
@@ -1275,32 +1341,32 @@ fn draw_row(
                 *act = Some(Action::Session(k, SessionAct::Switch));
                 ui.close_menu();
             }
-            if ui.button("Save").clicked() {
+            if ui.button(tr("Save")).clicked() {
                 *act = Some(Action::Session(k, SessionAct::Save));
                 ui.close_menu();
             }
-            if ui.button("Close Session").clicked() {
+            if ui.button(tr("Close Session")).clicked() {
                 *act = Some(Action::Close(vec![row.item]));
                 ui.close_menu();
             }
-            if ui.button("Close All Sessions").clicked() {
+            if ui.button(tr("Close All Sessions")).clicked() {
                 *act = Some(Action::Session(k, SessionAct::CloseAll));
                 ui.close_menu();
             }
         }
         (Kind::Midi { track }, Item::Midi(id)) => {
-            if ui.button("Open in Piano Roll").clicked() {
+            if ui.button(tr("Open in Piano Roll")).clicked() {
                 *act = Some(Action::OpenMidi(id));
                 ui.close_menu();
             }
-            if ui.button("Show in Multitrack").clicked() {
+            if ui.button(tr("Show in Multitrack")).clicked() {
                 *act = Some(Action::ShowMidi(id, track));
                 ui.close_menu();
             }
             ui.separator();
             if ui
-                .button("Remove from Session")
-                .on_hover_text("Undo brings it back")
+                .button(tr("Remove from Session"))
+                .on_hover_text(tr("Undo brings it back"))
                 .clicked()
             {
                 *act = Some(Action::Close(vec![row.item]));
@@ -1413,7 +1479,14 @@ pub fn drop_midi(st: &mut State, ids: &[ClipId], track: Option<TrackId>, at: f64
     st.selected_track = Some(st.session.tracks[ti].id);
     st.selected_clip = placed.first().copied();
     st.clip_sel = placed.clone();
-    st.commit_session(if n > 1 { "Add MIDI clips" } else { "Add MIDI clip" }, before);
+    st.commit_session(
+        if n > 1 {
+            "Add MIDI clips"
+        } else {
+            "Add MIDI clip"
+        },
+        before,
+    );
     n
 }
 
@@ -1622,7 +1695,10 @@ mod close_tests {
         st.files_ui.set_picked([Item::Doc(a), Item::Midi(id)]);
         assert!(close_picked(&mut st));
         assert!(st.doc_by_id(a).is_none() && st.doc_by_id(b).is_some());
-        assert!(st.session.find_midi(id).is_none(), "the clip left the session");
+        assert!(
+            st.session.find_midi(id).is_none(),
+            "the clip left the session"
+        );
         assert!(!st.files_ui.any_picked());
         // One undo brings the clip back.
         st.mode = Mode::Multitrack;
@@ -1663,7 +1739,10 @@ mod panel_tests {
         draw(&mut ui, &mut st, vec![]);
         draw(&mut ui, &mut st, vec![]);
         let texts = ui.texts();
-        let rows = texts.iter().filter(|t| *t == "a.wav" || *t == "b.wav" || t.contains("MIDI")).count();
+        let rows = texts
+            .iter()
+            .filter(|t| *t == "a.wav" || *t == "b.wav" || t.contains("MIDI"))
+            .count();
         let closes = texts.iter().filter(|t| *t == "×").count();
         assert!(rows >= 3 && closes >= rows, "{texts:?}");
         assert!(
@@ -1744,9 +1823,16 @@ mod columns_tests {
         }
         assert!(c.content_width(200.0) > 200.0);
         // Chosen columns stay too, however narrow.
-        let chosen = vec![("name".to_string(), 200.0), ("path".into(), 300.0), ("status".into(), 60.0)];
+        let chosen = vec![
+            ("name".to_string(), 200.0),
+            ("path".into(), 300.0),
+            ("status".into(), 60.0),
+        ];
         let c = Columns::from_prefs(&chosen);
-        assert_eq!(widths(&c), vec![(Col::Name, 200.0), (Col::Path, 300.0), (Col::Status, 60.0)]);
+        assert_eq!(
+            widths(&c),
+            vec![(Col::Name, 200.0), (Col::Path, 300.0), (Col::Status, 60.0)]
+        );
         assert_eq!(c.content_width(150.0), 560.0);
     }
 
@@ -2014,7 +2100,10 @@ mod app_drop_tests {
             assert_eq!(clips(st), (0, 2), "{name}: a copy landed");
             assert_eq!(st.session.tracks.len(), 1, "{name}: on the MIDI track");
             let starts: Vec<f64> = st.session.tracks[0].midi.iter().map(|c| c.start).collect();
-            assert!(starts.iter().any(|s| *s > 0.0), "{name}: at the drop: {starts:?}");
+            assert!(
+                starts.iter().any(|s| *s > 0.0),
+                "{name}: at the drop: {starts:?}"
+            );
         }
     }
 
@@ -2032,7 +2121,10 @@ mod app_drop_tests {
             .find(|x| x.kind == af2_core::TrackKind::Audio)
             .map(|x| x.id);
         let n = st.session.tracks.len();
-        assert_eq!(crate::files_panel::drop_midi(&mut st, &[id, id], audio, 2.0), 2);
+        assert_eq!(
+            crate::files_panel::drop_midi(&mut st, &[id, id], audio, 2.0),
+            2
+        );
         assert_eq!(st.session.tracks.len(), n + 1);
         let last = st.session.tracks.last().unwrap();
         assert_eq!(last.kind, af2_core::TrackKind::Midi);

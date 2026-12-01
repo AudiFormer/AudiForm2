@@ -535,6 +535,28 @@ impl Audition {
         }
     }
 
+    /// Whether a key is down, held by a pedal, or (built-in synth) a note
+    /// is still sounding or releasing: then it renders even when stopped.
+    pub(crate) fn holding(&self) -> bool {
+        let p = &self.pedals;
+        let notes = match &self.kind {
+            AuditionKind::Synth(s) => !s.notes.is_empty(),
+            AuditionKind::Font(..) => false,
+        };
+        notes || p.down.iter().chain(&p.held).chain(&p.caught).any(|&k| k)
+    }
+
+    /// The stopped engine resting: time moves on exactly as
+    /// [`Audition::render`] would move it, without rendering.
+    pub(crate) fn rest(&mut self, frames: usize, dt: f64) {
+        let mut done = 0;
+        while done < frames {
+            let n = (frames - done).min(BLOCK);
+            self.t += dt * n as f64;
+            done += n;
+        }
+    }
+
     /// Adds the sound into interleaved `out` (`channels` wide).
     pub fn render(&mut self, out: &mut [f32], channels: usize, dt: f64) {
         let channels = channels.max(1);
