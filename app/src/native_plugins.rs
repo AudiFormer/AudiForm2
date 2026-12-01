@@ -1456,13 +1456,19 @@ mod tests {
         st.session.tracks[0].chain[0].set_plugin_data(&d);
         let th = crate::theme::Theme::default();
         let mut ui = crate::feature_tests::Ui::new(800.0, 700.0);
-        for _ in 0..3 {
+        // The panel stops in some frame, and the device panel shows from
+        // the frame after; a slower machine can take a few more frames.
+        for k in 0..40 {
             ui.frame(vec![], |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     let slot = st.session.tracks[0].chain[0].clone();
                     slot_controls(ui, &mut st, 0, 0, &th, &slot);
                 });
             });
+            if k >= 2 && ui.texts().iter().any(|x| x == "5.00") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
         }
         let why = crate::plugin_editor::failure(&key).expect("the panel stopped");
         assert!(why.contains("boom in the panel"), "{why}");
