@@ -334,7 +334,7 @@ pub struct WheelMods {
 ///
 /// | Region | Plain | Ctrl | Shift | Alt | Alt+Shift | Sideways |
 /// |---|---|---|---|---|---|---|
-/// | Lanes | scroll tracks | zoom time (setting) | scroll time | one track | amplitude | scroll time |
+/// | Lanes | scroll tracks | zoom time (pointer) | scroll time | one track | amplitude | scroll time |
 /// | Headers | every track evenly | zoom time (middle) | nothing | one track | scale all tracks | nothing |
 /// | Ruler | zoom time (pointer) | zoom time (pointer) | scroll time | nothing | amplitude | scroll time |
 /// | Overview | zoom time (pointer) | same | same | same | same | scroll time |
@@ -353,7 +353,8 @@ pub fn wheel_action(r: Region, m: WheelMods, sideways: bool, wheel_zooms: bool) 
     match r {
         Region::Lanes => {
             if m.ctrl {
-                A::ScrollTracks
+                // Ctrl+wheel over the tracks zooms time at the pointer.
+                zoom_ptr
             } else if m.alt && m.shift {
                 A::ZoomAmp
             } else if m.alt {
@@ -1477,10 +1478,10 @@ mod tests {
         let alt_shift = m(false, true, true);
         let t = |r, mm, side| wheel_action(r, mm, side, true);
         // Lanes.
-        // Over the tracks the wheel zooms time at the pointer, as over the
-        // ruler; Ctrl scrolls up and down.
+        // Over the tracks the plain wheel scrolls up and down; Ctrl zooms
+        // time at the pointer, as over the ruler.
         assert_eq!(t(Lanes, plain, false), A::ScrollTracks);
-        assert_eq!(t(Lanes, ctrl, false), A::ScrollTracks);
+        assert_eq!(t(Lanes, ctrl, false), A::ZoomTime(Pointer));
         assert_eq!(t(Lanes, shift, false), A::ScrollTime);
         assert_eq!(t(Lanes, alt, false), A::ResizeOneTrack);
         assert_eq!(t(Lanes, alt_shift, false), A::ZoomAmp);
