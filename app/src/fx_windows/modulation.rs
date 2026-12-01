@@ -70,26 +70,45 @@ const START: [&[(&str, f64)]; 4] = [
 /// The dials shown under each kind beyond the shared ones, with their
 /// short names. (Double Track lays its own out.)
 const OWN: [&[(&str, &str)]; 4] = [
-    &[("voices", "Voices"), ("chorus_delay", "Delay")],
-    &[("flange_delay", "Delay")],
-    &[("stages", "Stages"), ("center", "Center")],
-    &[("adt_offset", "Offset"), ("lfo_range", "Range")],
+    &[
+        ("voices", crate::i18n::mark("Voices")),
+        ("chorus_delay", crate::i18n::mark("Delay")),
+    ],
+    &[("flange_delay", crate::i18n::mark("Delay"))],
+    &[
+        ("stages", crate::i18n::mark("Stages")),
+        ("center", crate::i18n::mark("Center")),
+    ],
+    &[
+        ("adt_offset", crate::i18n::mark("Offset")),
+        ("lfo_range", crate::i18n::mark("Range")),
+    ],
 ];
 
 const MOVEMENT: [(&str, &str); 3] = [
-    ("feedback", "Feedback"),
-    ("width", "Width"),
-    ("spread", "Spread"),
+    ("feedback", crate::i18n::mark("Feedback")),
+    ("width", crate::i18n::mark("Width")),
+    ("spread", crate::i18n::mark("Spread")),
 ];
-const OUTPUT: [(&str, &str); 2] = [("dry", "Dry"), ("wet", "Wet")];
+const OUTPUT: [(&str, &str); 2] = [
+    ("dry", crate::i18n::mark("Dry")),
+    ("wet", crate::i18n::mark("Wet")),
+];
 
 /// Double Track's strips: their heading and key prefix.
-const STRIPS: [(&str, &str); 2] = [("Source", "src"), ("Copy", "adt")];
-const INPUTS: [&str; 3] = ["Left", "L + R", "Right"];
+const STRIPS: [(&str, &str); 2] = [
+    (crate::i18n::mark("Source"), "src"),
+    (crate::i18n::mark("Copy"), "adt"),
+];
+const INPUTS: [&str; 3] = [
+    crate::i18n::mark("Left"),
+    "L + R",
+    crate::i18n::mark("Right"),
+];
 const LFO: [(&str, &str); 3] = [
-    ("lfo_range", "Range"),
-    ("lfo_rate", "Rate"),
-    ("lfo_shape", "Shape"),
+    ("lfo_range", crate::i18n::mark("Range")),
+    ("lfo_rate", crate::i18n::mark("Rate")),
+    ("lfo_shape", crate::i18n::mark("Shape")),
 ];
 
 /// Controls that take whole steps, put on one when let go.
@@ -364,8 +383,8 @@ fn sweeps(ui: &mut egui::Ui, fx: &mut Fx, th: &Theme, kind: usize) {
     ui.add_space(GAP);
     let row: [(&str, &[(&str, &str)]); 3] = [
         (KINDS[kind], OWN[kind]),
-        ("Movement", &MOVEMENT),
-        ("Output", &OUTPUT),
+        (crate::i18n::mark("Movement"), &MOVEMENT),
+        (crate::i18n::mark("Output"), &OUTPUT),
     ];
     let items: Vec<(&str, f32)> = row.iter().map(|g| (g.0, g.1.len() as f32)).collect();
     layout::groups(ui, th, W, &items, |ui, g| {
@@ -423,7 +442,11 @@ fn double_track(ui: &mut egui::Ui, fx: &mut Fx, th: &Theme) {
         let (name, k) = STRIPS[col / 2];
         layout::groups_min(ui, th, STRIP_W, &[(name, 1.0)], centre_h, |ui, _| {
             let iw = ui.available_width();
-            for (part, label) in [("pan", "Pan"), ("drive", "Drive"), ("level", "Level")] {
+            for (part, label) in [
+                ("pan", crate::i18n::mark("Pan")),
+                ("drive", crate::i18n::mark("Drive")),
+                ("level", crate::i18n::mark("Level")),
+            ] {
                 let key = format!("{k}_{part}");
                 let marks: &[f64] = if part == "pan" {
                     &[-100.0, 0.0, 100.0]
@@ -438,7 +461,11 @@ fn double_track(ui: &mut egui::Ui, fx: &mut Fx, th: &Theme) {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = TAB_GAP;
                     for (part, label, tip) in [
-                        ("mute", "Mute", format!("Mute the {lower}")),
+                        (
+                            "mute",
+                            crate::i18n::mark("Mute"),
+                            format!("Mute the {lower}"),
+                        ),
                         ("invert", "Ø", format!("Flip the {lower}'s polarity")),
                     ] {
                         let key = format!("{k}_{part}");
@@ -520,13 +547,19 @@ fn centre(ui: &mut egui::Ui, fx: &mut Fx, th: &Theme) {
         );
     });
     ui.add_space(GAP_S);
-    layout::groups(ui, th, CENTRE_W, &[("LFO", 1.0)], |ui, _| {
-        let iw = ui.available_width();
-        layout::cells(ui, iw, LFO.len(), |ui, k| {
-            let (key, name) = LFO[k];
-            dial(ui, fx, key, KNOB, name, &[]);
-        });
-    });
+    layout::groups(
+        ui,
+        th,
+        CENTRE_W,
+        &[(crate::i18n::mark("LFO"), 1.0)],
+        |ui, _| {
+            let iw = ui.available_width();
+            layout::cells(ui, iw, LFO.len(), |ui, k| {
+                let (key, name) = LFO[k];
+                dial(ui, fx, key, KNOB, name, &[]);
+            });
+        },
+    );
 }
 
 #[cfg(test)]

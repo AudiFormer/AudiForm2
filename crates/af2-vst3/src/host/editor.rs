@@ -22,7 +22,7 @@ pub fn scale_aware(dpi: u32, override_: Option<&str>) -> bool {
 }
 
 #[cfg(windows)]
-pub use win::{pump_messages, View, Window};
+pub use win::{planned_scale, pump_messages, View, Window};
 
 /// The VST 3 key code (`VirtualKeyCodes`) of a Windows virtual key; 0 for
 /// a key that is a plain character.
@@ -473,6 +473,21 @@ mod win {
         }
         SetThreadDpiAwarenessContext(old);
         x
+    }
+
+    /// The scale a window [`Window::open_with`] makes for `owner` will
+    /// have: the screen's when it is made DPI aware (sizes are then
+    /// pixels), 1 when Windows stretches it. For plug-ins that are told
+    /// the scale before their window exists (CLAP's `set_scale`).
+    pub fn planned_scale(owner: u64) -> f64 {
+        unsafe {
+            let dpi = monitor_dpi(owner as HWND);
+            if super::scale_aware(dpi, std::env::var("AF2_PLUGIN_DPI").ok().as_deref()) {
+                f64::from(dpi) / 96.0
+            } else {
+                1.0
+            }
+        }
     }
 
     /// An open plug-in window. Dropping it closes it.

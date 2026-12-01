@@ -22,6 +22,7 @@ use egui::{pos2, vec2, Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke
 use super::layout::{self, GAP, GAP_S, HERO, KNOB, PAD, SIDE};
 use super::parts::{self, comp_gr};
 use super::{Env, Fx};
+use crate::i18n::{mark, tr};
 use crate::theme::{c, ca, lerp, Theme};
 
 /// The rack's input level in dB while playing.
@@ -142,7 +143,7 @@ pub fn limiter(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
                 0 => hero_and_small(
                     ui,
                     fx,
-                    ("Input boost", "Boost", &[0.0, 6.0, 12.0, 18.0, 24.0]),
+                    ("Input boost", mark("Boost"), &[0.0, 6.0, 12.0, 18.0, 24.0]),
                     "Look-ahead",
                 ),
                 1 => centre(
@@ -248,19 +249,19 @@ struct Module {
 /// The modules in signal order.
 const MODULES: [Module; 3] = [
     Module {
-        name: "Dynamics",
+        name: mark("Dynamics"),
         power: "dyn_on",
         style: "dyn_style",
         trim: "dyn_trim",
     },
     Module {
-        name: "Tone",
+        name: mark("Tone"),
         power: "tone_on",
         style: "tone_style",
         trim: "tone_trim",
     },
     Module {
-        name: "Effects",
+        name: mark("Effects"),
         power: "fx_on",
         style: "fx_style",
         trim: "fx_trim",
@@ -398,7 +399,7 @@ fn brand(ui: &mut egui::Ui, fx: &mut Fx, th: &Theme) {
     );
     // Low Cut.
     let lit = fx.on("low_cut");
-    let label = caps(ui, "Low Cut", 10.0, 0.5, c(th.text));
+    let label = caps(ui, tr("Low Cut"), 10.0, 0.5, c(th.text));
     let bw = 20.0 + 4.0 + label.size().x + 16.0;
     let br = Rect::from_min_size(
         pos2(row.right() - bw, row.center().y - 11.0),
@@ -406,7 +407,9 @@ fn brand(ui: &mut egui::Ui, fx: &mut Fx, th: &Theme) {
     );
     let resp = ui
         .interact(br, fx.uid.with("low-cut"), Sense::click())
-        .on_hover_text("Low Cut: removes rumble below 80 Hz before everything else");
+        .on_hover_text(tr(
+            "Low Cut: removes rumble below 80 Hz before everything else",
+        ));
     if resp.clicked() {
         fx.set("low_cut", if lit { 0.0 } else { 1.0 });
     }
@@ -565,7 +568,7 @@ fn header(ui: &mut egui::Ui, fx: &mut Fx, th: &Theme, m: usize, live: bool) {
         FontId::proportional(9.0),
         c(th.text_dim),
     );
-    let name = caps(ui, md.name, 10.0, 1.4, c(th.text));
+    let name = caps(ui, tr(md.name), 10.0, 1.4, c(th.text));
     ui.painter().galley(
         pos2(nb.right() + 6.0, row.center().y - name.size().y / 2.0),
         name,
@@ -671,7 +674,7 @@ fn stepper(ui: &mut egui::Ui, fx: &mut Fx, th: &Theme, m: usize) {
     p.text(
         pos2(win.center().x, win.top() + 38.0),
         Align2::CENTER_CENTER,
-        &style,
+        tr(&style),
         FontId::proportional(11.0),
         c(th.text),
     );
@@ -850,7 +853,7 @@ fn tone_slider(ui: &mut egui::Ui, fx: &mut Fx, th: &Theme, key: &str, air: bool)
             fx.track(&r);
             let name = caps(
                 ui,
-                &ctl.name,
+                tr(&ctl.name),
                 9.0,
                 0.6,
                 if air { c(th.accent) } else { c(th.text) },

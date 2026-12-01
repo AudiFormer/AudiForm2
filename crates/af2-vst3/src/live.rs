@@ -94,6 +94,11 @@ struct OutMeta {
     dry: bool,
 }
 
+/// Blocks any plug-in copy gave dry (or silence, for an instrument)
+/// because its pump was behind: what is heard as a stutter. Read by
+/// tests and diagnostics.
+pub static LATE_BLOCKS: AtomicU64 = AtomicU64::new(0);
+
 /// The audio thread's end of the buffer.
 struct AudioSide {
     in_data: Producer<f32>,
@@ -255,6 +260,7 @@ impl AudioSide {
         }
         if !sent {
             // The pump is far behind: start afresh, dry for now.
+            LATE_BLOCKS.fetch_add(1, Ordering::Relaxed);
             self.restart(shared_gen);
             self.give_dry(l, r, 0, n, base, total);
             return false;
@@ -285,6 +291,7 @@ impl AudioSide {
                             }
                         }
                         // Late: dry, and drop these frames when they come.
+                        LATE_BLOCKS.fetch_add(1, Ordering::Relaxed);
                         self.give_dry(l, r, i, n, base, total);
                         self.owed += n - i;
                         return true;
@@ -415,7 +422,22 @@ pub struct Instance {
     mirroring: AtomicBool,
     /// Has had another copy's settings at least once since it started.
     pub mirrored: AtomicBool,
+    /// It words its values (a CLAP plug-in), once started.
+    texts: AtomicBool,
+    text_cache: Mutex<TextCache>,
 }
+
+/// Value texts asked of the plug-in: (id, value bits) to its words
+/// (empty: it has none), and those still to ask for.
+#[derive(Default)]
+struct TextCache {
+    have: HashMap<(u32, u64), String>,
+    want: Vec<(u32, f64)>,
+    busy: bool,
+}
+
+/// Value texts kept per running copy before the list starts again.
+const TEXTS_KEPT: usize = 8192;
 
 impl Instance {
     /// Whether it takes MIDI controller `c` (sustain, mod wheel, pitch
@@ -498,6 +520,70 @@ impl Instance {
 
     pub fn value(&self, id: u32) -> Option<f64> {
         self.known.lock().unwrap().get(&id).copied()
+    }
+
+    /// Whether the plug-in words its values (see [`Instance::value_text`]).
+    pub fn words_values(&self) -> bool {
+        self.texts.load(Ordering::Relaxed) && self.running()
+    }
+
+    /// Value texts are still being asked for (draw again soon).
+    pub fn text_pending(&self) -> bool {
+        let c = self.text_cache.lock().unwrap();
+        c.busy || !c.want.is_empty()
+    }
+
+    /// The plug-in's words for value `v` (0..1) of control `id` ("-6.0
+    /// dB", "Sawtooth"). Never waits: None until the plug-in has said
+    /// (asked in the background, all wanted at once), and for plug-ins
+    /// that do not word their values.
+    pub fn value_text(self: &Arc<Self>, id: u32, v: f64) -> Option<String> {
+        if !self.words_values() {
+            return None;
+        }
+        let key = (id, v.to_bits());
+        let mut c = self.text_cache.lock().unwrap();
+        if let Some(t) = c.have.get(&key) {
+            return (!t.is_empty()).then(|| t.clone());
+        }
+        if c.want.len() < 512 && !c.want.iter().any(|w| (w.0, w.1.to_bits()) == key) {
+            c.want.push((id, v));
+        }
+        if !c.busy {
+            c.busy = true;
+            let me = self.clone();
+            std::thread::spawn(move || loop {
+                let want = {
+                    let mut c = me.text_cache.lock().unwrap();
+                    if c.want.is_empty() {
+                        c.busy = false;
+                        return;
+                    }
+                    std::mem::take(&mut c.want)
+                };
+                let got = me.plug().map(|p| p.texts(&want));
+                let mut c = me.text_cache.lock().unwrap();
+                if c.have.len() > TEXTS_KEPT {
+                    c.have.clear();
+                }
+                match got {
+                    Some(Ok(texts)) => {
+                        for (k, (id, v)) in want.iter().enumerate() {
+                            let t = texts.get(k).cloned().unwrap_or_default();
+                            c.have.insert((*id, v.to_bits()), t);
+                        }
+                    }
+                    _ => {
+                        // Stopped or refused: no more asking.
+                        me.texts.store(false, Ordering::Relaxed);
+                        c.want.clear();
+                        c.busy = false;
+                        return;
+                    }
+                }
+            });
+        }
+        None
     }
 
     /// Clears tails (called from the audio thread on a jump: never waits).
@@ -1128,6 +1214,8 @@ impl Manager {
             controllers_known: AtomicBool::new(false),
             mirroring: AtomicBool::new(false),
             mirrored: AtomicBool::new(false),
+            texts: AtomicBool::new(false),
+            text_cache: Mutex::new(TextCache::default()),
         });
         let weak = Arc::downgrade(&inst);
         if let Ok(h) = std::thread::Builder::new()
@@ -1168,6 +1256,7 @@ impl Manager {
                 if p.info.events {
                     inst.set_controllers(&p.info.controllers);
                 }
+                inst.texts.store(p.info.texts, Ordering::Relaxed);
                 {
                     let mut k = inst.known.lock().unwrap();
                     for &(id, v) in &p.info.values {

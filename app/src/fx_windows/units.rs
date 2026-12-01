@@ -149,7 +149,7 @@ fn note(ui: &mut egui::Ui, th: &Theme, w: f32, text: &str) {
 /// A lit push switch: an LED and a name in capitals.
 fn led_switch(ui: &mut egui::Ui, th: &Theme, on: bool, label: &str, tip: &str) -> egui::Response {
     let font = FontId::proportional(10.0);
-    let text = label.to_uppercase();
+    let text = crate::i18n::tr(label).to_uppercase();
     let tw = ui.fonts(|f| {
         f.layout_no_wrap(text.clone(), font.clone(), Color32::WHITE)
             .size()
@@ -320,7 +320,7 @@ fn amp_section(ui: &mut egui::Ui, th: &Theme, w: f32, title: &str) {
     let (r, _) = ui.allocate_exact_size(vec2(w, 14.0), Sense::hover());
     let p = ui.painter();
     let text = p.layout_no_wrap(
-        title.to_uppercase(),
+        crate::i18n::tr(title).to_uppercase(),
         FontId::proportional(10.5),
         c(th.accent),
     );
@@ -698,7 +698,7 @@ fn lever(ui: &mut egui::Ui, th: &Theme, fx: &mut Fx, key: &str, a: &str, b: &str
         ui.spacing_mut().item_spacing.y = 2.0;
         let word = |ui: &mut egui::Ui, t: &str, lit: bool| {
             ui.label(
-                RichText::new(t.to_uppercase())
+                RichText::new(crate::i18n::tr(t).to_uppercase())
                     .size(9.0)
                     .extra_letter_spacing(0.9)
                     .color(if lit { c(th.accent) } else { ca(th.text, 115) }),
@@ -1083,8 +1083,8 @@ pub fn limiter(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
                     "Holds every sample under the maximum level",
                     "Also holds the level a player draws between samples, so the file never goes over once it is played or converted",
                 ];
-                for (i, name) in ["Peak", "True peak"].iter().enumerate() {
-                    if ui.radio(detect == i, *name).on_hover_text(tips[i]).clicked() {
+                for (i, name) in [crate::i18n::mark("Peak"), crate::i18n::mark("True peak")].iter().enumerate() {
+                    if ui.radio(detect == i, crate::i18n::tr(name)).on_hover_text(tips[i]).clicked() {
                         fx.set("detect", i as f64);
                     }
                 }

@@ -334,7 +334,7 @@ pub struct WheelMods {
 ///
 /// | Region | Plain | Ctrl | Shift | Alt | Alt+Shift | Sideways |
 /// |---|---|---|---|---|---|---|
-/// | Lanes | scroll tracks | zoom time (setting) | scroll time | one track | amplitude | scroll time |
+/// | Lanes | scroll tracks | zoom time (pointer) | scroll time | one track | amplitude | scroll time |
 /// | Headers | every track evenly | zoom time (middle) | nothing | one track | scale all tracks | nothing |
 /// | Ruler | zoom time (pointer) | zoom time (pointer) | scroll time | nothing | amplitude | scroll time |
 /// | Overview | zoom time (pointer) | same | same | same | same | scroll time |
@@ -353,7 +353,8 @@ pub fn wheel_action(r: Region, m: WheelMods, sideways: bool, wheel_zooms: bool) 
     match r {
         Region::Lanes => {
             if m.ctrl {
-                A::ScrollTracks
+                // Ctrl+wheel over the tracks zooms time at the pointer.
+                zoom_ptr
             } else if m.alt && m.shift {
                 A::ZoomAmp
             } else if m.alt {
@@ -531,6 +532,27 @@ pub const TRACK_KEY_STEP: f32 = 1.25;
 /// How long the wheel must rest before a track height change becomes one
 /// undo step.
 pub const HEIGHT_COMMIT_QUIET: f64 = 0.35;
+
+/// Each Alt+wheel notch over a track makes that one track this much
+/// taller (or shorter): a bigger step than the even zoom.
+pub const TRACK_ALT_STEP: f32 = 1.45;
+/// How much of the way to the middle of the view the spot under the
+/// pointer moves per Alt+wheel notch.
+pub const ALT_CENTRE_PULL: f32 = 0.45;
+
+/// One track's height after `notches` of Alt+wheel.
+pub fn alt_wheel_height(h: f32, notches: f64) -> f32 {
+    (h * TRACK_ALT_STEP.powf(notches as f32)).clamp(TRACK_MIN_H, TRACK_MAX_H)
+}
+
+/// Where the spot `y` pixels into a view `view_h` tall should sit after
+/// `notches` of Alt+wheel: part of the way to the middle (more for more
+/// notches, never past it).
+pub fn toward_middle(y: f32, view_h: f32, notches: f64) -> f32 {
+    let mid = view_h / 2.0;
+    let keep = (1.0 - ALT_CENTRE_PULL).powf(notches.abs() as f32);
+    mid + (y - mid) * keep
+}
 
 /// A track height after `notches` of wheel (away from you is taller).
 pub fn wheel_height(h: f32, notches: f64) -> f32 {
@@ -1465,6 +1487,17 @@ mod tests {
     }
 
     #[test]
+    fn alt_wheel_pulls_the_pointer_spot_toward_the_middle() {
+        // A spot near the top moves down toward the middle, never past it.
+        let y = toward_middle(50.0, 600.0, 1.0);
+        assert!(y > 50.0 && y < 300.0, "{y}");
+        assert!(toward_middle(50.0, 600.0, 3.0) > y, "more notches, closer");
+        assert!((toward_middle(300.0, 600.0, 2.0) - 300.0).abs() < 1e-4);
+        // Bigger steps than the even zoom.
+        assert!(alt_wheel_height(100.0, 1.0) > wheel_height(100.0, 1.0));
+    }
+
+    #[test]
     fn wheel_table_multitrack() {
         use Anchor::*;
         use Region::*;
@@ -1477,10 +1510,10 @@ mod tests {
         let alt_shift = m(false, true, true);
         let t = |r, mm, side| wheel_action(r, mm, side, true);
         // Lanes.
-        // Over the tracks the wheel zooms time at the pointer, as over the
-        // ruler; Ctrl scrolls up and down.
+        // Over the tracks the plain wheel scrolls up and down; Ctrl zooms
+        // time at the pointer, as over the ruler.
         assert_eq!(t(Lanes, plain, false), A::ScrollTracks);
-        assert_eq!(t(Lanes, ctrl, false), A::ScrollTracks);
+        assert_eq!(t(Lanes, ctrl, false), A::ZoomTime(Pointer));
         assert_eq!(t(Lanes, shift, false), A::ScrollTime);
         assert_eq!(t(Lanes, alt, false), A::ResizeOneTrack);
         assert_eq!(t(Lanes, alt_shift, false), A::ZoomAmp);

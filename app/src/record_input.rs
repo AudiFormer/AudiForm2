@@ -19,6 +19,7 @@ use af2_engine::{
 };
 use egui::{RichText, Ui};
 
+use crate::i18n::tr;
 use crate::state::{data_dir, Mode, RecordTarget, State};
 
 type Listing = (
@@ -94,7 +95,11 @@ impl RecordInputs {
     pub fn sync(&mut self, tracks: &[af2_core::Track]) {
         self.per_track.clear();
         for t in tracks {
-            if let Some(s) = t.record_from.as_deref().and_then(|l| parse_source(l, self.support.loopback)) {
+            if let Some(s) = t
+                .record_from
+                .as_deref()
+                .and_then(|l| parse_source(l, self.support.loopback))
+            {
                 self.per_track.insert(t.id, s);
             }
         }
@@ -500,7 +505,11 @@ pub fn inputs_map(n: usize) -> Vec<af2_core::session::ChannelSend> {
     let g = (2.0 / n.max(1) as f32).sqrt();
     (0..n)
         .map(|k| {
-            let p = if n > 1 { k as f32 / (n - 1) as f32 } else { 0.5 };
+            let p = if n > 1 {
+                k as f32 / (n - 1) as f32
+            } else {
+                0.5
+            };
             let a = p * std::f32::consts::FRAC_PI_2;
             af2_core::session::ChannelSend {
                 left: a.cos() * g,
@@ -573,7 +582,7 @@ fn source_menu(
         let d = short(&inputs.default);
         if ui
             .button(format!("Same as Record button ({d})"))
-            .on_hover_text("Use the source chosen by the Record button")
+            .on_hover_text(tr("Use the source chosen by the Record button"))
             .clicked()
         {
             pick = Some(None);
@@ -604,7 +613,7 @@ fn source_menu(
             &whole_device_tip(d),
         );
     }
-    ui.menu_button("Input channels…", |ui| {
+    ui.menu_button(tr("Input channels…"), |ui| {
         if devices.is_empty() {
             let text = if inputs.pending.is_some() {
                 "Listing…"
@@ -637,10 +646,10 @@ fn source_menu(
         }
     });
     ui.separator();
-    ui.label(RichText::new("System audio").strong());
+    ui.label(RichText::new(tr("System audio")).strong());
     let sup = inputs.support;
     if !sup.loopback {
-        ui.label(RichText::new("Only available on Windows.").weak());
+        ui.label(RichText::new(tr("Only available on Windows.")).weak());
         return pick;
     }
     if sup.per_app {
@@ -659,9 +668,9 @@ fn source_menu(
         "Everything the default output device plays, AudiForm 2 included",
     );
     let outputs = inputs.outputs.clone();
-    ui.menu_button("Output device…", |ui| {
+    ui.menu_button(tr("Output device…"), |ui| {
         if outputs.is_empty() {
-            ui.label(RichText::new("Listing…").weak());
+            ui.label(RichText::new(tr("Listing…")).weak());
         }
         for d in outputs {
             let text = if d.is_default {
@@ -677,16 +686,16 @@ fn source_menu(
             );
         }
     });
-    ui.menu_button("Application…", |ui| {
+    ui.menu_button(tr("Application…"), |ui| {
         if !sup.per_app {
             ui.label(RichText::new(PER_APP_NOTE).weak());
             return;
         }
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Apps with sound").weak());
+            ui.label(RichText::new(tr("Apps with sound")).weak());
             if ui
-                .small_button("⟳ Refresh")
-                .on_hover_text("List again")
+                .small_button(tr("⟳ Refresh"))
+                .on_hover_text(tr("List again"))
                 .clicked()
             {
                 inputs.refresh(true);
@@ -802,7 +811,18 @@ pub fn track_input(ui: &mut Ui, st: &mut State, track: TrackId) {
     let current = own.clone().unwrap_or_else(|| inputs.default.clone());
     let is_default = own.as_ref().is_none_or(|o| same_source(o, &inputs.default));
     let text = input_label(&current, is_default);
-    ui.label(RichText::new("In").size(10.0).weak());
+    // Dim, but no dimmer than reads on the header's panels.
+    let th = &st.theme;
+    let dim = crate::theme::readable(
+        &[th.panel, th.panel_raised],
+        &[th.text_dim, th.text],
+        crate::theme::READ_TEXT,
+    );
+    ui.label(
+        RichText::new(tr("In"))
+            .size(10.0)
+            .color(crate::theme::c(dim)),
+    );
     let mut act: Option<InputAct> = None;
     let r = ui.menu_button(RichText::new(text).size(10.0), |ui| {
         ui.set_min_width(220.0);
@@ -812,11 +832,11 @@ pub fn track_input(ui: &mut Ui, st: &mut State, track: TrackId) {
         ui.separator();
         let d = inputs.default.clone();
         // Right after the sources, so it is seen.
-        ui.menu_button(RichText::new("Set every track to\u{2026}").strong(), |ui| {
+        ui.menu_button(RichText::new(tr("Set every track to\u{2026}")).strong(), |ui| {
             ui.set_min_width(220.0);
             if ui
                 .button(format!("The default ({})", short(&d)))
-                .on_hover_text("Every audio track follows the default input")
+                .on_hover_text(tr("Every audio track follows the default input"))
                 .clicked()
             {
                 act = Some(InputAct::All(None));
@@ -828,16 +848,16 @@ pub fn track_input(ui: &mut Ui, st: &mut State, track: TrackId) {
             }
         })
         .response
-        .on_hover_text("Every audio track in this session records from one source (saved with the session)");
-        ui.menu_button("Default input for AudiForm 2\u{2026}", |ui| {
+        .on_hover_text(tr("Every audio track in this session records from one source (saved with the session)"));
+        ui.menu_button(tr("Default input for AudiForm 2\u{2026}"), |ui| {
             ui.set_min_width(220.0);
-            ui.label(RichText::new("Every new track and every track on (default) records from:").small().weak());
+            ui.label(RichText::new(tr("Every new track and every track on (default) records from:")).small().weak());
             if let Some(Some(s)) = source_menu(ui, inputs, &d, false) {
                 act = Some(InputAct::Default(s));
             }
         })
         .response
-        .on_hover_text("Pick the default straight away (Mono 1 of your interface, say); kept when AudiForm 2 restarts. Also in Settings > Audio Hardware.");
+        .on_hover_text(tr("Pick the default straight away (Mono 1 of your interface, say); kept when AudiForm 2 restarts. Also in Settings > Audio Devices."));
         if ui
             .add_enabled(
                 !is_default,
@@ -846,8 +866,8 @@ pub fn track_input(ui: &mut Ui, st: &mut State, track: TrackId) {
                     short(&current)
                 )),
             )
-            .on_hover_text("Every track without its own input, and every new track, records from this; kept when AudiForm 2 restarts")
-            .on_disabled_hover_text("This is the default input already")
+            .on_hover_text(tr("Every track without its own input, and every new track, records from this; kept when AudiForm 2 restarts"))
+            .on_disabled_hover_text(tr("This is the default input already"))
             .clicked()
         {
             act = Some(InputAct::DefaultFromTrack);
@@ -933,7 +953,7 @@ pub fn default_input(ui: &mut Ui, inputs: &mut RecordInputs) {
     let current = inputs.default.clone();
     let r = ui.menu_button(RichText::new("⏷").size(11.0), |ui| {
         ui.set_min_width(220.0);
-        ui.label(RichText::new("Record from").strong());
+        ui.label(RichText::new(tr("Record from")).strong());
         source_menu(ui, inputs, &current, false)
     });
     r.response.on_hover_text(format!(
@@ -953,7 +973,7 @@ pub fn settings_default_input(ui: &mut Ui, inputs: &mut RecordInputs) {
     let current = inputs.default.clone();
     let r = ui.menu_button(format!("{} \u{25be}", current.label()), |ui| {
         ui.set_min_width(240.0);
-        ui.label(RichText::new("Make this the default input").strong());
+        ui.label(RichText::new(tr("Make this the default input")).strong());
         source_menu(ui, inputs, &current, false)
     });
     r.response.on_hover_text(
@@ -1028,7 +1048,12 @@ mod tests {
         assert!(st.session.tracks.iter().all(|t| t.record_from.is_none()));
         assert_eq!(st.rec_inputs.source_for(a), &st.rec_inputs.default);
         // One track's own, then back to following the default.
-        apply_input(&mut st, b, InputAct::Track(Some(mono1.clone())), cur.clone());
+        apply_input(
+            &mut st,
+            b,
+            InputAct::Track(Some(mono1.clone())),
+            cur.clone(),
+        );
         assert_eq!(st.rec_inputs.source_for(b), &mono1);
         apply_input(&mut st, b, InputAct::Track(None), cur);
         assert!(rec_from(&st, b).is_none());
@@ -1057,7 +1082,10 @@ mod tests {
         assert_eq!(m.len(), 4);
         assert!(m[0].left > 0.6 && m[0].right.abs() < 1e-6);
         assert!(m[3].right > 0.6 && m[3].left.abs() < 1e-6);
-        assert!(m.iter().all(|s| s.left + s.right > 0.5), "every input heard");
+        assert!(
+            m.iter().all(|s| s.left + s.right > 0.5),
+            "every input heard"
+        );
         let power: f32 = m.iter().map(|s| s.left * s.left + s.right * s.right).sum();
         assert!((power - 2.0).abs() < 1e-4);
     }
@@ -1121,7 +1149,9 @@ mod tests {
             channels: vec![0, 1],
         });
         assert!(!folds_to_mono(&pair));
-        assert!(!folds_to_mono(&RecordSource::Channels(InputPick::whole(None))));
+        assert!(!folds_to_mono(&RecordSource::Channels(InputPick::whole(
+            None
+        ))));
         assert!(folds_to_mono(&RecordSource::Input));
     }
 
@@ -1150,8 +1180,16 @@ mod tests {
         let d = st.docs.last().unwrap();
         assert_eq!(d.buf.num_channels(), 2, "kept stereo");
         assert_eq!(d.buf.channels[0], left, "input 1 on the left");
-        assert!(d.buf.channels[1].iter().all(|&s| s == 0.0), "input 2 on the right");
-        let clips = st.session.tracks.iter().find(|x| x.id == t).map(|x| x.clips.len());
+        assert!(
+            d.buf.channels[1].iter().all(|&s| s == 0.0),
+            "input 2 on the right"
+        );
+        let clips = st
+            .session
+            .tracks
+            .iter()
+            .find(|x| x.id == t)
+            .map(|x| x.clips.len());
         assert_eq!(clips, Some(1), "placed on its track");
     }
 
@@ -1172,7 +1210,10 @@ mod tests {
             assert_eq!(back.num_channels(), 4, "{name}");
             assert_eq!(back.frames(), 4800, "{name}");
             // Channel 4 is input 4 (within 24-bit rounding).
-            assert!((back.channels[3][100] - b.channels[3][100]).abs() < 1e-4, "{name}");
+            assert!(
+                (back.channels[3][100] - b.channels[3][100]).abs() < 1e-4,
+                "{name}"
+            );
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1279,7 +1320,11 @@ mod tests {
             input_label(&cur, same_source(&cur, &inputs.default))
         };
         assert_eq!(label(a), "Mono 1 (default)");
-        assert_eq!(label(b), "Mono 1 (default)", "the same source reads the same");
+        assert_eq!(
+            label(b),
+            "Mono 1 (default)",
+            "the same source reads the same"
+        );
         assert_eq!(label(c), "Mono 2");
     }
 

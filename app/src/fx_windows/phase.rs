@@ -217,7 +217,10 @@ pub fn panel(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
         th,
         w,
         // As wide as each needs: the channel pick is the widest control.
-        &[("Curve", 240.0), ("Processing", 268.0)],
+        &[
+            (crate::i18n::mark("Curve"), 240.0),
+            (crate::i18n::mark("Processing"), 268.0),
+        ],
         |ui, g| {
             egui::Grid::new(fx.uid.with(("phase-form", g)))
                 .num_columns(2)
@@ -245,8 +248,16 @@ pub fn panel(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
                         ui.end_row();
                         label(ui, "Scale");
                         let mut s = usize::from(!linear);
-                        if crate::widgets::segmented(ui, &mut s, &["Linear", "Logarithmic"], &[])
-                            .changed()
+                        if crate::widgets::segmented(
+                            ui,
+                            &mut s,
+                            &[
+                                crate::i18n::mark("Linear"),
+                                crate::i18n::mark("Logarithmic"),
+                            ],
+                            &[],
+                        )
+                        .changed()
                         {
                             linear = s == 0;
                             ui.ctx().data_mut(|d| d.insert_persisted(scale_id, linear));

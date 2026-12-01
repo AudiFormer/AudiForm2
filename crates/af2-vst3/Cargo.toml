@@ -21,6 +21,8 @@ serde_json.workspace = true
 rtrb.workspace = true
 # MIT or Apache-2.0: bindings generated from the VST 3 SDK headers (MIT).
 vst3 = "0.3"
+# MIT or Apache-2.0: raw bindings to the CLAP headers (MIT, free-audio).
+clap-sys = "0.6"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [

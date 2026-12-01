@@ -24,6 +24,7 @@ use std::time::Duration;
 use af2_osdecode::video::{Frame, VideoInfo};
 use egui::{pos2, vec2, Color32, Rect, Rounding, Sense, Stroke, TextureHandle};
 
+use crate::i18n::tr;
 use crate::state::{Mode, State};
 use crate::theme::{c, ca};
 
@@ -621,7 +622,7 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State) {
     let th = st.theme.clone();
     let cur = current(st);
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("Decode at").color(c(th.text_dim)));
+        ui.label(egui::RichText::new(tr("Decode at")).color(c(th.text_dim)));
         for s in [Scale::Full, Scale::Half, Scale::Quarter] {
             if ui
                 .selectable_label(st.video.scale == s, s.label())
@@ -766,7 +767,7 @@ pub fn row(
     let x = Rect::from_center_size(pos2(head.right() - 15.0, mid), vec2(18.0, 18.0));
     let xr = ui
         .interact(x, ui.id().with("af2-video-remove"), Sense::click())
-        .on_hover_text("Take the video out of the session (its sound stays)");
+        .on_hover_text(tr("Take the video out of the session (its sound stays)"));
     p.text(
         x.center(),
         egui::Align2::CENTER_CENTER,

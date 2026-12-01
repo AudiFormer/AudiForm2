@@ -14,7 +14,11 @@
 //!   changes; saving or closing deletes it. A copy left by a run that did
 //!   not end cleanly is offered at the next start. Each save first copies
 //!   the previous file into a Backups folder beside it, keeping the newest
-//!   few.
+//!   few. A one-file session's backup is only its session part (a few KB):
+//!   its audio is found again in the pack by CRC-32 and size, and audio a
+//!   later save drops from the pack is kept in `Backups/<name> media/`
+//!   while a kept backup still needs it (see [`back_up_pack`]). File >
+//!   Restore From Backup opens one as a new unsaved session.
 //! * Importing several files into the Multitrack: dropped on the lanes
 //!   they go one per track, all from the drop time (the first on the
 //!   track under the pointer, the rest on the audio tracks below it, then
@@ -43,6 +47,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use af2_core::{ClipId, History, MediaId, Session, TrackId, TrackKind};
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::tr;
 use crate::state::{data_dir, DocId, Mode, State, View};
 
 /// How many sessions Open Recent lists.
@@ -488,6 +493,18 @@ pub fn is_session_ext(ext: &str) -> bool {
 /// right in 3D Space.
 pub fn import_session(path: &Path) -> Result<af2_interop::Imported, String> {
     use af2_interop::sesx::Surrounds;
+    // An OpenTimelineIO timeline: its notices in the interface's language.
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("otio"))
+    {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| format!("Could not open {}: {e}", path.display()))?;
+        let (mut i, rep) =
+            af2_interop::otio::import_report(&text, path.parent().unwrap_or(Path::new(".")))?;
+        i.notices = otio_import_notices(&rep);
+        return Ok(i);
+    }
     let is_sesx = path
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("sesx"));
@@ -519,6 +536,21 @@ No: beside me",
         Surrounds::Behind
     };
     af2_interop::import_with(path, surrounds)
+}
+
+/// What an `.otio` import left out, in the interface's language.
+pub fn otio_import_notices(r: &af2_interop::otio::OtioImportReport) -> Vec<String> {
+    let mut v = Vec::new();
+    if r.no_audio_tracks {
+        v.push(tr("The timeline has no audio tracks.").to_string());
+    }
+    if r.parts_left_out > 0 {
+        v.push(tr!(
+            "{0} parts of the timeline (nested sequences, generated clips or missing files) were left out.",
+            r.parts_left_out
+        ));
+    }
+    v
 }
 
 /// Why a session was not opened after [`convert_foreign`].
@@ -731,8 +763,13 @@ pub fn backup_name(stem: &str, secs: i64) -> String {
 
 /// The time stamp of a backup of `stem`, if `name` is one of ours.
 pub fn backup_stamp<'a>(name: &'a str, stem: &str) -> Option<&'a str> {
+    backup_stamp_ext(name, stem, "audfrm")
+}
+
+/// [`backup_stamp`] for backups ending `.{ext}`.
+fn backup_stamp_ext<'a>(name: &'a str, stem: &str, ext: &str) -> Option<&'a str> {
     let s = name.strip_prefix(stem)?.strip_prefix(' ')?;
-    let s = s.strip_suffix(".audfrm")?;
+    let s = s.strip_suffix(ext)?.strip_suffix('.')?;
     let b = s.as_bytes();
     let ok = b.len() == 19
         && b.iter().enumerate().all(|(i, c)| match i {
@@ -747,9 +784,13 @@ pub fn backup_stamp<'a>(name: &'a str, stem: &str) -> Option<&'a str> {
 /// `keep` backups of `stem`. Files that are not our own backups of this
 /// session are never chosen.
 pub fn backups_to_prune(names: &[String], stem: &str, keep: usize) -> Vec<String> {
+    backups_to_prune_ext(names, stem, keep, "audfrm")
+}
+
+fn backups_to_prune_ext(names: &[String], stem: &str, keep: usize, ext: &str) -> Vec<String> {
     let mut ours: Vec<(&str, &String)> = names
         .iter()
-        .filter_map(|n| backup_stamp(n, stem).map(|s| (s, n)))
+        .filter_map(|n| backup_stamp_ext(n, stem, ext).map(|s| (s, n)))
         .collect();
     ours.sort();
     let extra = ours.len().saturating_sub(keep.max(1));
@@ -762,23 +803,341 @@ pub fn back_up(file: &Path, keep: usize) -> Result<(), String> {
     if !file.is_file() {
         return Ok(());
     }
-    let dir = file.parent().unwrap_or(Path::new(".")).join("Backups");
-    let stem = file
-        .file_stem()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_else(|| "Session".into());
+    let dir = backups_dir(file);
+    let stem = session_stem(file);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    std::fs::copy(file, dir.join(backup_name(&stem, now_secs()))).map_err(|e| e.to_string())?;
-    let names: Vec<String> = std::fs::read_dir(&dir)
+    std::fs::copy(file, dir.join(backup_name(&stem, backup_now()))).map_err(|e| e.to_string())?;
+    for n in backups_to_prune(&dir_names(&dir), &stem, keep) {
+        let _ = std::fs::remove_file(dir.join(n));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests set the time backups are named with, so saves a second
+    /// apart need no waiting.
+    static BACKUP_CLOCK: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+}
+
+/// The time a backup is named with: now.
+fn backup_now() -> i64 {
+    #[cfg(test)]
+    if let Some(t) = BACKUP_CLOCK.with(|c| c.get()) {
+        return t;
+    }
+    now_secs()
+}
+
+/// The Backups folder beside a session file.
+pub fn backups_dir(file: &Path) -> PathBuf {
+    file.parent().unwrap_or(Path::new(".")).join("Backups")
+}
+
+fn session_stem(file: &Path) -> String {
+    file.file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "Session".into())
+}
+
+fn dir_names(dir: &Path) -> Vec<String> {
+    std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
         .map(|e| e.file_name().to_string_lossy().to_string())
-        .collect();
-    for n in backups_to_prune(&names, &stem, keep) {
-        let _ = std::fs::remove_file(dir.join(n));
+        .collect()
+}
+
+// ------------------------------------------------- one-file session backups
+
+/// A one-file session's backup: `<name> <UTC time>.audpack-session`.
+pub const PACK_BACKUP_EXT: &str = "audpack-session";
+const PACK_BACKUP_FORMAT: &str = "audiform-pack-backup";
+
+/// The backup name of a one-file session called `stem` saved at `secs`.
+pub fn pack_backup_name(stem: &str, secs: i64) -> String {
+    format!("{stem} {}.{PACK_BACKUP_EXT}", stamp(secs))
+}
+
+/// What a one-file session's backup holds: the pack's session part as it
+/// was, and the entries of the audio it needs. An entry's CRC-32 and size
+/// find the same audio in the pack at restore time (whatever its name
+/// there), or, if a later save dropped or rewrote it, in the media store
+/// beside the backups.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PackBackup {
+    pub format: String,
+    pub version: u64,
+    /// The pack's file name (in the folder above Backups).
+    pub pack: String,
+    pub saved: i64,
+    /// The pack's `pack.json`.
+    pub manifest: String,
+    pub members: Vec<pack::Entry>,
+    /// The pack's `session.audfrm`, as it was.
+    pub session: String,
+}
+
+/// `Backups/<name> media/`: audio kept backups need that the pack no
+/// longer has.
+pub fn media_store(backups: &Path, stem: &str) -> PathBuf {
+    backups.join(format!("{stem} media"))
+}
+
+/// A stored member's file: named by its audio, so two backups needing
+/// the same audio share it.
+fn store_name(e: &pack::Entry) -> String {
+    let ext = Path::new(&e.name)
+        .extension()
+        .map(|x| format!(".{}", x.to_string_lossy()))
+        .unwrap_or_default();
+    format!("{:08x}-{}{ext}", e.crc32, e.size)
+}
+
+/// The one-file backups of `stem` in `backups` that are kept, read.
+fn kept_pack_backups(backups: &Path, stem: &str) -> Vec<PackBackup> {
+    dir_names(backups)
+        .into_iter()
+        .filter(|n| backup_stamp_ext(n, stem, PACK_BACKUP_EXT).is_some())
+        .filter_map(|n| read_pack_backup(&backups.join(n)).ok())
+        .collect()
+}
+
+pub fn read_pack_backup(path: &Path) -> Result<PackBackup, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("Could not read {}: {e}", path.display()))?;
+    let b: PackBackup = serde_json::from_str(&text)
+        .map_err(|_| format!("{} isn't a session backup.", path.display()))?;
+    if b.format != PACK_BACKUP_FORMAT {
+        return Err(format!("{} isn't a session backup.", path.display()));
     }
-    Ok(())
+    Ok(b)
+}
+
+/// The rest of a one-file session's backup, done as the new pack is
+/// written (see [`back_up_pack`]).
+pub struct PackBackupJob {
+    backups: PathBuf,
+    stem: String,
+    /// The pack as it was, still in place until the new one replaces it.
+    old: PathBuf,
+    old_members: Vec<pack::Entry>,
+    /// The audio the kept backups need.
+    needed: Vec<pack::Entry>,
+}
+
+/// Before a one-file session at `file` is saved over: with `keep`, its
+/// session part as it is now goes into `Backups` as a small file and the
+/// oldest are pruned to `keep`. Either way (backups already made stay
+/// usable when they are turned off) the job returned saves, just before
+/// the new pack replaces the old, any audio a kept backup needs that the
+/// new pack no longer has ([`PackBackupJob::keep_media`]). None when there
+/// is nothing to do. Reads no audio.
+pub fn back_up_pack(file: &Path, keep: Option<usize>) -> Result<Option<PackBackupJob>, String> {
+    if !file.is_file() {
+        return Ok(None);
+    }
+    let backups = backups_dir(file);
+    let stem = session_stem(file);
+    if keep.is_none() && !backups.is_dir() {
+        return Ok(None);
+    }
+    let index = pack::read_index(file)?;
+    if let Some(keep) = keep {
+        let b = PackBackup {
+            format: PACK_BACKUP_FORMAT.into(),
+            version: 1,
+            pack: file_name(file),
+            saved: backup_now(),
+            manifest: index.manifest.clone(),
+            members: index.members.clone(),
+            session: index.session.clone(),
+        };
+        let text = serde_json::to_string_pretty(&b).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&backups).map_err(|e| e.to_string())?;
+        std::fs::write(backups.join(pack_backup_name(&stem, b.saved)), text)
+            .map_err(|e| e.to_string())?;
+        for n in backups_to_prune_ext(&dir_names(&backups), &stem, keep, PACK_BACKUP_EXT) {
+            let _ = std::fs::remove_file(backups.join(n));
+        }
+    }
+    let mut needed: Vec<pack::Entry> = Vec::new();
+    for b in kept_pack_backups(&backups, &stem) {
+        for e in b.members {
+            if !needed.iter().any(|n| n.same_audio(&e)) {
+                needed.push(e);
+            }
+        }
+    }
+    if needed.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(PackBackupJob {
+        backups,
+        stem,
+        old: file.to_path_buf(),
+        old_members: index.members,
+        needed,
+    }))
+}
+
+impl PackBackupJob {
+    /// With the new pack written (`new_pack`, not yet in place): audio
+    /// the kept backups need that it lacks is copied out of the old pack
+    /// into the media store. Only that audio is read.
+    pub fn keep_media(&self, new_pack: &Path) -> Result<(), String> {
+        let new = pack::read_index(new_pack)?.members;
+        let store = media_store(&self.backups, &self.stem);
+        let mut failed = Vec::new();
+        for e in &self.needed {
+            if new.iter().any(|n| n.same_audio(e)) {
+                continue;
+            }
+            let to = store.join(store_name(e));
+            if to.is_file() {
+                continue;
+            }
+            if let Some(src) = self.old_members.iter().find(|o| o.same_audio(e)) {
+                if let Err(x) = pack::extract(&self.old, &src.name, &to) {
+                    failed.push(x);
+                }
+            }
+        }
+        if failed.is_empty() {
+            Ok(())
+        } else {
+            Err(failed.join("; "))
+        }
+    }
+}
+
+/// After a one-file session is saved: the media store keeps only audio a
+/// kept backup needs that the pack no longer has, and goes when empty.
+pub fn prune_media_store(file: &Path) {
+    let backups = backups_dir(file);
+    let stem = session_stem(file);
+    let store = media_store(&backups, &stem);
+    if !store.is_dir() {
+        return;
+    }
+    // Unreadable: keep everything rather than guess.
+    let Ok(current) = pack::read_index(file).map(|i| i.members) else {
+        return;
+    };
+    let wanted: std::collections::HashSet<String> = kept_pack_backups(&backups, &stem)
+        .into_iter()
+        .flat_map(|b| b.members)
+        .filter(|e| !current.iter().any(|c| c.same_audio(e)))
+        .map(|e| store_name(&e))
+        .collect();
+    for n in dir_names(&store) {
+        if !wanted.contains(&n) {
+            let _ = std::fs::remove_file(store.join(n));
+        }
+    }
+    let _ = std::fs::remove_dir(&store);
+}
+
+/// A backup of the session in front, as Restore From Backup lists it.
+#[derive(Debug, Clone)]
+pub struct BackupEntry {
+    pub path: PathBuf,
+    /// When the session was saved over (UTC, "YYYY-MM-DD HH-MM-SS").
+    pub stamp: String,
+    pub size: u64,
+    /// A one-file session's backup (its session part).
+    pub pack: bool,
+}
+
+/// The backups of the session saved at `file`, newest first: copies of
+/// the file as it was and, for a one-file session, its session parts.
+pub fn list_backups(file: &Path) -> Vec<BackupEntry> {
+    let dir = backups_dir(file);
+    let stem = session_stem(file);
+    let mut v: Vec<BackupEntry> = dir_names(&dir)
+        .into_iter()
+        .filter_map(|n| {
+            let (st, pack) = match backup_stamp_ext(&n, &stem, PACK_BACKUP_EXT) {
+                Some(s) => (s.to_string(), true),
+                None => (backup_stamp(&n, &stem)?.to_string(), false),
+            };
+            let path = dir.join(&n);
+            let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            Some(BackupEntry {
+                path,
+                stamp: st,
+                size,
+                pack,
+            })
+        })
+        .collect();
+    v.sort_by(|a, b| b.stamp.cmp(&a.stamp));
+    v
+}
+
+/// "2026-11-19 14-03-22" as "2026-11-19 14:03:22".
+pub fn stamp_shown(s: &str) -> String {
+    match s.split_once(' ') {
+        Some((d, t)) => format!("{d} {}", t.replace('-', ":")),
+        None => s.to_string(),
+    }
+}
+
+/// A file size as "812 bytes", "14.2 KB", "3.1 MB".
+pub fn size_shown(n: u64) -> String {
+    let f = n as f64;
+    if n < 1024 {
+        format!("{n} bytes")
+    } else if f < 1024.0 * 1024.0 {
+        format!("{:.1} KB", f / 1024.0)
+    } else if f < 1024.0 * 1024.0 * 1024.0 {
+        format!("{:.1} MB", f / (1024.0 * 1024.0))
+    } else {
+        format!("{:.2} GB", f / (1024.0 * 1024.0 * 1024.0))
+    }
+}
+
+/// A one-file backup's audio, gathered into a new unpacked folder from
+/// the pack beside its Backups folder (by CRC-32 and size) or the media
+/// store. Returns the session document, the folder and how many files
+/// could not be found.
+fn unpack_pack_backup(backup: &Path) -> Result<(String, PathBuf, usize), String> {
+    let b = read_pack_backup(backup)?;
+    let backups = backup.parent().unwrap_or(Path::new("."));
+    let home = backups.parent().unwrap_or(Path::new("."));
+    let pack_file = home.join(&b.pack);
+    let current = pack::read_index(&pack_file)
+        .map(|i| i.members)
+        .unwrap_or_default();
+    let stem = session_stem(Path::new(&b.pack));
+    let store = media_store(backups, &stem);
+    let cache = new_cache(None)?;
+    let mut missing = 0;
+    for e in &b.members {
+        if !pack::safe_name(&e.name) {
+            missing += 1;
+            continue;
+        }
+        let to = cache.join(&e.name);
+        let in_pack = current
+            .iter()
+            .find(|c| c.name == e.name && c.same_audio(e))
+            .or_else(|| current.iter().find(|c| c.same_audio(e)));
+        let mut got = in_pack.is_some_and(|c| pack::extract(&pack_file, &c.name, &to).is_ok());
+        if !got {
+            let s = store.join(store_name(e));
+            got = s.is_file()
+                && to
+                    .parent()
+                    .is_some_and(|p| std::fs::create_dir_all(p).is_ok())
+                && std::fs::copy(&s, &to).is_ok();
+        }
+        if !got {
+            missing += 1;
+        }
+    }
+    Ok((b.session, cache, missing))
 }
 
 // ------------------------------------------------------------ media copies
@@ -987,6 +1346,9 @@ pub struct Sessions {
     pub storage: Option<Storage>,
     /// Session Properties' storage choice while it is open.
     pub props_storage: Option<Storage>,
+    /// File > Restore From Backup's list, while it is open: the session
+    /// file it is for, and its backups.
+    pub restore: Option<(PathBuf, Vec<BackupEntry>)>,
 }
 
 impl Default for Sessions {
@@ -1007,6 +1369,7 @@ impl Default for Sessions {
             cache: None,
             storage: None,
             props_storage: None,
+            restore: None,
         }
     }
 }
@@ -1886,9 +2249,9 @@ impl State {
         }
         self.selected_clip = last;
         let label = if docs.len() == 1 {
-            "Add Clip".to_string()
+            tr("Add Clip").to_string()
         } else {
-            format!("Add {} Clips", docs.len())
+            tr!("Add {0} Clips", docs.len())
         };
         self.commit_session(&label, before);
         self.mode = Mode::Multitrack;
@@ -2198,11 +2561,13 @@ impl State {
     /// session back at the originals; the copies stay).
     pub fn collect_media(&mut self) {
         if self.storage() == Storage::OneFile {
-            self.toast("This session keeps its audio in its file: everything it uses goes in each time it is saved.");
+            self.toast(tr("This session keeps its audio in its file: everything it uses goes in each time it is saved."));
             return;
         }
         let Some(to) = self.copy_target() else {
-            self.error("Save the session first: its media folder sits beside the session file.");
+            self.error(tr(
+                "Save the session first: its media folder sits beside the session file.",
+            ));
             return;
         };
         let before = self.session.clone();
@@ -2500,7 +2865,32 @@ impl State {
                 return;
             }
         };
-        match pack::write(&path, &text, &members) {
+        // Backups: the session part as it was, and audio a kept backup
+        // needs saved as the new pack replaces the old (back_up_pack).
+        let keep = self
+            .prefs
+            .backups
+            .then_some(self.prefs.backups_keep as usize);
+        let job = match back_up_pack(&path, keep) {
+            Ok(j) => j,
+            Err(e) => {
+                self.error(tr!("Could not back up the session first: {0}", e));
+                None
+            }
+        };
+        let mut media_err = None;
+        let written = pack::write_then(&path, &text, &members, |new| {
+            if let Some(j) = &job {
+                media_err = j.keep_media(new).err();
+            }
+        });
+        if let Some(e) = media_err {
+            self.error(tr!("Could not keep the audio a backup needs: {0}", e));
+        }
+        if written.is_ok() {
+            prune_media_store(&path);
+        }
+        match written {
             Ok(_) => {
                 self.session_base = Some(doc);
                 self.session_path = Some(path.clone());
@@ -2625,6 +3015,107 @@ impl State {
             self.toast(n);
         }
     }
+
+    /// File > Restore From Backup: opens `backup` (a copy of a session file
+    /// as it was, or a one-file session's session part with its audio
+    /// gathered from the pack and the media store) as a new session that
+    /// has never been saved, so the next save asks where. The session it
+    /// came from is set aside, and its file is never written.
+    pub fn restore_backup(&mut self, backup: &Path) {
+        let is_pack = backup
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case(PACK_BACKUP_EXT));
+        // Relative media paths count from the session's own folder.
+        let home = backup
+            .parent()
+            .and_then(Path::parent)
+            .unwrap_or(Path::new("."))
+            .to_path_buf();
+        let (imported, cache, missing_audio) = if is_pack {
+            match unpack_pack_backup(backup) {
+                Ok((text, cache, missing)) => (
+                    af2_interop::audfrm::import(&text, &cache),
+                    Some(cache),
+                    missing,
+                ),
+                Err(e) => {
+                    self.error(e);
+                    return;
+                }
+            }
+        } else {
+            let r = std::fs::read_to_string(backup)
+                .map_err(|e| format!("Could not read {}: {e}", backup.display()))
+                .and_then(|t| af2_interop::audfrm::import(&t, &home));
+            (r, None, 0)
+        };
+        let imp = match imported {
+            Ok(i) => i,
+            Err(e) => {
+                if let Some(c) = &cache {
+                    drop_cache(c);
+                }
+                self.error(e);
+                return;
+            }
+        };
+        self.park_front();
+        self.session = imp.session;
+        self.session.name = format!("{} (restored)", self.session.name);
+        self.session_base = imp.base;
+        self.session_history.clear();
+        self.session_path = None;
+        self.sessions.source = None;
+        self.sessions.cache = cache;
+        self.sessions.storage = Some(if is_pack {
+            Storage::OneFile
+        } else {
+            Storage::Folder
+        });
+        self.sessions.made = true;
+        self.session_dirty = true;
+        self.session_version += 1;
+        self.media_docs.clear();
+        self.selected_clip = None;
+        self.session_view = View::fit(self.session.duration().max(30.0));
+        self.session_cursor = self.session.playhead.max(0.0);
+        self.mode = Mode::Multitrack;
+        let missing = self.link_session_media();
+        self.toast(tr!(
+            "Opened the backup from {0} UTC as a new session: save it where you like",
+            backup_stamp_of(backup)
+                .map(|s| stamp_shown(&s))
+                .unwrap_or_default()
+        ));
+        if missing > 0 || missing_audio > 0 {
+            self.error(tr!(
+                "{0} media file(s) could not be found.",
+                missing.max(missing_audio)
+            ));
+        }
+    }
+}
+
+/// The time stamp in a backup's file name.
+fn backup_stamp_of(backup: &Path) -> Option<String> {
+    let n = file_name(backup);
+    let (rest, _) = n.rsplit_once('.')?;
+    let s = rest.get(rest.len().checked_sub(19)?..)?;
+    let b = s.as_bytes();
+    let ok = b.iter().enumerate().all(|(i, c)| match i {
+        4 | 7 | 13 | 16 => *c == b'-',
+        10 => *c == b' ',
+        _ => c.is_ascii_digit(),
+    });
+    ok.then(|| s.to_string())
+}
+
+/// File > Restore From Backup... for the session in front.
+pub fn open_restore(st: &mut State) {
+    if let Some(p) = st.session_path.clone() {
+        let list = list_backups(&p);
+        st.sessions.restore = Some((p, list));
+    }
 }
 
 /// The session document's media paths inside `cache` become the names of
@@ -2666,6 +3157,91 @@ pub fn discard_recovery(r: &Recoverable) {
 
 // ---------------------------------------------------------------- windows
 
+/// File > Restore From Backup: the session's backups, newest first, each
+/// opening as a new unsaved session.
+fn restore_window(ctx: &egui::Context, st: &mut State) {
+    let Some((file, list)) = st.sessions.restore.take() else {
+        return;
+    };
+    let mut open = true;
+    let mut close = false;
+    let mut pick: Option<PathBuf> = None;
+    crate::ui::popup(
+        ctx,
+        egui::Id::new(("af2-popup", "sessions.rs", 2)),
+        tr("Restore From Backup"),
+    )
+    .id(egui::Id::new("af2-restore-backup"))
+    .open(&mut open)
+    .collapsible(false)
+    .resizable(false)
+    .show(ctx, |ui| {
+        ui.label(tr!(
+            "Backups of “{0}”, newest first. The one you pick opens as a new session that hasn't been saved; “{0}” itself is not changed.",
+            file_name(&file)
+        ));
+        ui.add_space(6.0);
+        if list.is_empty() {
+            ui.label(
+                egui::RichText::new(tr(
+                    "No backups of this session yet. One is made each time the session is saved over, while Settings > Autosave > Backups is on.",
+                ))
+                .weak(),
+            );
+        } else {
+            egui::ScrollArea::vertical()
+                .max_height(320.0)
+                .show(ui, |ui| {
+                    egui::Grid::new("af2-restore-list")
+                        .num_columns(3)
+                        .spacing([18.0, 6.0])
+                        .striped(true)
+                        .show(ui, |ui| {
+                            ui.label(egui::RichText::new(tr("Saved over (UTC)")).strong());
+                            ui.label(egui::RichText::new(tr("Size")).strong());
+                            ui.label("");
+                            ui.end_row();
+                            for b in &list {
+                                ui.label(stamp_shown(&b.stamp))
+                                    .on_hover_text(b.path.display().to_string());
+                                let size = size_shown(b.size);
+                                if b.pack {
+                                    ui.label(size).on_hover_text(tr(
+                                        "The session part only: its audio comes from the session file, or from the media kept beside the backups",
+                                    ));
+                                } else {
+                                    ui.label(size);
+                                }
+                                if ui.button(tr("Open")).clicked() {
+                                    pick = Some(b.path.clone());
+                                }
+                                ui.end_row();
+                            }
+                        });
+                });
+        }
+        ui.separator();
+        ui.horizontal(|ui| {
+            if ui.button(tr("Show Backups Folder")).clicked() {
+                let dir = backups_dir(&file);
+                if dir.is_dir() {
+                    reveal_dir(&dir);
+                } else {
+                    reveal(&file);
+                }
+            }
+            if ui.button(tr("Close")).clicked() {
+                close = true;
+            }
+        });
+    });
+    if let Some(p) = pick {
+        st.restore_backup(&p);
+    } else if open && !close {
+        st.sessions.restore = Some((file, list));
+    }
+}
+
 /// The recovery offer at startup, and Session Properties.
 pub fn windows(ctx: &egui::Context, st: &mut State) {
     if !st.sessions.recovery.is_empty() {
@@ -2679,9 +3255,9 @@ pub fn windows(ctx: &egui::Context, st: &mut State) {
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
-            ui.label(
+            ui.label(tr(
                 "AudiForm 2 did not close normally last time. These sessions had unsaved changes:",
-            );
+            ));
             ui.add_space(6.0);
             for (i, r) in st.sessions.recovery.iter().enumerate() {
                 ui.horizontal(|ui| {
@@ -2702,10 +3278,10 @@ pub fn windows(ctx: &egui::Context, st: &mut State) {
                         .map_or("never saved".to_string(), |p| p.display().to_string());
                     ui.label(egui::RichText::new(name).strong())
                         .on_hover_text(format!("{where_}\nCopy written {saved} UTC"));
-                    if ui.button("Recover").clicked() {
+                    if ui.button(tr("Recover")).clicked() {
                         act = Some((i, true));
                     }
-                    if ui.button("Discard").clicked() {
+                    if ui.button(tr("Discard")).clicked() {
                         act = Some((i, false));
                     }
                 });
@@ -2720,6 +3296,7 @@ pub fn windows(ctx: &egui::Context, st: &mut State) {
             }
         }
     }
+    restore_window(ctx, st);
     if let Some(mut d) = st.sessions.props.take() {
         let mut open = true;
         let mut done = false;
@@ -2740,10 +3317,10 @@ pub fn windows(ctx: &egui::Context, st: &mut State) {
                 .num_columns(2)
                 .spacing([16.0, 6.0])
                 .show(ui, |ui| {
-                    ui.label("Name");
+                    ui.label(tr("Name"));
                     ui.text_edit_singleline(&mut d.name);
                     ui.end_row();
-                    ui.label("Sample rate");
+                    ui.label(tr("Sample rate"));
                     egui::ComboBox::from_id_salt("af2-props-rate")
                         .selected_text(format!("{} Hz", d.rate))
                         .show_ui(ui, |ui| {
@@ -2760,7 +3337,7 @@ pub fn windows(ctx: &egui::Context, st: &mut State) {
                         .as_ref()
                         .and_then(|b| b["bit_depth"].as_u64())
                         .unwrap_or(32);
-                    ui.label("Bit depth");
+                    ui.label(tr("Bit depth"));
                     ui.label(format!("{depth}-bit"));
                     ui.end_row();
                     let clips: usize = s.tracks.iter().map(|t| t.clips.len() + t.midi.len()).sum();
@@ -2780,7 +3357,7 @@ pub fn windows(ctx: &egui::Context, st: &mut State) {
                         ui.label(v);
                         ui.end_row();
                     }
-                    ui.label("File");
+                    ui.label(tr("File"));
                     ui.label(
                         st.session_path
                             .as_ref()
@@ -2796,27 +3373,27 @@ pub fn windows(ctx: &egui::Context, st: &mut State) {
                         .map_or("Never".into(), |t| {
                             format!("{} UTC", stamp(t.as_secs() as i64))
                         });
-                    ui.label("Saved");
+                    ui.label(tr("Saved"));
                     ui.label(if st.session_dirty {
                         format!("{saved} (changed since)")
                     } else {
                         saved
                     });
                     ui.end_row();
-                    ui.label("Audio");
+                    ui.label(tr("Audio"));
                     ui.vertical(|ui| {
                         ui.radio_value(
                             &mut storage,
                             Storage::Folder,
                             "Audio files in the session's folder (.audfrm)",
                         )
-                        .on_hover_text("The session file sits beside an Audio folder holding its recordings and imported files. Audiform 1 opens it too.");
+                        .on_hover_text(tr("The session file sits beside an Audio folder holding its recordings and imported files. Audiform 1 opens it too."));
                         ui.radio_value(
                             &mut storage,
                             Storage::OneFile,
                             "Everything in one session file (.audpack)",
                         )
-                        .on_hover_text("The recordings and imported files go inside the session file, so one file holds the whole session. Audiform 1 can't open it.");
+                        .on_hover_text(tr("The recordings and imported files go inside the session file, so one file holds the whole session. Audiform 1 can't open it."));
                         if storage != now {
                             if let Some(p) = st.session_path.as_deref() {
                                 let to = switched_path(p, storage);
@@ -2837,7 +3414,7 @@ pub fn windows(ctx: &egui::Context, st: &mut State) {
                 if ui.button("OK").clicked() {
                     done = true;
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button(tr("Cancel")).clicked() {
                     cancel = true;
                 }
             });
@@ -3567,5 +4144,206 @@ mod storage_tests {
         drop_cache(&outside);
         assert!(outside.exists());
         let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    // ------------------------------------------------------------ backups
+
+    fn at(secs: i64) {
+        BACKUP_CLOCK.with(|c| c.set(Some(secs)));
+    }
+
+    const T0: i64 = 1_800_000_000;
+
+    #[test]
+    fn backups_are_on_by_default_and_come_on_once_for_an_older_prefs_file() {
+        let p = crate::settings::Prefs::default();
+        assert!(p.backups && p.backups_on_once);
+        // A prefs file from before (its "off" was usually Audiform 1's
+        // default, carried over): on, once.
+        let mut old: crate::settings::Prefs =
+            serde_json::from_str(r#"{"backups": false, "backups_keep": 5}"#).unwrap();
+        assert!(!old.backups && !old.backups_on_once);
+        old.carry_backups_on();
+        assert!(old.backups && old.backups_on_once);
+        assert_eq!(old.backups_keep, 5, "the count chosen is kept");
+        // Turned off after that: it stays off.
+        old.backups = false;
+        let mut again: crate::settings::Prefs =
+            serde_json::from_str(&serde_json::to_string(&old).unwrap()).unwrap();
+        again.carry_backups_on();
+        assert!(!again.backups);
+    }
+
+    #[test]
+    fn folder_session_backups_rotate_keep_the_newest_and_restore_as_new() {
+        crate::feature_tests::with_data_files(&["prefs.json", "recent-sessions.json"], || {
+            let dir = crate::feature_tests::folder("backups-folder-rotate");
+            let (mut st, _) = session(&dir);
+            st.prefs.backups = true;
+            st.prefs.backups_keep = 3;
+            let path = dir.join("Show.audfrm");
+            for i in 0..5 {
+                at(T0 + i * 60);
+                st.session.markers = vec![af2_core::session::Marker {
+                    name: format!("v{i}"),
+                    time: 1.0,
+                    length: 0.0,
+                    kind: Default::default(),
+                    ext_id: None,
+                }];
+                st.session_dirty = true;
+                st.save_session_to(path.clone());
+                assert!(!st.session_dirty);
+            }
+            // Four saves wrote over the file; the newest three are kept.
+            let list = list_backups(&path);
+            assert_eq!(list.len(), 3, "{list:?}");
+            assert_eq!(list[0].stamp, stamp(T0 + 4 * 60), "newest first");
+            assert_eq!(list[2].stamp, stamp(T0 + 2 * 60));
+            assert!(list.iter().all(|b| !b.pack && b.size > 0));
+            assert!(std::fs::read_to_string(&list[0].path)
+                .unwrap()
+                .contains("\"v3\""));
+            // Restored: a new session that has never been saved, the file
+            // it came from left alone.
+            let before = std::fs::read(&path).unwrap();
+            st.restore_backup(&list[2].path);
+            wait(&mut st);
+            assert!(st.session_path.is_none() && st.session_dirty);
+            assert_eq!(st.storage(), Storage::Folder);
+            assert_eq!(st.session.markers[0].name, "v1");
+            assert_eq!(
+                loaded(&st).len(),
+                2,
+                "its audio found from the session's folder"
+            );
+            assert_eq!(st.sessions.parked.len(), 1, "the session itself set aside");
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
+
+    #[test]
+    fn a_pack_backup_is_small_and_restores_after_its_audio_left_the_pack() {
+        crate::feature_tests::with_data_files(&["prefs.json", "recent-sessions.json"], || {
+            let dir = crate::feature_tests::folder("backups-pack-round-trip");
+            let (mut st, _) = session(&dir);
+            st.prefs.backups = true;
+            st.prefs.backups_keep = 5;
+            let show = dir.join("show");
+            std::fs::create_dir_all(&show).unwrap();
+            let path = show.join("Show.audpack");
+            at(T0);
+            st.save_session_to(path.clone());
+            let first = loaded(&st);
+            assert_eq!(first.len(), 2);
+            assert!(
+                !show.join("Backups").exists(),
+                "nothing to back up the first time"
+            );
+            // Saved again: the session part as it was, a few KB, no audio.
+            at(T0 + 60);
+            st.session.markers = vec![af2_core::session::Marker {
+                name: "second".into(),
+                time: 1.0,
+                length: 0.0,
+                kind: Default::default(),
+                ext_id: None,
+            }];
+            st.session_dirty = true;
+            st.save_session_to(path.clone());
+            let list = list_backups(&path);
+            assert_eq!(list.len(), 1);
+            assert!(list[0].pack);
+            assert!(list[0].size < 64 * 1024, "{} bytes", list[0].size);
+            assert!(list[0]
+                .path
+                .to_string_lossy()
+                .ends_with(&format!("Show {}.audpack-session", stamp(T0 + 60))));
+            let b = read_pack_backup(&list[0].path).unwrap();
+            assert_eq!(b.members.len(), 2);
+            assert_eq!(b.pack, "Show.audpack");
+            let store = media_store(&show.join("Backups"), "Show");
+            assert!(!store.exists(), "the pack still has all its audio");
+            // The imported file leaves the session, and so the pack.
+            let guest = st
+                .session
+                .media
+                .iter()
+                .find(|m| m.name.contains("guest"))
+                .map(|m| m.id)
+                .unwrap();
+            for t in &mut st.session.tracks {
+                t.clips.retain(|c| c.media != guest);
+            }
+            st.session.media.retain(|m| m.id != guest);
+            st.session_dirty = true;
+            at(T0 + 120);
+            st.save_session_to(path.clone());
+            assert_eq!(pack::read_index(&path).unwrap().members.len(), 1);
+            // ...but the backups still need it: kept beside them.
+            let kept: Vec<String> = names(&store);
+            assert_eq!(kept.len(), 1, "{kept:?}");
+            assert!(kept[0].ends_with(".wav"), "{kept:?}");
+            assert_eq!(list_backups(&path).len(), 2);
+
+            // The oldest backup restores whole, as a new one-file session.
+            let pack_before = std::fs::read(&path).unwrap();
+            let oldest = list_backups(&path).pop().unwrap();
+            assert_eq!(oldest.stamp, stamp(T0 + 60));
+            st.restore_backup(&oldest.path);
+            wait(&mut st);
+            assert!(st.session_path.is_none() && st.session_dirty);
+            assert_eq!(st.storage(), Storage::OneFile);
+            assert!(st.session.markers.is_empty(), "as the first save had it");
+            let cache = st.sessions.cache.clone().expect("its own unpacked folder");
+            assert!(inside(&cache, &cache_root()));
+            assert_eq!(loaded(&st), first, "both files, the same length");
+            for m in &st.session.media {
+                assert!(inside(m.path.as_ref().unwrap(), &cache), "{:?}", m.path);
+            }
+            // Restoring never wrote over the session file, and saving the
+            // restored session asks for a new place (here given).
+            assert_eq!(std::fs::read(&path).unwrap(), pack_before);
+            let restored = show.join("Show restored.audpack");
+            at(T0 + 180);
+            st.save_session_to(restored.clone());
+            assert!(!st.session_dirty);
+            assert_eq!(std::fs::read(&path).unwrap(), pack_before);
+            assert_eq!(pack::read_index(&restored).unwrap().members.len(), 2);
+
+            // Once no kept backup needs the stored audio, it goes.
+            back_up_pack(&path, Some(1)).unwrap();
+            prune_media_store(&path);
+            assert_eq!(list_backups(&path).len(), 1);
+            assert!(
+                !store.exists(),
+                "the media store went with the last backup needing it"
+            );
+            assert!(st.close_front());
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
+
+    #[test]
+    fn restore_from_backup_needs_a_saved_session_and_lists_nothing_else() {
+        let dir = crate::feature_tests::folder("backups-list-only-ours");
+        let path = dir.join("Show.audpack");
+        assert!(list_backups(&path).is_empty());
+        let b = dir.join("Backups");
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(b.join(pack_backup_name("Show", T0)), "{}").unwrap();
+        std::fs::write(b.join(backup_name("Show", T0 + 1)), "{}").unwrap();
+        std::fs::write(b.join(pack_backup_name("Other", T0)), "{}").unwrap();
+        std::fs::write(b.join("Show notes.txt"), "x").unwrap();
+        let l = list_backups(&path);
+        assert_eq!(l.len(), 2, "{l:?}");
+        assert!(!l[0].pack && l[1].pack, "newest first");
+        assert_eq!(stamp_shown(&l[0].stamp), "2027-01-15 08:00:01");
+        assert_eq!(size_shown(812), "812 bytes");
+        assert_eq!(size_shown(3 * 1024 * 1024), "3.0 MB");
+        // A file that isn't a backup is refused, and nothing is opened.
+        assert!(read_pack_backup(&l[1].path).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

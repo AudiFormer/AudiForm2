@@ -122,7 +122,11 @@ impl KeyMap {
     pub fn order(self) -> Vec<u8> {
         match self {
             KeyMap::Gm => ORDER.to_vec(),
-            KeyMap::Ad2 => AD2.iter().filter(|e| e.2 < AD2_OFF_ROWS).map(|e| e.0).collect(),
+            KeyMap::Ad2 => AD2
+                .iter()
+                .filter(|e| e.2 < AD2_OFF_ROWS)
+                .map(|e| e.0)
+                .collect(),
         }
     }
 
@@ -253,8 +257,8 @@ pub const ORDER: [u8; 47] = [
     42, 44, 46, // Toms, low to high.
     41, 43, 45, 47, 48, 50, // Cymbals.
     49, 57, 55, 52, 51, 59, 53, // Percussion.
-    54, 56, 58, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79,
-    80, 81,
+    54, 56, 58, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80,
+    81,
 ];
 
 /// Always shown, even with unused drums hidden: the core kit.
@@ -404,11 +408,6 @@ impl DrumRows {
     }
 }
 
-/// A row's name: the GM drum, or the note's name off the map.
-pub fn label(key: u8) -> String {
-    KeyMap::Gm.label(key)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -441,8 +440,8 @@ mod tests {
         }
         assert_eq!(rows.row_pitch(81), Some(127));
         assert_eq!(rows.key_at(rows.row_pitch(38).unwrap()), 38);
-        assert_eq!(label(38), "Snare");
-        assert_eq!(label(90), "F#6");
+        assert_eq!(KeyMap::Gm.label(38), "Snare");
+        assert_eq!(KeyMap::Gm.label(90), "F#6");
         // Past either end: the end rows.
         assert_eq!(rows.key_at(0), 36);
         assert_eq!(rows.key_at(500), *rows.keys().last().unwrap());
@@ -603,6 +602,9 @@ mod tests {
         assert_eq!(rows.label(29), "Snare Brush Sweep No Accent");
         assert!(DrumRows::with_map(m, &[], false).row_of(29).is_none());
         // Groups: kick and snare, hats, toms, cymbals, rides, Flexi.
-        assert_eq!(DrumRows::with_map(m, &[], false).group_starts(), vec![10, 22, 30, 43, 52]);
+        assert_eq!(
+            DrumRows::with_map(m, &[], false).group_starts(),
+            vec![10, 22, 30, 43, 52]
+        );
     }
 }

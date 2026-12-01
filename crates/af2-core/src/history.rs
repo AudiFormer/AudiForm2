@@ -49,6 +49,43 @@ impl<T: Clone> History<T> {
         Some(next)
     }
 
+    /// [`History::undo`] for states kept as changes: `f` gets the earlier
+    /// state and gives back what redo keeps and what to return.
+    pub fn undo_with<R>(&mut self, f: impl FnOnce(T) -> (T, R)) -> Option<R> {
+        let (label, prev) = self.undo.pop()?;
+        let (keep, out) = f(prev);
+        self.redo.push((label, keep));
+        Some(out)
+    }
+
+    /// [`History::redo`] likewise: `f` gets the later state and gives back
+    /// what undo keeps and what to return.
+    pub fn redo_with<R>(&mut self, f: impl FnOnce(T) -> (T, R)) -> Option<R> {
+        let (label, next) = self.redo.pop()?;
+        let (keep, out) = f(next);
+        self.undo.push((label, keep));
+        Some(out)
+    }
+
+    /// Every state kept, undo and redo (to weigh them).
+    pub fn states(&self) -> impl Iterator<Item = &T> {
+        self.undo.iter().chain(&self.redo).map(|(_, s)| s)
+    }
+
+    /// Undo steps kept.
+    pub fn undo_len(&self) -> usize {
+        self.undo.len()
+    }
+
+    /// Forgets the oldest undo step; false when there is none.
+    pub fn drop_oldest(&mut self) -> bool {
+        if self.undo.is_empty() {
+            return false;
+        }
+        self.undo.remove(0);
+        true
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
@@ -90,6 +127,21 @@ mod tests {
         assert_eq!(state, 1);
         h.push("three", state);
         assert!(!h.can_redo());
+    }
+
+    #[test]
+    fn undo_with_keeps_what_it_is_given() {
+        let mut h = History::new(10);
+        h.push("one", 10);
+        // Kept as a change: redo keeps the difference.
+        let got = h.undo_with(|prev| (15 - prev, prev)).unwrap();
+        assert_eq!(got, 10);
+        assert_eq!(h.states().copied().collect::<Vec<_>>(), vec![5]);
+        let got = h.redo_with(|d| (10, 10 + d)).unwrap();
+        assert_eq!(got, 15);
+        assert_eq!(h.undo_len(), 1);
+        assert!(h.drop_oldest());
+        assert!(!h.can_undo() && !h.drop_oldest());
     }
 
     #[test]

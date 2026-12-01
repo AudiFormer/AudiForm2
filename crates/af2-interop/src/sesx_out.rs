@@ -396,6 +396,9 @@ pub fn vst3_component(effect: &str, com: bool) -> Option<String> {
 /// The session as `.sesx` text. `dir` is the folder it will be written
 /// to (relative media paths start there).
 pub fn to_sesx(s: &Session, dir: Option<&Path>) -> (String, ExportReport) {
+    // Native stand-ins go out as the plug-ins they stand in for, as the
+    // session had them.
+    let s = &*s.with_originals();
     let mut report = ExportReport {
         markers_left_out: s.markers.len(),
         space_left_out: s.space.is_some(),

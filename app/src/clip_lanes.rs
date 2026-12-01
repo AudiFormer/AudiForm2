@@ -25,6 +25,7 @@ use af2_core::automation::{Curve, Lane, LanePoint, LaneTarget, RackParam};
 use af2_core::{ClipId, Session};
 use egui::{pos2, vec2, Color32, CursorIcon, Rect, Sense, Stroke};
 
+use crate::i18n::tr;
 use crate::mixing::{drag_value, draw_readout, lane_label_in, lane_value_text_in, SelLane};
 use crate::state::{State, View};
 use crate::waveform::{time_to_x, x_to_time};
@@ -783,7 +784,7 @@ pub fn title_button(
         egui::Id::new(("af2-clip-lanes-block", id)),
         Sense::drag(),
     );
-    resp.on_hover_text("The lines shown on this clip: volume, pan, its effects' values and its effects rack's controls");
+    resp.on_hover_text(tr("The lines shown on this clip: volume, pan, its effects' values and its effects rack's controls"));
     if std::env::var_os("AF2_OPEN_CLIP_LANES").is_some()
         && !OPEN_FOR_SHOT.swap(true, Ordering::Relaxed)
     {
@@ -820,7 +821,7 @@ pub fn menu(ui: &mut egui::Ui, st: &mut State, id: ClipId) {
                 toggle = Some(target);
             }
         };
-    if ui.button("Add/Remove Effects\u{2026}").clicked() {
+    if ui.button(tr("Add/Remove Effects\u{2026}")).clicked() {
         st.selected_clip = Some(id);
         st.rack_tab = crate::rack::RackTab::Clip;
         st.want_effects = true;
@@ -880,8 +881,10 @@ pub fn menu(ui: &mut egui::Ui, st: &mut State, id: ClipId) {
     }
     ui.separator();
     if ui
-        .selectable_label(st.prefs.clip_lines, "Volume and Pan Lines on All Clips")
-        .on_hover_text("Whether clips show their volume and pan lines unless picked otherwise")
+        .selectable_label(st.prefs.clip_lines, tr("Volume and Pan Lines on All Clips"))
+        .on_hover_text(tr(
+            "Whether clips show their volume and pan lines unless picked otherwise",
+        ))
         .clicked()
     {
         st.prefs.clip_lines = !st.prefs.clip_lines;
@@ -891,7 +894,7 @@ pub fn menu(ui: &mut egui::Ui, st: &mut State, id: ClipId) {
     if c.props.lanes.is_empty() {
         return;
     }
-    ui.menu_button("Remove Lane", |ui| {
+    ui.menu_button(tr("Remove Lane"), |ui| {
         for (k, l) in c.props.lanes.iter().enumerate() {
             if ui
                 .button(lane_label_in(&c.props.chain, &l.target))

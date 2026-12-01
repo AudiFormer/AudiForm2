@@ -24,6 +24,7 @@ use af2_core::AudioBuffer;
 use af2_space::render::{self as upmix, LfeMode, Upmix};
 use egui::{pos2, vec2, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke};
 
+use crate::i18n::tr;
 use crate::state::State;
 use crate::theme::{c, ca};
 use crate::widgets::Slider;
@@ -190,7 +191,7 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
         .show(ctx, |ui| {
             let sp = &mut st.spatialize;
             ui.horizontal(|ui| {
-                ui.label("Layout");
+                ui.label(tr("Layout"));
                 egui::ComboBox::from_id_salt("spatialize-layout")
                     .selected_text(sp.layout.label())
                     .show_ui(ui, |ui| {
@@ -204,10 +205,10 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
                         }
                     })
                     .response
-                    .on_hover_text(
+                    .on_hover_text(tr(
                         "The speakers the file is written for: it gets one channel for each",
-                    );
-                ui.checkbox(&mut sp.up.exact, "Exact").on_hover_text(
+                    ));
+                ui.checkbox(&mut sp.up.exact, tr("Exact")).on_hover_text(
                     "Folding the result back to stereo gives the original exactly: whatever the \
                          upmix changes in the fold is made up in the front pair",
                 );
@@ -235,22 +236,26 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 preview |= ui
-                    .add_enabled(why.is_none(), egui::Button::new("Preview"))
+                    .add_enabled(why.is_none(), egui::Button::new(tr("Preview")))
                     .on_hover_text(format!(
                         "Plays up to {PREVIEW_SECS:.0} seconds from the selection or the playhead"
                     ))
                     .clicked();
-                ui.selectable_value(&mut sp.hear, Hear::Source, "Source")
-                    .on_hover_text("The file as it is now");
-                ui.selectable_value(&mut sp.hear, Hear::Upmix, "Upmix")
-                    .on_hover_text("The result, each speaker heard around your head (headphones)");
-                ui.selectable_value(&mut sp.hear, Hear::Fold, "Fold")
-                    .on_hover_text(
+                ui.selectable_value(&mut sp.hear, Hear::Source, tr("Source"))
+                    .on_hover_text(tr("The file as it is now"));
+                ui.selectable_value(&mut sp.hear, Hear::Upmix, tr("Upmix"))
+                    .on_hover_text(tr(
+                        "The result, each speaker heard around your head (headphones)",
+                    ));
+                ui.selectable_value(&mut sp.hear, Hear::Fold, tr("Fold"))
+                    .on_hover_text(tr(
                         "The result folded back to stereo, as a stereo player would play it",
-                    );
+                    ));
                 if ui
-                    .button("Reset")
-                    .on_hover_text("Front centre, Place Elements at 75%, every upmix choice off")
+                    .button(tr("Reset"))
+                    .on_hover_text(tr(
+                        "Front centre, Place Elements at 75%, every upmix choice off",
+                    ))
                     .clicked()
                 {
                     sp.pos = start_pos();
@@ -258,7 +263,7 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
                 }
             });
             ui.add_space(2.0);
-            let go = egui::Button::new(RichText::new("Apply").strong().color(c(th.background)))
+            let go = egui::Button::new(RichText::new(tr("Apply")).strong().color(th.on_accent()))
                 .fill(c(th.accent));
             apply = ui.add_enabled(why.is_none(), go).clicked();
         });
@@ -333,7 +338,7 @@ pub fn apply(st: &mut State) {
     let (layout, pos, up) = (st.spatialize.layout, st.spatialize.pos, st.spatialize.up);
     if let Some(d) = st.doc_mut() {
         let out = render(&d.buf, layout, &pos, &up);
-        d.set_buffer(&format!("Spatialize to {}", layout.label()), out);
+        d.set_buffer(&tr!("Spatialize to {0}", layout.label()), out);
         d.channel_mask = Some(af2_space::pan::channel_mask(layout));
         // Every channel of the new layout heard and edited.
         d.chans = crate::wave_channels::ChannelSet::all(d.buf.num_channels());
@@ -586,7 +591,9 @@ fn meters(
         ),
     };
     ui.label(RichText::new(text).size(10.5).color(c(col)))
-        .on_hover_text("Measured over a few seconds from the selection or the playhead");
+        .on_hover_text(tr(
+            "Measured over a few seconds from the selection or the playhead",
+        ));
 }
 
 /// Every setting below the room.
@@ -598,39 +605,41 @@ fn controls(ui: &mut egui::Ui, sp: &mut SpatializeUi, stereo: bool) {
         sp.pos.spatialize,
         sp.up.ambient_height as f64,
     );
-    egui::CollapsingHeader::new("Spot").default_open(true).show(ui, |ui| {
+    egui::CollapsingHeader::new(tr("Spot")).default_open(true).show(ui, |ui| {
         spot_controls(ui, &mut sp.pos, stereo, layout);
         if stereo {
-            ui.checkbox(&mut sp.link, "Link")
-                .on_hover_text("Width, Spread, Spatialize and Ambient height move together, each from where it is");
+            ui.checkbox(&mut sp.link, tr("Link"))
+                .on_hover_text(tr("Width, Spread, Spatialize and Ambient height move together, each from where it is"));
         }
         if stereo && sp.pos.spatialize_mode == SpatializeMode::Steer {
-            ui.add(Slider::new(&mut sp.up.diffusion, 0.0..=1.0).text("Diffusion"))
-                .on_hover_text("Place Elements: 0 places each part of the sound precisely; higher is smoother and softer-edged");
+            ui.add(Slider::new(&mut sp.up.diffusion, 0.0..=1.0).text(tr("Diffusion")))
+                .on_hover_text(tr("Place Elements: 0 places each part of the sound precisely; higher is smoother and softer-edged"));
         }
     });
     if upmix::center_channel(layout).is_some() {
-        egui::CollapsingHeader::new("Centre").default_open(false).show(ui, |ui| {
+        egui::CollapsingHeader::new(tr("Centre")).default_open(false).show(ui, |ui| {
             if stereo {
-                ui.add(Slider::new(&mut sp.up.dialogue, 0.0..=1.0).text("Dialogue focus"))
-                    .on_hover_text("What the recording has dead centre (a voice, most often) goes to the centre speaker on its own");
+                ui.add(Slider::new(&mut sp.up.dialogue, 0.0..=1.0).text(tr("Dialogue focus")))
+                    .on_hover_text(tr("What the recording has dead centre (a voice, most often) goes to the centre speaker on its own"));
             }
-            ui.add(Slider::new(&mut sp.up.divergence, 0.0..=1.0).text("Divergence"))
-                .on_hover_text("0 keeps the centre speaker's sound in it; 1 moves it to the front pair as a phantom centre");
-            ui.checkbox(&mut sp.up.center_lows, "Centre lows to L and R")
-                .on_hover_text("The centre speaker's lows, below the crossover, play from the front pair");
+            ui.add(Slider::new(&mut sp.up.divergence, 0.0..=1.0).text(tr("Divergence")))
+                .on_hover_text(tr("0 keeps the centre speaker's sound in it; 1 moves it to the front pair as a phantom centre"));
+            ui.checkbox(&mut sp.up.center_lows, tr("Centre lows to L and R"))
+                .on_hover_text(tr("The centre speaker's lows, below the crossover, play from the front pair"));
         });
     }
     let has_lfe = af2_space::lfe_channel(layout).is_some();
-    egui::CollapsingHeader::new("Low frequencies")
+    egui::CollapsingHeader::new(tr("Low frequencies"))
         .default_open(false)
         .show(ui, |ui| {
             ui.add(
                 Slider::new(&mut sp.up.lfe_hz, 40.0..=200.0)
                     .suffix(" Hz")
-                    .text("Crossover"),
+                    .text(tr("Crossover")),
             )
-            .on_hover_text("The LFE's low pass, the Split point and the centre lows' split");
+            .on_hover_text(tr(
+                "The LFE's low pass, the Split point and the centre lows' split",
+            ));
             if has_lfe {
                 ui.horizontal(|ui| {
                     ui.label("LFE");
@@ -643,27 +652,27 @@ fn controls(ui: &mut egui::Ui, sp: &mut SpatializeUi, stereo: bool) {
             }
         });
     if upmix::has_heights(layout) {
-        egui::CollapsingHeader::new("Height").default_open(false).show(ui, |ui| {
+        egui::CollapsingHeader::new(tr("Height")).default_open(false).show(ui, |ui| {
             let mut height = sp.pos.z * 100.0;
             if ui
-                .add(Slider::new(&mut height, -100.0..=100.0).suffix("%").text("Direct height"))
-                .on_hover_text("Raises the placed sound: ear level 0, ceiling 100%")
+                .add(Slider::new(&mut height, -100.0..=100.0).suffix("%").text(tr("Direct height")))
+                .on_hover_text(tr("Raises the placed sound: ear level 0, ceiling 100%"))
                 .changed()
             {
                 sp.pos.z = height / 100.0;
             }
-            ui.add(Slider::new(&mut sp.up.ambient_height, 0.0..=1.0).text("Ambient height"))
-                .on_hover_text("How much of the room sound (Spread, Spatialize, Place Elements' ambience) goes up to the height speakers");
-            ui.checkbox(&mut sp.up.keep_center_low, "Keep the centre out of the heights")
-                .on_hover_text("The centre speaker's room sound stays at ear level (the LFE never goes up)");
+            ui.add(Slider::new(&mut sp.up.ambient_height, 0.0..=1.0).text(tr("Ambient height")))
+                .on_hover_text(tr("How much of the room sound (Spread, Spatialize, Place Elements' ambience) goes up to the height speakers"));
+            ui.checkbox(&mut sp.up.keep_center_low, tr("Keep the centre out of the heights"))
+                .on_hover_text(tr("The centre speaker's room sound stays at ear level (the LFE never goes up)"));
         });
     }
-    egui::CollapsingHeader::new("Tone").default_open(false).show(ui, |ui| {
-        ui.add(Slider::new(&mut sp.up.rear_hf_db, -12.0..=0.0).suffix(" dB").text("Rear highs"))
-            .on_hover_text("A high shelf (above about 4 kHz) on the speakers behind: softer rears draw less attention");
+    egui::CollapsingHeader::new(tr("Tone")).default_open(false).show(ui, |ui| {
+        ui.add(Slider::new(&mut sp.up.rear_hf_db, -12.0..=0.0).suffix(" dB").text(tr("Rear highs")))
+            .on_hover_text(tr("A high shelf (above about 4 kHz) on the speakers behind: softer rears draw less attention"));
         if upmix::has_heights(layout) {
-            ui.add(Slider::new(&mut sp.up.top_hf_db, -12.0..=0.0).suffix(" dB").text("Height highs"))
-                .on_hover_text("A high shelf (above about 4 kHz) on the height speakers");
+            ui.add(Slider::new(&mut sp.up.top_hf_db, -12.0..=0.0).suffix(" dB").text(tr("Height highs")))
+                .on_hover_text(tr("A high shelf (above about 4 kHz) on the height speakers"));
         }
     });
     if sp.link && stereo {
@@ -703,29 +712,31 @@ fn spot_controls(ui: &mut egui::Ui, p: &mut SpacePos, stereo: bool, layout: Spac
             .add(
                 Slider::new(&mut height, -100.0..=100.0)
                     .suffix("%")
-                    .text("Height"),
+                    .text(tr("Height")),
             )
-            .on_hover_text("Ear level 0, ceiling 100%, below ear level down to -100%")
+            .on_hover_text(tr(
+                "Ear level 0, ceiling 100%, below ear level down to -100%",
+            ))
             .changed()
         {
             p.z = height / 100.0;
         }
     }
     if stereo {
-        ui.add(Slider::new(&mut p.width, 0.0..=1.0).text("Width"))
-            .on_hover_text("How far each side sits from the spot");
+        ui.add(Slider::new(&mut p.width, 0.0..=1.0).text(tr("Width")))
+            .on_hover_text(tr("How far each side sits from the spot"));
         ui.add(
             Slider::new(&mut p.rotation, -180.0..=180.0)
                 .suffix("°")
-                .text("Rotation"),
+                .text(tr("Rotation")),
         )
-        .on_hover_text(
+        .on_hover_text(tr(
             "Turns the pair, clockwise seen from above (90 puts the left side in front)",
-        );
-        ui.add(Slider::new(&mut p.spatialize, 0.0..=1.0).text("Spatialize"))
-            .on_hover_text("How much of the pair opens out into the room");
+        ));
+        ui.add(Slider::new(&mut p.spatialize, 0.0..=1.0).text(tr("Spatialize")))
+            .on_hover_text(tr("How much of the pair opens out into the room"));
         let mode = p.spatialize_mode;
-        egui::ComboBox::from_label("Method")
+        egui::ComboBox::new("Method", tr("Method"))
             .selected_text(mode.label())
             .show_ui(ui, |ui| {
                 for m in SpatializeMode::ALL {
@@ -734,10 +745,10 @@ fn spot_controls(ui: &mut egui::Ui, p: &mut SpacePos, stereo: bool, layout: Spac
                 }
             });
     }
-    ui.add(Slider::new(&mut p.size, 0.0..=1.0).text("Size"))
-        .on_hover_text("0 is a point; 1 fills the room");
-    ui.add(Slider::new(&mut p.spread, 0.0..=1.0).text("Spread"))
-        .on_hover_text("How much is spread through the room as a diffuse field");
+    ui.add(Slider::new(&mut p.size, 0.0..=1.0).text(tr("Size")))
+        .on_hover_text(tr("0 is a point; 1 fills the room"));
+    ui.add(Slider::new(&mut p.spread, 0.0..=1.0).text(tr("Spread")))
+        .on_hover_text(tr("How much is spread through the room as a diffuse field"));
 }
 
 fn lfe_send(ui: &mut egui::Ui, p: &mut SpacePos, hz: f32) {
@@ -750,7 +761,7 @@ fn lfe_send(ui: &mut egui::Ui, p: &mut SpacePos, hz: f32) {
         .add(
             Slider::new(&mut db, -60.0..=0.0)
                 .suffix(" dB")
-                .text("LFE send"),
+                .text(tr("LFE send")),
         )
         .on_hover_text(format!(
             "Also copies the sound into the LFE (low-passed at {hz:.0} Hz). Far left is off"

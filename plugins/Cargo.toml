@@ -1,0 +1,23 @@
+# Example native plug-ins for AudiForm 2, built with the af2-plugin SDK.
+# A workspace of its own (the main one leaves this folder out):
+#
+#     cd plugins
+#     cargo build --release
+#
+# then copy the libraries into the plug-ins folder (install.ps1 or
+# install.sh does both) and press Reload Native Plug-ins in the Audio
+# Plug-In Manager. See docs/native-plugins.md.
+
+[workspace]
+resolver = "2"
+members = ["drive", "poly-synth"]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+# Keep unwinding: AudiForm 2 catches a panicking plug-in only when the
+# panic unwinds. With "abort" a panic would end the whole app.
+panic = "unwind"
+
+[profile.dev]
+panic = "unwind"

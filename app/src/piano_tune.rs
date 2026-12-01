@@ -36,7 +36,11 @@ pub fn lane_pos(cents: f32) -> f32 {
 
 /// The cents at lane position `u` (-1..1): [`lane_pos`] undone.
 pub fn cents_at(u: f32) -> f32 {
-    let u = if u.is_finite() { u.clamp(-1.0, 1.0) } else { 0.0 };
+    let u = if u.is_finite() {
+        u.clamp(-1.0, 1.0)
+    } else {
+        0.0
+    };
     let a = u.abs();
     let c = if a <= 0.5 {
         a / 0.5 * 100.0
@@ -103,7 +107,9 @@ mod tests {
         assert_eq!(lane_pos(1200.0), 1.0);
         assert_eq!(lane_pos(-9999.0), -1.0);
         assert_eq!(lane_pos(f32::NAN), 0.0);
-        for c in [-1200.0, -650.0, -100.0, -33.5, 0.0, 12.0, 100.0, 700.0, 1200.0] {
+        for c in [
+            -1200.0, -650.0, -100.0, -33.5, 0.0, 12.0, 100.0, 700.0, 1200.0,
+        ] {
             assert!((cents_at(lane_pos(c)) - c).abs() < 1e-3, "{c}");
         }
     }

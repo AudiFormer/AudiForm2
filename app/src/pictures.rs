@@ -140,12 +140,71 @@ pub fn wrap_for(name: &str) -> TextureWrapMode {
     }
 }
 
+/// Pictures being decoded on their threads right now (the screenshot
+/// tests wait for none before they shoot).
+pub static DECODING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Pictures not drawn for this long since the theme changed are let go
+/// (their GPU memory freed); drawn again, they decode again.
+const UNUSED_SECS: f64 = 20.0;
+
+/// When each picture was last drawn and under which theme, and the theme
+/// now (a hash of its name).
+#[derive(Clone, Default)]
+struct Used {
+    theme: u64,
+    swept: f64,
+    last: std::collections::HashMap<egui::Id, (f64, u64)>,
+}
+
+fn used_id() -> egui::Id {
+    egui::Id::new("af2-pictures-used")
+}
+
+/// Once a frame, with the theme showing: lets go of the pictures of themes
+/// no longer shown (not drawn for [`UNUSED_SECS`] and last drawn under
+/// another theme). A theme that shows some of its pictures only now and
+/// then (the Live theme's night) keeps them while it is on.
+pub fn sweep(ctx: &Context, theme: &str) {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    theme.hash(&mut h);
+    let key = h.finish();
+    let now = ctx.input(|i| i.time);
+    ctx.data_mut(|d| {
+        let u = d.get_temp_mut_or_default::<Used>(used_id());
+        u.theme = key;
+        if (now - u.swept).abs() < 2.0 {
+            return;
+        }
+        u.swept = now;
+        let gone: Vec<egui::Id> = u
+            .last
+            .iter()
+            .filter(|(_, (t, k))| *k != key && now - t > UNUSED_SECS)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in &gone {
+            u.last.remove(id);
+        }
+        for id in gone {
+            d.remove::<Slot>(id);
+        }
+    });
+}
+
 pub fn texture(ctx: &Context, name: &str, want_px: f32) -> Option<TextureHandle> {
     let step = [960u32, 1280, 1920, 2560, 3840]
         .into_iter()
         .find(|&s| s as f32 >= want_px)
         .unwrap_or(u32::MAX);
     let id = egui::Id::new(("af2-picture", name, step));
+    let now = ctx.input(|i| i.time);
+    ctx.data_mut(|d| {
+        let u = d.get_temp_mut_or_default::<Used>(used_id());
+        let key = u.theme;
+        u.last.insert(id, (now, key));
+    });
     match ctx.data(|d| d.get_temp::<Slot>(id)) {
         Some(Slot::Ready(t)) => t,
         Some(Slot::Decoding(job)) => {
@@ -169,6 +228,7 @@ pub fn texture(ctx: &Context, name: &str, want_px: f32) -> Option<TextureHandle>
             let job = std::sync::Arc::new(std::sync::Mutex::new(None));
             ctx.data_mut(|d| d.insert_temp(id, Slot::Decoding(job.clone())));
             let ctx2 = ctx.clone();
+            DECODING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let spawned = std::thread::Builder::new()
                 .name("picture".into())
                 .spawn(move || {
@@ -176,9 +236,11 @@ pub fn texture(ctx: &Context, name: &str, want_px: f32) -> Option<TextureHandle>
                     if let Ok(mut g) = job.lock() {
                         *g = Some(pixels);
                     }
+                    DECODING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
                     ctx2.request_repaint();
                 });
             if spawned.is_err() {
+                DECODING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
                 // No thread to be had: decode here instead.
                 let tex = decode(b, step).map(|px| {
                     ctx.load_texture(format!("picture-{name}-{step}"), px, TextureOptions::LINEAR)

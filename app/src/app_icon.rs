@@ -348,7 +348,7 @@ pub fn frame() {}
 #[cfg(windows)]
 use win::set_native;
 #[cfg(windows)]
-pub use win::{frame, install};
+pub use win::{frame, install, main_hwnd};
 
 #[cfg(windows)]
 #[allow(non_snake_case, clippy::upper_case_acronyms)]
@@ -385,6 +385,12 @@ mod win {
     static HWND_: AtomicIsize = AtomicIsize::new(0);
     static BIG: AtomicIsize = AtomicIsize::new(0);
     static SMALL: AtomicIsize = AtomicIsize::new(0);
+
+    /// The main window's handle (0 before it exists), for owning native
+    /// dialogs.
+    pub fn main_hwnd() -> isize {
+        HWND_.load(Ordering::Relaxed)
+    }
 
     pub fn install(cc: &eframe::CreationContext) {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};

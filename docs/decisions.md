@@ -195,6 +195,22 @@ Behaviour follows Audiform 1's decisions log (dates are its entries).
   start. Each save first copies the previous file into `Backups` beside it,
   keeping the newest 1 to 50 (default 10); only our own time-stamped names
   are pruned. Stamps are UTC.
+- **Backups on for everyone, one-file backups, restore** (2026-11-29):
+  backups are on by default, and a prefs file from before is switched on
+  once (`backups_on_once`), since its "off" was usually Audiform 1's
+  default carried over by the import; an "off" chosen after that stays. A
+  one-file session's backup is `<name> <UTC>.audpack-session`, a small JSON
+  file holding the pack's `session.audfrm` and `pack.json` and its audio
+  members' entries (name, the zip's CRC-32 and size, read from the central
+  directory, so no audio is read). The audio is known by CRC and size, not
+  name, so a file edited in place counts as new audio, and the entry finds
+  the same audio in the pack at restore time. Just before a save replaces the pack, audio a kept backup
+  needs that the new pack lacks is copied out of the old pack into
+  `Backups/<name> media/` (named by CRC and size, shared between
+  backups); after the save the store keeps only what kept backups still
+  need and the pack no longer has. File > Restore From Backup... opens a
+  backup as a new session with no file (audio unpacked into its own
+  folder for a one-file backup), so restoring never writes over anything.
 - **Waveform edits on session save** (2026-11-01): unsaved edits to a file
   the session uses are written into it when it is a WAV in the session
   folder, else as `<name> (edited).wav` in the media folder, the session and

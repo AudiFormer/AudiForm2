@@ -19,6 +19,11 @@
 //! Writing goes to `<name>.audpack.part` beside the file, is flushed to
 //! disk, then renamed over the old file: a save cut short leaves the last
 //! good file as it was.
+//!
+//! Backups of a pack keep only its session part (see
+//! `sessions::back_up_pack`): the audio members are found again by their
+//! [`Entry`] (name, the zip's own CRC-32 and size), read from the
+//! central directory without touching the audio.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -43,8 +48,33 @@ pub struct Member {
     pub src: PathBuf,
 }
 
+/// An audio member as the zip's central directory lists it: its name,
+/// CRC-32 and size. The CRC and size name the audio itself, in any pack
+/// (a file edited in place under the same name is other audio).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct Entry {
+    pub name: String,
+    pub crc32: u32,
+    pub size: u64,
+}
+
+impl Entry {
+    /// The same audio (whatever its name).
+    pub fn same_audio(&self, o: &Entry) -> bool {
+        self.crc32 == o.crc32 && self.size == o.size
+    }
+}
+
+/// What a pack holds besides its audio, and the audio's entries.
+#[derive(Debug, Clone)]
+pub struct Index {
+    pub session: String,
+    pub manifest: String,
+    pub members: Vec<Entry>,
+}
+
 /// A member name that stays inside the pack.
-fn safe_name(n: &str) -> bool {
+pub(crate) fn safe_name(n: &str) -> bool {
     !n.is_empty()
         && !n.starts_with('/')
         && !n.contains('\\')
@@ -59,10 +89,23 @@ fn safe_name(n: &str) -> bool {
 /// temporary file renamed into place once it is all on disk. Returns the
 /// pack's size.
 pub fn write(path: &Path, session_json: &str, members: &[Member]) -> Result<u64, String> {
+    write_then(path, session_json, members, |_| {})
+}
+
+/// [`write`], calling `before_replace` with the new file (still under
+/// its temporary name) once it is all on disk and before it replaces the
+/// old one, so both can be read then.
+pub fn write_then(
+    path: &Path,
+    session_json: &str,
+    members: &[Member],
+    before_replace: impl FnOnce(&Path),
+) -> Result<u64, String> {
     let mut part = path.file_name().unwrap_or_default().to_os_string();
     part.push(".part");
     let tmp = path.with_file_name(part);
     let r = write_to(&tmp, session_json, members).and_then(|_| {
+        before_replace(&tmp);
         std::fs::rename(&tmp, path).map_err(|e| format!("Could not save {}: {e}", path.display()))
     });
     if r.is_err() {
@@ -133,6 +176,81 @@ pub fn is_pack_file(path: &Path) -> bool {
         .and_then(|mut e| e.read_to_string(&mut s).ok())
         .is_some()
         && s == MIME
+}
+
+fn open_checked(path: &Path) -> Result<zip::ZipArchive<std::fs::File>, String> {
+    let name = path.display();
+    let f = std::fs::File::open(path).map_err(|e| format!("Could not open {name}: {e}"))?;
+    let not = || format!("{name} isn't an AudiForm one-file session.");
+    let mut z = zip::ZipArchive::new(f).map_err(|_| not())?;
+    let mut mime = String::new();
+    z.by_name(MIMETYPE)
+        .map_err(|_| not())?
+        .read_to_string(&mut mime)
+        .map_err(|_| not())?;
+    if mime != MIME {
+        return Err(not());
+    }
+    Ok(z)
+}
+
+/// The pack's session document, `pack.json`, and its audio's entries,
+/// read without unpacking any audio.
+pub fn read_index(path: &Path) -> Result<Index, String> {
+    let name = path.display();
+    let mut z = open_checked(path)?;
+    let mut manifest = String::new();
+    if let Ok(mut e) = z.by_name(MANIFEST) {
+        let _ = e.read_to_string(&mut manifest);
+    }
+    let mut session = String::new();
+    z.by_name(SESSION)
+        .map_err(|_| format!("{name} has no session in it."))?
+        .read_to_string(&mut session)
+        .map_err(|e| format!("Could not read {name}: {e}"))?;
+    let mut members = Vec::new();
+    for i in 0..z.len() {
+        let e = z
+            .by_index_raw(i)
+            .map_err(|e| format!("Could not read {name}: {e}"))?;
+        let n = e.name();
+        if n == MIMETYPE || n == MANIFEST || n == SESSION || e.is_dir() {
+            continue;
+        }
+        members.push(Entry {
+            name: n.to_string(),
+            crc32: e.crc32(),
+            size: e.size(),
+        });
+    }
+    Ok(Index {
+        session,
+        manifest,
+        members,
+    })
+}
+
+/// Copies member `member` of the pack out to the file `to`.
+pub fn extract(path: &Path, member: &str, to: &Path) -> Result<(), String> {
+    let name = path.display();
+    let mut z = open_checked(path)?;
+    let mut e = z
+        .by_name(member)
+        .map_err(|e| format!("Could not read {member} in {name}: {e}"))?;
+    if let Some(p) = to.parent() {
+        std::fs::create_dir_all(p).map_err(|e| format!("Could not write {}: {e}", to.display()))?;
+    }
+    let mut part = to.file_name().unwrap_or_default().to_os_string();
+    part.push(".part");
+    let tmp = to.with_file_name(part);
+    let r = std::fs::File::create(&tmp)
+        .and_then(|mut out| std::io::copy(&mut e, &mut out).map(|_| ()))
+        .and_then(|_| std::fs::rename(&tmp, to))
+        .map_err(|e| format!("Could not write {}: {e}", to.display()));
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    r
 }
 
 /// Unpacks a pack's audio into `into` (which should be empty) and returns

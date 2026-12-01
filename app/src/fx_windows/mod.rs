@@ -46,6 +46,7 @@ use egui::RichText;
 
 use af2_core::EffectSlot;
 
+use crate::i18n::tr;
 use crate::rack::{chain_of, FILE};
 use crate::state::State;
 use crate::theme::{c, Theme};
@@ -219,7 +220,7 @@ impl Fx {
         let Some(k) = self.k(key) else { return };
         let c = self.ctls[k].clone();
         let mut v = f64::from(self.vals[k]);
-        let name = if label.is_empty() { &c.name } else { label };
+        let name = tr(if label.is_empty() { &c.name } else { label });
         let r = widgets::knob(
             ui,
             self.uid.with(("knob", k)),
@@ -256,11 +257,12 @@ impl Fx {
     pub fn toggle(&mut self, ui: &mut egui::Ui, key: &str, label: &str) {
         let Some(k) = self.k(key) else { return };
         let mut on = self.vals[k] >= 0.5;
-        let name = if label.is_empty() {
-            self.ctls[k].name.clone()
+        let name = tr(if label.is_empty() {
+            &self.ctls[k].name
         } else {
-            label.to_string()
-        };
+            label
+        })
+        .to_string();
         if widgets::switch(ui, &mut on, &name).changed() {
             self.set(key, if on { 1.0 } else { 0.0 });
         }
@@ -603,9 +605,9 @@ fn presets_row(ui: &mut egui::Ui, fx: &mut Fx, th: &Theme, tempo: Option<f64>) {
     items.extend(names.iter().cloned().map(PresetItem::Saved));
     let shown = match &loaded {
         Some((n, vals)) if *vals == shown_vals(fx) => n.clone(),
-        Some((n, _)) => format!("{n} (edited)"),
+        Some((n, _)) => tr!("{0} (edited)", n),
         None if at_defaults(fx) => "Default".into(),
-        None => "Custom".into(),
+        None => tr("Custom").into(),
     };
     let current = loaded
         .as_ref()
@@ -618,7 +620,7 @@ fn presets_row(ui: &mut egui::Ui, fx: &mut Fx, th: &Theme, tempo: Option<f64>) {
     let mut delete: Option<String> = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        ui.label(RichText::new("Preset").color(c(th.text_dim)));
+        ui.label(RichText::new(tr("Preset")).color(c(th.text_dim)));
         // Built-in presets under their headings ("Vocal: Clarity" is
         // Clarity under Vocal), the user's own under Yours.
         let entries: Vec<crate::preset_picker::Entry> = items
@@ -628,20 +630,25 @@ fn presets_row(ui: &mut egui::Ui, fx: &mut Fx, th: &Theme, tempo: Option<f64>) {
                 use crate::preset_picker::Entry;
                 let on = Some(k) == at;
                 match it {
-                    PresetItem::Default => Entry::new("Default", "")
+                    PresetItem::Default => Entry::new(tr("Default"), "")
                         .on(on || (current.is_none() && shown == "Default")),
                     PresetItem::Factory(n, _) => match n.split_once(": ") {
                         Some((g, short)) => Entry::new(short, g).on(on).hover(*n),
                         None => Entry::new(*n, "").on(on),
                     },
-                    PresetItem::Saved(n) => Entry::new(n.clone(), "Yours")
+                    PresetItem::Saved(n) => Entry::new(n.clone(), tr("Yours"))
                         .on(on)
-                        .hover("Right-click to delete")
+                        .hover(tr("Right-click to delete"))
                         .deletable(),
                 }
             })
             .collect();
-        let text = RichText::new(&shown).color(if current.is_some() || shown == "Default" {
+        let text = RichText::new(if shown == "Default" {
+            tr("Default")
+        } else {
+            shown.as_str()
+        })
+        .color(if current.is_some() || shown == "Default" {
             c(th.text)
         } else {
             c(th.text_dim)
@@ -655,7 +662,7 @@ fn presets_row(ui: &mut egui::Ui, fx: &mut Fx, th: &Theme, tempo: Option<f64>) {
         let n = items.len();
         let from = at.unwrap_or(0);
         if widgets::button(ui, "\u{25c0}", false)
-            .on_hover_text("Previous preset")
+            .on_hover_text(tr("Previous preset"))
             .clicked()
             && n > 0
         {
@@ -666,7 +673,7 @@ fn presets_row(ui: &mut egui::Ui, fx: &mut Fx, th: &Theme, tempo: Option<f64>) {
             });
         }
         if widgets::button(ui, "\u{25b6}", false)
-            .on_hover_text("Next preset")
+            .on_hover_text(tr("Next preset"))
             .clicked()
             && n > 0
         {
@@ -674,7 +681,7 @@ fn presets_row(ui: &mut egui::Ui, fx: &mut Fx, th: &Theme, tempo: Option<f64>) {
         }
         // Save: a name, in a small box under the button.
         let save = widgets::button(ui, "Save\u{2026}", false)
-            .on_hover_text("Save these settings as a preset of this effect");
+            .on_hover_text(tr("Save these settings as a preset of this effect"));
         let pop = ui.make_persistent_id(fx.uid.with("preset-save-pop"));
         if save.clicked() {
             let start = current
@@ -692,10 +699,10 @@ fn presets_row(ui: &mut egui::Ui, fx: &mut Fx, th: &Theme, tempo: Option<f64>) {
             |ui| {
                 ui.set_min_width(220.0);
                 let mut name: String = ui.ctx().data(|d| d.get_temp(save_id)).unwrap_or_default();
-                ui.label(RichText::new("Save preset as").color(c(th.text_dim)));
+                ui.label(RichText::new(tr("Save preset as")).color(c(th.text_dim)));
                 let te = ui.add(
                     egui::TextEdit::singleline(&mut name)
-                        .hint_text("Name")
+                        .hint_text(tr("Name"))
                         .desired_width(200.0),
                 );
                 te.request_focus();
@@ -708,9 +715,9 @@ fn presets_row(ui: &mut egui::Ui, fx: &mut Fx, th: &Theme, tempo: Option<f64>) {
                 let enter = te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 ui.horizontal(|ui| {
                     let label = if names.contains(&clean) {
-                        "Replace"
+                        tr("Replace")
                     } else {
-                        "Save"
+                        tr("Save")
                     };
                     if (ui
                         .add_enabled(!clean.is_empty(), egui::Button::new(label))
@@ -736,7 +743,7 @@ fn presets_row(ui: &mut egui::Ui, fx: &mut Fx, th: &Theme, tempo: Option<f64>) {
                         loaded = Some((clean.clone(), shown_vals(fx)));
                         ui.memory_mut(|m| m.close_popup());
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(tr("Cancel")).clicked() {
                         ui.memory_mut(|m| m.close_popup());
                     }
                 });

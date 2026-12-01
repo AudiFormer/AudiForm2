@@ -15,6 +15,7 @@
 
 use egui::{pos2, vec2, Align2, Color32, FontId, Pos2, Rect, RichText, Rounding, Sense, Stroke};
 
+use crate::i18n::tr;
 use crate::state::State;
 use crate::theme::{c, ca};
 use af2_core::space::{Monitor, SpaceLayout, SpacePos, SpatializeMode};
@@ -72,9 +73,9 @@ pub fn is_stereo(st: &State, t: &Track) -> bool {
 
 fn monitor_label(m: Monitor) -> &'static str {
     match m {
-        Monitor::StereoFold => "Stereo speakers",
-        Monitor::Binaural => "Headphones",
-        Monitor::Speakers => "Speakers, each on its own output",
+        Monitor::StereoFold => crate::i18n::mark("Stereo speakers"),
+        Monitor::Binaural => crate::i18n::mark("Headphones"),
+        Monitor::Speakers => crate::i18n::mark("Speakers, each on its own output"),
     }
 }
 
@@ -104,8 +105,8 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State, dragging: &mut Option<usize>) {
     ui.horizontal_wrapped(|ui| {
         let mut on = st.session.space.is_some();
         if ui
-            .checkbox(&mut on, "3D Space")
-            .on_hover_text("Place tracks in a room instead of panning them")
+            .checkbox(&mut on, tr("3D Space"))
+            .on_hover_text(tr("Place tracks in a room instead of panning them"))
             .changed()
         {
             if let Some(l) = st.session.space {
@@ -128,14 +129,14 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State, dragging: &mut Option<usize>) {
                     }
                 })
                 .response
-                .on_hover_text("Speaker layout");
+                .on_hover_text(tr("Speaker layout"));
             let m = st.session.monitor;
             egui::ComboBox::from_id_salt("monitor")
-                .selected_text(monitor_label(m))
+                .selected_text(tr(monitor_label(m)))
                 .show_ui(ui, |ui| {
                     for v in [Monitor::StereoFold, Monitor::Binaural, Monitor::Speakers] {
                         if ui
-                            .selectable_label(m == v, monitor_label(v))
+                            .selectable_label(m == v, tr(monitor_label(v)))
                             .on_hover_text(monitor_tip(v))
                             .clicked()
                         {
@@ -145,19 +146,19 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State, dragging: &mut Option<usize>) {
                     }
                 })
                 .response
-                .on_hover_text("How the room is heard while you work");
+                .on_hover_text(tr("How the room is heard while you work"));
             if ui
-                .checkbox(&mut snap, "Snap")
-                .on_hover_text(
+                .checkbox(&mut snap, tr("Snap"))
+                .on_hover_text(tr(
                     "Spots snap to speakers and the quarter grid (hold Alt while dragging to skip)",
-                )
+                ))
                 .changed()
             {
                 ui.data_mut(|d| d.insert_persisted(snap_id, snap));
             }
             if ui
-                .button("Export Speaker Bed...")
-                .on_hover_text("Write every speaker channel to a multichannel WAV")
+                .button(tr("Export Speaker Bed..."))
+                .on_hover_text(tr("Write every speaker channel to a multichannel WAV"))
                 .clicked()
             {
                 crate::export::open_bed(st);
@@ -166,7 +167,7 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State, dragging: &mut Option<usize>) {
     });
     let Some(layout) = st.session.space else {
         ui.add_space(6.0);
-        ui.label(RichText::new("3D Space places each track in a room instead of panning it: from 5.1 up to 7.1.4, with height. Tracks keep their pans, so one session holds a stereo mix and a surround mix. Listen on stereo speakers, on headphones (binaural), or on a speaker for every channel; export the speaker bed as a multichannel WAV.").color(c(th.text_dim)));
+        ui.label(RichText::new(tr("3D Space places each track in a room instead of panning it: from 5.1 up to 7.1.4, with height. Tracks keep their pans, so one session holds a stereo mix and a surround mix. Listen on stereo speakers, on headphones (binaural), or on a speaker for every channel; export the speaker bed as a multichannel WAV.")).color(c(th.text_dim)));
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             let mut l = last_layout(ui);
@@ -179,7 +180,7 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State, dragging: &mut Option<usize>) {
                     }
                 });
             set_last_layout(ui, l);
-            if ui.button("Turn On 3D Space").clicked() {
+            if ui.button(tr("Turn On 3D Space")).clicked() {
                 st.session.space = Some(l);
                 st.commit_session("3D Space", before.clone());
             }
@@ -224,7 +225,7 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State, dragging: &mut Option<usize>) {
         }
     });
     ui.label(
-        RichText::new("Drag a dot to move it; drag L or R to set the width (Alt also turns the pair). Wheel: height; Shift+wheel: turn.")
+        RichText::new(tr("Drag a dot to move it; drag L or R to set the width (Alt also turns the pair). Wheel: height; Shift+wheel: turn."))
             .size(10.0)
             .color(c(th.text_dim)),
     );
@@ -233,7 +234,7 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State, dragging: &mut Option<usize>) {
 /// One button per placed source; a click picks it.
 fn source_buttons(ui: &mut egui::Ui, st: &mut State, placed: &[usize], picked: Option<usize>) {
     if placed.is_empty() {
-        ui.label(RichText::new("No tracks with clips reach the master yet.").size(10.0));
+        ui.label(RichText::new(tr("No tracks with clips reach the master yet.")).size(10.0));
         return;
     }
     for &i in placed {
@@ -679,8 +680,8 @@ pub fn spot_controls(ui: &mut egui::Ui, st: &mut State, ti: usize) {
     if is_bus {
         let mut room = t.spatial.room;
         if ui
-            .checkbox(&mut room, "3D Bus")
-            .on_hover_text("What feeds this bus is placed in the room; its effects run on every speaker, and its speaker bed goes on to the master's. A plain stereo bus outside 3D Space.")
+            .checkbox(&mut room, tr("3D Bus"))
+            .on_hover_text(tr("What feeds this bus is placed in the room; its effects run on every speaker, and its speaker bed goes on to the master's. A plain stereo bus outside 3D Space."))
             .changed()
         {
             st.session.tracks[ti].spatial.room = room;
@@ -688,7 +689,9 @@ pub fn spot_controls(ui: &mut egui::Ui, st: &mut State, ti: usize) {
             return;
         }
         if room {
-            ui.label(RichText::new("A 3D Bus is not placed itself: its inputs are.").size(10.0));
+            ui.label(
+                RichText::new(tr("A 3D Bus is not placed itself: its inputs are.")).size(10.0),
+            );
             return;
         }
     }
@@ -703,43 +706,45 @@ pub fn spot_controls(ui: &mut egui::Ui, st: &mut State, ti: usize) {
             .add(
                 Slider::new(&mut height, -100.0..=100.0)
                     .suffix("%")
-                    .text("Height"),
+                    .text(tr("Height")),
             )
-            .on_hover_text("Ear level 0, ceiling 100%, below ear level down to -100%")
+            .on_hover_text(tr(
+                "Ear level 0, ceiling 100%, below ear level down to -100%",
+            ))
             .changed()
         {
             p.z = height / 100.0;
             ch = true;
         }
         ch |= ui
-            .add(Slider::new(&mut p.size, 0.0..=1.0).text("Size"))
-            .on_hover_text("0 is a point; 1 fills the room")
+            .add(Slider::new(&mut p.size, 0.0..=1.0).text(tr("Size")))
+            .on_hover_text(tr("0 is a point; 1 fills the room"))
             .changed();
         ch |= ui
-            .add(Slider::new(&mut p.spread, 0.0..=1.0).text("Spread"))
-            .on_hover_text("How much is spread through the room as a diffuse field")
+            .add(Slider::new(&mut p.spread, 0.0..=1.0).text(tr("Spread")))
+            .on_hover_text(tr("How much is spread through the room as a diffuse field"))
             .changed();
         if stereo {
             ch |= ui
-                .add(Slider::new(&mut p.width, 0.0..=1.0).text("Width"))
-                .on_hover_text("How far each side sits from the spot")
+                .add(Slider::new(&mut p.width, 0.0..=1.0).text(tr("Width")))
+                .on_hover_text(tr("How far each side sits from the spot"))
                 .changed();
             ch |= ui
                 .add(
                     Slider::new(&mut p.rotation, -180.0..=180.0)
                         .suffix("°")
-                        .text("Rotation"),
+                        .text(tr("Rotation")),
                 )
-                .on_hover_text(
+                .on_hover_text(tr(
                     "Turns the pair, clockwise seen from above (90 puts the left side in front)",
-                )
+                ))
                 .changed();
             ch |= ui
-                .add(Slider::new(&mut p.spatialize, 0.0..=1.0).text("Spatialize"))
-                .on_hover_text("How much of the pair opens out into the room")
+                .add(Slider::new(&mut p.spatialize, 0.0..=1.0).text(tr("Spatialize")))
+                .on_hover_text(tr("How much of the pair opens out into the room"))
                 .changed();
             let mode = p.spatialize_mode;
-            egui::ComboBox::from_label("Method")
+            egui::ComboBox::new("Method", tr("Method"))
                 .selected_text(mode.label())
                 .show_ui(ui, |ui| {
                     for m in SpatializeMode::ALL {
@@ -768,11 +773,11 @@ pub fn spot_controls(ui: &mut egui::Ui, st: &mut State, ti: usize) {
             .add(
                 Slider::new(&mut db, -60.0..=0.0)
                     .suffix(" dB")
-                    .text("LFE send"),
+                    .text(tr("LFE send")),
             )
-            .on_hover_text(
+            .on_hover_text(tr(
                 "Also feeds the low-frequency channel (low-passed at 120 Hz). Far left is off",
-            )
+            ))
             .changed()
         {
             p.lfe = if db <= -59.95 {
@@ -783,14 +788,14 @@ pub fn spot_controls(ui: &mut egui::Ui, st: &mut State, ti: usize) {
             ch = true;
         }
         ch |= ui
-            .add(Slider::new(&mut p.x, -1.0..=1.0).text("Left / right"))
+            .add(Slider::new(&mut p.x, -1.0..=1.0).text(tr("Left / right")))
             .changed();
         ch |= ui
-            .add(Slider::new(&mut p.y, -1.0..=1.0).text("Back / front"))
+            .add(Slider::new(&mut p.y, -1.0..=1.0).text(tr("Back / front")))
             .changed();
         if ui
-            .button("Back to Front Center")
-            .on_hover_text("Front centre at ear level")
+            .button(tr("Back to Front Center"))
+            .on_hover_text(tr("Front centre at ear level"))
             .clicked()
         {
             let d = SpacePos::default();
@@ -802,8 +807,10 @@ pub fn spot_controls(ui: &mut egui::Ui, st: &mut State, ti: usize) {
     }
     if automated {
         ui.label(
-            RichText::new("Some settings are automated: those follow their lanes in playback.")
-                .size(10.0),
+            RichText::new(tr(
+                "Some settings are automated: those follow their lanes in playback.",
+            ))
+            .size(10.0),
         );
     }
     if rebuild {

@@ -185,7 +185,10 @@ pub fn panel(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 stage(ui, fx, &th, vec2(stage_w, stage_h), extract, pan, phase);
                 ui.add_space(GAP_S);
-                for (key, name) in [("center", "Center"), ("side", "Side")] {
+                for (key, name) in [
+                    ("center", crate::i18n::mark("Center")),
+                    ("side", crate::i18n::mark("Side")),
+                ] {
                     ui.allocate_ui_with_layout(
                         vec2(FADER_W, stage_h),
                         egui::Layout::top_down(egui::Align::Center),
@@ -200,7 +203,13 @@ pub fn panel(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
             let mut tab: usize = ui.ctx().data(|d| d.get_temp(tab_id)).unwrap_or(0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                for (k, name) in ["Extraction", "Discrimination"].into_iter().enumerate() {
+                for (k, name) in [
+                    crate::i18n::mark("Extraction"),
+                    crate::i18n::mark("Discrimination"),
+                ]
+                .into_iter()
+                .enumerate()
+                {
                     if space::key(ui, &th, name, tab == k, true).clicked() {
                         tab = k;
                     }
@@ -223,11 +232,11 @@ pub fn panel(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
             }
 
             // Advanced: the FFT size.
-            egui::CollapsingHeader::new(RichText::new("Advanced").size(11.0).color(ca(th.text, 180)))
+            egui::CollapsingHeader::new(RichText::new(crate::i18n::tr("Advanced")).size(11.0).color(ca(th.text, 180)))
                 .id_salt(fx.uid.with("cce-advanced"))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("FFT size").size(11.0).color(ca(th.text, 190)));
+                        ui.label(RichText::new(crate::i18n::tr("FFT size")).size(11.0).color(ca(th.text, 190)));
                         if let Some(ctl) = fx.ctl("fft").cloned() {
                             let cur = index(fx, "fft", ctl.choices.len().max(1));
                             let mut pick = cur;
@@ -527,7 +536,7 @@ fn fader(ui: &mut egui::Ui, fx: &mut Fx, th: &Theme, key: &str, name: &str, h: f
         c(th.accent)
     };
     ui.label(
-        RichText::new(format!("{name}: {text}"))
+        RichText::new(format!("{}: {text}", crate::i18n::tr(name)))
             .size(10.0)
             .color(col),
     );
@@ -542,7 +551,11 @@ fn field(ui: &mut egui::Ui, fx: &mut Fx, th: &Theme, key: &str, label: &str, ena
     ui.add_enabled_ui(enabled, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            ui.label(RichText::new(label).size(11.0).color(ca(th.text, 190)));
+            ui.label(
+                RichText::new(crate::i18n::tr(label))
+                    .size(11.0)
+                    .color(ca(th.text, 190)),
+            );
             let mut v = fx.get(key);
             let unit = ctl.unit.clone();
             let fmt = move |v: f64| {
@@ -571,7 +584,11 @@ fn field(ui: &mut egui::Ui, fx: &mut Fx, th: &Theme, key: &str, label: &str, ena
 }
 
 fn line_name(ui: &mut egui::Ui, th: &Theme, name: &str) {
-    ui.label(RichText::new(name).size(11.0).color(ca(th.text, 180)));
+    ui.label(
+        RichText::new(crate::i18n::tr(name))
+            .size(11.0)
+            .color(ca(th.text, 180)),
+    );
 }
 
 fn extraction(ui: &mut egui::Ui, fx: &mut Fx, th: &Theme, extract: usize, range: usize) {
@@ -615,11 +632,11 @@ fn extraction(ui: &mut egui::Ui, fx: &mut Fx, th: &Theme, extract: usize, range:
 
 fn discrimination(ui: &mut egui::Ui, fx: &mut Fx, th: &Theme, w: f32) {
     const KNOBS: [(&str, &str); 5] = [
-        ("bleed", "Crossover bleed"),
-        ("phase_disc", "Phase"),
-        ("amp_disc", "Amplitude"),
-        ("amp_band", "Amp. bandwidth"),
-        ("decay", "Spectral decay"),
+        ("bleed", crate::i18n::mark("Crossover bleed")),
+        ("phase_disc", crate::i18n::mark("Phase")),
+        ("amp_disc", crate::i18n::mark("Amplitude")),
+        ("amp_band", crate::i18n::mark("Amp. bandwidth")),
+        ("decay", crate::i18n::mark("Spectral decay")),
     ];
     layout::cells(ui, w, KNOBS.len(), |ui, i| {
         let (key, name) = KNOBS[i];

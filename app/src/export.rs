@@ -18,6 +18,7 @@ use af2_io::export::{
 use egui::RichText;
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::{mark, tr};
 use crate::state::{data_dir, DocId, Mode, State};
 
 /// The settings one format remembers.
@@ -117,8 +118,10 @@ impl ExportPrefs {
         // Tests run side by side: each test thread keeps its own copy, so
         // one test saving never changes what another reads back.
         #[cfg(test)]
-        let name = format!("{:?}-{name}", std::thread::current().id())
-            .replace(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '-', "");
+        let name = format!("{:?}-{name}", std::thread::current().id()).replace(
+            |c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '-',
+            "",
+        );
         data_dir().join(name)
     }
 
@@ -375,7 +378,7 @@ pub fn export_sesx(st: &mut State) {
 /// File > Save Audio As.
 pub fn open_save_as(st: &mut State) {
     let Some(d) = st.doc() else {
-        st.error("Open a file in the Waveform editor first.");
+        st.error(tr("Open a file in the Waveform editor first."));
         return;
     };
     let (id, name, folder) = (
@@ -421,11 +424,11 @@ pub fn shot_format(st: &mut State, c: Container) {
 /// open file, as a new file. The open file is left as it is.
 pub fn open_save_selection(st: &mut State) {
     let Some(d) = st.doc() else {
-        st.error("Open a file in the Waveform editor first.");
+        st.error(tr("Open a file in the Waveform editor first."));
         return;
     };
     let Some(sel) = d.sel.filter(|s| s.1 - s.0 > 1e-6) else {
-        st.error("Select the part to save first.");
+        st.error(tr("Select the part to save first."));
         return;
     };
     let r = d.frames_of(sel);
@@ -468,7 +471,7 @@ pub fn open_bed(st: &mut State) {
 
 pub fn open_stems(st: &mut State) {
     if stem_tracks(&st.session).is_empty() {
-        st.error("No unmuted track has clips to export.");
+        st.error(tr("No unmuted track has clips to export."));
         return;
     }
     let folder = st
@@ -788,7 +791,7 @@ pub fn spawn_archive(
 
 fn start_save_doc(st: &mut State, id: DocId, path: PathBuf, mut opts: Options) {
     if st.export.job.is_some() {
-        st.error("An export is still running.");
+        st.error(tr("An export is still running."));
         return;
     }
     let Some(d) = st.doc_by_id(id) else { return };
@@ -850,12 +853,14 @@ fn start_save_doc(st: &mut State, id: DocId, path: PathBuf, mut opts: Options) {
 /// markers inside them; the open file and its name stay as they are.
 fn start_save_part(st: &mut State, id: DocId, r: Range, path: PathBuf, mut opts: Options) {
     if st.export.job.is_some() {
-        st.error("An export is still running.");
+        st.error(tr("An export is still running."));
         return;
     }
     let Some(d) = st.doc_by_id(id) else { return };
     if d.path.as_deref() == Some(path.as_path()) {
-        st.error("Save Selection As will not write over the open file. Pick another name.");
+        st.error(tr(
+            "Save Selection As will not write over the open file. Pick another name.",
+        ));
         return;
     }
     let r = r.clamp(d.buf.frames());
@@ -908,18 +913,18 @@ fn start_save_part(st: &mut State, id: DocId, r: Range, path: PathBuf, mut opts:
 /// selection or the whole session, onto a new track.
 pub fn bounce_track(st: &mut State) {
     if st.export.job.is_some() {
-        st.error("An export is still running.");
+        st.error(tr("An export is still running."));
         return;
     }
     let Some(ti) = st
         .selected_track
         .and_then(|id| st.session.tracks.iter().position(|t| t.id == id))
     else {
-        st.error("Select a track to bounce.");
+        st.error(tr("Select a track to bounce."));
         return;
     };
     if !has_clips(&st.session.tracks[ti]) {
-        st.error("The selected track has no clips.");
+        st.error(tr("The selected track has no clips."));
         return;
     }
     let (from, to) = st
@@ -1010,7 +1015,7 @@ fn start(st: &mut State, paths: Vec<PathBuf>) {
                 (from, to)
             };
             if to - from <= 0.0 {
-                st.error("There is nothing to mix in that range.");
+                st.error(tr("There is nothing to mix in that range."));
                 return;
             }
             let mut opts = opts;
@@ -1127,7 +1132,7 @@ pub fn poll(st: &mut State, ctx: &egui::Context) {
         Ok(d) => d,
         Err(e) => {
             if e == "Cancelled." {
-                st.toast("Export cancelled");
+                st.toast(tr("Export cancelled"));
             } else {
                 st.error(e);
             }
@@ -1244,11 +1249,11 @@ pub fn poll(st: &mut State, ctx: &egui::Context) {
 
 fn title(p: Purpose) -> &'static str {
     match p {
-        Purpose::SaveDoc(_) => "Save Audio As",
-        Purpose::SaveSelection(..) => "Save Selection As",
-        Purpose::Mixdown => "Export Multitrack Mixdown",
-        Purpose::Bed => "Export 3D Speaker Bed",
-        Purpose::Stems => "Export Track Stems",
+        Purpose::SaveDoc(_) => mark("Save Audio As"),
+        Purpose::SaveSelection(..) => mark("Save Selection As"),
+        Purpose::Mixdown => mark("Export Multitrack Mixdown"),
+        Purpose::Bed => mark("Export 3D Speaker Bed"),
+        Purpose::Stems => mark("Export Track Stems"),
     }
 }
 
@@ -1333,7 +1338,7 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
         .show(ctx, |ui| {
             ui.label(&job.label);
             ui.add(egui::ProgressBar::new(frac.min(1.0)).show_percentage());
-            cancel = ui.button("Cancel").clicked();
+            cancel = ui.button(tr("Cancel")).clicked();
         });
         if cancel {
             job.cancel.store(true, Ordering::Relaxed);
@@ -1373,7 +1378,7 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
             .and_then(Path::parent)
             .map(Path::to_path_buf),
     };
-    crate::ui::popup(ctx, egui::Id::new(("af2-popup", "export.rs", 1)), title(purpose))
+    crate::ui::popup(ctx, egui::Id::new(("af2-popup", "export.rs", 1)), tr(title(purpose)))
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
@@ -1384,11 +1389,11 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
                 .spacing([12.0, 6.0])
                 .show(ui, |ui| {
                     if purpose == Purpose::Stems {
-                        ui.label("Names");
+                        ui.label(tr("Names"));
                         ui.label(ex::stem_file_name(&session_name, 1, "Track", prefs.container));
                         ui.end_row();
                     } else {
-                        ui.label("File name");
+                        ui.label(tr("File name"));
                         let r = ui.add(egui::TextEdit::singleline(&mut ex_ui.name).desired_width(260.0));
                         if r.changed() {
                             // Typing ".flac" or ".wav" picks the format.
@@ -1398,7 +1403,7 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
                         }
                         ui.end_row();
                     }
-                    ui.label("Location");
+                    ui.label(tr("Location"));
                     ui.horizontal(|ui| {
                         // The folder, and the ones saved or exported to lately.
                         let shown = ex_ui.folder.display().to_string();
@@ -1422,7 +1427,7 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
                             })
                             .response
                             .on_hover_text(&shown);
-                        if ui.button("Browse...").clicked() {
+                        if ui.button(tr("Browse...")).clicked() {
                             if purpose == Purpose::Stems {
                                 if let Some(d) = crate::file_dialog::FileDialog::new()
                                     .set_directory(&ex_ui.folder)
@@ -1450,7 +1455,7 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
                     });
                     ui.end_row();
 
-                    ui.label("Format");
+                    ui.label(tr("Format"));
                     let before = prefs.container;
                     egui::ComboBox::from_id_salt("export-format")
                         .selected_text(prefs.container.label())
@@ -1458,7 +1463,7 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
                             for c in Container::ALL {
                                 let r = ui.selectable_value(&mut prefs.container, c, c.label());
                                 if c == Container::Mp3 {
-                                    r.on_hover_text("Lossy, made with the LAME encoder. Keep a WAV or FLAC master.");
+                                    r.on_hover_text(tr("Lossy, made with the LAME encoder. Keep a WAV or FLAC master."));
                                 }
                             }
                         });
@@ -1471,16 +1476,16 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
                     }
 
                     if purpose == Purpose::Mixdown {
-                        ui.label("Mix");
+                        ui.label(tr("Mix"));
                         ui.vertical(|ui| {
-                            ui.radio_value(&mut prefs.range, MixRange::Session, "Whole session");
+                            ui.radio_value(&mut prefs.range, MixRange::Session, tr("Whole session"));
                             ui.add_enabled_ui(has_sel, |ui| {
-                                ui.radio_value(&mut prefs.range, MixRange::Selection, "Time selection")
-                                    .on_disabled_hover_text("Make a time selection first");
+                                ui.radio_value(&mut prefs.range, MixRange::Selection, tr("Time selection"))
+                                    .on_disabled_hover_text(tr("Make a time selection first"));
                             });
                             ui.add_enabled_ui(has_clip, |ui| {
-                                ui.radio_value(&mut prefs.range, MixRange::SelectedClips, "Selected clips")
-                                    .on_disabled_hover_text("Select a clip first");
+                                ui.radio_value(&mut prefs.range, MixRange::SelectedClips, tr("Selected clips"))
+                                    .on_disabled_hover_text(tr("Select a clip first"));
                             });
                         });
                         ui.end_row();
@@ -1494,7 +1499,7 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
                     if !rates.contains(&f.rate) {
                         f.rate = None;
                     }
-                    ui.label("Sample rate");
+                    ui.label(tr("Sample rate"));
                     let r = egui::ComboBox::from_id_salt("export-rate")
                         .selected_text(rate_label(f.rate))
                         .show_ui(ui, |ui| {
@@ -1504,10 +1509,10 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
                         })
                         .response;
                     if mp3 {
-                        r.on_hover_text("MP3 holds up to 48 kHz: Keep converts higher rates to 44.1 or 48 kHz.");
+                        r.on_hover_text(tr("MP3 holds up to 48 kHz: Keep converts higher rates to 44.1 or 48 kHz."));
                     }
                     ui.end_row();
-                    ui.label("Channels");
+                    ui.label(tr("Channels"));
                     egui::ComboBox::from_id_salt("export-ch")
                         .selected_text(f.channels.label())
                         .show_ui(ui, |ui| {
@@ -1522,7 +1527,7 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
                     if mp3 {
                         // Lossy: a bitrate, not a bit depth (and no dither).
                         let m = &mut f.mp3;
-                        ui.label("Mode");
+                        ui.label(tr("Mode"));
                         egui::ComboBox::from_id_salt("export-mp3-mode")
                             .selected_text(m.mode.label())
                             .show_ui(ui, |ui| {
@@ -1536,7 +1541,7 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
                                 if !ex::mp3::CBR_KBPS.contains(&m.kbps) {
                                     m.kbps = 320;
                                 }
-                                ui.label("Bitrate");
+                                ui.label(tr("Bitrate"));
                                 egui::ComboBox::from_id_salt("export-mp3-kbps")
                                     .selected_text(format!("{} kbps", m.kbps))
                                     .show_ui(ui, |ui| {
@@ -1547,17 +1552,17 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
                                 ui.end_row();
                             }
                             ex::mp3::Mp3Mode::Vbr => {
-                                ui.label("Quality");
+                                ui.label(tr("Quality"));
                                 ui.horizontal(|ui| {
                                     ui.add(crate::widgets::Slider::new(&mut m.vbr_quality, 0..=9).show_value(false))
-                                        .on_hover_text("V0 is the best and largest, V9 the smallest; V2 is near transparent for most music");
+                                        .on_hover_text(tr("V0 is the best and largest, V9 the smallest; V2 is near transparent for most music"));
                                     ui.label(format!("V{}", m.vbr_quality));
                                 });
                                 ui.end_row();
                             }
                         }
                     } else {
-                        ui.label("Bit depth");
+                        ui.label(tr("Bit depth"));
                         egui::ComboBox::from_id_salt("export-bits")
                             .selected_text(f.format.label())
                             .show_ui(ui, |ui| {
@@ -1566,19 +1571,19 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
                                 }
                             });
                         ui.end_row();
-                        ui.label("Dither");
+                        ui.label(tr("Dither"));
                         ui.add_enabled(f.format.is_int(), egui::Checkbox::new(&mut f.dither, "Triangular (TPDF)"))
-                            .on_disabled_hover_text("Float files need no dither");
+                            .on_disabled_hover_text(tr("Float files need no dither"));
                         ui.end_row();
                     }
                     if container == Container::Flac {
-                        ui.label("Compression");
+                        ui.label(tr("Compression"));
                         ui.add(crate::widgets::Slider::new(&mut f.flac_level, 0..=8))
-                            .on_hover_text("0 is fastest, 8 smallest; every level is lossless");
+                            .on_hover_text(tr("0 is fastest, 8 smallest; every level is lossless"));
                         ui.end_row();
                     }
 
-                    ui.label("Loudness");
+                    ui.label(tr("Loudness"));
                     ui.vertical(|ui| {
                         let label = |l: Loudness| match l {
                             Loudness::Off => "Off".to_string(),
@@ -1591,12 +1596,12 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
                             .selected_text(label(prefs.loudness))
                             .width(240.0)
                             .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut prefs.loudness, Loudness::Off, "Off");
+                                ui.selectable_value(&mut prefs.loudness, Loudness::Off, tr("Off"));
                                 for i in 0..ex::LOUDNESS_PRESETS.len() {
                                     let l = Loudness::Preset(i);
                                     ui.selectable_value(&mut prefs.loudness, l, label(l));
                                 }
-                                ui.selectable_value(&mut prefs.loudness, Loudness::Custom, "Custom");
+                                ui.selectable_value(&mut prefs.loudness, Loudness::Custom, tr("Custom"));
                             });
                         if prefs.loudness == Loudness::Custom {
                             ui.horizontal(|ui| {
@@ -1672,8 +1677,8 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
                 };
                 ui.label(RichText::new(what).strong());
                 ui.horizontal(|ui| {
-                    replace = ui.button("Replace").clicked();
-                    if ui.button("Cancel").clicked() {
+                    replace = ui.button(tr("Replace")).clicked();
+                    if ui.button(tr("Cancel")).clicked() {
                         ex_ui.confirm = None;
                     }
                 });
@@ -1681,7 +1686,7 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
                 ui.horizontal(|ui| {
                     let label = if matches!(purpose, Purpose::SaveDoc(_) | Purpose::SaveSelection(..)) { "Save" } else { "Export" };
                     go = ui.button(RichText::new(label).strong()).clicked();
-                    close = ui.button("Cancel").clicked();
+                    close = ui.button(tr("Cancel")).clicked();
                 });
             }
         });

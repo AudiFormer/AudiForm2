@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) The Audiform2 contributors.
 
-//! VST3 and VST 2 plug-in hosting for AudiForm 2.
+//! VST3, VST 2 and CLAP plug-in hosting for AudiForm 2.
 //!
 //! Plug-ins never run inside the app. Each runs in a host process (the
 //! app's own executable started again with `--plugin-host`), by default
@@ -16,6 +16,7 @@
 //! - [`live`]: plug-ins as effects in a chain, without ever blocking the
 //!   audio thread, and the pool of running plug-ins.
 
+pub mod clap;
 pub mod client;
 pub mod host;
 pub mod live;

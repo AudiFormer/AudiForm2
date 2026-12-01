@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 use egui::{pos2, Color32, Rect, RichText, Sense};
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::{mark, tr};
 use crate::state::{data_dir, State};
 use crate::theme::{c, Rgb};
 
@@ -250,11 +251,11 @@ pub enum Scheme {
 }
 
 pub const SCHEMES: [(Scheme, &str); 5] = [
-    (Scheme::Theme, "Theme colors"),
-    (Scheme::Rainbow, "Rainbow"),
-    (Scheme::Fire, "Fire"),
-    (Scheme::Ocean, "Ocean"),
-    (Scheme::Aurora, "Aurora"),
+    (Scheme::Theme, mark("Theme colors")),
+    (Scheme::Rainbow, mark("Rainbow")),
+    (Scheme::Fire, mark("Fire")),
+    (Scheme::Ocean, mark("Ocean")),
+    (Scheme::Aurora, mark("Aurora")),
 ];
 
 impl Scheme {
@@ -941,15 +942,15 @@ impl Look {
     }
     pub fn name(self) -> &'static str {
         match self {
-            Look::Lava => "Lava Lamp",
-            Look::Bars => "Bars",
-            Look::Waves => "Waves",
-            Look::Plasma => "Plasma",
-            Look::Ripples => "Ripples",
-            Look::Stars => "Starfield",
-            Look::Radial => "Radial",
-            Look::Dancer => "TV Dancer",
-            Look::Ragdoll => "Ragdoll",
+            Look::Lava => mark("Lava Lamp"),
+            Look::Bars => mark("Bars"),
+            Look::Waves => mark("Waves"),
+            Look::Plasma => mark("Plasma"),
+            Look::Ripples => mark("Ripples"),
+            Look::Stars => mark("Starfield"),
+            Look::Radial => mark("Radial"),
+            Look::Dancer => mark("TV Dancer"),
+            Look::Ragdoll => mark("Ragdoll"),
         }
     }
     /// The look with this id, or the first.
@@ -2038,18 +2039,18 @@ fn panel(ui: &mut egui::Ui, st: &mut State, v: &mut Visualizer) {
     let font = egui::TextStyle::Body.resolve(ui.style());
     let text_w = |ui: &egui::Ui, t: &str| {
         ui.fonts(|f| {
-            f.layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE)
+            f.layout_no_wrap(tr(t).to_string(), font.clone(), Color32::WHITE)
                 .size()
                 .x
         })
     };
     let gap = ui.spacing().item_spacing.x;
     let widths = [
-        text_w(ui, "Look") + gap + 110.0 + 24.0,
-        text_w(ui, "Colors") + gap + 110.0 + 24.0,
-        text_w(ui, "Reaction") + gap + 80.0 + 12.0,
-        text_w(ui, "Pictures a second") + gap + 48.0 + 24.0,
-        text_w(ui, "Change every 30 seconds") + 28.0,
+        text_w(ui, mark("Look")) + gap + 110.0 + 24.0,
+        text_w(ui, mark("Colors")) + gap + 110.0 + 24.0,
+        text_w(ui, mark("Reaction")) + gap + 80.0 + 12.0,
+        text_w(ui, mark("Pictures a second")) + gap + 48.0 + 24.0,
+        text_w(ui, mark("Change every 30 seconds")) + 28.0,
     ];
     let room = ui.available_width();
     let mut rows: Vec<Vec<usize>> = vec![Vec::new()];
@@ -2074,33 +2075,33 @@ fn panel(ui: &mut egui::Ui, st: &mut State, v: &mut Visualizer) {
                 }
                 match k {
                     0 => {
-                        ui.label(RichText::new("Look").color(dim));
+                        ui.label(RichText::new(tr("Look")).color(dim));
                         let cur = Look::by_id(&v.prefs.preset);
                         egui::ComboBox::from_id_salt("viz-look")
-                            .selected_text(cur.name())
+                            .selected_text(tr(cur.name()))
                             .width(110.0)
                             .show_ui(ui, |ui| {
                                 for l in LOOKS {
-                                    if ui.selectable_label(cur == l, l.name()).clicked() {
+                                    if ui.selectable_label(cur == l, tr(l.name())).clicked() {
                                         v.prefs.preset = l.id().to_string();
                                     }
                                 }
                             });
                     }
                     1 => {
-                        ui.label(RichText::new("Colors").color(dim));
+                        ui.label(RichText::new(tr("Colors")).color(dim));
                         egui::ComboBox::from_id_salt("viz-colors")
-                            .selected_text(v.prefs.scheme.label())
+                            .selected_text(tr(v.prefs.scheme.label()))
                             .width(110.0)
                             .show_ui(ui, |ui| {
                                 for (s, label) in SCHEMES {
-                                    ui.selectable_value(&mut v.prefs.scheme, s, label);
+                                    ui.selectable_value(&mut v.prefs.scheme, s, tr(label));
                                 }
                             });
                     }
                     2 => {
-                        ui.label(RichText::new("Reaction").color(dim))
-                            .on_hover_text("How strongly the picture reacts to the sound.");
+                        ui.label(RichText::new(tr("Reaction")).color(dim))
+                            .on_hover_text(tr("How strongly the picture reacts to the sound."));
                         ui.spacing_mut().slider_width = 80.0;
                         ui.add(
                             crate::widgets::Slider::new(&mut v.prefs.sens, 0.4..=2.5)
@@ -2109,8 +2110,8 @@ fn panel(ui: &mut egui::Ui, st: &mut State, v: &mut Visualizer) {
                         );
                     }
                     3 => {
-                        ui.label(RichText::new("Pictures a second").color(dim))
-                            .on_hover_text("15 and 30 are lighter on slower computers.");
+                        ui.label(RichText::new(tr("Pictures a second")).color(dim))
+                            .on_hover_text(tr("15 and 30 are lighter on slower computers."));
                         egui::ComboBox::from_id_salt("viz-fps")
                             .selected_text(v.prefs.fps.to_string())
                             .width(48.0)
@@ -2121,7 +2122,7 @@ fn panel(ui: &mut egui::Ui, st: &mut State, v: &mut Visualizer) {
                             });
                     }
                     _ => {
-                        ui.checkbox(&mut v.prefs.auto, "Change every 30 seconds");
+                        ui.checkbox(&mut v.prefs.auto, tr("Change every 30 seconds"));
                     }
                 }
             }

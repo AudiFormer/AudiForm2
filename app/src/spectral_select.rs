@@ -25,6 +25,7 @@ use af2_core::AudioBuffer;
 use af2_dsp::spectral_edit::{edit_channel, Action, Grid};
 use egui::{pos2, vec2, Align2, Color32, Pos2, Rect, Sense, Stroke};
 
+use crate::i18n::tr;
 use crate::state::{DocId, State, Tool, View};
 use crate::theme::ca;
 use crate::zoom::SpecView;
@@ -57,7 +58,14 @@ pub enum Region {
     /// A closed outline (even-odd fill).
     Lasso(Vec<SPoint>),
     /// A stroke of round dabs, radius `rt` seconds by `ru` axis units.
-    Brush { pts: Vec<SPoint>, rt: f64, ru: f64 },
+    /// `erase`: painted with Alt, it takes its area out of the shapes
+    /// drawn before it.
+    Brush {
+        pts: Vec<SPoint>,
+        rt: f64,
+        ru: f64,
+        erase: bool,
+    },
 }
 
 impl Region {
@@ -66,7 +74,7 @@ impl Region {
         let (pts, rt, ru): (Vec<SPoint>, f64, f64) = match self {
             Region::Box { a, b } => (vec![*a, *b], 0.0, 0.0),
             Region::Lasso(p) => (p.clone(), 0.0, 0.0),
-            Region::Brush { pts, rt, ru } => (pts.clone(), *rt, *ru),
+            Region::Brush { pts, rt, ru, .. } => (pts.clone(), *rt, *ru),
         };
         if pts.is_empty() {
             return None;
@@ -78,12 +86,17 @@ impl Region {
         Some((b.0 - rt, b.1 + rt, b.2 - ru, b.3 + ru))
     }
 
+    /// An Alt brush stroke, which takes away instead of adding.
+    pub fn erases(&self) -> bool {
+        matches!(self, Region::Brush { erase: true, .. })
+    }
+
     /// Whether the shape covers anything at all.
     fn usable(&self) -> bool {
         match self {
             Region::Box { a, b } => (a.t - b.t).abs() > 1e-9 && (a.u - b.u).abs() > 1e-9,
             Region::Lasso(p) => p.len() >= 3,
-            Region::Brush { pts, rt, ru } => !pts.is_empty() && *rt > 0.0 && *ru > 0.0,
+            Region::Brush { pts, rt, ru, .. } => !pts.is_empty() && *rt > 0.0 && *ru > 0.0,
         }
     }
 }
@@ -205,8 +218,15 @@ impl SpecSel {
     pub fn bounds(&self) -> Option<(f64, f64, f64, f64)> {
         self.regions
             .iter()
+            .filter(|r| !r.erases())
             .filter_map(Region::bounds)
             .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1), a.2.min(b.2), a.3.max(b.3)))
+    }
+
+    /// Whether any shape adds to the selection (erase strokes alone
+    /// select nothing).
+    pub fn adds_anything(&self) -> bool {
+        self.regions.iter().any(|r| !r.erases() && r.usable())
     }
 }
 
@@ -238,7 +258,7 @@ fn row_intervals(r: &Region, u: f64, out: &mut Vec<(f64, f64)>) {
                 out.push((w[0], w[1]));
             }
         }
-        Region::Brush { pts, rt, ru } => {
+        Region::Brush { pts, rt, ru, .. } => {
             if *rt <= 0.0 || *ru <= 0.0 {
                 return;
             }
@@ -316,25 +336,28 @@ pub fn rasterise(regions: &[Region], times: &[f64], us: &[f64]) -> Vec<f32> {
     };
     let mut iv = Vec::new();
     for (row, &u) in us.iter().enumerate() {
-        iv.clear();
+        // In drawing order, so an erase stroke takes away only what was
+        // drawn before it.
         for r in regions {
+            iv.clear();
             row_intervals(r, u, &mut iv);
-        }
-        let line = &mut out[row * cols..(row + 1) * cols];
-        for &(t0, t1) in &iv {
-            let i0 = times.partition_point(|&x| x < t0);
-            let i1 = times.partition_point(|&x| x <= t1);
-            if i0 < i1 {
-                line[i0..i1].iter_mut().for_each(|v| *v = 1.0);
-            } else if t1 >= times[0] - half && t0 <= times[cols - 1] + half {
-                let mid = (t0 + t1) / 2.0;
-                let i = times.partition_point(|&x| x < mid).min(cols - 1);
-                let j = if i > 0 && (times[i - 1] - mid).abs() < (times[i] - mid).abs() {
-                    i - 1
-                } else {
-                    i
-                };
-                line[j] = 1.0;
+            let set = if r.erases() { 0.0 } else { 1.0 };
+            let line = &mut out[row * cols..(row + 1) * cols];
+            for &(t0, t1) in &iv {
+                let i0 = times.partition_point(|&x| x < t0);
+                let i1 = times.partition_point(|&x| x <= t1);
+                if i0 < i1 {
+                    line[i0..i1].iter_mut().for_each(|v| *v = set);
+                } else if t1 >= times[0] - half && t0 <= times[cols - 1] + half {
+                    let mid = (t0 + t1) / 2.0;
+                    let i = times.partition_point(|&x| x < mid).min(cols - 1);
+                    let j = if i > 0 && (times[i - 1] - mid).abs() < (times[i] - mid).abs() {
+                        i - 1
+                    } else {
+                        i
+                    };
+                    line[j] = set;
+                }
             }
         }
     }
@@ -536,7 +559,8 @@ fn harmonic_shift(r: &Region, from: f64, to: f64) -> Region {
     match r {
         Region::Box { a, b } => Region::Box { a: mv(a), b: mv(b) },
         Region::Lasso(v) => Region::Lasso(v.iter().map(mv).collect()),
-        Region::Brush { pts, rt, ru } => Region::Brush {
+        Region::Brush { pts, rt, ru, erase } => Region::Brush {
+            erase: *erase,
             pts: pts.iter().map(mv).collect(),
             rt: *rt,
             // The same height in Hz around each dab's new place.
@@ -718,7 +742,8 @@ fn stretched(m: &Mapper, rz: &Resize, pp: Pos2) -> Vec<Region> {
                 b: map(b),
             },
             Region::Lasso(v) => Region::Lasso(v.iter().map(map).collect()),
-            Region::Brush { pts, rt, ru } => Region::Brush {
+            Region::Brush { pts, rt, ru, erase } => Region::Brush {
+                erase: *erase,
                 pts: pts.iter().map(map).collect(),
                 rt: (rt * st).max(1e-6),
                 ru: (ru * sf).max(1e-4),
@@ -742,8 +767,14 @@ pub fn overlay(ui: &mut egui::Ui, st: &mut State, sa: Rect) -> Option<egui::Resp
     let m = mapper(st, sa)?;
     let shift = ui.input(|i| i.modifiers.shift);
     let tool = st.tool;
+    // Alt with the brush paints the selection away.
+    let erase = tool == Tool::BrushSelect && ui.input(|i| i.modifiers.alt);
     let brush_r = st.brush_px / 2.0;
-    let can_stretch = tool != Tool::SpotRepair && !shift;
+    let can_stretch = tool != Tool::SpotRepair && !shift && !erase;
+    // Shapes stop at the frequency scale: an edge under it could not be
+    // grabbed again (the scale takes the pointer there).
+    let plot_right = sa.right() - SCALE_W - 1.0;
+    let inside = |p: Pos2| pos2(p.x.min(plot_right), p.y);
     let edge_at = |pp: Pos2| {
         Some(pp)
             .filter(|_| can_stretch)
@@ -775,7 +806,7 @@ pub fn overlay(ui: &mut egui::Ui, st: &mut State, sa: Rect) -> Option<egui::Resp
     }
     if let Some(rz) = &stretching {
         if let Some(pp) = resp.interact_pointer_pos().filter(|_| resp.dragged()) {
-            let regions = stretched(&m, rz, pp);
+            let regions = stretched(&m, rz, inside(pp));
             if let Some(d) = st.doc_mut() {
                 d.spec_sel.regions = regions;
                 d.spec_sel.bump();
@@ -792,6 +823,7 @@ pub fn overlay(ui: &mut egui::Ui, st: &mut State, sa: Rect) -> Option<egui::Resp
             .filter(|p| sa.contains(*p))
             .or(resp.interact_pointer_pos())
         {
+            let pp = inside(pp);
             let k = m.band_of(pp.y);
             let p = m.point(k, pp);
             let region = match tool {
@@ -803,11 +835,12 @@ pub fn overlay(ui: &mut egui::Ui, st: &mut State, sa: Rect) -> Option<egui::Resp
                         pts: vec![p],
                         rt,
                         ru,
+                        erase,
                     }
                 }
             };
             let d = st.doc_mut().unwrap();
-            if tool == Tool::SpotRepair || !shift {
+            if tool == Tool::SpotRepair || (!shift && !erase) {
                 d.spec_sel.clear();
             }
             d.spec_sel.push(region);
@@ -833,7 +866,7 @@ pub fn overlay(ui: &mut egui::Ui, st: &mut State, sa: Rect) -> Option<egui::Resp
         }
     }
     let drag: Option<Drag> = ui.data(|x| x.get_temp(drag_id()));
-    if let (Some(mut g), Some(pp)) = (drag, resp.interact_pointer_pos()) {
+    if let (Some(mut g), Some(pp)) = (drag, resp.interact_pointer_pos().map(inside)) {
         if resp.dragged() {
             let p = m.point(g.band, pp);
             let spacing = match g.tool {
@@ -878,6 +911,10 @@ pub fn overlay(ui: &mut egui::Ui, st: &mut State, sa: Rect) -> Option<egui::Resp
                 d.spec_sel.truncate(g.base);
             } else {
                 d.spec_sel.finish(g.base, g.harmonics);
+            }
+            if !d.spec_sel.adds_anything() {
+                // Erased to nothing (or only erase strokes): no selection.
+                d.spec_sel.clear();
             }
             if g.tool == Tool::SpotRepair && !d.spec_sel.is_empty() {
                 run(st, Action::Repair, "Spot Repair", true);
@@ -999,11 +1036,18 @@ pub fn draw(ui: &egui::Ui, st: &State, sa: Rect, p: &egui::Painter) {
     if matches!(st.tool, Tool::BrushSelect | Tool::SpotRepair) {
         if let Some(hp) = ui.ctx().pointer_hover_pos() {
             if sa.contains(hp) && hp.x < sa.right() - SCALE_W {
-                p.circle_stroke(
-                    hp,
-                    st.brush_px / 2.0,
-                    Stroke::new(1.0_f32, ca(th.selection, 220)),
-                );
+                // Alt (erase): the outline in the second accent, with a
+                // minus sign in it.
+                let erasing = st.tool == Tool::BrushSelect && ui.input(|i| i.modifiers.alt);
+                let col = if erasing { th.accent_alt } else { th.selection };
+                p.circle_stroke(hp, st.brush_px / 2.0, Stroke::new(1.0_f32, ca(col, 220)));
+                if erasing {
+                    let r = st.brush_px / 4.0;
+                    p.line_segment(
+                        [hp - vec2(r, 0.0), hp + vec2(r, 0.0)],
+                        Stroke::new(1.0_f32, ca(col, 220)),
+                    );
+                }
             }
         }
     }
@@ -1154,8 +1198,8 @@ pub fn action_bar(ui: &egui::Ui, st: &mut State, sa: Rect) {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     if ui
-                        .add(egui::Button::new("▶ Play").small())
-                        .on_hover_text("Play Selected Area: just these sounds, from the selection's start to its end")
+                        .add(egui::Button::new(tr("▶ Play")).small())
+                        .on_hover_text(tr("Play Selected Area: just these sounds, from the selection's start to its end"))
                         .clicked()
                     {
                         play_now = true;
@@ -1171,7 +1215,7 @@ pub fn action_bar(ui: &egui::Ui, st: &mut State, sa: Rect) {
                     }
                     if ui
                         .add(egui::Button::new("✕").small())
-                        .on_hover_text("Clear the spectral selection")
+                        .on_hover_text(tr("Clear the spectral selection"))
                         .clicked()
                     {
                         clear = true;
@@ -1220,12 +1264,28 @@ const ACTIONS: [(&str, &str, Action, &str); 4] = [
     ),
 ];
 
+/// The Delete key with a spectral selection: Remove Selected Area, as
+/// the bar's Remove button. False when there is no spectral selection
+/// (Delete then does its usual job).
+pub fn delete_key(st: &mut State) -> bool {
+    let has = st.mode == crate::state::Mode::Waveform
+        && st.doc().is_some_and(|d| !d.spec_sel.is_empty());
+    if !has {
+        return false;
+    }
+    if st.spectral_job.is_none() {
+        let (_, _, act, name) = ACTIONS[2];
+        run(st, act, name, false);
+    }
+    true
+}
+
 /// Effects > Spectrum.
 pub fn effects_submenu(ui: &mut egui::Ui, st: &mut State) {
     let has = st.doc().is_some_and(|d| !d.spec_sel.is_empty()) && st.spectral_job.is_none();
     let why = "Make a spectral selection first (Box, Lasso or Brush Select)";
     if ui
-        .add_enabled(has, egui::Button::new("Play Selected Area"))
+        .add_enabled(has, egui::Button::new(tr("Play Selected Area")))
         .on_disabled_hover_text(why)
         .clicked()
     {
@@ -1245,8 +1305,13 @@ pub fn effects_submenu(ui: &mut egui::Ui, st: &mut State) {
     }
     ui.separator();
     if ui
-        .add_enabled(st.doc().is_some(), egui::Button::new("Spot Repair Tool"))
-        .on_hover_text("Paint over a sound in the spectrum; it is repaired when you let go")
+        .add_enabled(
+            st.doc().is_some(),
+            egui::Button::new(tr("Spot Repair Tool")),
+        )
+        .on_hover_text(tr(
+            "Paint over a sound in the spectrum; it is repaired when you let go",
+        ))
         .clicked()
     {
         st.choose_tool(Tool::SpotRepair);
@@ -1259,12 +1324,18 @@ pub fn effects_submenu(ui: &mut egui::Ui, st: &mut State) {
 /// Spectrogram Colors, for the spectrum's right-click menu: the theme's
 /// gradient, or two colours blended around the colour wheel.
 pub fn colors_menu(ui: &mut egui::Ui, st: &mut State) {
-    ui.menu_button("Spectrogram Colors", |ui| {
-        if ui.radio(st.spec_colors.is_none(), "Theme Colors").clicked() {
+    ui.menu_button(tr("Spectrogram Colors"), |ui| {
+        if ui
+            .radio(st.spec_colors.is_none(), tr("Theme Colors"))
+            .clicked()
+        {
             st.spec_colors = None;
         }
         if ui
-            .radio(st.spec_colors.is_some(), "Two Colors (around the wheel)")
+            .radio(
+                st.spec_colors.is_some(),
+                tr("Two Colors (around the wheel)"),
+            )
             .clicked()
             && st.spec_colors.is_none()
         {
@@ -1273,16 +1344,16 @@ pub fn colors_menu(ui: &mut egui::Ui, st: &mut State) {
         if let Some(pair) = &mut st.spec_colors {
             ui.horizontal(|ui| {
                 ui.color_edit_button_srgb(&mut pair[0]);
-                ui.label("Quiet");
+                ui.label(tr("Quiet"));
             });
             ui.horizontal(|ui| {
                 ui.color_edit_button_srgb(&mut pair[1]);
-                ui.label("Loud");
+                ui.label(tr("Loud"));
             });
-            if ui.button("Swap").clicked() {
+            if ui.button(tr("Swap")).clicked() {
                 pair.swap(0, 1);
             }
-            if ui.button("Theme Defaults").clicked() {
+            if ui.button(tr("Theme Defaults")).clicked() {
                 *pair = theme_pair(&st.theme);
             }
         }
@@ -1507,16 +1578,18 @@ pub fn process(
 /// result lands as one undoable edit named `label`.
 pub fn run(st: &mut State, action: Action, label: &str, clear_after: bool) {
     if st.spectral_job.is_some() {
-        st.error("A spectral edit is already running.");
+        st.error(tr("A spectral edit is already running."));
         return;
     }
     let fft = st.spec.fft.clamp(512, 8192);
     let Some(d) = st.doc() else {
-        st.error("Open a file in the Waveform editor first.");
+        st.error(tr("Open a file in the Waveform editor first."));
         return;
     };
     if d.spec_sel.is_empty() {
-        st.toast("Make a spectral selection first (Box, Lasso or Brush Select).");
+        st.toast(tr(
+            "Make a spectral selection first (Box, Lasso or Brush Select).",
+        ));
         return;
     }
     let regions = d.spec_sel.regions.clone();
@@ -1549,20 +1622,22 @@ pub fn poll(st: &mut State) {
         Err(TryRecvError::Empty) => return,
         Err(TryRecvError::Disconnected) => {
             st.spectral_job = None;
-            st.error("The spectral edit stopped unexpectedly.");
+            st.error(tr("The spectral edit stopped unexpectedly."));
             return;
         }
     };
     let job = st.spectral_job.take().unwrap();
     let Some(buf) = r else {
-        st.toast("Nothing in the spectral selection to change.");
+        st.toast(tr("Nothing in the spectral selection to change."));
         return;
     };
     let Some(d) = st.docs.iter_mut().find(|d| d.id == job.doc) else {
         return;
     };
     if d.version != job.version {
-        st.error("The file changed during the spectral edit, so it was not applied.");
+        st.error(tr(
+            "The file changed during the spectral edit, so it was not applied.",
+        ));
         return;
     }
     d.set_buffer_on(&job.label, buf);
@@ -1718,7 +1793,10 @@ mod tests {
             assert_rising(&t.name, &theme_ramp(&t.spectrum));
         }
         // Odd stops: one that dips in the middle, none at all.
-        assert_rising("dip", &theme_ramp(&[[10, 10, 40], [250, 250, 250], [60, 0, 60], [255, 200, 0]]));
+        assert_rising(
+            "dip",
+            &theme_ramp(&[[10, 10, 40], [250, 250, 250], [60, 0, 60], [255, 200, 0]]),
+        );
         assert_rising("none", &theme_ramp(&[]));
         // The suggested two colours start dark too.
         let [q, l] = theme_pair(pastel);
@@ -1992,6 +2070,7 @@ mod tests {
                 pts: vec![p(1.0, 5.0), p(8.0, 5.0)],
                 rt: 1.5,
                 ru: 1.5,
+                erase: false,
             }],
             &times,
             &us,
@@ -2004,6 +2083,7 @@ mod tests {
                 pts: vec![p(1.0, 1.0), p(8.0, 8.0)],
                 rt: 0.8,
                 ru: 0.8,
+                erase: false,
             }],
             &times,
             &us,
@@ -2206,6 +2286,73 @@ mod drag_tests {
         }
         frame(ctx, st, vec![press(to, false)]);
         frame(ctx, st, vec![]);
+    }
+
+    #[test]
+    fn alt_with_the_brush_paints_the_selection_away() {
+        let ctx = egui::Context::default();
+        let mut st = setup(HARM_OFF);
+        // A box first, then an Alt brush stroke through its middle.
+        drag(&ctx, &mut st, pos2(200.0, 560.0), pos2(600.0, 400.0));
+        st.tool = Tool::BrushSelect;
+        st.brush_px = 30.0;
+        let alt = egui::Modifiers { alt: true, ..Default::default() };
+        let ev = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: alt,
+        };
+        let (from, to) = (pos2(400.0, 580.0), pos2(400.0, 380.0));
+        let input = |events: Vec<Event>| egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 800.0))),
+            events,
+            modifiers: alt,
+            ..Default::default()
+        };
+        let mut run = |events: Vec<Event>| {
+            let _ = ctx.run(input(events), |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::none())
+                    .show(ctx, |ui| {
+                        overlay(ui, &mut st, SA);
+                    });
+            });
+        };
+        run(vec![Event::PointerMoved(from)]);
+        run(vec![ev(from, true)]);
+        for k in 1..=10 {
+            run(vec![Event::PointerMoved(from + (to - from) * (k as f32 / 10.0))]);
+        }
+        run(vec![ev(to, false)]);
+        run(vec![]);
+        let sel = &st.doc().unwrap().spec_sel;
+        assert_eq!(sel.regions.len(), 2, "the box stays, the stroke is added");
+        assert!(sel.regions[1].erases());
+        // The middle column is cleared, the sides stay selected.
+        let m = mapper(&st, SA).unwrap();
+        let u = m.point(0, pos2(400.0, 480.0)).u;
+        let times: Vec<f64> = [300.0, 400.0, 500.0]
+            .iter()
+            .map(|&x| m.point(0, pos2(x, 480.0)).t)
+            .collect();
+        let mask = rasterise(&sel.regions, &times, &[u]);
+        assert_eq!(mask, vec![1.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn erasing_everything_leaves_no_selection() {
+        let ctx = egui::Context::default();
+        let mut st = setup(HARM_OFF);
+        st.tool = Tool::BrushSelect;
+        st.doc_mut().unwrap().spec_sel.push(Region::Brush {
+            pts: vec![SPoint { t: 4.0, u: 7.0 }],
+            rt: 0.1,
+            ru: 0.1,
+            erase: true,
+        });
+        assert!(!st.doc().unwrap().spec_sel.adds_anything());
+        let _ = &ctx;
     }
 
     #[test]

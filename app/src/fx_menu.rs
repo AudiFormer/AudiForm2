@@ -19,8 +19,8 @@ pub enum Item {
     Spatialize,
     /// A Diagnostics scan, in the Diagnostics panel.
     Diagnose(crate::diagnostics::Kind),
-    /// A VST3 plug-in: (id, name). Only among Favorite Effects; the menu
-    /// lists plug-ins under VST 3.
+    /// A plug-in, VST3 or native: (id, name). Only among Favorite
+    /// Effects; the menu lists plug-ins under VST 3 and Native (Rust).
     Plugin(String, String),
 }
 
@@ -58,7 +58,7 @@ impl Item {
                 .find(|x| x.name() == k)
                 .map(Item::Diagnose);
         }
-        if key.starts_with(af2_vst3::PREFIX) {
+        if key.starts_with(af2_vst3::PREFIX) || af2_core::plugin::is_native(key) {
             return Some(Item::Plugin(key.to_string(), name.to_string()));
         }
         match key {
@@ -83,7 +83,6 @@ pub const CATEGORIES: [&str; 10] = [
 ];
 
 /// The effects with their own items at the top of the menu.
-#[cfg(test)]
 pub const TOP_LEVEL: [Effect; 4] = [
     Effect::Invert,
     Effect::Reverse,
@@ -204,6 +203,86 @@ pub fn categories() -> Vec<(&'static str, Vec<Item>)> {
     out
 }
 
+/// Whether an item can sit in a rack (run live). Stems, Spatialize, the
+/// Diagnostics scans and offline built-ins work on the selection only.
+pub fn runs_live(item: &Item) -> bool {
+    match item {
+        Item::Builtin(e) => e.realtime(),
+        Item::Fx(..) | Item::Plugin(..) => true,
+        Item::Stems | Item::Spatialize | Item::Diagnose(_) => false,
+    }
+}
+
+/// The one effect list, drawn the same in the Effects menu and in every
+/// Add Effect menu (rack, mixer strip, track header, Inspector): the
+/// categories, then CLAP, VST3 and VST2, then Native (Rust), then the
+/// Plug-In Manager. `live` is for a rack: what cannot run live stays in
+/// its place, greyed out, and the live built-ins the Effects menu keeps at
+/// its top level (Invert...) join Special.
+pub fn effect_list(ui: &mut egui::Ui, live: bool) -> Option<Item> {
+    use crate::i18n::tr;
+    let mut picked = None;
+    for (cat, mut items) in categories() {
+        if live && cat == "Special" {
+            items.extend(
+                TOP_LEVEL
+                    .iter()
+                    .filter(|e| e.realtime())
+                    .map(|e| Item::Builtin(*e)),
+            );
+        }
+        if items.is_empty() {
+            ui.add_enabled_ui(false, |ui| {
+                ui.menu_button(tr(cat), |_| {})
+                    .response
+                    .on_disabled_hover_text(tr("Nothing here yet"));
+            });
+            continue;
+        }
+        ui.menu_button(tr(cat), |ui| {
+            for item in items {
+                let ok = !live || runs_live(&item);
+                let r = ui
+                    .add_enabled(ok, egui::Button::new(tr(&item.name())))
+                    .on_disabled_hover_text(tr(
+                        "Works on the selection only; it can't run in a rack. Use it from the Effects menu.",
+                    ));
+                if r.clicked() {
+                    picked = Some(item);
+                    ui.close_menu();
+                }
+            }
+        });
+    }
+    ui.separator();
+    ui.menu_button(tr("CLAP, VST3 and VST2"), |ui| {
+        if let Some(id) = crate::plugins::picker_items(ui) {
+            let name = crate::plugins::name(&id);
+            picked = Some(Item::Plugin(id, name));
+        }
+    });
+    ui.menu_button(tr(crate::native_plugins::MENU), |ui| {
+        if let Some(id) = crate::native_plugins::picker_items(ui) {
+            let name = crate::plugins::name(&id);
+            picked = Some(Item::Plugin(id, name));
+        }
+    });
+    if ui.button(tr("Audio Plug-In Manager...")).clicked() {
+        crate::plugins::open_manager();
+        ui.close_menu();
+    }
+    picked
+}
+
+/// The rack id of an item that runs live.
+pub fn live_id(item: &Item) -> Option<String> {
+    match item {
+        Item::Builtin(e) if e.realtime() => Some(e.id().to_string()),
+        Item::Fx(id, _) | Item::Plugin(id, _) => Some(id.clone()),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -261,6 +340,36 @@ mod tests {
             delays,
             &vec![Item::Fx("af.echo".into(), "Delay and Echo".into())]
         );
+    }
+
+    #[test]
+    fn the_rack_and_the_effects_menu_draw_one_list() {
+        // Everything the Effects menu offers is in the rack's list too:
+        // live ones pickable, the rest greyed out in the same place.
+        for (_, items) in categories() {
+            for item in items {
+                assert_eq!(
+                    live_id(&item).is_some(),
+                    runs_live(&item),
+                    "{}",
+                    item.name()
+                );
+            }
+        }
+        let live: std::collections::HashSet<String> = crate::fx::catalog()
+            .into_iter()
+            .flat_map(|(_, l)| l.into_iter().map(|(id, _)| id))
+            .collect();
+        let offered: std::collections::HashSet<String> = categories()
+            .into_iter()
+            .flat_map(|(_, v)| v)
+            .chain(TOP_LEVEL.map(Item::Builtin))
+            .filter_map(|i| live_id(&i))
+            .collect();
+        assert_eq!(live, offered);
+        for id in ["af2.vst3:0123", "native:x"] {
+            assert!(live_id(&Item::Plugin(id.into(), "P".into())).is_some());
+        }
     }
 
     #[test]

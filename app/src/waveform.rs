@@ -28,6 +28,7 @@
 
 use egui::{pos2, vec2, Align2, Color32, FontId, Mesh, Pos2, Rect, Rounding, Sense, Shape, Stroke};
 
+use crate::i18n::tr;
 use crate::state::{State, View};
 use crate::theme::{c, ca, Theme};
 use crate::ui::Caches;
@@ -204,6 +205,71 @@ pub fn draw_channel_gained(
     p.add(Shape::mesh(mesh));
 }
 
+/// One channel's band of the spectrogram picture (`cols` wide, a row per
+/// entry of `row_bins`: the bin it falls in and how far to the next), from
+/// the columns' levels in dB. Row by row (a row's pixels lie together in
+/// the picture), the rows shared out over `threads`: the same picture
+/// however it is split.
+fn paint_band(
+    band: &mut [Color32],
+    spec: &[Vec<f32>],
+    row_bins: &[(usize, f32)],
+    lut: &[Color32],
+    cols: usize,
+    bins: usize,
+    threads: usize,
+) {
+    if cols == 0 {
+        return;
+    }
+    let fill = |y0: usize, rows: &mut [Color32]| {
+        for (j, row) in rows.chunks_mut(cols).enumerate() {
+            let (b, fr) = row_bins[y0 + j];
+            let b1 = (b + 1).min(bins - 1);
+            for (px, col) in row.iter_mut().zip(spec) {
+                let db = col[b] + (col[b1] - col[b]) * fr;
+                let level = ((db + 110.0) / 100.0).clamp(0.0, 1.0);
+                *px = lut[(level * 255.0).round() as usize];
+            }
+        }
+    };
+    let rows = row_bins.len();
+    if threads <= 1 || cols * rows < 1 << 16 {
+        fill(0, band);
+    } else {
+        let per = rows.div_ceil(threads);
+        std::thread::scope(|s| {
+            for (i, chunk) in band.chunks_mut(per * cols).enumerate() {
+                let fill = &fill;
+                s.spawn(move || fill(i * per, chunk));
+            }
+        });
+    }
+}
+
+/// The frequency scale's marks for a band `px` tall: `SpecView::ticks`,
+/// kept while the view, rate and height stay the same (working them out
+/// tries thousands of candidate steps, every frame, for every band).
+fn freq_ticks(spec: &crate::zoom::SpecView, ny: f64, px: f32) -> Vec<(f64, String)> {
+    type Key = (crate::zoom::SpecView, f64, f32);
+    thread_local! {
+        static LAST: std::cell::RefCell<Option<(Key, Vec<(f64, String)>)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    let key = (*spec, ny, px);
+    LAST.with(|l| {
+        let mut l = l.borrow_mut();
+        match &*l {
+            Some((k, v)) if *k == key => v.clone(),
+            _ => {
+                let v = spec.ticks(ny, px, 16.0);
+                *l = Some((key, v.clone()));
+                v
+            }
+        }
+    })
+}
+
 fn spectrogram_texture(
     ui: &egui::Ui,
     st: &State,
@@ -246,19 +312,21 @@ fn spectrogram_texture(
             (b.floor() as usize, b.fract() as f32)
         })
         .collect();
-    let lut = crate::spectral_select::color_lut(st);
+    if cols == 0 {
+        return None;
+    }
+    let lut: Vec<Color32> = crate::spectral_select::color_lut(st)
+        .iter()
+        .map(|&[r, g, b]| Color32::from_rgb(r, g, b))
+        .collect();
     let mut img = egui::ColorImage::new([cols, rows_per_ch * nch], Color32::BLACK);
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .clamp(1, 8);
     for ch in 0..nch {
         let spec = af2_dsp::fft::spectrogram(&d.buf.channels[ch], start, end, cols, size);
-        for (x, col) in spec.iter().enumerate() {
-            for (y, &(b, fr)) in row_bins.iter().enumerate() {
-                let b1 = (b + 1).min(bins - 1);
-                let db = col[b] + (col[b1] - col[b]) * fr;
-                let level = ((db + 110.0) / 100.0).clamp(0.0, 1.0);
-                let [r, g, b] = lut[(level * 255.0).round() as usize];
-                img[(x, ch * rows_per_ch + y)] = Color32::from_rgb(r, g, b);
-            }
-        }
+        let band = &mut img.pixels[ch * rows_per_ch * cols..(ch + 1) * rows_per_ch * cols];
+        paint_band(band, &spec, &row_bins, &lut, cols, bins, threads);
     }
     // Drawn into the same texture again rather than a new one: a texture
     // made and freed between two paints (as before the window is first
@@ -556,6 +624,20 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
         );
     }
     let lane_h = wave_area.height() / nch as f32;
+    // The dB scale's words sit on a small plate of the lanes' ground, so
+    // they read over the waveform too; their colour is the theme's first
+    // that reads on that ground (once a frame).
+    let db_plate = ca(th.wave_background, 245);
+    let db_col = c(crate::theme::readable(
+        &[th.wave_background],
+        &[
+            crate::theme::over(th.wave_background, ca(th.text_dim, 170)),
+            th.text_dim,
+            th.text,
+            th.panel,
+        ],
+        crate::theme::READ_TEXT,
+    ));
     // The HUD's level waiting to apply, drawn over what it changes (the
     // selection or the whole file, the channels switched on).
     let hud_gain = st.level_hud.pending_gain();
@@ -655,9 +737,17 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
             // just under the edge, so it reads as the edge's level.
             let at_top = y < lane.top() + 5.0;
             if (y - last_label).abs() >= 11.0 && (!at_top || y > lane.top() - 0.5) {
-                p.text(
-                    pos2(lane.right() - 8.0, if at_top { lane.top() + 1.0 } else { y }),
-                    if at_top { Align2::RIGHT_TOP } else { Align2::RIGHT_CENTER },
+                let plate = p.add(Shape::Noop);
+                let r = p.text(
+                    pos2(
+                        lane.right() - 8.0,
+                        if at_top { lane.top() + 1.0 } else { y },
+                    ),
+                    if at_top {
+                        Align2::RIGHT_TOP
+                    } else {
+                        Align2::RIGHT_CENTER
+                    },
                     if db == 0.0 {
                         "0".to_string()
                     } else if db > 0.0 {
@@ -666,7 +756,11 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                         format!("{db:.0}")
                     },
                     FontId::proportional(8.5),
-                    ca(th.text_dim, 170),
+                    db_col,
+                );
+                p.set(
+                    plate,
+                    Shape::rect_filled(r.expand2(vec2(1.5, 0.0)), Rounding::same(2.0), db_plate),
                 );
                 last_label = y;
             }
@@ -693,6 +787,12 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
         // heading at the top of each band.
         let scale = Rect::from_min_max(pos2(sa.right() - SCALE_W, sa.top()), sa.max);
         p.rect_filled(scale, Rounding::ZERO, c(th.panel));
+        // Each band's heading: the accent where it reads on the panel.
+        let heading_col = c(crate::theme::readable(
+            &[th.panel],
+            &[th.accent, th.text],
+            crate::theme::READ_LABEL,
+        ));
         let bands = nch.min(SPEC_MAX_CH);
         for ch in 0..bands {
             let lane = Rect::from_min_size(
@@ -711,10 +811,10 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                 Align2::LEFT_TOP,
                 heading,
                 FontId::proportional(10.0),
-                ca(th.accent, 220),
+                heading_col,
             );
             let labels = lane.height() >= 40.0;
-            for (f, label) in st.spec.ticks(ny, lane.height(), 16.0) {
+            for (f, label) in freq_ticks(&st.spec, ny, lane.height()) {
                 let y = lane.bottom() - st.spec.pos(f, ny) as f32 * lane.height();
                 let from_top = y - lane.top();
                 // Clear of the heading at the top and of the band's foot.
@@ -926,7 +1026,7 @@ fn channel_switches(ui: &egui::Ui, st: &mut State, wave: Rect, spec: Option<Rect
         );
         let name = channel_long_name_in(nch, mask, ch);
         let r = if nch == 1 {
-            r.on_hover_text("Mono: the only channel, always on")
+            r.on_hover_text(tr("Mono: the only channel, always on"))
         } else if set.is_on(ch) {
             r.on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_text(format!(
@@ -986,10 +1086,29 @@ fn draw_channel_switches(
             }
         }
     }
+    // The names sit on a plate of the lanes' ground (firmer when hovered),
+    // so they read over the waveform and the spectrogram alike; their
+    // colours are the theme's first that read on it.
+    let ground = [th.wave_background];
+    let bright = c(crate::theme::readable(
+        &ground,
+        &[th.text, th.panel],
+        crate::theme::READ_TEXT,
+    ));
+    let dim = crate::theme::readable(
+        &ground,
+        &[th.text_dim, th.text, th.panel],
+        crate::theme::READ_TEXT,
+    );
     for s in switches {
         let on = set.is_on(s.ch);
-        if s.hovered && nch > 1 {
-            p.rect_filled(s.rect, Rounding::same(3.0), ca(th.panel, 220));
+        let hot = s.hovered && nch > 1;
+        p.rect_filled(
+            s.rect,
+            Rounding::same(3.0),
+            ca(th.wave_background, if hot { 235 } else { 200 }),
+        );
+        if hot {
             p.rect_stroke(
                 s.rect,
                 Rounding::same(3.0),
@@ -997,9 +1116,9 @@ fn draw_channel_switches(
             );
         }
         let col = match (on, set.some_off()) {
-            (true, true) => c(th.text),
-            (true, false) => c(th.text_dim),
-            (false, _) => ca(th.text_dim, 110),
+            (true, true) => bright,
+            (true, false) => c(dim),
+            (false, _) => ca(dim, 110),
         };
         p.text(
             s.rect.center(),
@@ -1012,7 +1131,7 @@ fn draw_channel_switches(
             let y = s.rect.center().y;
             p.line_segment(
                 [pos2(s.rect.left() + 2.0, y), pos2(s.rect.right() - 2.0, y)],
-                Stroke::new(1.2_f32, ca(th.text_dim, 170)),
+                Stroke::new(1.2_f32, ca(dim, 170)),
             );
         }
     }
@@ -1071,10 +1190,18 @@ pub fn amp_db_step(amp: f32, notches: f64) -> f32 {
     let near = k.round();
     let on_step = (k - near).abs() < 0.01;
     let k = if notches > 0.0 {
-        let from = if on_step { near as i32 } else { k.floor() as i32 };
+        let from = if on_step {
+            near as i32
+        } else {
+            k.floor() as i32
+        };
         from + n
     } else {
-        let from = if on_step { near as i32 } else { k.ceil() as i32 };
+        let from = if on_step {
+            near as i32
+        } else {
+            k.ceil() as i32
+        };
         from - n
     }
     .clamp(min_k, max_k);
@@ -1139,6 +1266,12 @@ fn freq_scale_drag(ui: &egui::Ui, st: &mut State, sa: Rect) {
 
 /// The mouse wheel over the Waveform editor: the table in
 /// [`crate::zoom::wheel_action`] picks what it does.
+/// The brush size after `notches` of wheel: 15 % a notch, within the
+/// size slider's 4..120 px.
+pub fn brush_wheel(px: f32, notches: f64) -> f32 {
+    (px * 1.15f32.powf(notches as f32)).clamp(4.0, 120.0)
+}
+
 fn wheel(st: &mut State, a: &Areas, hp: Pos2, w: crate::zoom::WheelInput) {
     use crate::zoom::{Anchor, Region, WheelAction};
     // The dB ruler at the waveform's right edge: the wheel (plain or Alt)
@@ -1168,6 +1301,18 @@ fn wheel(st: &mut State, a: &Areas, hp: Pos2, w: crate::zoom::WheelInput) {
     let pos = st.position();
     let lim = st.doc_limits();
     let notches = w.notches();
+    // With the brush (or Spot Repair) over the spectrum, the plain wheel
+    // sizes the brush: away from you is bigger.
+    if region == Region::Spectrum
+        && matches!(st.tool, crate::state::Tool::BrushSelect | crate::state::Tool::SpotRepair)
+        && !w.mods.ctrl
+        && !w.mods.shift
+        && !w.mods.alt
+        && !w.sideways
+    {
+        st.brush_px = brush_wheel(st.brush_px, notches);
+        return;
+    }
     let action = crate::zoom::wheel_action(region, w.mods, w.sideways, prefs.wheel_zooms_waveform);
     if action == WheelAction::ZoomFreq {
         let Some(sa) = a.spec else { return };
@@ -1256,19 +1401,22 @@ fn spectrum_menu(ui: &egui::Ui, st: &mut State, resp: &egui::Response, sa: Rect)
             return;
         };
         if st.doc().is_some_and(|d| !d.spec_sel.is_empty()) {
-            if ui.button("Play Selected Area").clicked() {
+            if ui.button(tr("Play Selected Area")).clicked() {
                 crate::spectral_select::play_selected_area(st);
                 ui.close_menu();
             }
             ui.separator();
         }
         let s = &mut st.spec;
-        if ui.button("Zoom In (Frequency)").clicked() {
+        if ui.button(tr("Zoom In (Frequency)")).clicked() {
             s.zoom_step(true, Some(at), ny);
             ui.close_menu();
         }
         if ui
-            .add_enabled(s.range.is_some(), egui::Button::new("Zoom Out (Frequency)"))
+            .add_enabled(
+                s.range.is_some(),
+                egui::Button::new(tr("Zoom Out (Frequency)")),
+            )
             .clicked()
         {
             s.zoom_step(false, Some(at), ny);
@@ -1277,7 +1425,7 @@ fn spectrum_menu(ui: &egui::Ui, st: &mut State, resp: &egui::Response, sa: Rect)
         if ui
             .add_enabled(
                 s.range.is_some(),
-                egui::Button::new("Zoom Reset (Frequency)"),
+                egui::Button::new(tr("Zoom Reset (Frequency)")),
             )
             .clicked()
         {
@@ -1285,11 +1433,11 @@ fn spectrum_menu(ui: &egui::Ui, st: &mut State, resp: &egui::Response, sa: Rect)
             ui.close_menu();
         }
         ui.separator();
-        if ui.radio(!s.notes, "Hertz").clicked() {
+        if ui.radio(!s.notes, tr("Hertz")).clicked() {
             s.notes = false;
             ui.close_menu();
         }
-        if ui.radio(s.notes, "Notes").clicked() {
+        if ui.radio(s.notes, tr("Notes")).clicked() {
             s.notes = true;
             ui.close_menu();
         }
@@ -1297,26 +1445,26 @@ fn spectrum_menu(ui: &egui::Ui, st: &mut State, resp: &egui::Response, sa: Rect)
         let full_log = s.log_step == crate::zoom::LOG_STEPS;
         let full_lin = s.log_step == 0;
         if ui
-            .add_enabled(!full_log, egui::Button::new("More Logarithmic"))
+            .add_enabled(!full_log, egui::Button::new(tr("More Logarithmic")))
             .clicked()
         {
             s.more_log();
         }
         if ui
-            .add_enabled(!full_lin, egui::Button::new("More Linear"))
+            .add_enabled(!full_lin, egui::Button::new(tr("More Linear")))
             .clicked()
         {
             s.more_linear();
         }
         if ui
-            .add_enabled(!full_log, egui::Button::new("Full Logarithmic"))
+            .add_enabled(!full_log, egui::Button::new(tr("Full Logarithmic")))
             .clicked()
         {
             s.log_step = crate::zoom::LOG_STEPS;
             ui.close_menu();
         }
         if ui
-            .add_enabled(!full_lin, egui::Button::new("Full Linear"))
+            .add_enabled(!full_lin, egui::Button::new(tr("Full Linear")))
             .clicked()
         {
             s.log_step = 0;
@@ -1326,7 +1474,7 @@ fn spectrum_menu(ui: &egui::Ui, st: &mut State, resp: &egui::Response, sa: Rect)
         if ui
             .add_enabled(
                 s.fft < crate::zoom::FFT_MAX,
-                egui::Button::new("Increase Spectral Resolution"),
+                egui::Button::new(tr("Increase Spectral Resolution")),
             )
             .clicked()
         {
@@ -1335,7 +1483,7 @@ fn spectrum_menu(ui: &egui::Ui, st: &mut State, resp: &egui::Response, sa: Rect)
         if ui
             .add_enabled(
                 s.fft > crate::zoom::FFT_MIN,
-                egui::Button::new("Decrease Spectral Resolution"),
+                egui::Button::new(tr("Decrease Spectral Resolution")),
             )
             .clicked()
         {
@@ -1493,18 +1641,65 @@ pub fn empty_state(ui: &mut egui::Ui, th: &Theme, title: &str, hint: &str) {
     p.text(
         rect.center() - vec2(0.0, 70.0),
         Align2::CENTER_CENTER,
-        title,
+        tr(title),
         FontId::proportional(20.0),
         c(th.text),
     );
     p.text(
         rect.center() - vec2(0.0, 44.0),
         Align2::CENTER_CENTER,
-        hint,
+        tr(hint),
         FontId::proportional(12.0),
         c(th.text_dim),
     );
     ui.allocate_rect(rect, Sense::hover());
+}
+
+#[cfg(test)]
+mod spectro_tests {
+    use super::*;
+
+    /// The band painted row by row over threads is the picture the old
+    /// column-by-column loop made.
+    #[test]
+    fn band_matches_the_column_loop() {
+        let (cols, rows, bins) = (701usize, 233usize, 1024usize);
+        let spec: Vec<Vec<f32>> = (0..cols)
+            .map(|x| {
+                (0..bins)
+                    .map(|b| -140.0 + ((x * 31 + b * 7) % 157) as f32 * 0.9)
+                    .collect()
+            })
+            .collect();
+        let row_bins: Vec<(usize, f32)> = (0..rows)
+            .map(|y| {
+                let b = (bins - 1) as f32 * (1.0 - y as f32 / rows as f32).powi(2);
+                (b.floor() as usize, b.fract())
+            })
+            .collect();
+        let lut3: Vec<[u8; 3]> = (0..256)
+            .map(|i| [i as u8, (255 - i) as u8, (i * 7 % 256) as u8])
+            .collect();
+        let lut: Vec<Color32> = lut3
+            .iter()
+            .map(|&[r, g, b]| Color32::from_rgb(r, g, b))
+            .collect();
+        let mut old = egui::ColorImage::new([cols, rows], Color32::BLACK);
+        for (x, col) in spec.iter().enumerate() {
+            for (y, &(b, fr)) in row_bins.iter().enumerate() {
+                let b1 = (b + 1).min(bins - 1);
+                let db = col[b] + (col[b1] - col[b]) * fr;
+                let level = ((db + 110.0) / 100.0).clamp(0.0, 1.0);
+                let [r, g, b] = lut3[(level * 255.0).round() as usize];
+                old[(x, y)] = Color32::from_rgb(r, g, b);
+            }
+        }
+        for threads in [1, 3, 8] {
+            let mut band = vec![Color32::BLACK; cols * rows];
+            paint_band(&mut band, &spec, &row_bins, &lut, cols, bins, threads);
+            assert!(band == old.pixels, "{threads} threads");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1555,6 +1750,50 @@ mod wheel_tests {
         st.mode = crate::state::Mode::Waveform;
         st.doc_mut().unwrap().spectral = true;
         (st, Caches::default())
+    }
+
+    #[test]
+    fn a_box_stops_at_the_frequency_scale() {
+        use egui::PointerButton;
+        let press = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let (mut st, mut caches) = setup();
+        st.tool = crate::state::Tool::BoxSelect;
+        if let Some(d) = st.doc_mut() {
+            d.view = View { start: 0.0, len: 10.0 };
+        }
+        // Drawn from the middle out over the scale (the right 46 px of 1600).
+        let (from, to) = (pos2(800.0, 700.0), pos2(1590.0, 650.0));
+        run(&mut st, &mut caches, vec![]);
+        run(&mut st, &mut caches, vec![Event::PointerMoved(from)]);
+        run(&mut st, &mut caches, vec![press(from, true)]);
+        for k in 1..=10 {
+            let p = from + (to - from) * (k as f32 / 10.0);
+            run(&mut st, &mut caches, vec![Event::PointerMoved(p)]);
+        }
+        run(&mut st, &mut caches, vec![press(to, false)]);
+        run(&mut st, &mut caches, vec![]);
+        let (_, t1, _, _) = st.doc().unwrap().spec_sel.bounds().expect("a box");
+        let scale_t = (1600.0 - SCALE_W) as f64 / 1600.0 * 10.0;
+        assert!(t1 < scale_t, "the box ends left of the scale: {t1} vs {scale_t}");
+        assert!(t1 > scale_t - 0.05, "right up to it: {t1}");
+    }
+
+    #[test]
+    fn the_wheel_sizes_the_brush_over_the_spectrum() {
+        let (mut st, mut caches) = setup();
+        st.tool = crate::state::Tool::BrushSelect;
+        st.brush_px = 24.0;
+        let spec = st.spec;
+        wheel_at(&mut st, &mut caches, pos2(800.0, 750.0));
+        assert!(st.brush_px > 24.0, "bigger: {}", st.brush_px);
+        assert_eq!(st.spec, spec, "no frequency zoom with the brush");
+        assert_eq!(brush_wheel(118.0, 3.0), 120.0);
+        assert_eq!(brush_wheel(5.0, -3.0), 4.0);
     }
 
     #[test]
@@ -1696,7 +1935,10 @@ mod wheel_tests {
         for db in [12.0, 9.0, 6.0, 3.0, 0.0] {
             assert!(out.contains(&db), "{db} in {out:?}");
         }
-        let zero = level_marks(MIN_AMP, half).into_iter().find(|m| m.0 == 0.0).unwrap();
+        let zero = level_marks(MIN_AMP, half)
+            .into_iter()
+            .find(|m| m.0 == 0.0)
+            .unwrap();
         assert!((zero.1 - 25.1).abs() < 0.2, "{zero:?}");
         // At 1x nothing above full scale; zoomed all the way in, marks far
         // below -24 dB.
@@ -1711,7 +1953,10 @@ mod wheel_tests {
         // with nothing above it at the usual zoom.
         let lane_h = 200.0;
         let half = lane_h * WAVE_HALF;
-        let zero = level_marks(1.0, half).into_iter().find(|m| m.0 == 0.0).unwrap();
+        let zero = level_marks(1.0, half)
+            .into_iter()
+            .find(|m| m.0 == 0.0)
+            .unwrap();
         assert!((zero.1 - lane_h / 2.0).abs() < 1e-3, "{zero:?}");
         assert!(level_marks(1.0, half)
             .iter()
@@ -1719,7 +1964,10 @@ mod wheel_tests {
             .all(|m| m.0 <= 0.0));
         // Zoomed out one step, the headroom shows: 0 dB comes in from the edge.
         let out = amp_db_step(1.0, -1.0);
-        let zero = level_marks(out, half).into_iter().find(|m| m.0 == 0.0).unwrap();
+        let zero = level_marks(out, half)
+            .into_iter()
+            .find(|m| m.0 == 0.0)
+            .unwrap();
         assert!(zero.1 < lane_h / 2.0 - 10.0, "{zero:?}");
     }
 

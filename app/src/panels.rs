@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use egui::{pos2, vec2, Align2, FontId, Rect, RichText, Rounding, Sense, Shape, Stroke};
 
+use crate::i18n::{mark, tr};
 use crate::state::{Mode, State};
 use crate::theme::{c, ca};
 use crate::ui::{Caches, Tab};
@@ -24,7 +25,7 @@ pub fn files(ui: &mut egui::Ui, st: &mut State, _open: &mut Option<Tab>) {
 pub fn markers(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
     use af2_core::session::MarkerKind;
     ui.horizontal(|ui| {
-        if ui.button("➕ Add at Playhead (M)").clicked() {
+        if ui.button(tr("➕ Add at Playhead (M)")).clicked() {
             st.add_marker();
         }
         egui::ComboBox::from_id_salt("marker-new-kind")
@@ -37,8 +38,8 @@ pub fn markers(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                 }
             })
             .response
-            .on_hover_text("The kind new markers get");
-        ui.menu_button("Export…", |ui| {
+            .on_hover_text(tr("The kind new markers get"));
+        ui.menu_button(tr("Export…"), |ui| {
             for (kind, what) in [
                 (MarkerKind::Chapter, "Chapters"),
                 (MarkerKind::AdSlot, "Ad Slots"),
@@ -208,10 +209,10 @@ pub fn effects(ui: &mut egui::Ui, st: &mut State) {
     let specs = e.params();
     ui.add_space(4.0);
     if specs.is_empty() {
-        ui.label(RichText::new("No settings.").color(c(th.text_dim)));
+        ui.label(RichText::new(tr("No settings.")).color(c(th.text_dim)));
     }
     for (i, p) in specs.iter().enumerate() {
-        let mut slider = crate::widgets::Slider::new(&mut vals[i], p.min..=p.max).text(p.name);
+        let mut slider = crate::widgets::Slider::new(&mut vals[i], p.min..=p.max).text(tr(p.name));
         if !p.unit.is_empty() {
             slider = slider.suffix(format!(" {}", p.unit));
         }
@@ -222,41 +223,37 @@ pub fn effects(ui: &mut egui::Ui, st: &mut State) {
     }
     st.effect_values.insert(e, vals);
     ui.add_space(6.0);
-    let target = match st.doc() {
-        Some(d) if d.sel.is_some() => "selection",
-        Some(_) => "whole file",
-        None => "no file open",
+    let (process, applies) = match st.doc() {
+        Some(d) if d.sel.is_some() => (tr("Process the selection"), tr("Applies to: selection")),
+        Some(_) => (tr("Process the whole file"), tr("Applies to: whole file")),
+        None => (tr("Process: no file open"), tr("Applies to: no file open")),
     };
     ui.horizontal(|ui| {
-        let apply = egui::Button::new(RichText::new("Apply").strong().color(c(th.background)))
+        let apply = egui::Button::new(RichText::new(tr("Apply")).strong().color(th.on_accent()))
             .fill(c(th.accent));
         if ui
             .add_enabled(st.doc().is_some(), apply)
-            .on_hover_text(format!("Process the {target}"))
+            .on_hover_text(process)
             .clicked()
         {
             st.mode = Mode::Waveform;
             st.apply_effect(e);
         }
         if ui
-            .button("Preview")
-            .on_hover_text("Play the processed selection without changing the file")
+            .button(tr("Preview"))
+            .on_hover_text(tr("Play the processed selection without changing the file"))
             .clicked()
         {
             preview(st);
         }
-        if ui.button("Reset").clicked() {
+        if ui.button(tr("Reset")).clicked() {
             st.effect_values.remove(&e);
         }
     });
-    ui.label(
-        RichText::new(format!("Applies to: {target}"))
-            .size(10.0)
-            .color(c(th.text_dim)),
-    );
+    ui.label(RichText::new(applies).size(10.0).color(c(th.text_dim)));
     if e.realtime() {
         ui.label(
-            RichText::new("Also runs live: add it to a track in the Inspector.")
+            RichText::new(tr("Also runs live: add it to a track in the Inspector."))
                 .size(10.0)
                 .color(c(th.text_dim)),
         );
@@ -269,7 +266,7 @@ pub fn effects(ui: &mut egui::Ui, st: &mut State) {
 fn audiform_effects(ui: &mut egui::Ui, st: &mut State) {
     let th = st.theme.clone();
     ui.label(
-        RichText::new("Audiform effects")
+        RichText::new(tr("Audiform effects"))
             .strong()
             .color(c(th.accent)),
     );
@@ -305,21 +302,21 @@ fn audiform_effects(ui: &mut egui::Ui, st: &mut State) {
         }
         if p.toggle {
             let mut on = vals[k] >= 0.5;
-            ui.checkbox(&mut on, &p.name);
+            ui.checkbox(&mut on, tr(&p.name));
             vals[k] = if on { 1.0 } else { 0.0 };
         } else if !p.choices.is_empty() {
             let cur = (vals[k].round() as usize).min(p.choices.len() - 1);
             let mut pick = cur;
-            egui::ComboBox::from_label(&p.name)
-                .selected_text(&p.choices[cur])
+            egui::ComboBox::new(p.name.as_str(), tr(&p.name))
+                .selected_text(tr(&p.choices[cur]))
                 .show_ui(ui, |ui| {
                     for (ci, cname) in p.choices.iter().enumerate() {
-                        ui.selectable_value(&mut pick, ci, cname);
+                        ui.selectable_value(&mut pick, ci, tr(cname));
                     }
                 });
             vals[k] = (p.min + pick as f32).min(p.max);
         } else {
-            let mut s = crate::widgets::Slider::new(&mut vals[k], p.min..=p.max).text(&p.name);
+            let mut s = crate::widgets::Slider::new(&mut vals[k], p.min..=p.max).text(tr(&p.name));
             if !p.unit.is_empty() {
                 s = s.suffix(format!(" {}", p.unit));
             }
@@ -330,7 +327,7 @@ fn audiform_effects(ui: &mut egui::Ui, st: &mut State) {
         }
     }
     st.fx_values.insert(id.clone(), vals.clone());
-    let apply = egui::Button::new(RichText::new("Apply").strong().color(c(th.background)))
+    let apply = egui::Button::new(RichText::new(tr("Apply")).strong().color(th.on_accent()))
         .fill(c(th.accent));
     if ui.add_enabled(st.doc().is_some(), apply).clicked() {
         let slot = af2_core::EffectSlot {
@@ -378,10 +375,10 @@ fn preview(st: &mut State) {
 pub fn history(ui: &mut egui::Ui, st: &mut State) {
     let th = st.theme.clone();
     ui.horizontal(|ui| {
-        if ui.button("⟲ Undo").clicked() {
+        if ui.button(tr("⟲ Undo")).clicked() {
             st.undo();
         }
-        if ui.button("⟳ Redo").clicked() {
+        if ui.button(tr("⟳ Redo")).clicked() {
             st.redo();
         }
     });
@@ -395,17 +392,17 @@ pub fn history(ui: &mut egui::Ui, st: &mut State) {
     };
     ui.label(
         RichText::new(if st.mode == Mode::Waveform {
-            "🗁 Open"
+            tr("🗁 Open")
         } else {
-            "☰ Session"
+            tr("☰ Session")
         })
         .color(c(th.text_dim)),
     );
     for l in &labels {
-        ui.label(format!("• {l}"));
+        ui.label(format!("• {}", tr(l)));
     }
     ui.label(
-        RichText::new(format!("{} undo step(s)", labels.len()))
+        RichText::new(tr!("{0} undo step(s)", labels.len()))
             .size(10.0)
             .color(c(th.text_dim)),
     );
@@ -501,7 +498,7 @@ pub fn levels(ui: &mut egui::Ui, st: &mut State) {
     let resp = resp.on_hover_text(hint);
     let mut m = prefs;
     resp.context_menu(|ui| {
-        ui.menu_button("Range", |ui| {
+        ui.menu_button(tr("Range"), |ui| {
             for r in meters::RANGES {
                 if ui
                     .radio(m.range_db == r, format!("-{r} dB to 0 dB"))
@@ -512,7 +509,7 @@ pub fn levels(ui: &mut egui::Ui, st: &mut State) {
                 }
             }
         });
-        ui.menu_button("Response", |ui| {
+        ui.menu_button(tr("Response"), |ui| {
             for r in Response::ALL {
                 if ui.radio(m.response == r, r.label()).clicked() {
                     m.response = r;
@@ -520,7 +517,7 @@ pub fn levels(ui: &mut egui::Ui, st: &mut State) {
                 }
             }
         });
-        ui.menu_button("Peak Hold", |ui| {
+        ui.menu_button(tr("Peak Hold"), |ui| {
             for h in PeakHold::ALL {
                 if ui.radio(m.hold == h, h.label()).clicked() {
                     m.hold = h;
@@ -528,7 +525,7 @@ pub fn levels(ui: &mut egui::Ui, st: &mut State) {
                 }
             }
         });
-        ui.menu_button("Meter Type", |ui| {
+        ui.menu_button(tr("Meter Type"), |ui| {
             for k in MeterKind::ALL {
                 if ui.radio(m.kind == k, k.label()).clicked() {
                     m.kind = k;
@@ -536,9 +533,9 @@ pub fn levels(ui: &mut egui::Ui, st: &mut State) {
                 }
             }
         });
-        ui.checkbox(&mut m.clip, "Show Clip Indicators");
+        ui.checkbox(&mut m.clip, tr("Show Clip Indicators"));
         ui.separator();
-        if ui.button("Reset Peak Hold and Clip Lights").clicked() {
+        if ui.button(tr("Reset Peak Hold and Clip Lights")).clicked() {
             st.levels.clear_clips();
             st.levels.reset_holds(m.kind);
             ui.close_menu();
@@ -611,20 +608,24 @@ pub fn spectrum(ui: &mut egui::Ui, st: &mut State) {
 pub fn statistics(ui: &mut egui::Ui, st: &mut State) {
     let th = st.theme.clone();
     let what = match st.mode {
-        Mode::Waveform => st
-            .doc()
-            .map(|d| if d.sel.is_some() { "selection" } else { "file" }),
+        Mode::Waveform => st.doc().map(|d| {
+            if d.sel.is_some() {
+                mark("selection")
+            } else {
+                mark("file")
+            }
+        }),
         Mode::Multitrack => Some(if st.session_sel.is_some() {
-            "mix selection"
+            mark("mix selection")
         } else {
-            "mix"
+            mark("mix")
         }),
     };
     let Some(what) = what else {
-        ui.label(RichText::new("Open a file to measure it.").color(c(th.text_dim)));
+        ui.label(RichText::new(tr("Open a file to measure it.")).color(c(th.text_dim)));
         return;
     };
-    if ui.button(format!("Scan {what}")).clicked() {
+    if ui.button(tr!("Scan {0}", tr(what))).clicked() {
         let buf = match st.mode {
             Mode::Waveform => {
                 let d = st.doc().unwrap();
@@ -639,7 +640,7 @@ pub fn statistics(ui: &mut egui::Ui, st: &mut State) {
     }
     if let Some((label, s)) = &st.stats {
         ui.label(
-            RichText::new(format!("Last scan: {label}"))
+            RichText::new(tr!("Last scan: {0}", tr(label)))
                 .size(10.0)
                 .color(c(th.text_dim)),
         );
@@ -648,34 +649,43 @@ pub fn statistics(ui: &mut egui::Ui, st: &mut State) {
             .striped(true)
             .show(ui, |ui| {
                 let row = |ui: &mut egui::Ui, k: &str, v: String| {
-                    ui.label(k);
+                    ui.label(tr(k));
                     ui.label(RichText::new(v).monospace().color(c(th.accent)));
                     ui.end_row();
                 };
                 row(
                     ui,
-                    "Integrated loudness",
+                    mark("Integrated loudness"),
                     s.integrated_lufs
                         .map_or("—".into(), |l| format!("{l:.1} LUFS")),
                 );
-                row(ui, "True peak", format!("{:.1} dBTP", s.true_peak_db));
-                row(ui, "Sample peak", format!("{:.1} dBFS", s.sample_peak_db));
+                row(ui, mark("True peak"), format!("{:.1} dBTP", s.true_peak_db));
+                row(
+                    ui,
+                    mark("Sample peak"),
+                    format!("{:.1} dBFS", s.sample_peak_db),
+                );
                 row(ui, "RMS", format!("{:.1} dBFS", s.rms_db));
-                row(ui, "DC offset", format!("{:.4} %", s.dc_offset * 100.0));
-                row(ui, "Duration", format_time(s.duration));
+                row(
+                    ui,
+                    mark("DC offset"),
+                    format!("{:.4} %", s.dc_offset * 100.0),
+                );
+                row(ui, mark("Duration"), format_time(s.duration));
             });
         ui.add_space(4.0);
         if let Some(l) = s.integrated_lufs {
             for (name, target, tp) in [
-                ("Podcast (stereo)", -16.0, -1.0),
-                ("Streaming", -14.0, -1.0),
-                ("Broadcast (EBU R128)", -23.0, -1.0),
+                (mark("Podcast (stereo)"), -16.0, -1.0),
+                (mark("Streaming"), -14.0, -1.0),
+                (mark("Broadcast (EBU R128)"), -23.0, -1.0),
             ] {
                 let ok = (l - target).abs() <= 1.0 && s.true_peak_db <= tp;
                 ui.label(
                     RichText::new(format!(
-                        "{} {name}: {target} LUFS",
-                        if ok { "✔" } else { "•" }
+                        "{} {}: {target} LUFS",
+                        if ok { "✔" } else { "•" },
+                        tr(name)
                     ))
                     .size(10.0)
                     .color(if ok { c(th.meter_low) } else { c(th.text_dim) }),
@@ -700,11 +710,11 @@ pub fn range(ui: &mut egui::Ui, st: &mut State) {
     let mut changed_view = None;
     egui::Grid::new("range").num_columns(4).show(ui, |ui| {
         ui.label("");
-        for h in ["Start", "End", "Duration"] {
-            ui.label(RichText::new(h).size(10.0).color(c(th.text_dim)));
+        for h in [mark("Start"), mark("End"), mark("Duration")] {
+            ui.label(RichText::new(tr(h)).size(10.0).color(c(th.text_dim)));
         }
         ui.end_row();
-        ui.label("Selection");
+        ui.label(tr("Selection"));
         let (mut a, mut b) = sel.unwrap_or((0.0, 0.0));
         let ra = ui.add(
             egui::DragValue::new(&mut a)
@@ -723,7 +733,7 @@ pub fn range(ui: &mut egui::Ui, st: &mut State) {
             changed_sel = Some((a.min(b), a.max(b)));
         }
         ui.end_row();
-        ui.label("View");
+        ui.label(tr("View"));
         let (mut s, mut e) = (view.start, view.start + view.len);
         let rs = ui.add(
             egui::DragValue::new(&mut s)

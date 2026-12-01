@@ -74,6 +74,13 @@ pub trait Instrument: Send {
     /// A plug-in control (VST3 parameter `id`, normalized 0..1) moved by
     /// automation: it goes with the next block. Must not allocate.
     fn set_plugin_param(&mut self, _id: u32, _v: f64) {}
+    /// [`Instrument::set_plugin_param`] at frame `offset` of the next
+    /// block (native plug-ins take it there). Must not allocate.
+    fn set_plugin_param_at(&mut self, id: u32, v: f64, _offset: u32) {
+        self.set_plugin_param(id, v);
+    }
+    /// Where the session is, before each block.
+    fn set_transport(&mut self, _t: &crate::live::Transport) {}
 }
 
 /// Builds an instrument for a plug-in slot (None when it is not there).

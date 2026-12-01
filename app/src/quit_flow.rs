@@ -9,6 +9,7 @@
 
 use egui::{Align2, RichText};
 
+use crate::i18n::tr;
 use crate::state::{DocId, Mode, State};
 use crate::theme::c;
 
@@ -235,10 +236,7 @@ fn ask(ctx: &egui::Context, st: &State, it: Item, more: bool) -> Option<Answer> 
             ui.horizontal(|ui| {
                 ui.label(RichText::new("⚠").size(26.0).color(c(th.meter_mid)));
                 ui.add_space(8.0);
-                ui.label(format!(
-                    "Save changes to '{}' before closing?",
-                    name(st, it)
-                ));
+                ui.label(tr!("Save changes to '{0}' before closing?", name(st, it)));
             });
             ui.add_space(12.0);
             ui.horizontal(|ui| {
@@ -250,19 +248,19 @@ fn ask(ctx: &egui::Context, st: &State, it: Item, more: bool) -> Option<Answer> 
                             .clicked()
                     }
                 };
-                if b(ui, "Yes", true) {
+                if b(ui, tr("Yes"), true) {
                     answer = Some(Answer::Yes);
                 }
-                if more && b(ui, "Yes To All", false) {
+                if more && b(ui, tr("Yes To All"), false) {
                     answer = Some(Answer::YesAll);
                 }
-                if b(ui, "No", false) {
+                if b(ui, tr("No"), false) {
                     answer = Some(Answer::No);
                 }
-                if more && b(ui, "No To All", false) {
+                if more && b(ui, tr("No To All"), false) {
                     answer = Some(Answer::NoAll);
                 }
-                if b(ui, "Cancel", false) {
+                if b(ui, tr("Cancel"), false) {
                     answer = Some(Answer::Cancel);
                 }
             });

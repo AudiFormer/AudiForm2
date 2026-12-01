@@ -31,6 +31,11 @@ pub fn scan(bundle: &Path) -> i32 {
         say(&ScanLine::Done);
         crate::exit_now(0);
     }
+    if crate::clap::is_clap_path(bundle) {
+        super::clap::scan(bundle, &say, &stage);
+        say(&ScanLine::Done);
+        crate::exit_now(0);
+    }
     stage("loading its file");
     let module = match Module::open(bundle) {
         Ok(m) => Arc::new(m),

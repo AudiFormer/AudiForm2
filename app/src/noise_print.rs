@@ -9,6 +9,7 @@
 use af2_dsp::noise::{self, NoisePrint};
 use egui::RichText;
 
+use crate::i18n::tr;
 use crate::state::State;
 use crate::theme::c;
 
@@ -37,11 +38,13 @@ impl Default for NoisePrintUi {
 /// Learns a print from the selection.
 pub fn capture(st: &mut State) {
     let Some(d) = st.doc() else {
-        st.error("Open a file in the Waveform editor first.");
+        st.error(tr("Open a file in the Waveform editor first."));
         return;
     };
     let Some((a, b)) = d.sel.filter(|s| s.1 - s.0 >= MIN_SECS) else {
-        st.toast("Select at least a quarter of a second of only background noise first.");
+        st.toast(tr(
+            "Select at least a quarter of a second of only background noise first.",
+        ));
         return;
     };
     let r = d.frames_of((a, b));
@@ -86,22 +89,22 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
                         .color(c(th.text_dim)),
                 ),
                 None => ui.label(
-                    RichText::new("No print yet: select only background noise and use Effects > Capture Noise Print.")
+                    RichText::new(tr("No print yet: select only background noise and use Effects > Capture Noise Print."))
                         .size(11.0)
                         .color(c(th.meter_high)),
                 ),
             };
             egui::Grid::new("np").num_columns(2).show(ui, |ui| {
-                ui.label("Reduce by");
+                ui.label(tr("Reduce by"));
                 ui.add(egui::Slider::new(&mut np.reduction, 0.0..=40.0).suffix(" dB"));
                 ui.end_row();
-                ui.label("Sensitivity");
+                ui.label(tr("Sensitivity"));
                 ui.add(egui::Slider::new(&mut np.sensitivity, 1.0..=4.0))
-                    .on_hover_text("Higher treats more of the sound as noise");
+                    .on_hover_text(tr("Higher treats more of the sound as noise"));
                 ui.end_row();
             });
             if ui
-                .add_enabled(np.print.is_some(), egui::Button::new("Apply"))
+                .add_enabled(np.print.is_some(), egui::Button::new(tr("Apply")))
                 .clicked()
             {
                 apply = true;
@@ -114,7 +117,9 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
         };
         let Some(d) = st.doc_mut() else { return };
         if d.buf.rate != rate {
-            st.toast("The print was captured at another sample rate: capture one from this file.");
+            st.toast(tr(
+                "The print was captured at another sample rate: capture one from this file.",
+            ));
             return;
         }
         let r = d.target();

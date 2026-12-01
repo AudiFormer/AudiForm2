@@ -5,6 +5,8 @@
 
 use std::f64::consts::PI;
 
+use rustfft::num_complex::Complex;
+
 /// In-place FFT of `re` + i`im` (length a power of two).
 /// `inverse` runs the inverse transform, scaled by 1/n.
 pub fn fft(re: &mut [f64], im: &mut [f64], inverse: bool) {
@@ -61,7 +63,77 @@ pub fn hann(n: usize) -> Vec<f64> {
 
 /// Magnitudes in dBFS for `columns` evenly spaced frames between
 /// `start` and `end` of `data`. Each column has `size / 2` bins, low first.
+///
+/// The columns are independent, so a wide picture is shared out over the
+/// machine's cores (the result is the same however it is split).
 pub fn spectrogram(
+    data: &[f32],
+    start: usize,
+    end: usize,
+    columns: usize,
+    size: usize,
+) -> Vec<Vec<f32>> {
+    let size = size.next_power_of_two().max(64);
+    let win = hann(size);
+    let norm = 2.0 / win.iter().sum::<f64>();
+    let span = end.saturating_sub(start).max(1) as f64;
+    let columns = columns.max(1);
+    let plan = rustfft::FftPlanner::<f64>::new().plan_fft_forward(size);
+    let mut out: Vec<Vec<f32>> = vec![Vec::new(); columns];
+    let fill = |first_col: usize, cols: &mut [Vec<f32>]| {
+        let mut buf = vec![Complex::new(0.0, 0.0); size];
+        let mut scratch = vec![Complex::new(0.0, 0.0); plan.get_inplace_scratch_len()];
+        for (j, col) in cols.iter_mut().enumerate() {
+            let c = first_col + j;
+            let centre = start as f64 + span * (c as f64 + 0.5) / columns as f64;
+            let first = centre as i64 - size as i64 / 2;
+            for (k, z) in buf.iter_mut().enumerate() {
+                let idx = first + k as i64;
+                let s = if idx >= 0 && (idx as usize) < data.len() {
+                    data[idx as usize] as f64
+                } else {
+                    0.0
+                };
+                *z = Complex::new(s * win[k], 0.0);
+            }
+            plan.process_with_scratch(&mut buf, &mut scratch);
+            *col = buf[..size / 2]
+                .iter()
+                .map(|z| {
+                    let m = (z.re * z.re + z.im * z.im).sqrt() * norm;
+                    (20.0 * m.max(1e-10).log10()) as f32
+                })
+                .collect();
+        }
+    };
+    // Below a few hundred transforms a thread costs more than it saves.
+    let work = columns * size;
+    let threads = if work < 1 << 18 {
+        1
+    } else {
+        std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .clamp(1, 8)
+            .min(columns)
+    };
+    if threads <= 1 {
+        fill(0, &mut out);
+    } else {
+        let per = columns.div_ceil(threads);
+        std::thread::scope(|s| {
+            for (i, chunk) in out.chunks_mut(per).enumerate() {
+                let fill = &fill;
+                s.spawn(move || fill(i * per, chunk));
+            }
+        });
+    }
+    out
+}
+
+/// The spectrogram as it was made before (the radix-2 transform above, one
+/// column at a time), to check the faster one against.
+#[cfg(test)]
+fn spectrogram_reference(
     data: &[f32],
     start: usize,
     end: usize,
@@ -146,5 +218,43 @@ mod tests {
             "full-scale sine reads about 0 dBFS, got {}",
             peak.1
         );
+    }
+
+    /// The shared-out rustfft spectrogram matches the one-column-at-a-time
+    /// radix-2 one it replaced, to far below a colour step (a step of the
+    /// display's colour scale is 100/255 dB).
+    #[test]
+    fn spectrogram_matches_reference() {
+        let mut x = 12345u32;
+        let data: Vec<f32> = (0..200_000)
+            .map(|i| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                let n = x as f32 / u32::MAX as f32 - 0.5;
+                0.3 * (i as f32 * 0.0371).sin() + 0.2 * n
+            })
+            .collect();
+        for (start, end, cols, size) in [
+            (0, 200_000, 7, 1024),
+            (1_000, 150_000, 300, 2048),
+            (0, 200_000, 1200, 512),
+        ] {
+            let a = spectrogram(&data, start, end, cols, size);
+            let b = spectrogram_reference(&data, start, end, cols, size);
+            assert_eq!(a.len(), b.len());
+            let mut worst = 0.0f32;
+            for (ca, cb) in a.iter().zip(&b) {
+                assert_eq!(ca.len(), cb.len());
+                for (x, y) in ca.iter().zip(cb) {
+                    // Near the -200 dB floor rounding dominates; the
+                    // display clips at -110 dB anyway.
+                    if *y > -140.0 {
+                        worst = worst.max((x - y).abs());
+                    }
+                }
+            }
+            assert!(worst < 1e-3, "{cols} columns: off by {worst} dB");
+        }
     }
 }

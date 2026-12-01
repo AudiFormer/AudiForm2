@@ -13,6 +13,7 @@
 //! A software pointer can trail the real one by a frame on slow machines,
 //! which is why it can be turned off.
 
+use crate::i18n::tr;
 use egui::{Context, CursorIcon, TextureHandle, TextureOptions};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
@@ -231,11 +232,11 @@ fn enabled_flag() -> &'static AtomicBool {
 pub fn menu_toggle(ui: &mut egui::Ui) {
     let mut on = enabled_flag().load(Ordering::Relaxed);
     if ui
-        .checkbox(&mut on, "Theme Pointers")
-        .on_hover_text(
+        .checkbox(&mut on, tr("Theme Pointers"))
+        .on_hover_text(tr(
             "Draw the theme's own mouse pointers. Turn off if the pointer \
              trails behind on this device.",
-        )
+        ))
         .changed()
     {
         enabled_flag().store(on, Ordering::Relaxed);

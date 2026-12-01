@@ -1,16 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) The Audiform2 contributors.
 
-//! The Settings window (Edit > Preferences...) and the Keyboard Shortcuts
+//! The Settings window (Edit > Settings...) and the Keyboard Shortcuts
 //! window. Settings shows a list of pages on the left and the chosen
 //! page on the right; nothing changes until Apply or OK, and Cancel
 //! leaves everything as it was. Only settings that really do something
 //! are shown: a page with none yet says what is coming.
 
-use egui::{pos2, vec2, Align2, Color32, FontId, Rect, RichText, Sense};
+use egui::{pos2, vec2, Align2, FontId, Rect, RichText, Sense};
 use serde::{Deserialize, Serialize};
 
-use crate::keymap::{Binding, Cmd, Keymap};
 use crate::state::{data_dir, State};
 use crate::theme::{c, ca, Hues, Rgb, Theme};
 use crate::workspace::Workspace;
@@ -97,6 +96,12 @@ pub struct Prefs {
     pub backups: bool,
     /// How many backups of each session to keep (1 to 50).
     pub backups_keep: u32,
+    /// Backups have been switched on once for a prefs file from before
+    /// they were on for everyone (its "off" was usually Audiform 1's
+    /// default, carried over by the import). From then on an "off" chosen
+    /// in Settings stays off.
+    #[serde(default)]
+    pub backups_on_once: bool,
     /// What happens to audio from elsewhere imported into a saved folder
     /// session (one-file sessions always take it inside).
     pub media_policy: crate::sessions::MediaPolicy,
@@ -113,6 +118,12 @@ pub struct Prefs {
     pub files_columns: Vec<(String, f32)>,
     /// Bring the Effects panel up when an effect is picked from the menu.
     pub show_effects_on_pick: bool,
+    /// Native stand-ins (docs/native-plugins.md): a native plug-in that
+    /// declares it replaces a third-party one loads in its place.
+    pub stand_ins: bool,
+    /// Stand-in pairs turned off in the Plug-In Manager
+    /// (`native_plugins::pair_key`).
+    pub stand_ins_off: Vec<String>,
     /// Frames a second for a theme's own animation while nothing else is
     /// moving (0: as fast as the screen shows them).
     pub anim_fps: u16,
@@ -222,6 +233,9 @@ pub struct Prefs {
     /// front go out as desktop notifications.
     #[cfg(target_os = "linux")]
     pub desktop_notifications: bool,
+    /// The interface language's code ("de", "ja", ...); None follows the
+    /// system's language (Settings > Appearance > Language).
+    pub language: Option<String>,
 }
 
 /// Settings > Audio Devices and Settings > Channel Routing.
@@ -396,12 +410,15 @@ impl Default for Prefs {
             autosave_minutes: 2,
             backups: true,
             backups_keep: 10,
+            backups_on_once: true,
             media_policy: crate::sessions::MediaPolicy::Copy,
             media_folder: "Audio".into(),
             copy_on_save: true,
             session_storage: Default::default(),
             files_columns: Vec::new(),
             show_effects_on_pick: true,
+            stand_ins: true,
+            stand_ins_off: Vec::new(),
             anim_fps: 30,
             theme_motion: true,
             splashes: true,
@@ -447,6 +464,7 @@ impl Default for Prefs {
             desktop_integration: true,
             #[cfg(target_os = "linux")]
             desktop_notifications: true,
+            language: None,
         }
     }
 }
@@ -462,6 +480,7 @@ impl Prefs {
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
         p.carry_old_velocity_curve();
+        p.carry_backups_on();
         // The first jingle default (-12 dB) was too loud at launch: a level
         // left there drops to the quieter default, once.
         if !p.jingle_quieter {
@@ -472,6 +491,15 @@ impl Prefs {
         }
         crate::skin::set_system_font(p.system_font);
         p
+    }
+
+    /// Backups come on, once, for a prefs file saved before they were on
+    /// for everyone (see `backups_on_once`).
+    pub fn carry_backups_on(&mut self) {
+        if !self.backups_on_once {
+            self.backups = true;
+            self.backups_on_once = true;
+        }
     }
 
     /// A velocity curve set before the velocity map existed becomes the
@@ -496,11 +524,12 @@ impl Prefs {
     }
 }
 
+use crate::i18n::{mark, tr};
 use crate::zoom::{WheelAnchor, ZoomPrefs};
 
 // ------------------------------------------------------------ the window
 
-const PAGES: [&str; 18] = [
+pub(crate) const PAGES: [&str; 18] = [
     "General",
     "Appearance",
     "Audio Devices",
@@ -524,15 +553,35 @@ const PAGES: [&str; 18] = [
 /// What each page will hold that AudiForm 2 cannot do yet.
 fn coming(page: &str) -> &'static [&'static str] {
     match page {
-        "Editing" => &["The shape new fades start as: straight, or a curve smooth at both ends."],
-        "Playback and Recording" => &[
-            "Meter yellow and red levels.",
-            "Recording latency offset, punch-in and pre-roll.",
-        ],
-        "Time Display" => &["The time format (decimal, samples, bars and beats, SMPTE)."],
-        "Loudness" => &["The loudness region and target."],
+        "Editing" => {
+            const {
+                &[mark(
+                    "The shape new fades start as: straight, or a curve smooth at both ends.",
+                )]
+            }
+        }
+        "Playback and Recording" => {
+            const {
+                &[
+                    mark("Meter yellow and red levels."),
+                    mark("Recording latency offset, punch-in and pre-roll."),
+                ]
+            }
+        }
+        "Time Display" => {
+            const {
+                &[mark(
+                    "The time format (decimal, samples, bars and beats, SMPTE).",
+                )]
+            }
+        }
+        "Loudness" => const { &[mark("The loudness region and target.")] },
         "Cache and Files" => {
-            &["Cache sizes, and clearing the waveform drawings (they are rebuilt on demand)."]
+            const {
+                &[mark(
+                    "Cache sizes, and clearing the waveform drawings (they are rebuilt on demand).",
+                )]
+            }
         }
         _ => &[],
     }
@@ -580,6 +629,7 @@ impl Draft {
         match page {
             "General" => {
                 self.prefs.start_view = d.start_view;
+                self.prefs.check_updates = d.check_updates;
                 self.zoom = ZoomPrefs::default();
                 self.workspace = Workspace::from_key("");
                 #[cfg(target_os = "linux")]
@@ -596,12 +646,14 @@ impl Draft {
                 self.realistic = base.is_none_or(|t| t.realistic);
                 self.prefs.colors = d.colors;
                 self.prefs.system_font = d.system_font;
+                self.prefs.language = d.language;
                 self.prefs.anim_fps = d.anim_fps;
                 self.prefs.theme_motion = d.theme_motion;
                 self.prefs.splashes = d.splashes;
                 self.prefs.jingle = d.jingle;
                 self.prefs.jingle_db = d.jingle_db;
                 self.prefs.live_place = d.live_place;
+                self.prefs.mall_phase = d.mall_phase.clone();
                 self.prefs.renderer = d.renderer;
                 self.prefs.low_latency = d.low_latency;
             }
@@ -619,6 +671,16 @@ impl Draft {
                 self.prefs.session_storage = d.session_storage;
             }
             "Effects" => self.prefs.show_effects_on_pick = d.show_effects_on_pick,
+            "Multitrack" => {
+                self.prefs.solo_exclusive = d.solo_exclusive;
+                self.prefs.clip_tails = d.clip_tails;
+                self.prefs.midi_monitor = d.midi_monitor;
+                self.prefs.midi_velocity_map = d.midi_velocity_map.clone();
+            }
+            "Clips" => {
+                self.prefs.auto_crossfade = d.auto_crossfade;
+                self.prefs.link_crossfades = d.link_crossfades;
+            }
             "Audio Devices" => {
                 // The channel map has its own page.
                 let map = self.prefs.audio.map.clone();
@@ -630,6 +692,9 @@ impl Draft {
                 self.prefs.space_returns = d.space_returns;
                 self.prefs.follow_playhead = d.follow_playhead;
                 self.prefs.stop_at_sel_end = d.stop_at_sel_end;
+                self.prefs.hover_time = d.hover_time;
+                self.prefs.hover_freq = d.hover_freq;
+                self.prefs.surround_play = d.surround_play;
             }
             _ => {}
         }
@@ -658,6 +723,11 @@ impl Draft {
         }
         if self.workspace != st.workspace {
             st.want_workspace = Some(self.workspace);
+        }
+        if self.prefs.language != st.prefs.language {
+            crate::i18n::set(self.prefs.language.as_deref());
+            // Fonts for the new language's script (read only for CJK).
+            st.theme_changed = true;
         }
         st.return_on_stop = self.prefs.space_returns;
         crate::settings::apply_clip_tails(&self.prefs);
@@ -729,7 +799,7 @@ impl SettingsUi {
         crate::ui::popup(
             ctx,
             egui::Id::new(("af2-popup", "settings.rs", 0)),
-            "Settings",
+            tr("Settings"),
         )
         .open(&mut window_open)
         .collapsible(false)
@@ -745,22 +815,24 @@ impl SettingsUi {
                     hairline(ui, &th);
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        if ui.button("Reset This Page").clicked() {
+                        if ui.button(tr("Reset This Page")).clicked() {
                             draft.reset_page(PAGES[self.page], st);
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let ok = egui::Button::new(
-                                RichText::new("   OK   ").strong().color(c(th.background)),
+                                RichText::new(format!("   {}   ", tr("OK")))
+                                    .strong()
+                                    .color(th.on_accent()),
                             )
                             .fill(c(th.accent));
                             if ui.add(ok).clicked() {
                                 apply = true;
                                 close = true;
                             }
-                            if ui.button("Apply").clicked() {
+                            if ui.button(tr("Apply")).clicked() {
                                 apply = true;
                             }
-                            if ui.button("Cancel").clicked() {
+                            if ui.button(tr("Cancel")).clicked() {
                                 close = true;
                             }
                         });
@@ -791,7 +863,7 @@ impl SettingsUi {
                 }))
                 .show_inside(ui, |ui| {
                     let name = PAGES[self.page];
-                    ui.label(RichText::new(name).size(19.0).color(c(th.text)));
+                    ui.label(RichText::new(tr(name)).size(19.0).color(c(th.text)));
                     ui.add_space(4.0);
                     hairline(ui, &th);
                     ui.add_space(8.0);
@@ -804,7 +876,7 @@ impl SettingsUi {
                             if !todo.is_empty() {
                                 ui.add_space(10.0);
                                 for t in todo {
-                                    note(ui, &th, &format!("Coming: {t}"));
+                                    note(ui, &th, &tr!("Coming: {0}", tr(t)));
                                 }
                             }
                         });
@@ -860,13 +932,16 @@ fn page(ui: &mut egui::Ui, name: &str, d: &mut Draft, st: &mut State, th: &Theme
             group(ui, th, "Updates", |ui| {
                 ui.checkbox(
                     &mut d.prefs.check_updates,
-                    "Check for a newer version when AudiForm 2 starts",
+                    tr("Check for a newer version when AudiForm 2 starts"),
                 );
                 note(ui, th, "Only GitHub's list of releases is asked; nothing about you or your work is sent. Help > Check for Updates looks any time.");
                 if !st.prefs.skip_update_version.is_empty() {
                     ui.horizontal(|ui| {
-                        ui.label(format!("Ignoring version {}.", st.prefs.skip_update_version));
-                        if ui.button("Ask Again").clicked() {
+                        ui.label(format!(
+                            "Ignoring version {}.",
+                            st.prefs.skip_update_version
+                        ));
+                        if ui.button(tr("Ask Again")).clicked() {
                             st.prefs.skip_update_version.clear();
                             st.prefs.save();
                             st.update_shown = false;
@@ -878,13 +953,13 @@ fn page(ui: &mut egui::Ui, name: &str, d: &mut Draft, st: &mut State, th: &Theme
             group(ui, th, "Desktop", |ui| {
                 ui.checkbox(
                     &mut d.prefs.desktop_notifications,
-                    "Notify me of errors and finished exports, bounces, archives and stem separations while AudiForm 2 isn't in front",
+                    tr("Notify me of errors and finished exports, bounces, archives and stem separations while AudiForm 2 isn't in front"),
                 );
                 note(ui, th, "Through your desktop's notifications. Other messages (\"Saved ...\") stay in the window.");
                 ui.add_space(6.0);
                 ui.checkbox(
                     &mut d.prefs.desktop_integration,
-                    "Desktop integration: the AppImage's applications menu entry, and the theme's icon in the taskbar",
+                    tr("Desktop integration: the AppImage's applications menu entry, and the theme's icon in the taskbar"),
                 );
                 note(ui, th, "Writes a menu entry and icons to ~/.local/share, only for an AppImage. On Wayland the taskbar shows the icon the entry names; the title bar picks up a new theme's icon the next time AudiForm 2 starts. Turning this off takes out everything AudiForm 2 wrote there.");
             });
@@ -892,16 +967,16 @@ fn page(ui: &mut egui::Ui, name: &str, d: &mut Draft, st: &mut State, th: &Theme
                 note(ui, th, "Windows asks \"Allow access to the network?\" when a program listens for connections. In AudiForm 2 that is usually a plug-in checking its licence, since plug-ins run inside AudiForm 2's plug-in host. A firewall rule for AudiForm 2 stops the question for good, on every kind of network. Plug-ins run from one fixed copy of the plug-in host, so the rule (or your answer to Windows' own question) covers every build of AudiForm 2, and Windows asks for permission to add it only once.");
                 ui.horizontal(|ui| {
                     if ui
-                        .button("Allow network access")
-                        .on_hover_text("Plug-ins that check their licence online keep working (recommended)")
+                        .button(tr("Allow network access"))
+                        .on_hover_text(tr("Plug-ins that check their licence online keep working (recommended)"))
                         .clicked()
                     {
                         d.prefs.firewall = Some(true);
                         d.prefs.firewall_paths = firewall_rule(true, &d.prefs.firewall_paths);
                     }
                     if ui
-                        .button("Block network access")
-                        .on_hover_text("No prompts and no network use; plug-ins that need to authorise online may stop working")
+                        .button(tr("Block network access"))
+                        .on_hover_text(tr("No prompts and no network use; plug-ins that need to authorise online may stop working"))
                         .clicked()
                     {
                         d.prefs.firewall = Some(false);
@@ -916,7 +991,7 @@ fn page(ui: &mut egui::Ui, name: &str, d: &mut Draft, st: &mut State, th: &Theme
             });
             group(ui, th, "Audiform 1", |ui| {
                 ui.horizontal(|ui| {
-                    if ui.button("Import from Audiform 1...").clicked() {
+                    if ui.button(tr("Import from Audiform 1...")).clicked() {
                         d.act = Some(PageAct::ImportAf1);
                     }
                     note(ui, th, "Settings and the VST3 plug-in scan.");
@@ -924,16 +999,16 @@ fn page(ui: &mut egui::Ui, name: &str, d: &mut Draft, st: &mut State, th: &Theme
             });
             group(ui, th, "Start-up", |ui| {
                 ui.horizontal(|ui| {
-                    ui.label("Open in");
+                    ui.label(tr("Open in"));
                     ui.radio_value(
                         &mut d.prefs.start_view,
                         StartView::Waveform,
-                        "Waveform Editor",
+                        tr("Waveform Editor"),
                     );
                     ui.radio_value(
                         &mut d.prefs.start_view,
                         StartView::Multitrack,
-                        "Multitrack Editor",
+                        tr("Multitrack Editor"),
                     );
                 });
                 note(ui, th, "The editor in front when AudiForm 2 starts. Opening a session still brings up the Multitrack.");
@@ -953,28 +1028,28 @@ fn page(ui: &mut egui::Ui, name: &str, d: &mut Draft, st: &mut State, th: &Theme
             group(ui, th, "Mouse wheel", |ui| {
                 ui.checkbox(
                     &mut d.zoom.wheel_zooms_waveform,
-                    "The mouse wheel over the waveform zooms in time (Waveform editor; in the Multitrack the wheel zooms over the ruler and scrolls over the tracks)",
+                    tr("The mouse wheel over the waveform zooms in time (Waveform editor; in the Multitrack the wheel zooms over the ruler and scrolls over the tracks)"),
                 );
                 ui.horizontal(|ui| {
-                    ui.label("Each wheel step zooms by");
+                    ui.label(tr("Each wheel step zooms by"));
                     ui.add(
                         egui::DragValue::new(&mut d.zoom.step_percent)
                             .range(2.0..=100.0)
                             .speed(0.5)
                             .max_decimals(0),
                     );
-                    ui.label("% a step");
+                    ui.label(tr("% a step"));
                 });
             });
             group(ui, th, "Wheel zoom centers on", |ui| {
                 for (a, label) in [
                     (
                         WheelAnchor::Pointer,
-                        "The mouse pointer (as over the time ruler)",
+                        mark("The mouse pointer (as over the time ruler)"),
                     ),
-                    (WheelAnchor::Playhead, "The playhead"),
+                    (WheelAnchor::Playhead, mark("The playhead")),
                 ] {
-                    ui.radio_value(&mut d.zoom.wheel_anchor, a, label);
+                    ui.radio_value(&mut d.zoom.wheel_anchor, a, tr(label));
                 }
             });
         }
@@ -985,20 +1060,20 @@ fn page(ui: &mut egui::Ui, name: &str, d: &mut Draft, st: &mut State, th: &Theme
             group(ui, th, "Autosave", |ui| {
                 ui.checkbox(
                     &mut d.prefs.autosave,
-                    "Save a copy of an unsaved Multitrack session on its own",
+                    tr("Save a copy of an unsaved Multitrack session on its own"),
                 );
                 ui.add_enabled_ui(d.prefs.autosave, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label("Every");
+                        ui.label(tr("Every"));
                         ui.add(
                             egui::DragValue::new(&mut d.prefs.autosave_minutes)
                                 .range(1..=60)
                                 .speed(0.2),
                         );
                         ui.label(if d.prefs.autosave_minutes == 1 {
-                            "minute"
+                            tr("minute")
                         } else {
-                            "minutes"
+                            tr("minutes")
                         });
                     });
                 });
@@ -1015,7 +1090,7 @@ fn page(ui: &mut egui::Ui, name: &str, d: &mut Draft, st: &mut State, th: &Theme
             group(ui, th, "Saving in the Waveform editor", |ui| {
                 ui.checkbox(
                     &mut d.prefs.ask_before_save,
-                    "Ask before Save writes over the original audio file",
+                    tr("Ask before Save writes over the original audio file"),
                 );
                 note(
                     ui,
@@ -1026,20 +1101,33 @@ fn page(ui: &mut egui::Ui, name: &str, d: &mut Draft, st: &mut State, th: &Theme
             group(ui, th, "Backups", |ui| {
                 ui.checkbox(
                     &mut d.prefs.backups,
-                    "Before each save, copy the session file as it was into a Backups folder beside it",
+                    tr("Before each save, copy the session file as it was into a Backups folder beside it"),
                 );
                 ui.add_enabled_ui(d.prefs.backups, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label("Keep the newest");
+                        ui.label(tr("Keep the newest"));
                         ui.add(
                             egui::DragValue::new(&mut d.prefs.backups_keep)
                                 .range(1..=50)
                                 .speed(0.2),
                         );
-                        ui.label("backups of each session");
+                        ui.label(tr("backups of each session"));
                     });
                 });
                 note(ui, th, "Backups are named after the session and the time it was saved (UTC). Only these are ever deleted.");
+                note(ui, th, "A one-file session's backup holds only its session part, a few KB: its audio stays in the session file, and audio a later save leaves out is kept beside the backups while one still needs it. File > Restore From Backup... opens one as a new session.");
+                let dir = st.session_path.as_deref().map(crate::sessions::backups_dir);
+                let has = dir.as_deref().is_some_and(std::path::Path::is_dir);
+                if ui
+                    .add_enabled(has, egui::Button::new(tr("Show Backups Folder")))
+                    .on_hover_text(tr("The Backups folder beside the session in front"))
+                    .on_disabled_hover_text(tr("The session in front has no backups yet"))
+                    .clicked()
+                {
+                    if let Some(d) = dir {
+                        crate::sessions::reveal_dir(&d);
+                    }
+                }
             });
         }
         "Session Media" => session_media(ui, d, th),
@@ -1047,7 +1135,7 @@ fn page(ui: &mut egui::Ui, name: &str, d: &mut Draft, st: &mut State, th: &Theme
             group(ui, th, "Solo", |ui| {
                 ui.checkbox(
                     &mut d.prefs.solo_exclusive,
-                    "Exclusive solo: soloing a track or bus un-solos the others",
+                    tr("Exclusive solo: soloing a track or bus un-solos the others"),
                 );
                 note(
                     ui,
@@ -1059,8 +1147,10 @@ fn page(ui: &mut egui::Ui, name: &str, d: &mut Draft, st: &mut State, th: &Theme
             group(ui, th, "Clip effects", |ui| {
                 ui.checkbox(
                     &mut d.prefs.clip_tails,
-                    "Clip effects ring past the clip: a reverb or echo in a clip's own \
+                    tr(
+                        "Clip effects ring past the clip: a reverb or echo in a clip's own \
                      effects keeps its tail after the clip ends",
+                    ),
                 );
                 note(
                     ui,
@@ -1072,7 +1162,7 @@ fn page(ui: &mut egui::Ui, name: &str, d: &mut Draft, st: &mut State, th: &Theme
             group(ui, th, "MIDI", |ui| {
                 ui.checkbox(
                     &mut d.prefs.midi_monitor,
-                    "Hear what you play on armed MIDI tracks through their instrument",
+                    tr("Hear what you play on armed MIDI tracks through their instrument"),
                 );
                 ui.add_space(6.0);
                 velocity_map_ui(ui, th, &mut d.prefs.midi_velocity_map);
@@ -1082,7 +1172,7 @@ fn page(ui: &mut egui::Ui, name: &str, d: &mut Draft, st: &mut State, th: &Theme
             group(ui, th, "Overlapping clips", |ui| {
                 ui.checkbox(
                     &mut d.prefs.auto_crossfade,
-                    "Automatic crossfades: clips moved or trimmed to overlap crossfade across the overlap",
+                    tr("Automatic crossfades: clips moved or trimmed to overlap crossfade across the overlap"),
                 );
                 note(
                     ui,
@@ -1094,7 +1184,7 @@ fn page(ui: &mut egui::Ui, name: &str, d: &mut Draft, st: &mut State, th: &Theme
                 );
                 ui.checkbox(
                     &mut d.prefs.link_crossfades,
-                    "Link crossfades: bending one half of a crossfade bends the other the opposite way",
+                    tr("Link crossfades: bending one half of a crossfade bends the other the opposite way"),
                 );
                 note(
                     ui,
@@ -1108,7 +1198,7 @@ fn page(ui: &mut egui::Ui, name: &str, d: &mut Draft, st: &mut State, th: &Theme
             group(ui, th, "Effects menu", |ui| {
                 ui.checkbox(
                     &mut d.prefs.show_effects_on_pick,
-                    "Bring up the Effects panel when you pick an effect from the Effects menu",
+                    tr("Bring up the Effects panel when you pick an effect from the Effects menu"),
                 );
                 note(
                     ui,
@@ -1136,10 +1226,10 @@ fn page(ui: &mut egui::Ui, name: &str, d: &mut Draft, st: &mut State, th: &Theme
                 ui.label(RichText::new(dir.display().to_string()).monospace());
                 note(ui, th, "Themes, layouts, keyboard shortcuts, these settings and autosaves are kept here.");
                 ui.horizontal(|ui| {
-                    if ui.button("Copy Path").clicked() {
+                    if ui.button(tr("Copy Path")).clicked() {
                         ui.ctx().copy_text(dir.display().to_string());
                     }
-                    if ui.button("Open Folder").clicked() {
+                    if ui.button(tr("Open Folder")).clicked() {
                         let _ = std::fs::create_dir_all(&dir);
                         let opener = if cfg!(windows) {
                             "explorer"
@@ -1158,32 +1248,32 @@ fn page(ui: &mut egui::Ui, name: &str, d: &mut Draft, st: &mut State, th: &Theme
                 ui.radio_value(
                     &mut d.prefs.space_returns,
                     false,
-                    "Leaves the playhead where playback reached",
+                    tr("Leaves the playhead where playback reached"),
                 );
                 ui.radio_value(
                     &mut d.prefs.space_returns,
                     true,
-                    "Returns to where playback started (Return to Start on Stop, Shift+X)",
+                    tr("Returns to where playback started (Return to Start on Stop, Shift+X)"),
                 );
             });
             group(ui, th, "While playing", |ui| {
                 ui.checkbox(
                     &mut d.prefs.follow_playhead,
-                    "Follow the playhead: the view scrolls along when it reaches the edge",
+                    tr("Follow the playhead: the view scrolls along when it reaches the edge"),
                 );
                 ui.checkbox(
                     &mut d.prefs.stop_at_sel_end,
-                    "Stop at the end of the selection when playback starts inside it (Shift+V)",
+                    tr("Stop at the end of the selection when playback starts inside it (Shift+V)"),
                 );
             });
             group(ui, th, "Beside the mouse (Waveform editor)", |ui| {
                 ui.checkbox(
                     &mut d.prefs.hover_time,
-                    "The time under the mouse, as the ruler shows time",
+                    tr("The time under the mouse, as the ruler shows time"),
                 );
                 ui.checkbox(
                     &mut d.prefs.hover_freq,
-                    "Over the spectrum, the frequency under the mouse",
+                    tr("Over the spectrum, the frequency under the mouse"),
                 );
             });
             group(ui, th, "Surround files (Waveform editor)", |ui| {
@@ -1360,7 +1450,11 @@ fn audio_devices(ui: &mut egui::Ui, d: &mut Draft, st: &mut State, th: &Theme) {
     let list = &scan.list;
     let a = &mut d.prefs.audio;
     let row = |ui: &mut egui::Ui, label: &str| {
-        ui.add_sized(vec2(118.0, 20.0), egui::Label::new(label));
+        let label = tr(label);
+        ui.add_sized(
+            vec2(crate::i18n::fit_width(ui, label, 118.0), 20.0),
+            egui::Label::new(label),
+        );
     };
     let pick = |ui: &mut egui::Ui,
                 id: &str,
@@ -1408,7 +1502,7 @@ fn audio_devices(ui: &mut egui::Ui, d: &mut Draft, st: &mut State, th: &Theme) {
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut a.host, HostKind::System, system.as_str());
                     if af2_engine::ASIO_BUILT {
-                        ui.selectable_value(&mut a.host, HostKind::Asio, "ASIO");
+                        ui.selectable_value(&mut a.host, HostKind::Asio, tr("ASIO"));
                     } else {
                         ui.add_enabled(
                             false,
@@ -1451,7 +1545,7 @@ fn audio_devices(ui: &mut egui::Ui, d: &mut Draft, st: &mut State, th: &Theme) {
                     .width(380.0)
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut a.asio_driver, None, auto)
-                            .on_hover_text("The interface's own driver, passing over wrappers such as ASIO4ALL and virtual cables");
+                            .on_hover_text(tr("The interface's own driver, passing over wrappers such as ASIO4ALL and virtual cables"));
                         for n in &list.asio_drivers {
                             ui.selectable_value(&mut a.asio_driver, Some(n.clone()), n);
                         }
@@ -1526,7 +1620,7 @@ fn audio_devices(ui: &mut egui::Ui, d: &mut Draft, st: &mut State, th: &Theme) {
                 .selected_text(shown)
                 .width(160.0)
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut a.buffer, None, "Driver's own");
+                    ui.selectable_value(&mut a.buffer, None, tr("Driver's own"));
                     for n in af2_engine::devices::buffer_choices(list.buffer_range) {
                         ui.selectable_value(&mut a.buffer, Some(n), format!("{n} samples"));
                     }
@@ -1558,10 +1652,10 @@ fn audio_devices(ui: &mut egui::Ui, d: &mut Draft, st: &mut State, th: &Theme) {
         });
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            if ui.button("Refresh Devices").clicked() {
+            if ui.button(tr("Refresh Devices")).clicked() {
                 refresh = true;
             }
-            if ui.button("Open System Sound Settings").clicked() {
+            if ui.button(tr("Open System Sound Settings")).clicked() {
                 let _ = std::process::Command::new("explorer")
                     .arg("ms-settings:sound")
                     .spawn();
@@ -1620,7 +1714,7 @@ fn audio_devices(ui: &mut egui::Ui, d: &mut Draft, st: &mut State, th: &Theme) {
         let p = af2_engine::health::log_path().unwrap_or_else(|| data_dir().join("audio.log"));
         ui.label(RichText::new(p.display().to_string()).monospace());
         note(ui, th, "Each stream opened (driver, device, rate, channels, buffer), device errors and restarts are written here. Attach it when reporting an audio problem.");
-        if ui.button("Copy Path").clicked() {
+        if ui.button(tr("Copy Path")).clicked() {
             ui.ctx().copy_text(p.display().to_string());
         }
     });
@@ -1684,7 +1778,7 @@ fn channel_routing(ui: &mut egui::Ui, d: &mut Draft, st: &State, th: &Theme) {
             while p + 1 < width.min(16) {
                 if ui
                     .small_button(format!("{}-{}", p + 1, p + 2))
-                    .on_hover_text("Both sides to this pair")
+                    .on_hover_text(tr("Both sides to this pair"))
                     .clicked()
                 {
                     m.stereo = [p as u16, p as u16 + 1];
@@ -1700,12 +1794,12 @@ fn channel_routing(ui: &mut egui::Ui, d: &mut Draft, st: &State, th: &Theme) {
     group(ui, th, "3D Space speakers", |ui| {
         ui.checkbox(
             &mut m.speakers_out,
-            "Send each speaker of a 3D Space session to its own output (for a speaker rig)",
+            tr("Send each speaker of a 3D Space session to its own output (for a speaker rig)"),
         );
         note(ui, th, "Off: 3D sessions are heard on the stereo pair, binaurally or folded (as chosen in the 3D Space panel). On: the device opens with all its outputs; meters and the Phase Wheel still show left and right.");
         ui.add_enabled_ui(m.speakers_out, |ui| {
             ui.horizontal(|ui| {
-                ui.add_sized(vec2(118.0, 20.0), egui::Label::new("Layout"));
+                ui.add_sized(vec2(118.0, 20.0), egui::Label::new(tr("Layout")));
                 egui::ComboBox::from_id_salt("route-layout")
                     .selected_text(layout.label())
                     .width(120.0)
@@ -1715,7 +1809,7 @@ fn channel_routing(ui: &mut egui::Ui, d: &mut Draft, st: &State, th: &Theme) {
                         }
                     });
                 if st.session.space == Some(layout) {
-                    ui.label(RichText::new("(this session's)").color(c(th.text_dim)));
+                    ui.label(RichText::new(tr("(this session's)")).color(c(th.text_dim)));
                 }
             });
             let names: Vec<&str> = af2_space::speakers(layout).iter().map(|s| s.name).collect();
@@ -1761,7 +1855,7 @@ fn channel_routing(ui: &mut egui::Ui, d: &mut Draft, st: &State, th: &Theme) {
                     .color(c(th.accent_alt)),
                 );
             }
-            if ui.button("Every speaker by place").clicked() {
+            if ui.button(tr("Every speaker by place")).clicked() {
                 m.speakers.clear();
             }
         });
@@ -1769,6 +1863,7 @@ fn channel_routing(ui: &mut egui::Ui, d: &mut Draft, st: &State, th: &Theme) {
 }
 
 fn appearance(ui: &mut egui::Ui, d: &mut Draft, st: &State, th: &Theme) {
+    language_group(ui, d, th);
     group(ui, th, "Theme", |ui| {
         let shown = st
             .themes
@@ -1807,21 +1902,21 @@ fn appearance(ui: &mut egui::Ui, d: &mut Draft, st: &State, th: &Theme) {
             });
         ui.horizontal(|ui| {
             if ui
-                .button("Open Themes Folder")
-                .on_hover_text("Put .af2theme files here to add them to the list")
+                .button(tr("Open Themes Folder"))
+                .on_hover_text(tr("Put .af2theme files here to add them to the list"))
                 .clicked()
             {
                 let dir = crate::theme::user_dir();
                 let _ = std::fs::create_dir_all(&dir);
                 crate::sessions::reveal_dir(&dir);
             }
-            if ui.button("Reload Themes").clicked() {
+            if ui.button(tr("Reload Themes")).clicked() {
                 d.act = Some(PageAct::ReloadThemes);
             }
         });
         if crate::mall_life::takes_phase(&d.theme) {
             ui.horizontal(|ui| {
-                ui.label("Phase");
+                ui.label(tr("Phase"));
                 egui::ComboBox::from_id_salt("settings-mall-phase")
                     .selected_text(crate::mall_life::phase_name(&d.prefs.mall_phase))
                     .width(160.0)
@@ -1831,7 +1926,7 @@ fn appearance(ui: &mut egui::Ui, d: &mut Draft, st: &State, th: &Theme) {
                         }
                     })
                     .response
-                    .on_hover_text("The plaza at one time of day, held there. Mall Pastel '95 Live moves through them with the real sun.");
+                    .on_hover_text(tr("The plaza at one time of day, held there. Mall Pastel '95 Live moves through them with the real sun."));
             });
         }
         note(ui, th, "Your own themes: .af2theme files in the themes folder join this list. A file with the same name as a built-in theme replaces it.");
@@ -1856,13 +1951,13 @@ fn appearance(ui: &mut egui::Ui, d: &mut Draft, st: &State, th: &Theme) {
             th,
             "How much the theme draws, and how the window is drawn.",
         );
-        ui.label(RichText::new("Visual effects").strong());
+        ui.label(RichText::new(tr("Visual effects")).strong());
         for (m, label) in [
-            (0u8, "Auto: every effect, cut back on its own if this device draws slowly"),
-            (1, "Full: every effect, always"),
-            (2, "Lite: no moving backdrop, glow or scan lines (lightest on slow or battery-powered devices)"),
+            (0u8, mark("Auto: every effect, cut back on its own if this device draws slowly")),
+            (1, mark("Full: every effect, always")),
+            (2, mark("Lite: no moving backdrop, glow or scan lines (lightest on slow or battery-powered devices)")),
         ] {
-            ui.radio_value(&mut d.visuals, m, label);
+            ui.radio_value(&mut d.visuals, m, tr(label));
         }
         if d.visuals == 0 && st.visuals_lite {
             note(ui, th, "Auto chose Lite for this device.");
@@ -1870,11 +1965,11 @@ fn appearance(ui: &mut egui::Ui, d: &mut Draft, st: &State, th: &Theme) {
         ui.add_space(4.0);
         ui.checkbox(
             &mut d.prefs.theme_motion,
-            "Animate theme backgrounds (wind in the trees, moving water and light)",
+            tr("Animate theme backgrounds (wind in the trees, moving water and light)"),
         );
         ui.add_enabled_ui(d.prefs.theme_motion, |ui| {
             ui.horizontal(|ui| {
-                ui.label("Theme animation frame rate");
+                ui.label(tr("Theme animation frame rate"));
                 let label = |f: u16| {
                     if f == 0 {
                         "Match the screen".to_string()
@@ -1899,26 +1994,26 @@ fn appearance(ui: &mut egui::Ui, d: &mut Draft, st: &State, th: &Theme) {
         if !base.columns.is_empty() {
             ui.checkbox(
                 &mut d.realistic,
-                "Draw the columns and tiles as real marble and glazed ceramic (heavier)",
+                tr("Draw the columns and tiles as real marble and glazed ceramic (heavier)"),
             );
         }
         ui.add_space(4.0);
         ui.checkbox(
             &mut d.prefs.low_latency,
-            "Low-latency drawing: the playhead, rulers and drags follow the pointer with less lag",
+            tr("Low-latency drawing: the playhead, rulers and drags follow the pointer with less lag"),
         );
         note(ui, th, "Draws without waiting for the screen's refresh, at most 240 frames a second. Turn it off if you see tearing. Takes effect the next time AudiForm 2 starts.");
         ui.add_space(4.0);
-        ui.label(RichText::new("Draw the window with").strong());
+        ui.label(RichText::new(tr("Draw the window with")).strong());
         ui.radio_value(
             &mut d.prefs.renderer,
             Renderer::Wgpu,
-            "The graphics card, modern way (DirectX 12, Vulkan or Metal)",
+            tr("The graphics card, modern way (DirectX 12, Vulkan or Metal)"),
         );
         ui.radio_value(
             &mut d.prefs.renderer,
             Renderer::Glow,
-            "OpenGL (for older or virtual graphics drivers)",
+            tr("OpenGL (for older or virtual graphics drivers)"),
         );
         note(ui, th, "Takes effect the next time AudiForm 2 starts. If the modern way cannot start, OpenGL is used on its own.");
     });
@@ -1929,7 +2024,7 @@ fn appearance(ui: &mut egui::Ui, d: &mut Draft, st: &State, th: &Theme) {
             &format!("Turn the colours of {} to your own hues.", base.name),
         );
         let mut own = d.hues.is_some();
-        if ui.checkbox(&mut own, "Use my own hues").changed() {
+        if ui.checkbox(&mut own, tr("Use my own hues")).changed() {
             d.hues = own.then(|| base.hues());
         }
         if let Some(h) = &mut d.hues {
@@ -1980,14 +2075,14 @@ fn appearance(ui: &mut egui::Ui, d: &mut Draft, st: &State, th: &Theme) {
         };
         let o = &mut d.prefs.colors;
         for (label, slot, theirs) in [
-            ("Waveform", &mut o.waveform, fresh.wave_peak),
-            ("Playhead", &mut o.playhead, fresh.playhead),
-            ("Accent", &mut o.accent, fresh.accent),
-            ("Selection", &mut o.selection, fresh.selection),
+            (mark("Waveform"), &mut o.waveform, fresh.wave_peak),
+            (mark("Playhead"), &mut o.playhead, fresh.playhead),
+            (mark("Accent"), &mut o.accent, fresh.accent),
+            (mark("Selection"), &mut o.selection, fresh.selection),
         ] {
             ui.horizontal(|ui| {
                 let mut on = slot.is_some();
-                if ui.checkbox(&mut on, label).changed() {
+                if ui.checkbox(&mut on, tr(label)).changed() {
                     *slot = on.then_some(theirs);
                 }
                 if let Some(col) = slot {
@@ -1995,7 +2090,11 @@ fn appearance(ui: &mut egui::Ui, d: &mut Draft, st: &State, th: &Theme) {
                 } else {
                     let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
                     ui.painter().rect_filled(r, 2.0, c(theirs));
-                    ui.label(RichText::new("the theme's").small().color(c(th.text_dim)));
+                    ui.label(
+                        RichText::new(tr("the theme's"))
+                            .small()
+                            .color(c(th.text_dim)),
+                    );
                 }
             });
         }
@@ -2011,7 +2110,7 @@ fn appearance(ui: &mut egui::Ui, d: &mut Draft, st: &State, th: &Theme) {
             false,
             format!("Follow the sun where {}", zone.2.replace("your ", "my ")),
         );
-        ui.radio_value(&mut custom, true, "Follow the sun at these coordinates");
+        ui.radio_value(&mut custom, true, tr("Follow the sun at these coordinates"));
         if custom && d.prefs.live_place.is_none() {
             d.prefs.live_place = Some([zone.0, zone.1]);
         }
@@ -2020,7 +2119,7 @@ fn appearance(ui: &mut egui::Ui, d: &mut Draft, st: &State, th: &Theme) {
         }
         if let Some(p) = d.prefs.live_place.as_mut() {
             ui.horizontal(|ui| {
-                ui.label("Latitude");
+                ui.label(tr("Latitude"));
                 ui.add(
                     egui::DragValue::new(&mut p[0])
                         .range(-90.0..=90.0)
@@ -2028,7 +2127,7 @@ fn appearance(ui: &mut egui::Ui, d: &mut Draft, st: &State, th: &Theme) {
                         .fixed_decimals(2)
                         .suffix("°"),
                 );
-                ui.label("Longitude");
+                ui.label(tr("Longitude"));
                 ui.add(
                     egui::DragValue::new(&mut p[1])
                         .range(-180.0..=180.0)
@@ -2070,7 +2169,7 @@ fn appearance(ui: &mut egui::Ui, d: &mut Draft, st: &State, th: &Theme) {
         );
     });
     group(ui, th, "Font", |ui| {
-        ui.checkbox(&mut d.prefs.system_font, "Use my desktop's font");
+        ui.checkbox(&mut d.prefs.system_font, tr("Use my desktop's font"));
         let name = crate::skin::system_font_name();
         note(
             ui,
@@ -2085,27 +2184,27 @@ fn appearance(ui: &mut egui::Ui, d: &mut Draft, st: &State, th: &Theme) {
     group(ui, th, "Start-up", |ui| {
         ui.checkbox(
             &mut d.intro,
-            "Play the boot sequence when AudiForm 2 starts",
+            tr("Play the boot sequence when AudiForm 2 starts"),
         );
-        ui.checkbox(&mut d.prefs.splashes, "Play splash screens at start-up");
+        ui.checkbox(&mut d.prefs.splashes, tr("Play splash screens at start-up"));
         note(
             ui,
             th,
             "Off: AudiForm 2 opens straight away, whatever the theme.",
         );
         ui.add_space(2.0);
-        ui.checkbox(&mut d.prefs.jingle, "Play a jingle with the splash");
+        ui.checkbox(&mut d.prefs.jingle, tr("Play a jingle with the splash"));
         ui.add_enabled_ui(d.prefs.jingle, |ui| {
             ui.horizontal(|ui| {
-                ui.label("Jingle volume");
+                ui.label(tr("Jingle volume"));
                 ui.add(
                     egui::Slider::new(&mut d.prefs.jingle_db, -40.0..=0.0)
                         .step_by(0.5)
                         .suffix(" dB"),
                 );
                 if ui
-                    .button("Play")
-                    .on_hover_text("Hear the chosen theme's jingle at this volume")
+                    .button(tr("Play"))
+                    .on_hover_text(tr("Hear the chosen theme's jingle at this volume"))
                     .clicked()
                 {
                     d.act = Some(PageAct::TryJingle);
@@ -2141,11 +2240,25 @@ fn nav_item(ui: &mut egui::Ui, label: &str, on: bool, th: &Theme) -> bool {
     } else {
         c(th.text_dim)
     };
+    // A long translation is set smaller to fit the list's width.
+    let label = tr(label);
+    let mut size = 13.0;
+    if !crate::i18n::is_english() {
+        let room = r.width() - 18.0;
+        let w = ui.fonts(|f| {
+            f.layout_no_wrap(label.to_string(), FontId::proportional(size), col)
+                .size()
+                .x
+        });
+        if w > room {
+            size = (size * room / w).max(9.0);
+        }
+    }
     p.text(
         pos2(r.left() + 14.0, r.center().y),
         Align2::LEFT_CENTER,
         label,
-        FontId::proportional(13.0),
+        FontId::proportional(size),
         col,
     );
     resp.clicked()
@@ -2162,25 +2275,25 @@ fn hairline(ui: &mut egui::Ui, th: &Theme) {
 fn session_media(ui: &mut egui::Ui, d: &mut Draft, th: &Theme) {
     use crate::sessions::{MediaPolicy, StoragePref};
     group(ui, th, "Saving sessions", |ui| {
-        ui.label("New sessions save as:");
+        ui.label(tr("New sessions save as:"));
         ui.radio_value(
             &mut d.prefs.session_storage,
             StoragePref::Folder,
-            "Audio in the session's folder (.audfrm)",
+            tr("Audio in the session's folder (.audfrm)"),
         );
         ui.radio_value(
             &mut d.prefs.session_storage,
             StoragePref::OneFile,
-            "Everything in one file (.audpack)",
+            tr("Everything in one file (.audpack)"),
         );
         if d.prefs.session_storage == StoragePref::Folder {
             let name = match d.prefs.media_folder.trim() {
-                "" => "Audio".to_string(),
+                "" => tr("Audio").to_string(),
                 f => f.to_string(),
             };
             ui.add_space(6.0);
             ui.indent("af2-audio-from-elsewhere", |ui| {
-                ui.label(RichText::new("Audio from elsewhere").strong());
+                ui.label(RichText::new(tr("Audio from elsewhere")).strong());
                 note(
                     ui,
                     th,
@@ -2191,21 +2304,21 @@ fn session_media(ui: &mut egui::Ui, d: &mut Draft, th: &Theme) {
                     MediaPolicy::Copy,
                     format!("Copy it into the session's {name} folder"),
                 );
-                ui.radio_value(&mut d.prefs.media_policy, MediaPolicy::Ask, "Ask each time");
+                ui.radio_value(&mut d.prefs.media_policy, MediaPolicy::Ask, tr("Ask each time"));
                 ui.radio_value(
                     &mut d.prefs.media_policy,
                     MediaPolicy::Leave,
-                    "Use it where it is (the session points to it)",
+                    tr("Use it where it is (the session points to it)"),
                 );
                 ui.horizontal(|ui| {
-                    ui.label("Audio folder name");
+                    ui.label(tr("Audio folder name"));
                     ui.add(
                         egui::TextEdit::singleline(&mut d.prefs.media_folder).desired_width(140.0),
                     );
                 });
                 ui.checkbox(
                     &mut d.prefs.copy_on_save,
-                    "When saving, also copy in new audio that is still outside the session's folder",
+                    tr("When saving, also copy in new audio that is still outside the session's folder"),
                 );
             });
         }
@@ -2214,10 +2327,52 @@ fn session_media(ui: &mut egui::Ui, d: &mut Draft, th: &Theme) {
     });
 }
 
+/// Settings > Appearance > Language. The list is read once (a language
+/// file added to the data folder's `lang` folder shows after a restart).
+fn language_group(ui: &mut egui::Ui, d: &mut Draft, th: &Theme) {
+    static LANGS: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
+    let langs = LANGS.get_or_init(crate::i18n::languages);
+    // The names are in their own scripts: Korean and Chinese need their
+    // system fonts here even in an English interface.
+    crate::skin::show_every_script(ui.ctx(), &th.font);
+    group(ui, th, "Language", |ui| {
+        let name_of = |code: &str| {
+            langs
+                .iter()
+                .find(|(c, _)| c == code)
+                .map_or(code.to_string(), |(_, n)| n.clone())
+        };
+        let system = tr!(
+            "System default ({0})",
+            name_of(&crate::i18n::system_language())
+        );
+        let shown = match &d.prefs.language {
+            Some(code) => name_of(code),
+            None => system.clone(),
+        };
+        egui::ComboBox::from_id_salt("settings-language")
+            .selected_text(shown)
+            .width(240.0)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut d.prefs.language, None, system);
+                for (code, name) in langs {
+                    ui.selectable_value(&mut d.prefs.language, Some(code.clone()), name);
+                }
+            });
+        note(
+            ui,
+            th,
+            "The language of menus, panels and messages. Shortcut keys stay the same.",
+        );
+    });
+}
+
+/// A titled group of settings. The title is translated here (and kept
+/// in English as the indent's id).
 fn group(ui: &mut egui::Ui, th: &Theme, title: &str, add: impl FnOnce(&mut egui::Ui)) {
     ui.add_space(4.0);
     ui.label(
-        RichText::new(title.to_uppercase())
+        RichText::new(tr(title).to_uppercase())
             .size(10.5)
             .extra_letter_spacing(1.2)
             .color(c(th.text_dim)),
@@ -2227,236 +2382,21 @@ fn group(ui: &mut egui::Ui, th: &Theme, title: &str, add: impl FnOnce(&mut egui:
     ui.add_space(8.0);
 }
 
+/// A dim note under a setting, translated here.
 fn note(ui: &mut egui::Ui, th: &Theme, text: &str) {
-    ui.add(egui::Label::new(RichText::new(text).size(11.0).color(c(th.text_dim))).wrap());
+    ui.add(egui::Label::new(RichText::new(tr(text)).size(11.0).color(c(th.text_dim))).wrap());
 }
 
 fn info(ui: &mut egui::Ui, th: &Theme, label: &str, value: &str) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(format!("{label}:")).color(c(th.text_dim)));
+        ui.label(RichText::new(format!("{}:", tr(label))).color(c(th.text_dim)));
         ui.label(value);
     });
 }
 
 // ------------------------------------------------------ keyboard shortcuts
 
-#[derive(Default)]
-pub struct ShortcutsUi {
-    pub open: bool,
-    search: String,
-    /// Waiting for a key for (command, binding slot).
-    pub capture: Option<(Cmd, usize)>,
-}
-
-impl ShortcutsUi {
-    pub fn show(&mut self, ctx: &egui::Context, km: &mut Keymap, th: &Theme) {
-        if !self.open {
-            self.capture = None;
-            return;
-        }
-        // Take the key for a binding being set before any widget sees it.
-        if let Some((cmd, slot)) = self.capture {
-            let got = ctx.input_mut(|i| {
-                let mut got = None;
-                i.events.retain(|e| match e {
-                    egui::Event::Key {
-                        key,
-                        pressed: true,
-                        modifiers,
-                        ..
-                    } if got.is_none() => {
-                        got = Some(Binding::from_event(*key, *modifiers));
-                        false
-                    }
-                    egui::Event::Key { .. } | egui::Event::Text(_) => false,
-                    _ => true,
-                });
-                got
-            });
-            if let Some(b) = got {
-                km.set(cmd, slot, b);
-                km.save();
-                self.capture = None;
-            }
-        }
-        let mut open = true;
-        let mut changed = false;
-        crate::ui::popup(ctx, egui::Id::new(("af2-popup", "settings.rs", 1)), "Keyboard Shortcuts")
-            .open(&mut open)
-            .collapsible(false)
-            .default_size(vec2(560.0, 560.0))
-            .pivot(Align2::CENTER_CENTER)
-            .default_pos(ctx.screen_rect().center())
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Search").color(c(th.text_dim)));
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.search)
-                            .hint_text("a command or a key")
-                            .desired_width(ui.available_width()),
-                    );
-                });
-                note(ui, th, "Click a key to change it, then press the new combination. + adds another key; right-click a key to remove it.");
-                ui.add_space(4.0);
-                hairline(ui, th);
-                let conflicts = km.conflicts();
-                egui::TopBottomPanel::bottom("keys-foot")
-                    .frame(egui::Frame::none().inner_margin(egui::Margin::symmetric(0.0, 6.0)))
-                    .show_separator_line(false)
-                    .show_inside(ui, |ui| {
-                        hairline(ui, th);
-                        ui.add_space(6.0);
-                        ui.horizontal(|ui| {
-                            if ui.button("Reset to Defaults").clicked() {
-                                *km = Keymap::default();
-                                self.capture = None;
-                                changed = true;
-                            }
-                            if !conflicts.is_empty() {
-                                ui.label(
-                                    RichText::new(format!(
-                                        "{} key{} used twice",
-                                        conflicts.len(),
-                                        if conflicts.len() == 1 { "" } else { "s" }
-                                    ))
-                                    .color(c(th.accent_alt)),
-                                );
-                            }
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui.button("Close").clicked() {
-                                        self.open = false;
-                                    }
-                                },
-                            );
-                        });
-                    });
-                let q = self.search.trim().to_lowercase();
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        let mut last_group = "";
-                        for &cmd in Cmd::ALL {
-                            let keys: Vec<Binding> = km.get(cmd).to_vec();
-                            if !q.is_empty() {
-                                let hay = format!(
-                                    "{} {} {}",
-                                    cmd.label(),
-                                    cmd.group(),
-                                    keys.iter().map(|b| b.to_string()).collect::<Vec<_>>().join(" ")
-                                )
-                                .to_lowercase();
-                                if !hay.contains(&q) {
-                                    continue;
-                                }
-                            }
-                            if cmd.group() != last_group {
-                                last_group = cmd.group();
-                                ui.add_space(6.0);
-                                ui.label(
-                                    RichText::new(last_group.to_uppercase())
-                                        .size(10.5)
-                                        .extra_letter_spacing(1.2)
-                                        .color(c(th.accent)),
-                                );
-                            }
-                            changed |= self.row(ui, km, cmd, &keys, th);
-                        }
-                    });
-            });
-        if changed {
-            km.save();
-        }
-        if !open {
-            self.open = false;
-        }
-        if !self.open {
-            self.capture = None;
-        }
-    }
-
-    /// One command's row; true when its keys changed.
-    fn row(
-        &mut self,
-        ui: &mut egui::Ui,
-        km: &mut Keymap,
-        cmd: Cmd,
-        keys: &[Binding],
-        th: &Theme,
-    ) -> bool {
-        let mut changed = false;
-        ui.horizontal(|ui| {
-            ui.add_sized(
-                vec2(190.0, 20.0),
-                egui::Label::new(RichText::new(cmd.label()).color(c(th.text))).truncate(),
-            );
-            let mut remove = None;
-            for (slot, b) in keys.iter().enumerate() {
-                if self.capture == Some((cmd, slot)) {
-                    waiting(ui, th);
-                    continue;
-                }
-                let clash = km.clashes(cmd, *b);
-                let col: Color32 = if clash.is_empty() {
-                    c(th.text)
-                } else {
-                    c(th.accent_alt)
-                };
-                let mut r = ui
-                    .add(egui::Button::new(
-                        RichText::new(b.to_string()).monospace().color(col),
-                    ))
-                    .on_hover_text("Click to change; right-click to remove");
-                if !clash.is_empty() {
-                    let names: Vec<&str> = clash.iter().map(|c| c.label()).collect();
-                    r = r.on_hover_text(format!("Also runs: {}", names.join(", ")));
-                }
-                if r.clicked() {
-                    r.surrender_focus();
-                    self.capture = Some((cmd, slot));
-                }
-                if r.secondary_clicked() {
-                    remove = Some(slot);
-                }
-            }
-            if self.capture == Some((cmd, keys.len())) {
-                waiting(ui, th);
-            } else if ui
-                .small_button("+")
-                .on_hover_text("Add another key")
-                .clicked()
-            {
-                self.capture = Some((cmd, keys.len()));
-            }
-            if self.capture.is_some_and(|(c, _)| c == cmd) {
-                if ui.small_button("Cancel").clicked() {
-                    self.capture = None;
-                }
-            } else if keys != cmd.defaults().as_slice()
-                && ui
-                    .small_button("↺")
-                    .on_hover_text("Back to this command's default keys")
-                    .clicked()
-            {
-                km.reset(cmd);
-                changed = true;
-            }
-            if let Some(s) = remove {
-                km.remove(cmd, s);
-                changed = true;
-            }
-        });
-        changed
-    }
-}
-
-fn waiting(ui: &mut egui::Ui, th: &Theme) {
-    ui.add(
-        egui::Button::new(RichText::new("Press keys...").color(c(th.background)))
-            .fill(c(th.accent)),
-    );
-}
+pub use crate::shortcuts_ui::ShortcutsUi;
 
 #[cfg(test)]
 mod tests {
@@ -2515,6 +2455,51 @@ mod tests {
             scan_key(&a),
             (HostKind::Asio, Some("SSL ASIO Driver".into()), None)
         );
+    }
+
+    #[test]
+    fn reset_this_page_covers_every_setting_on_the_page() {
+        let st = State::new();
+        let mut d = Draft::from(&st, st.zoom);
+        let def = Prefs::default();
+        let p = &mut d.prefs;
+        p.check_updates = !def.check_updates;
+        p.mall_phase = "night".into();
+        p.solo_exclusive = !def.solo_exclusive;
+        p.clip_tails = !def.clip_tails;
+        p.midi_monitor = !def.midi_monitor;
+        p.midi_velocity_map = af2_core::midi_live::VelocityMap::from_curve(0.5);
+        p.auto_crossfade = !def.auto_crossfade;
+        p.link_crossfades = !def.link_crossfades;
+        p.hover_time = !def.hover_time;
+        p.hover_freq = !def.hover_freq;
+        p.surround_play = if def.surround_play == SurroundMode::Fold {
+            SurroundMode::Headphones
+        } else {
+            SurroundMode::Fold
+        };
+        assert_ne!(d.prefs.midi_velocity_map, def.midi_velocity_map);
+        for page in [
+            "General",
+            "Appearance",
+            "Multitrack",
+            "Clips",
+            "Playback and Recording",
+        ] {
+            d.reset_page(page, &st);
+        }
+        let p = &d.prefs;
+        assert_eq!(p.check_updates, def.check_updates);
+        assert_eq!(p.mall_phase, def.mall_phase);
+        assert_eq!(p.solo_exclusive, def.solo_exclusive);
+        assert_eq!(p.clip_tails, def.clip_tails);
+        assert_eq!(p.midi_monitor, def.midi_monitor);
+        assert_eq!(p.midi_velocity_map, def.midi_velocity_map);
+        assert_eq!(p.auto_crossfade, def.auto_crossfade);
+        assert_eq!(p.link_crossfades, def.link_crossfades);
+        assert_eq!(p.hover_time, def.hover_time);
+        assert_eq!(p.hover_freq, def.hover_freq);
+        assert_eq!(p.surround_play, def.surround_play);
     }
 
     #[test]
@@ -2607,11 +2592,17 @@ mod tests {
             let t = draw(&mut d, &mut st);
             assert!(t.iter().any(|x| x == "SAVING SESSIONS"), "{t:?}");
             assert!(t.iter().any(|x| x == "New sessions save as:"));
-            assert!(t.iter().any(|x| x == "Audio in the session's folder (.audfrm)"));
+            assert!(t
+                .iter()
+                .any(|x| x == "Audio in the session's folder (.audfrm)"));
             assert!(t.iter().any(|x| x == "Everything in one file (.audpack)"));
             assert!(t.iter().any(|x| x == "Audio from elsewhere"), "{t:?}");
-            assert!(t.iter().any(|x| x == "Copy it into the session's Audio folder"));
-            assert!(t.iter().any(|x| x == "Use it where it is (the session points to it)"));
+            assert!(t
+                .iter()
+                .any(|x| x == "Copy it into the session's Audio folder"));
+            assert!(t
+                .iter()
+                .any(|x| x == "Use it where it is (the session points to it)"));
             assert!(t.iter().any(|x| x == "Audio folder name"));
             // The two old groups are gone.
             assert!(!t.iter().any(|x| x.contains("SESSION AUDIO")
@@ -2622,7 +2613,9 @@ mod tests {
             let t = draw(&mut d, &mut st);
             assert!(t.iter().any(|x| x == "Everything in one file (.audpack)"));
             assert!(!t.iter().any(|x| x == "Audio from elsewhere"), "{t:?}");
-            assert!(!t.iter().any(|x| x == "Ask each time" || x == "Audio folder name"));
+            assert!(!t
+                .iter()
+                .any(|x| x == "Ask each time" || x == "Audio folder name"));
         });
     }
 
@@ -2664,7 +2657,9 @@ fn velocity_map_ui(
     use af2_core::midi_live::{VelPoint, VelocityMap, VELOCITY_PRESETS};
     use egui::{pos2, vec2, Align2, FontId, Rounding, Sense, Stroke};
     map.tidy();
-    ui.label("Note on velocity mapping (what your keyboard's touch plays)");
+    ui.label(tr(
+        "Note on velocity mapping (what your keyboard's touch plays)",
+    ));
     note(
         ui,
         th,
@@ -2693,13 +2688,17 @@ fn velocity_map_ui(
                 }
             }
         }
-        if ui.button("Reset").on_hover_text("Back to linear").clicked() {
+        if ui
+            .button(tr("Reset"))
+            .on_hover_text(tr("Back to linear"))
+            .clicked()
+        {
             *map = VelocityMap::linear();
         }
     });
     if let Some(mut v) = map.fixed_velocity() {
         ui.horizontal(|ui| {
-            ui.label("Fixed velocity");
+            ui.label(tr("Fixed velocity"));
             if ui.add(egui::Slider::new(&mut v, 1..=127)).changed() {
                 *map = VelocityMap::fixed(v);
             }

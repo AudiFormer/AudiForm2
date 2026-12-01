@@ -542,15 +542,27 @@ fn slot_from_inner(v: &Value) -> EffectSlot {
         };
     }
     if af2_core::plugin::is_plugin(&effect) {
-        return EffectSlot {
+        let mut d = plugin_data_from(v, ext_id.as_deref());
+        d.keep_original = v[KEEP_ORIGINAL].as_bool().unwrap_or(false);
+        let mut slot = EffectSlot {
             position: None,
             sidechain: None,
-            data: Some(plugin_data_from(v, ext_id.as_deref()).to_json()),
+            data: Some(d.to_json()),
             effect,
             values: Vec::new(),
             bypass: !enabled,
             ext_id,
         };
+        // A native stand-in saved by Audiform2: the file names the
+        // original (so Audiform opens it); the stand-in rides along.
+        let si = &v[STAND_IN];
+        if let (Some(fx), Some(data)) = (si["effect"].as_str(), si.get("data")) {
+            if af2_core::plugin::is_native(fx) {
+                let mine = PluginData::parse(Some(&data.to_string()));
+                slot.use_stand_in(fx, mine);
+            }
+        }
+        return slot;
     }
     if let Some(own) = effect.strip_prefix(AF27) {
         let values = v["params"]["values"]
@@ -579,6 +591,14 @@ fn slot_from_inner(v: &Value) -> EffectSlot {
     }
 }
 
+/// A slot key Audiform2 adds to a plug-in slot run by a native stand-in:
+/// `{"effect": "native:<id>", "data": <the stand-in's slot data>}`. The
+/// slot itself names the original plug-in, as it was.
+const STAND_IN: &str = "af2_stand_in";
+/// A slot key Audiform2 adds to a plug-in slot the user switched back from
+/// its stand-in: `true`.
+const KEEP_ORIGINAL: &str = "af2_keep_original";
+
 /// A plug-in slot's controls and settings as the file has them. Its
 /// running copy is named after the slot's id in the file.
 fn plugin_data_from(v: &Value, ext_id: Option<&str>) -> PluginData {
@@ -604,7 +624,23 @@ fn plugin_params(v: &Value) -> BTreeMap<String, f64> {
 /// Writes a plug-in slot's controls and settings, each only when it
 /// differs from what the slot already holds (so an unchanged file keeps
 /// its exact text).
-fn write_plugin(o: &mut Map<String, Value>, s: &EffectSlot) {
+fn write_plugin(o: &mut Map<String, Value>, slot: &EffectSlot) {
+    // A native stand-in: the original goes in the file, as it was, and
+    // the stand-in's own settings beside it (Audiform skips that key).
+    let s = &*slot.as_original();
+    if s.effect != slot.effect {
+        let mut mine = slot.plugin_data();
+        mine.stands_in = None;
+        let data = serde_json::to_value(&mine).unwrap_or(Value::Null);
+        o.insert(STAND_IN.into(), json!({ "effect": slot.effect, "data": data }));
+    } else {
+        o.shift_remove(STAND_IN);
+    }
+    if s.plugin_data().keep_original {
+        o.insert(KEEP_ORIGINAL.into(), json!(true));
+    } else {
+        o.shift_remove(KEEP_ORIGINAL);
+    }
     if o.get("effect").and_then(Value::as_str) != Some(s.effect.as_str()) {
         o.insert("effect".into(), json!(s.effect));
     }

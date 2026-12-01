@@ -11,6 +11,7 @@ use std::path::PathBuf;
 
 use egui::{pos2, Align2, FontId, Rect, RichText, Sense, Stroke};
 
+use crate::i18n::tr;
 use crate::state::State;
 use crate::theme::{c, ca};
 use af2_core::midi::{Tempo, BEAT_UNITS, BPM_MAX, BPM_MIN};
@@ -134,16 +135,16 @@ fn kind_picker(ui: &mut egui::Ui, t: &Tempo, i: usize, salt: &str) -> Option<Opt
         .selected_text(if gradual { "Gradual" } else { "Immediate" })
         .show_ui(ui, |ui| {
             if ui
-                .selectable_value(&mut gradual, false, "Immediate")
-                .on_hover_text("The new tempo starts at its bar")
+                .selectable_value(&mut gradual, false, tr("Immediate"))
+                .on_hover_text(tr("The new tempo starts at its bar"))
                 .changed()
             {
                 out = Some(None);
             }
             if ui
-                .selectable_value(&mut gradual, true, "Gradual")
+                .selectable_value(&mut gradual, true, tr("Gradual"))
                 .on_hover_text(
-                    "Ritardando or accelerando: the tempo glides from the one before to this one, arriving at its bar",
+                    tr("Ritardando or accelerando: the tempo glides from the one before to this one, arriving at its bar"),
                 )
                 .changed()
             {
@@ -161,7 +162,7 @@ fn kind_picker(ui: &mut egui::Ui, t: &Tempo, i: usize, salt: &str) -> Option<Opt
                     .speed(0.1)
                     .prefix("from "),
             )
-            .on_hover_text("The bar the glide starts on")
+            .on_hover_text(tr("The bar the glide starts on"))
             .changed()
         {
             out = Some(Some(shown - 1));
@@ -245,7 +246,7 @@ pub fn window(ctx: &egui::Context, st: &mut State) {
             let th = st.theme.clone();
             ui.label(
                 RichText::new(
-                    "Changes start on a bar line and hold until the next one. A gradual change (ritardando or accelerando) glides from the tempo before it, starting at its \"from\" bar and arriving at its own. Time signatures always change at the bar. Beats are quarter notes; a bar of 6/8 is three of them.",
+                    tr("Changes start on a bar line and hold until the next one. A gradual change (ritardando or accelerando) glides from the tempo before it, starting at its \"from\" bar and arriving at its own. Time signatures always change at the bar. Beats are quarter notes; a bar of 6/8 is three of them."),
                 )
                 .color(c(th.text_dim)),
             );
@@ -265,11 +266,11 @@ pub fn window(ctx: &egui::Context, st: &mut State) {
                 .spacing([10.0, 6.0])
                 .striped(true)
                 .show(ui, |ui| {
-                    ui.label(RichText::new("Bar").strong());
-                    ui.label(RichText::new("Kind").strong());
-                    ui.label(RichText::new("Tempo").strong());
-                    ui.label(RichText::new("Time signature").strong());
-                    ui.label(RichText::new("Starts at").strong());
+                    ui.label(RichText::new(tr("Bar")).strong());
+                    ui.label(RichText::new(tr("Kind")).strong());
+                    ui.label(RichText::new(tr("Tempo")).strong());
+                    ui.label(RichText::new(tr("Time signature")).strong());
+                    ui.label(RichText::new(tr("Starts at")).strong());
                     ui.label("");
                     ui.end_row();
                     let n = st.session.tempo.changes.len();
@@ -285,7 +286,7 @@ pub fn window(ctx: &egui::Context, st: &mut State) {
                         match idx {
                             None => {
                                 ui.label(format!("{mark}1"));
-                                ui.label(RichText::new("Start").color(c(th.text_dim)));
+                                ui.label(RichText::new(tr("Start")).color(c(th.text_dim)));
                             }
                             Some(i) => {
                                 ui.horizontal(|ui| {
@@ -297,7 +298,7 @@ pub fn window(ctx: &egui::Context, st: &mut State) {
                                                 .range(2..=9999)
                                                 .speed(0.1),
                                         )
-                                        .on_hover_text("The bar it arrives on")
+                                        .on_hover_text(tr("The bar it arrives on"))
                                         .changed()
                                     {
                                         act = Some(RowAct::Move(i, shown - 1));
@@ -318,7 +319,7 @@ pub fn window(ctx: &egui::Context, st: &mut State) {
                         );
                         match idx {
                             Some(i) => {
-                                if ui.small_button("Delete").clicked() {
+                                if ui.small_button(tr("Delete")).clicked() {
                                     act = Some(RowAct::Delete(i));
                                 }
                             }
@@ -346,7 +347,7 @@ pub fn window(ctx: &egui::Context, st: &mut State) {
             ui.horizontal(|ui| {
                 if ui
                     .button(format!("Add Tempo Change (bar {})", bar + 1))
-                    .on_hover_text("An immediate change at the bar the playhead is in (bar 2 or later), starting with the values there")
+                    .on_hover_text(tr("An immediate change at the bar the playhead is in (bar 2 or later), starting with the values there"))
                     .clicked()
                 {
                     let before = st.session.clone();
@@ -355,7 +356,7 @@ pub fn window(ctx: &egui::Context, st: &mut State) {
                     st.live_metronome();
                 }
                 let mut m = st.session.tempo.metronome;
-                if ui.checkbox(&mut m, "Metronome").changed() {
+                if ui.checkbox(&mut m, tr("Metronome")).changed() {
                     st.session.tempo.metronome = m;
                     st.live_metronome();
                 }
@@ -381,8 +382,8 @@ pub fn window(ctx: &egui::Context, st: &mut State) {
                 );
                 let (from, to) = (tu.ramp_from - 1, tu.ramp_to - 1);
                 if ui
-                    .button("Add Gradual Change")
-                    .on_hover_text("A ritardando or accelerando: the tempo glides from the one before, starting at the first bar and arriving at the second, where you set the new tempo")
+                    .button(tr("Add Gradual Change"))
+                    .on_hover_text(tr("A ritardando or accelerando: the tempo glides from the one before, starting at the first bar and arriving at the second, where you set the new tempo"))
                     .clicked()
                 {
                     let before = st.session.clone();
@@ -422,7 +423,7 @@ pub fn edit_popup(ctx: &egui::Context, st: &mut State) {
             .spacing([10.0, 6.0])
             .show(ui, |ui| {
                 let t = &st.session.tempo;
-                ui.label("Bar");
+                ui.label(tr("Bar"));
                 let mut shown = t.changes[i].bar + 1;
                 if ui
                     .add(egui::DragValue::new(&mut shown).range(2..=9999).speed(0.1))
@@ -431,21 +432,21 @@ pub fn edit_popup(ctx: &egui::Context, st: &mut State) {
                     act = Some(RowAct::Move(i, shown - 1));
                 }
                 ui.end_row();
-                ui.label("Kind");
+                ui.label(tr("Kind"));
                 ui.horizontal(|ui| {
                     if let Some(k) = kind_picker(ui, t, i, "pop") {
                         act = Some(RowAct::Kind(i, k));
                     }
                 });
                 ui.end_row();
-                ui.label("Tempo and time signature");
+                ui.label(tr("Tempo and time signature"));
                 ui.horizontal(|ui| {
                     changed |= value_fields(ui, &mut st.session.tempo, Some(i), "pop");
                 });
                 ui.end_row();
             });
         ui.add_space(4.0);
-        if ui.button("Delete").clicked() {
+        if ui.button(tr("Delete")).clicked() {
             act = Some(RowAct::Delete(i));
         }
         match act {
@@ -689,7 +690,7 @@ pub fn markers_input(
                 st.tempo_ui.edit = Some(i);
             }
             resp.context_menu(|ui| {
-                if ui.button("Edit...").clicked() {
+                if ui.button(tr("Edit...")).clicked() {
                     st.tempo_ui.edit = Some(i);
                     ui.close_menu();
                 }
@@ -718,7 +719,7 @@ pub fn markers_input(
                     st.live_metronome();
                     ui.close_menu();
                 }
-                if ui.button("Delete").clicked() {
+                if ui.button(tr("Delete")).clicked() {
                     let before = st.session.clone();
                     apply_act(st, RowAct::Delete(i));
                     st.commit_session("Delete tempo change", before);
@@ -746,17 +747,19 @@ pub fn replace_prompt(ctx: &egui::Context, st: &mut State) {
     .resizable(false)
     .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
     .show(ctx, |ui| {
-        ui.label("The session already has tempo or time signature changes.");
-        ui.label("Replace its tempo map with the one in the MIDI file?");
+        ui.label(tr(
+            "The session already has tempo or time signature changes.",
+        ));
+        ui.label(tr("Replace its tempo map with the one in the MIDI file?"));
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            if ui.button("Replace Tempo Map").clicked() {
+            if ui.button(tr("Replace Tempo Map")).clicked() {
                 answer = Some(true);
             }
-            if ui.button("Keep Session Tempo").clicked() {
+            if ui.button(tr("Keep Session Tempo")).clicked() {
                 answer = Some(false);
             }
-            if ui.button("Cancel").clicked() {
+            if ui.button(tr("Cancel")).clicked() {
                 answer = Some(false);
                 st.tempo_ui.pending = None;
             }
@@ -773,7 +776,7 @@ pub fn replace_prompt(ctx: &egui::Context, st: &mut State) {
 pub fn import_midi(st: &mut State, path: PathBuf) {
     let imp = match std::fs::read(&path)
         .map_err(|e| format!("Could not open {}: {e}", path.display()))
-        .and_then(|b| af2_interop::smf::read(&b))
+        .and_then(|b| af2_interop::smf::read(&b).map_err(|e| smf_error(&e)))
     {
         Ok(i) => i,
         Err(e) => {
@@ -782,7 +785,7 @@ pub fn import_midi(st: &mut State, path: PathBuf) {
         }
     };
     if imp.tracks.is_empty() {
-        st.error("The MIDI file has no notes.");
+        st.error(tr("The MIDI file has no notes."));
         return;
     }
     let differs = imp.tempo.segments().ne(st.session.tempo.segments());
@@ -814,16 +817,28 @@ fn finish_import(
     st.live_metronome();
     st.mode = crate::state::Mode::Multitrack;
     st.selected_track = ids.first().copied();
-    st.toast(format!(
-        "Imported {} track(s) from {}",
+    st.toast(tr!(
+        "Imported {0} track(s) from {1}",
         ids.len(),
         path.file_name().unwrap_or_default().to_string_lossy()
     ));
     if replace && imp.moved > 0 {
-        st.toast(format!(
-            "{} tempo or time signature event(s) were inside a bar and moved to the nearest bar line",
+        st.toast(tr!(
+            "{0} tempo or time signature event(s) were inside a bar and moved to the nearest bar line",
             imp.moved
         ));
+    }
+}
+
+/// A MIDI file reader's message in the interface's language (the
+/// reader's own words name the problem after "Not a MIDI file: ").
+fn smf_error(e: &str) -> String {
+    if let Some(why) = e.strip_prefix("Not a MIDI file: ") {
+        tr!("Not a MIDI file: {0}", why)
+    } else if e == "MIDI files timed in SMPTE frames are not supported." {
+        tr("MIDI files timed in SMPTE frames are not supported.").to_string()
+    } else {
+        e.to_string()
     }
 }
 
@@ -835,7 +850,7 @@ pub fn export_midi(st: &mut State, path: PathBuf) {
         .iter()
         .any(|t| t.kind == af2_core::TrackKind::Midi)
     {
-        st.error("The session has no MIDI tracks to export.");
+        st.error(tr("The session has no MIDI tracks to export."));
         return;
     }
     match af2_interop::smf::write(&st.session)

@@ -216,6 +216,74 @@ pub fn lerp(a: Rgb, b: Rgb, t: f32) -> Color32 {
     Color32::from_rgb(m(a[0], b[0]), m(a[1], b[1]), m(a[2], b[2]))
 }
 
+/// `c` as an [`Rgb`] (alpha dropped).
+pub fn rgb(c: Color32) -> Rgb {
+    [c.r(), c.g(), c.b()]
+}
+
+/// What `ground` looks like with `c` painted over it, as the renderer
+/// blends (premultiplied "over" in gamma space). Note that egui
+/// premultiplies an unmultiplied colour in linear light, so a wash such as
+/// `ca(accent, 90)` lands brighter than a plain mix of the two would.
+pub fn over(ground: Rgb, c: Color32) -> Rgb {
+    let keep = 1.0 - f32::from(c.a()) / 255.0;
+    let pm = [c.r(), c.g(), c.b()];
+    let mut out = [0u8; 3];
+    for k in 0..3 {
+        out[k] = (f32::from(pm[k]) + f32::from(ground[k]) * keep)
+            .round()
+            .min(255.0) as u8;
+    }
+    out
+}
+
+/// The contrast normal text wants against its ground (WCAG AA).
+pub const READ_TEXT: f32 = 4.5;
+/// The contrast small labels and large text want against their ground.
+pub const READ_LABEL: f32 = 3.0;
+
+/// The first of `picks` (the theme's own colours, the one it draws with
+/// first) that reads at least `min`:1 on every one of `grounds` (the
+/// colours the words may land on). When none does, the one that reads
+/// best, taken toward white or black (whichever has more room against the
+/// grounds), keeping its hue, until it does or goes all the way.
+///
+/// Cheap but not free (a few powf per pick): call it once per frame or
+/// per item, never per pixel.
+pub fn readable(grounds: &[Rgb], picks: &[Rgb], min: f32) -> Rgb {
+    use crate::mall_life::contrast;
+    let worst = |p: Rgb| {
+        grounds
+            .iter()
+            .map(|&g| contrast(p, g))
+            .fold(f32::INFINITY, f32::min)
+    };
+    let mut best = (picks.first().copied().unwrap_or([0, 0, 0]), -1.0f32);
+    for &p in picks {
+        let w = worst(p);
+        if w >= min {
+            return p;
+        }
+        if w > best.1 {
+            best = (p, w);
+        }
+    }
+    let base = best.0;
+    let away = if worst([255; 3]) >= worst([0; 3]) {
+        [255; 3]
+    } else {
+        [0; 3]
+    };
+    let mut out = base;
+    for k in 1..=10 {
+        out = rgb(lerp(base, away, k as f32 / 10.0));
+        if worst(out) >= min {
+            break;
+        }
+    }
+    out
+}
+
 impl Default for Theme {
     fn default() -> Self {
         Theme::zero_point()
@@ -486,22 +554,6 @@ impl Theme {
         .collect()
     }
 
-    /// Spectrogram colour for a level in 0..1.
-    pub fn spectrum_color(&self, t: f32) -> [u8; 3] {
-        let stops = if self.spectrum.len() >= 2 {
-            &self.spectrum[..]
-        } else {
-            &[[0, 0, 0], [255, 255, 255]][..]
-        };
-        let t = t.clamp(0.0, 1.0) * (stops.len() - 1) as f32;
-        let i = (t.floor() as usize).min(stops.len() - 2);
-        let f = t - i as f32;
-        let a = stops[i];
-        let b = stops[i + 1];
-        let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * f) as u8;
-        [m(a[0], b[0]), m(a[1], b[1]), m(a[2], b[2])]
-    }
-
     pub fn meter_color(&self, db: f32) -> Color32 {
         if db > -3.0 {
             c(self.meter_high)
@@ -509,6 +561,39 @@ impl Theme {
             lerp(self.meter_low, self.meter_mid, (db + 12.0) / 9.0)
         } else {
             c(self.meter_low)
+        }
+    }
+
+    /// Words on a button filled with the accent (Apply): the theme's
+    /// background where it reads there, else its text, else its panel.
+    pub fn on_accent(&self) -> Color32 {
+        c(readable(
+            &[self.accent],
+            &[self.background, self.text, self.panel],
+            READ_TEXT,
+        ))
+    }
+
+    /// Words on a picked button or tab (on egui's selection wash over the
+    /// panel): the accent where it reads there, else the theme's text,
+    /// else its background (dark words on a bright accent).
+    pub fn picked_words(&self) -> Rgb {
+        readable(
+            &[over(self.panel, ca(self.accent, 90))],
+            &[self.accent, self.text, self.background],
+            READ_TEXT,
+        )
+    }
+
+    /// A tab's or picked button's words, coloured to read on the selection
+    /// wash when `on` (the theme's text colour overrides egui's own picked
+    /// colour, so a `selectable_label` needs this to show it).
+    pub fn tab_text(&self, on: bool, text: impl Into<String>) -> egui::RichText {
+        let t = egui::RichText::new(text);
+        if on {
+            t.color(c(self.picked_words()))
+        } else {
+            t
         }
     }
 
@@ -552,16 +637,9 @@ impl Theme {
         v.hyperlink_color = c(self.accent);
         v.selection.bg_fill = ca(self.accent, 90);
         // A picked button's words: the accent where it reads on the picked
-        // fill, else the theme's text.
-        let picked = {
-            let p = lerp(self.panel, self.accent, 90.0 / 255.0);
-            [p.r(), p.g(), p.b()]
-        };
-        let sel_text = if crate::mall_life::contrast(self.accent, picked) >= 3.0 {
-            self.accent
-        } else {
-            self.text
-        };
+        // fill, else the theme's text, else its background (dark words on
+        // a bright accent).
+        let sel_text = self.picked_words();
         v.selection.stroke = Stroke::new(1.0_f32, c(sel_text));
         v.window_rounding = r;
         v.menu_rounding = r;
@@ -1012,13 +1090,6 @@ mod tests {
         );
         // "Smile" opened Marigold, which is no longer built in.
         assert!(theme_for_phrase(&all, "smile").is_none());
-    }
-
-    #[test]
-    fn spectrum_ramp_hits_its_ends() {
-        let t = Theme::neon_abyss();
-        assert_eq!(t.spectrum_color(0.0), t.spectrum[0]);
-        assert_eq!(t.spectrum_color(1.0), *t.spectrum.last().unwrap());
     }
 }
 

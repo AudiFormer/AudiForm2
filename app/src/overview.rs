@@ -12,6 +12,7 @@
 
 use egui::{pos2, vec2, Rect, Rounding, Sense, Stroke};
 
+use crate::i18n::tr;
 use crate::state::{State, View};
 use crate::theme::{c, ca};
 
@@ -167,7 +168,9 @@ pub fn input(ui: &egui::Ui, st: &mut State, r: Rect, button: Rect) {
     }
     let b = ui
         .interact(button, id.with("full"), Sense::click())
-        .on_hover_text("Zoom Out Full: every track fitted, the whole session in view (Shift+\\)");
+        .on_hover_text(tr(
+            "Zoom Out Full: every track fitted, the whole session in view (Shift+\\)",
+        ));
     if b.clicked() {
         crate::ui::zoom_out_full(st);
     }

@@ -7,6 +7,7 @@
 use af2_core::{ClipId, Send, TrackId, TrackKind};
 use egui::RichText;
 
+use crate::i18n::tr;
 use crate::state::{Mode, State};
 
 /// Where the menu was opened.
@@ -62,9 +63,9 @@ fn stereo_items(ui: &mut egui::Ui, st: &mut State, track: af2_core::TrackId) {
             has,
             egui::Button::new(format!("Swap Stereo Channels{note}")),
         )
-        .on_hover_text(
+        .on_hover_text(tr(
             "Left plays right and right plays left (Source Channels; no audio is rewritten)",
-        )
+        ))
         .on_disabled_hover_text(why)
         .clicked()
     {
@@ -73,7 +74,7 @@ fn stereo_items(ui: &mut egui::Ui, st: &mut State, track: af2_core::TrackId) {
     }
     if ui
         .add_enabled(has, egui::Button::new(format!("Split Stereo to Center Mono{note}")))
-        .on_hover_text("Both sides play half of each channel, in the middle (Source Channels; no audio is rewritten)")
+        .on_hover_text(tr("Both sides play half of each channel, in the middle (Source Channels; no audio is rewritten)"))
         .on_disabled_hover_text(why)
         .clicked()
     {
@@ -138,7 +139,7 @@ fn set_stereo(s: &mut af2_core::Session, track: af2_core::TrackId, swap: bool) -
 }
 
 /// One undoable edit from a menu item.
-fn edit(st: &mut State, label: &str, f: impl FnOnce(&mut af2_core::Session) -> bool) {
+pub fn edit(st: &mut State, label: &str, f: impl FnOnce(&mut af2_core::Session) -> bool) {
     let before = st.session.clone();
     if f(&mut st.session) {
         st.session_version += 1;
@@ -210,7 +211,7 @@ fn fade_menu(ui: &mut egui::Ui, st: &mut State, clip: ClipId, fade_in: bool) {
         })
     };
     use crate::overlap::FadeLook;
-    if ui.radio(skew == 0.0 && !bell, "Straight").clicked() {
+    if ui.radio(skew == 0.0 && !bell, tr("Straight")).clicked() {
         shape(
             st,
             FadeLook {
@@ -220,22 +221,24 @@ fn fade_menu(ui: &mut egui::Ui, st: &mut State, clip: ClipId, fade_in: bool) {
         );
         ui.close_menu();
     }
-    if ui.radio(skew != 0.0 && !bell, "Curve").clicked() {
+    if ui.radio(skew != 0.0 && !bell, tr("Curve")).clicked() {
         let skew = if skew == 0.0 { 50.0 } else { skew };
         shape(st, FadeLook { skew, bell: false });
         ui.close_menu();
     }
     if ui
-        .radio(bell, "Bell (S-curve)")
-        .on_hover_text("Gentle at both ends; drag the handle up or down to lean it")
+        .radio(bell, tr("Bell (S-curve)"))
+        .on_hover_text(tr(
+            "Gentle at both ends; drag the handle up or down to lean it",
+        ))
         .clicked()
     {
         shape(st, FadeLook { skew, bell: true });
         ui.close_menu();
     }
     ui.add_enabled(false, egui::Button::new(format!("Skew: {skew:+.0}")))
-        .on_disabled_hover_text("Drag the fade handle up or down to bend the curve");
-    if ui.button("Reset Skew").clicked() {
+        .on_disabled_hover_text(tr("Drag the fade handle up or down to bend the curve"));
+    if ui.button(tr("Reset Skew")).clicked() {
         shape(st, FadeLook { skew: 0.0, bell });
         ui.close_menu();
     }
@@ -258,16 +261,18 @@ fn clip_items(ui: &mut egui::Ui, st: &mut State, clip: ClipId) {
     let c = st.session.tracks[ti].clips[ci].clone();
     if st.session.linked.contains_key(&c.media) {
         if ui
-            .button("Open Session")
-            .on_hover_text("The session this clip stands in for; saving it updates the clip")
+            .button(tr("Open Session"))
+            .on_hover_text(tr(
+                "The session this clip stands in for; saving it updates the clip",
+            ))
             .clicked()
         {
             crate::linked::open(st, c.media);
             ui.close_menu();
         }
         if ui
-            .button("Render Session Again")
-            .on_hover_text("Renders that session's mix now (as it is here when it's open, unsaved edits included)")
+            .button(tr("Render Session Again"))
+            .on_hover_text(tr("Renders that session's mix now (as it is here when it's open, unsaved edits included)"))
             .clicked()
         {
             crate::linked::render_again(st, c.media);
@@ -278,21 +283,21 @@ fn clip_items(ui: &mut egui::Ui, st: &mut State, clip: ClipId) {
     let cursor = st.session_cursor;
     let under = cursor > c.start && cursor < c.end();
     if ui
-        .add_enabled(under, egui::Button::new("Split at Playhead"))
+        .add_enabled(under, egui::Button::new(tr("Split at Playhead")))
         .clicked()
     {
         edit(st, "Split", |s| s.split_clip(clip, cursor).is_some());
         ui.close_menu();
     }
     if ui
-        .add_enabled(under, egui::Button::new("Trim Start to Playhead"))
+        .add_enabled(under, egui::Button::new(tr("Trim Start to Playhead")))
         .clicked()
     {
         edit(st, "Trim", |s| s.trim_start_to(clip, cursor));
         ui.close_menu();
     }
     if ui
-        .add_enabled(under, egui::Button::new("Trim End to Playhead"))
+        .add_enabled(under, egui::Button::new(tr("Trim End to Playhead")))
         .clicked()
     {
         edit(st, "Trim", |s| s.trim_end_to(clip, cursor));
@@ -326,43 +331,46 @@ fn clip_items(ui: &mut egui::Ui, st: &mut State, clip: ClipId) {
         toggle(st, "Lock clip", |c| c.props.locked = !c.props.locked);
         ui.close_menu();
     }
-    if ui.button("Clip Properties...").clicked() {
+    if ui.button(tr("Clip Properties...")).clicked() {
         st.selected_clip = Some(clip);
         st.want_properties = true;
         ui.close_menu();
     }
-    if ui.button("Clip Effects...").clicked() {
+    if ui.button(tr("Clip Effects...")).clicked() {
         st.selected_clip = Some(clip);
         st.rack_tab = crate::rack::RackTab::Clip;
         st.want_effects = true;
         ui.close_menu();
     }
-    ui.menu_button("Clip Automation", |ui| {
+    ui.menu_button(tr("Clip Automation"), |ui| {
         crate::clip_lanes::menu(ui, st, clip)
     });
     ui.separator();
     if ui
-        .checkbox(&mut c.props.reversed.clone(), "Reverse")
+        .checkbox(&mut c.props.reversed.clone(), tr("Reverse"))
         .clicked()
     {
         toggle(st, "Reverse clip", |c| c.props.reversed = !c.props.reversed);
         ui.close_menu();
     }
     if ui
-        .checkbox(&mut c.props.inverted.clone(), "Invert Polarity")
+        .checkbox(&mut c.props.inverted.clone(), tr("Invert Polarity"))
         .clicked()
     {
         toggle(st, "Invert clip", |c| c.props.inverted = !c.props.inverted);
         ui.close_menu();
     }
     ui.separator();
-    if ui.button("Stretch and Pitch...").clicked() {
+    if ui.button(tr("Stretch and Pitch...")).clicked() {
         st.selected_clip = Some(clip);
         st.want_properties = true;
         ui.close_menu();
     }
     if ui
-        .add_enabled(c.props.stretch.is_on(), egui::Button::new("Remove Stretch"))
+        .add_enabled(
+            c.props.stretch.is_on(),
+            egui::Button::new(tr("Remove Stretch")),
+        )
         .clicked()
     {
         edit(st, "Remove stretch", |s| {
@@ -378,11 +386,11 @@ fn clip_items(ui: &mut egui::Ui, st: &mut State, clip: ClipId) {
     }
     let fade_len = (c.length * 0.25).min(1.0);
     if c.fade_in > 0.0 {
-        if ui.button("Remove Fade In").clicked() {
+        if ui.button(tr("Remove Fade In")).clicked() {
             toggle(st, "Fade in", |c| c.fade_in = 0.0);
             ui.close_menu();
         }
-    } else if ui.button("Fade In").clicked() {
+    } else if ui.button(tr("Fade In")).clicked() {
         edit(st, "Fade in", |s| {
             let Some((ti, ci)) = s.find_clip(clip) else {
                 return false;
@@ -393,11 +401,11 @@ fn clip_items(ui: &mut egui::Ui, st: &mut State, clip: ClipId) {
         ui.close_menu();
     }
     if c.fade_out > 0.0 {
-        if ui.button("Remove Fade Out").clicked() {
+        if ui.button(tr("Remove Fade Out")).clicked() {
             toggle(st, "Fade out", |c| c.fade_out = 0.0);
             ui.close_menu();
         }
-    } else if ui.button("Fade Out").clicked() {
+    } else if ui.button(tr("Fade Out")).clicked() {
         edit(st, "Fade out", |s| {
             let Some((ti, ci)) = s.find_clip(clip) else {
                 return false;
@@ -411,12 +419,12 @@ fn clip_items(ui: &mut egui::Ui, st: &mut State, clip: ClipId) {
     soon(ui, "Group Clips");
     soon(ui, "Separate Stems");
     ui.separator();
-    if ui.button("Delete Clip").clicked() {
+    if ui.button(tr("Delete Clip")).clicked() {
         st.selected_clip = Some(clip);
         st.delete_clip();
         ui.close_menu();
     }
-    if ui.button("Ripple Delete Clip").clicked() {
+    if ui.button(tr("Ripple Delete Clip")).clicked() {
         edit(st, "Ripple delete", |s| {
             s.ripple_delete_clips(&[clip]);
             true
@@ -444,12 +452,15 @@ fn add_track_items(ui: &mut egui::Ui, st: &mut State, at: Option<(usize, bool)>)
         None => "",
     };
     for (label, kind) in [
-        ("Add Mono Audio Track", TrackKind::Audio),
-        ("Add Stereo Audio Track", TrackKind::Audio),
-        ("Add MIDI Track", TrackKind::Midi),
-        ("Add Bus Track", TrackKind::Bus),
+        (crate::i18n::mark("Add Mono Audio Track"), TrackKind::Audio),
+        (
+            crate::i18n::mark("Add Stereo Audio Track"),
+            TrackKind::Audio,
+        ),
+        (crate::i18n::mark("Add MIDI Track"), TrackKind::Midi),
+        (crate::i18n::mark("Add Bus Track"), TrackKind::Bus),
     ] {
-        if ui.button(format!("{label}{place}")).clicked() {
+        if ui.button(format!("{}{place}", tr(label))).clicked() {
             add_at(st, kind, at);
             ui.close_menu();
         }
@@ -465,14 +476,14 @@ fn track_items(ui: &mut egui::Ui, st: &mut State, ti: usize, below: bool) {
     };
     let me = t.id;
     ui.label(RichText::new(&t.name).small().strong());
-    if ui.button("Duplicate Track").clicked() {
+    if ui.button(tr("Duplicate Track")).clicked() {
         edit(st, "Duplicate track", |s| s.duplicate_track(me).is_some());
         ui.close_menu();
     }
     if t.kind != TrackKind::Bus {
         stereo_items(ui, st, me);
     }
-    if t.kind != TrackKind::Bus && ui.button("Bounce Track to New Track").clicked() {
+    if t.kind != TrackKind::Bus && ui.button(tr("Bounce Track to New Track")).clicked() {
         st.selected_track = Some(me);
         crate::export::bounce_track(st);
         ui.close_menu();
@@ -498,8 +509,8 @@ fn track_items(ui: &mut egui::Ui, st: &mut State, ti: usize, below: bool) {
         .filter(|b| b.kind == TrackKind::Bus && b.id != me)
         .map(|b| (b.id, b.name.clone(), st.session.can_route(me, b.id)))
         .collect();
-    ui.menu_button("Output To", |ui| {
-        if ui.radio(t.output.is_none(), "Master").clicked() {
+    ui.menu_button(tr("Output To"), |ui| {
+        if ui.radio(t.output.is_none(), tr("Master")).clicked() {
             edit(st, "Output", |s| {
                 s.track_mut(me).map(|t| t.output = None).is_some()
             });
@@ -516,9 +527,9 @@ fn track_items(ui: &mut egui::Ui, st: &mut State, ti: usize, below: bool) {
             }
         }
     });
-    ui.menu_button("Add Send To", |ui| {
+    ui.menu_button(tr("Add Send To"), |ui| {
         if buses.is_empty() {
-            ui.label("Add a bus track first.");
+            ui.label(tr("Add a bus track first."));
         }
         for (id, name, ok) in &buses {
             let has = t.sends.iter().any(|s| s.bus == *id);
@@ -592,7 +603,7 @@ fn track_items(ui: &mut egui::Ui, st: &mut State, ti: usize, below: bool) {
             ui.close_menu();
         }
     }
-    ui.menu_button("Automation", |ui| {
+    ui.menu_button(tr("Automation"), |ui| {
         for m in af2_core::automation::AutomationMode::ALL {
             if ui.radio(t.automation == m, m.label()).clicked() {
                 edit(st, "Automation mode", |s| {
@@ -613,9 +624,9 @@ fn track_items(ui: &mut egui::Ui, st: &mut State, ti: usize, below: bool) {
             });
             ui.close_menu();
         }
-        ui.menu_button("Add Lane", |ui| crate::mixing::lanes_menu(ui, st, ti));
+        ui.menu_button(tr("Add Lane"), |ui| crate::mixing::lanes_menu(ui, st, ti));
         if !t.lanes.is_empty() {
-            ui.menu_button("Remove Lane", |ui| {
+            ui.menu_button(tr("Remove Lane"), |ui| {
                 for (k, l) in t.lanes.iter().enumerate() {
                     if ui.button(l.target.label()).clicked() {
                         edit(st, "Remove lane", |s| {
@@ -633,11 +644,11 @@ fn empty_items(ui: &mut egui::Ui, st: &mut State, at: MenuAt) {
     let sel = st.session_sel;
     let sel_track = st.selected_track;
     soon(ui, "Paste");
-    ui.menu_button("Ripple Delete", |ui| {
+    ui.menu_button(tr("Ripple Delete"), |ui| {
         if ui
             .add_enabled(
                 st.selected_clip.is_some(),
-                egui::Button::new("Selected Clips"),
+                egui::Button::new(tr("Selected Clips")),
             )
             .clicked()
         {
@@ -652,7 +663,7 @@ fn empty_items(ui: &mut egui::Ui, st: &mut State, at: MenuAt) {
         if ui
             .add_enabled(
                 sel.is_some() && sel_track.is_some(),
-                egui::Button::new("Time Selection in Selected Track"),
+                egui::Button::new(tr("Time Selection in Selected Track")),
             )
             .clicked()
         {
@@ -668,7 +679,7 @@ fn empty_items(ui: &mut egui::Ui, st: &mut State, at: MenuAt) {
         if ui
             .add_enabled(
                 sel.is_some(),
-                egui::Button::new("Time Selection in All Tracks"),
+                egui::Button::new(tr("Time Selection in All Tracks")),
             )
             .clicked()
         {
@@ -686,7 +697,7 @@ fn empty_items(ui: &mut egui::Ui, st: &mut State, at: MenuAt) {
             .and_then(|i| st.session.tracks.get(i))
             .map(|t| t.id);
         if ui
-            .add_enabled(track.is_some(), egui::Button::new("Gap Between Clips"))
+            .add_enabled(track.is_some(), egui::Button::new(tr("Gap Between Clips")))
             .clicked()
         {
             if let Some(t) = track {
@@ -695,15 +706,15 @@ fn empty_items(ui: &mut egui::Ui, st: &mut State, at: MenuAt) {
             ui.close_menu();
         }
     });
-    ui.menu_button("Select", |ui| {
-        if ui.button("Select All Time").clicked() {
+    ui.menu_button(tr("Select"), |ui| {
+        if ui.button(tr("Select All Time")).clicked() {
             let d = st.session.duration();
             if d > 0.0 {
                 st.session_sel = Some((0.0, d));
             }
             ui.close_menu();
         }
-        if ui.button("Select Current View Time").clicked() {
+        if ui.button(tr("Select Current View Time")).clicked() {
             let v = st.session_view;
             st.session_sel = Some((v.start.max(0.0), v.start + v.len));
             ui.close_menu();
@@ -711,7 +722,7 @@ fn empty_items(ui: &mut egui::Ui, st: &mut State, at: MenuAt) {
         if ui
             .add_enabled(
                 st.selected_clip.is_some(),
-                egui::Button::new("Select Time Around Selected Clip"),
+                egui::Button::new(tr("Select Time Around Selected Clip")),
             )
             .clicked()
         {
@@ -724,7 +735,7 @@ fn empty_items(ui: &mut egui::Ui, st: &mut State, at: MenuAt) {
         if ui
             .add_enabled(
                 sel_track.is_some(),
-                egui::Button::new("Next Clip in Selected Track"),
+                egui::Button::new(tr("Next Clip in Selected Track")),
             )
             .clicked()
         {
@@ -744,21 +755,21 @@ fn empty_items(ui: &mut egui::Ui, st: &mut State, at: MenuAt) {
             ui.close_menu();
         }
         if ui
-            .add_enabled(sel.is_some(), egui::Button::new("Clear Time Selection"))
+            .add_enabled(sel.is_some(), egui::Button::new(tr("Clear Time Selection")))
             .clicked()
         {
             st.session_sel = None;
             ui.close_menu();
         }
     });
-    ui.menu_button("Groups", |ui| {
+    ui.menu_button(tr("Groups"), |ui| {
         soon(ui, "Group Clips");
         soon(ui, "Ungroup Selected Clips");
     });
-    ui.menu_button("Track", |ui| {
+    ui.menu_button(tr("Track"), |ui| {
         add_track_items(ui, st, at.track.map(|t| (t, at.below)));
         ui.separator();
-        if ui.button("Delete Empty Tracks").clicked() {
+        if ui.button(tr("Delete Empty Tracks")).clicked() {
             edit(st, "Delete empty tracks", |s| s.delete_empty_tracks() > 0);
             ui.close_menu();
         }
@@ -766,7 +777,7 @@ fn empty_items(ui: &mut egui::Ui, st: &mut State, at: MenuAt) {
         if ui
             .add_enabled(
                 sel_track.is_some(),
-                egui::Button::new("Delete Selected Track"),
+                egui::Button::new(tr("Delete Selected Track")),
             )
             .clicked()
         {
@@ -779,7 +790,7 @@ fn empty_items(ui: &mut egui::Ui, st: &mut State, at: MenuAt) {
         if ui
             .add_enabled(
                 sel_track.is_some(),
-                egui::Button::new("Duplicate Selected Track"),
+                egui::Button::new(tr("Duplicate Selected Track")),
             )
             .clicked()
         {
@@ -789,8 +800,8 @@ fn empty_items(ui: &mut egui::Ui, st: &mut State, at: MenuAt) {
             ui.close_menu();
         }
     });
-    ui.menu_button("Insert", |ui| {
-        if ui.button("Files at Playhead...").clicked() {
+    ui.menu_button(tr("Insert"), |ui| {
+        if ui.button(tr("Files at Playhead...")).clicked() {
             ui.close_menu();
             if let Some(paths) = crate::file_dialog::FileDialog::new()
                 .add_filter("Audio", af2_io::EXTENSIONS)
@@ -812,7 +823,7 @@ fn empty_items(ui: &mut egui::Ui, st: &mut State, at: MenuAt) {
                 );
             }
         }
-        if ui.button("Files as Tracks...").clicked() {
+        if ui.button(tr("Files as Tracks...")).clicked() {
             ui.close_menu();
             if let Some(paths) = crate::file_dialog::FileDialog::new()
                 .add_filter("Audio", af2_io::EXTENSIONS)
@@ -823,39 +834,39 @@ fn empty_items(ui: &mut egui::Ui, st: &mut State, at: MenuAt) {
         }
         soon(ui, "Silence...");
     });
-    ui.menu_button("Marker", |ui| {
-        if ui.button("Add Cue Marker at Playhead").clicked() {
+    ui.menu_button(tr("Marker"), |ui| {
+        if ui.button(tr("Add Cue Marker at Playhead")).clicked() {
             st.add_marker();
             ui.close_menu();
         }
-        if ui.button("Add Cue Marker Here").clicked() {
+        if ui.button(tr("Add Cue Marker Here")).clicked() {
             st.add_marker_at(at.t);
             ui.close_menu();
         }
     });
     ui.separator();
-    ui.menu_button("Mixdown Session to New File", |ui| {
-        if ui.button("Entire Session").clicked() {
+    ui.menu_button(tr("Mixdown Session to New File"), |ui| {
+        if ui.button(tr("Entire Session")).clicked() {
             mixdown_new(st, None);
             ui.close_menu();
         }
         if ui
-            .add_enabled(sel.is_some(), egui::Button::new("Time Selection"))
+            .add_enabled(sel.is_some(), egui::Button::new(tr("Time Selection")))
             .clicked()
         {
             mixdown_new(st, sel);
             ui.close_menu();
         }
     });
-    ui.menu_button("Export Mixdown", |ui| {
-        if ui.button("Entire Session...").clicked() {
+    ui.menu_button(tr("Export Mixdown"), |ui| {
+        if ui.button(tr("Entire Session...")).clicked() {
             crate::export::open_mixdown(st);
             ui.close_menu();
         }
     });
-    ui.menu_button("Bounce to New Track", |ui| {
+    ui.menu_button(tr("Bounce to New Track"), |ui| {
         if ui
-            .add_enabled(sel_track.is_some(), egui::Button::new("Selected Track"))
+            .add_enabled(sel_track.is_some(), egui::Button::new(tr("Selected Track")))
             .clicked()
         {
             crate::export::bounce_track(st);
@@ -863,7 +874,7 @@ fn empty_items(ui: &mut egui::Ui, st: &mut State, at: MenuAt) {
         }
     });
     ui.separator();
-    if ui.button("Session Properties...").clicked() {
+    if ui.button(tr("Session Properties...")).clicked() {
         st.sessions.props = Some(crate::sessions::PropsDraft {
             name: st.session.name.clone(),
             rate: st.session.rate,
@@ -877,7 +888,7 @@ fn empty_items(ui: &mut egui::Ui, st: &mut State, at: MenuAt) {
 pub(crate) fn mixdown_new(st: &mut State, range: Option<(f64, f64)>) {
     let (a, b) = range.unwrap_or((0.0, st.session.duration()));
     if b <= a {
-        st.toast("Nothing to mix down yet");
+        st.toast(tr("Nothing to mix down yet"));
         return;
     }
     // The entire session rings on past its end until effect tails have
@@ -910,15 +921,15 @@ pub fn multitrack_menu_top(ui: &mut egui::Ui, st: &mut State) {
     let sel = st.session_sel;
     let sel_track = st.selected_track;
     let has_session = !st.no_session() || !st.session.tracks.is_empty();
-    ui.menu_button("Tracks", |ui| {
+    ui.menu_button(tr("Tracks"), |ui| {
         add_track_items(ui, st, None);
         ui.separator();
         if ui
             .add_enabled(
                 sel_track.is_some(),
-                egui::Button::new("Duplicate Selected Track"),
+                egui::Button::new(tr("Duplicate Selected Track")),
             )
-            .on_disabled_hover_text("Click a track's header to select it first")
+            .on_disabled_hover_text(tr("Click a track's header to select it first"))
             .clicked()
         {
             if let Some(t) = sel_track {
@@ -929,9 +940,9 @@ pub fn multitrack_menu_top(ui: &mut egui::Ui, st: &mut State) {
         if ui
             .add_enabled(
                 sel_track.is_some(),
-                egui::Button::new("Delete Selected Track"),
+                egui::Button::new(tr("Delete Selected Track")),
             )
-            .on_disabled_hover_text("Click a track's header to select it first")
+            .on_disabled_hover_text(tr("Click a track's header to select it first"))
             .clicked()
         {
             if let Some(t) = sel_track {
@@ -940,14 +951,16 @@ pub fn multitrack_menu_top(ui: &mut egui::Ui, st: &mut State) {
             }
             ui.close_menu();
         }
-        if ui.button("Delete Empty Tracks").clicked() {
+        if ui.button(tr("Delete Empty Tracks")).clicked() {
             edit(st, "Delete empty tracks", |s| s.delete_empty_tracks() > 0);
             ui.close_menu();
         }
     });
     if ui
-        .add_enabled(has_session, egui::Button::new("Insert Files..."))
-        .on_hover_text("Files onto the selected track (or the first) at the playhead")
+        .add_enabled(has_session, egui::Button::new(tr("Insert Files...")))
+        .on_hover_text(tr(
+            "Files onto the selected track (or the first) at the playhead",
+        ))
         .clicked()
     {
         ui.close_menu();
@@ -968,24 +981,26 @@ pub fn multitrack_menu_top(ui: &mut egui::Ui, st: &mut State) {
         }
     }
     ui.separator();
-    ui.menu_button("Mixdown Session to New File", |ui| {
-        if ui.button("Entire Session").clicked() {
+    ui.menu_button(tr("Mixdown Session to New File"), |ui| {
+        if ui.button(tr("Entire Session")).clicked() {
             mixdown_new(st, None);
             ui.close_menu();
         }
         if ui
-            .add_enabled(sel.is_some(), egui::Button::new("Time Selection"))
-            .on_disabled_hover_text("Drag across the ruler or lanes to select a time range first")
+            .add_enabled(sel.is_some(), egui::Button::new(tr("Time Selection")))
+            .on_disabled_hover_text(tr(
+                "Drag across the ruler or lanes to select a time range first",
+            ))
             .clicked()
         {
             mixdown_new(st, sel);
             ui.close_menu();
         }
     });
-    ui.menu_button("Bounce to New Track", |ui| {
+    ui.menu_button(tr("Bounce to New Track"), |ui| {
         if ui
-            .add_enabled(sel_track.is_some(), egui::Button::new("Selected Track"))
-            .on_disabled_hover_text("Click a track's header to select it first")
+            .add_enabled(sel_track.is_some(), egui::Button::new(tr("Selected Track")))
+            .on_disabled_hover_text(tr("Click a track's header to select it first"))
             .clicked()
         {
             crate::export::bounce_track(st);
@@ -995,13 +1010,13 @@ pub fn multitrack_menu_top(ui: &mut egui::Ui, st: &mut State) {
         soon(ui, "Selected Clips Only");
     });
     ui.separator();
-    ui.menu_button("Metronome", |ui| {
+    ui.menu_button(tr("Metronome"), |ui| {
         let mut m = st.session.tempo.metronome;
-        if ui.checkbox(&mut m, "Enable Metronome").changed() {
+        if ui.checkbox(&mut m, tr("Enable Metronome")).changed() {
             st.session.tempo.metronome = m;
             st.live_metronome();
         }
-        if ui.button("Tempo and Time Signature...").clicked() {
+        if ui.button(tr("Tempo and Time Signature...")).clicked() {
             st.tempo_ui.open = true;
             ui.close_menu();
         }
@@ -1010,15 +1025,17 @@ pub fn multitrack_menu_top(ui: &mut egui::Ui, st: &mut State) {
     // Clip keyframes: every audio clip's volume and pan lines, to edit.
     let mut keys = st.prefs.clip_lines;
     if ui
-        .checkbox(&mut keys, "Enable Clip Keyframe Editing")
-        .on_hover_text("Show every audio clip's volume and pan lines, to drag their keyframes")
+        .checkbox(&mut keys, tr("Enable Clip Keyframe Editing"))
+        .on_hover_text(tr(
+            "Show every audio clip's volume and pan lines, to drag their keyframes",
+        ))
         .changed()
     {
         st.prefs.clip_lines = keys;
         st.prefs.save();
     }
     ui.separator();
-    ui.menu_button("Track Visibility", |ui| {
+    ui.menu_button(tr("Track Visibility"), |ui| {
         soon(ui, "Hide Selected Track");
         soon(ui, "Show All Tracks");
         ui.separator();

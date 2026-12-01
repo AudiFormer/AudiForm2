@@ -19,6 +19,7 @@ use af2_core::midi::{ControlEvent, MidiClip, LANE_CONTROLLERS, PITCH_BEND};
 use af2_core::{ClipId, Session};
 use egui::{pos2, vec2, Color32, CursorIcon, Rect, Sense, Stroke};
 
+use crate::i18n::tr;
 use crate::mixing::draw_readout;
 use crate::state::{State, View};
 use crate::waveform::{time_to_x, x_to_time};
@@ -481,9 +482,9 @@ pub fn title_button(
         egui::Id::new(("af2-midi-lanes-block", id)),
         Sense::drag(),
     );
-    inner
-        .response
-        .on_hover_text("The lanes shown on this clip: its notes' velocities and its controllers");
+    inner.response.on_hover_text(tr(
+        "The lanes shown on this clip: its notes' velocities and its controllers",
+    ));
     true
 }
 
@@ -521,8 +522,8 @@ fn menu(ui: &mut egui::Ui, st: &mut State, mc: &MidiClip) {
     }
     ui.separator();
     if ui
-        .selectable_label(st.prefs.midi_velocity_lines, "Velocity on All MIDI Clips")
-        .on_hover_text("Whether MIDI clips show their velocities unless picked otherwise (also View > MIDI Velocity on Clips)")
+        .selectable_label(st.prefs.midi_velocity_lines, tr("Velocity on All MIDI Clips"))
+        .on_hover_text(tr("Whether MIDI clips show their velocities unless picked otherwise (also View > MIDI Velocity on Clips)"))
         .clicked()
     {
         st.prefs.midi_velocity_lines = !st.prefs.midi_velocity_lines;

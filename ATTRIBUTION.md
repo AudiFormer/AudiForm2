@@ -15,9 +15,15 @@
 | `midly` (Negamartin) | Unlicense | Reading and writing `.mid` files (`crates/af2-interop/src/smf.rs`), as a crate dependency |
 | `rustysynth` (Nobuaki Tanaka) | MIT | SoundFont instruments (`crates/af2-engine/src/soundfont.rs`), as a crate dependency; its MIT notice must travel with release builds |
 | `embed-resource` (nabijaczleweli and others) | MIT | Builds the icon and version text into the Windows exe (`app/build.rs`); a build-time dependency only, nothing of it is in the program |
-| `vst3` and `com-scrape-types` (Micah Johnston, coupler-rs) | MIT or Apache-2.0 | Hosting VST3 plug-ins (`crates/af2-vst3`), as crate dependencies. The bindings are generated from Steinberg's VST 3 SDK headers, which are MIT licensed since SDK 3.8. VST is a trademark of Steinberg Media Technologies GmbH; the VST logo is not used. VST2 plug-ins are hosted through bindings written for AudiForm 2 from public descriptions of the plug-in interface (`crates/af2-vst3/src/vst2.rs`); no code from Steinberg's VST2 SDK is included |
+| `vst3` and `com-scrape-types` (Micah Johnston, coupler-rs) | MIT or Apache-2.0 | Hosting VST3 plug-ins (`crates/af2-vst3`), as crate dependencies. The bindings are generated from Steinberg's VST 3 SDK headers, which are MIT licensed since SDK 3.8. VST is a trademark of Steinberg Media Technologies GmbH; the VST logo is not used. VST2 plug-ins are hosted through bindings written for AudiForm 2 (`crates/af2-vst3/src/vst2.rs`); no code from Steinberg's VST2 SDK is included. Every interface value they use matches VeSTige or FST (below) |
+| VeSTige `aeffectx.h` (Javier Serrano Polo, 2006; as kept by LMMS) | GPL-2.0-or-later | The open-source clean-room description of the VST 2 interface that AudiForm 2's VST2 bindings follow. Kept unmodified in `crates/af2-vst3/vst2-reference/` as a reference; `tests/vst2_reference.rs` checks every value against it. Not compiled into the program |
+| FST `fst.h` (IOhannes m zmölnig, IEM, 2019) | GPL-3.0-or-later | The same, for the parts VeSTige doesn't cover (tail size, plug-in category, process start and stop, chunk and double-precision flags). Kept and checked the same way |
 | The `vst3` crate's `examples/gain.rs` (Micah Johnston) | MIT or Apache-2.0 | The skeleton of the test plug-in `crates/af2-vst3-testplug` (factory, string helpers, bus answers). Used by tests only, never shipped |
+| CLAP (free-audio, Alexandre Bique and contributors, https://github.com/free-audio/clap) | MIT | The CLAP plug-in interface AudiForm 2 hosts (`crates/af2-vst3/src/host/clap.rs`), through `clap-sys`. No CLAP header code is copied into AudiForm 2 itself |
+| `clap-sys` 0.6 (Micah Johnston, Robbert van der Helm) | MIT or Apache-2.0 | Raw Rust bindings to the CLAP headers, as a crate dependency of `crates/af2-vst3` and of the test plug-in `crates/af2-clap-testplug` (tests only, never shipped) |
 | `windows-sys` (Microsoft) | MIT or Apache-2.0 | Loading plug-in libraries and their windows (`crates/af2-vst3/src/host`), as a crate dependency |
+| `libloading` (Simonas Kazlauskas) | ISC | Loading native (Rust) plug-in libraries (`crates/af2-native`), as a crate dependency; already in the tree through wgpu |
+| `wgpu`'s DirectX 12 backend, with its `d3d12` and `range-alloc` crates (the wgpu authors, gfx-rs) | MIT or Apache-2.0 | Drawing the window with DirectX 12 on Windows when Vulkan can't start (`app/src/main.rs`), as crate dependencies; wgpu itself was already in the tree through eframe |
 
 ### NeuralAmpModelerCore's notice
 
@@ -53,6 +59,19 @@ SOFTWARE.
 | ITU-R BS.1770-4 | Integrated loudness and K-weighting |
 | Paul Kellet's economy pink-noise filter | Pink noise generator |
 | Howard Hinnant, "chrono-compatible low-level date algorithms" | Date formatting in `.audfrm` saves |
+| OpenTimelineIO JSON schema (Academy Software Foundation, public documentation) | `.otio` import and export (`af2-interop/otio.rs`) |
+| Microsoft [MS-CFB] Compound File Binary File Format (open specification) | Compound-file reader for AAF (`af2-interop/aaf.rs`), written from the document; no library code |
+| storytold/craft-libs (MIT or Apache-2.0), the idea only | Screenshot tests that compare scripted states with saved pictures (`app/src/snapshot.rs`); none of its code or text is used |
+
+## The native plug-in SDK: not under the GPL
+
+`crates/af2-plugin`, the SDK for writing native (Rust) plug-ins for
+AudiForm 2, is licensed **MIT OR Apache-2.0** (its own `LICENSE-MIT` and
+`LICENSE-APACHE`), unlike the rest of AudiForm 2. A plug-in built with it
+links only that crate and talks to AudiForm 2 through a C ABI, so its
+author may license it as they like, closed or open. The example plug-ins
+in `plugins/` are MIT OR Apache-2.0 too. The host side (`crates/af2-native`)
+is part of AudiForm 2 and GPL-3.0-or-later. See `docs/native-plugins.md`.
 
 ## Ported from Audiform by its author
 

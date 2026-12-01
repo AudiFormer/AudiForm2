@@ -14,6 +14,7 @@ use egui::{vec2, RichText, Sense, Stroke};
 use af2_core::drums::{DrumKit, DrumMix, DrumPart, PartSetup};
 use af2_core::TrackId;
 
+use crate::i18n::tr;
 use crate::state::State;
 use crate::theme::{c, ca, lerp, Theme};
 
@@ -128,10 +129,10 @@ fn body(ui: &mut egui::Ui, st: &mut State, ti: usize, kit: DrumKit, th: &Theme) 
         }
         let mixed = DrumPart::ALL.into_iter().any(|p| mix.source(p, kit) != kit);
         if mixed {
-            ui.label(RichText::new("mixed").italics().color(c(th.accent_alt)))
-                .on_hover_text("Some pieces come from another kit. Pick the kit again to take them all from it.");
+            ui.label(RichText::new(tr("mixed")).italics().color(c(th.accent_alt)))
+                .on_hover_text(tr("Some pieces come from another kit. Pick the kit again to take them all from it."));
             if ui
-                .small_button("Use whole kit")
+                .small_button(tr("Use whole kit"))
                 .on_hover_text(format!("Every piece from the {}", kit.name()))
                 .clicked()
             {
@@ -201,7 +202,7 @@ fn body(ui: &mut egui::Ui, st: &mut State, ti: usize, kit: DrumKit, th: &Theme) 
                         let level_tune_set = part.level_db != 0.0 || part.tune != 0.0;
                         if ui
                             .add_enabled(level_tune_set, egui::Button::new("↺").small())
-                            .on_hover_text("Back to its own level and tuning")
+                            .on_hover_text(tr("Back to its own level and tuning"))
                             .clicked()
                         {
                             part.level_db = 0.0;
@@ -213,16 +214,18 @@ fn body(ui: &mut egui::Ui, st: &mut State, ti: usize, kit: DrumKit, th: &Theme) 
         });
     ui.horizontal(|ui| {
         if ui
-            .add_enabled(!mix.is_default(), egui::Button::new("Reset All Pieces"))
-            .on_hover_text("Every piece from the kit, at its own level and tuning")
+            .add_enabled(!mix.is_default(), egui::Button::new(tr("Reset All Pieces")))
+            .on_hover_text(tr("Every piece from the kit, at its own level and tuning"))
             .clicked()
         {
             mix = DrumMix::default();
         }
         ui.label(
-            RichText::new("Press a pad to hear it. Each piece group can come from any kit.")
-                .size(11.0)
-                .color(c(th.text_dim)),
+            RichText::new(tr(
+                "Press a pad to hear it. Each piece group can come from any kit.",
+            ))
+            .size(11.0)
+            .color(c(th.text_dim)),
         );
     });
     // Edits play at once; one undo step a gesture.

@@ -28,6 +28,7 @@ use af2_dsp::generate as gen;
 
 use crate::fx_windows::layout;
 use crate::graph::{self, Plot};
+use crate::i18n::tr;
 use crate::state::{Mode, State, View};
 use crate::theme::{c, ca, Theme};
 use crate::widgets::{self, VFader};
@@ -366,7 +367,7 @@ fn presets_row<T: Serialize + DeserializeOwned + Clone + PartialEq>(
     th: &Theme,
 ) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new("Presets").color(c(th.text_dim)));
+        ui.label(RichText::new(tr("Presets")).color(c(th.text_dim)));
         let shown = builtin
             .iter()
             .find(|(_, v)| v == cur)
@@ -405,12 +406,12 @@ fn presets_row<T: Serialize + DeserializeOwned + Clone + PartialEq>(
         }
         ui.add(
             egui::TextEdit::singleline(name)
-                .hint_text("Name")
+                .hint_text(tr("Name"))
                 .desired_width(110.0),
         );
         let n = safe_name(name);
         if widgets::button(ui, "Save", false)
-            .on_hover_text("Save these settings as a preset")
+            .on_hover_text(tr("Save these settings as a preset"))
             .clicked()
             && !n.is_empty()
         {
@@ -422,7 +423,7 @@ fn presets_row<T: Serialize + DeserializeOwned + Clone + PartialEq>(
         }
         if saved.contains(&n)
             && widgets::button(ui, "Delete", false)
-                .on_hover_text("Delete the saved preset of this name")
+                .on_hover_text(tr("Delete the saved preset of this name"))
                 .clicked()
         {
             let _ = std::fs::remove_file(presets_dir(kind).join(format!("{n}.json")));
@@ -478,7 +479,7 @@ fn footer(
     let mut close = false;
     ui.separator();
     ui.horizontal(|ui| {
-        ui.label(RichText::new("Duration").color(c(th.text_dim)));
+        ui.label(RichText::new(tr("Duration")).color(c(th.text_dim)));
         let mut s = secs;
         if widgets::value_box(
             ui,
@@ -496,7 +497,7 @@ fn footer(
         }
         if st.doc().and_then(|d| d.sel).is_some()
             && widgets::button(ui, "Selection", false)
-                .on_hover_text("Make it as long as the selection")
+                .on_hover_text(tr("Make it as long as the selection"))
                 .clicked()
         {
             if let Some((a, b)) = st.doc().and_then(|d| d.sel) {
@@ -506,7 +507,7 @@ fn footer(
         ui.add_space(12.0);
         widgets::segmented(ui, &mut st.generate.place, &PLACES, &PLACE_TIPS);
         ui.add_space(12.0);
-        ui.label(RichText::new("Channels").color(c(th.text_dim)));
+        ui.label(RichText::new(tr("Channels")).color(c(th.text_dim)));
         st.generate.channels.resize(ch.max(1), true);
         let names = channel_names(ch);
         for (k, n) in names.iter().enumerate() {
@@ -517,7 +518,7 @@ fn footer(
     ui.horizontal(|ui| {
         let playing = st.is_playing();
         if widgets::button(ui, if playing { "■ Stop" } else { "▶ Preview" }, playing)
-            .on_hover_text("Play what would be generated (the file is not changed)")
+            .on_hover_text(tr("Play what would be generated (the file is not changed)"))
             .clicked()
         {
             if playing {
@@ -531,7 +532,7 @@ fn footer(
                 close = true;
             }
             if widgets::button(ui, "OK", true)
-                .on_hover_text("Generate into the file")
+                .on_hover_text(tr("Generate into the file"))
                 .clicked()
             {
                 let buf = make(rate, ch, secs);
@@ -679,7 +680,7 @@ fn noise_window(ctx: &egui::Context, st: &mut State) {
                         ui.add_space(4.0);
                         ui.add_enabled_ui(n.style == 0, |ui| {
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new("Delay").color(c(th.text_dim)));
+                                ui.label(RichText::new(tr("Delay")).color(c(th.text_dim)));
                                 widgets::value_box(
                                     ui,
                                     ui.id().with("delay"),
@@ -690,7 +691,7 @@ fn noise_window(ctx: &egui::Context, st: &mut State) {
                                     70.0,
                                     &|v| format!("{v:.1} ms"),
                                 )
-                                .on_hover_text("How much later each channel hears the noise");
+                                .on_hover_text(tr("How much later each channel hears the noise"));
                             });
                         });
                     });
@@ -703,24 +704,24 @@ fn noise_window(ctx: &egui::Context, st: &mut State) {
                         ui.horizontal_top(|ui| {
                             ui.add(
                                 VFader::new(&mut n.intensity, -60.0..=0.0)
-                                    .label("Intensity")
+                                    .label(tr("Intensity"))
                                     .unit("dB")
                                     .default_value(-20.0)
                                     .height(214.0)
                                     .ticks(&[0.0, -6.0, -12.0, -20.0, -30.0, -40.0, -60.0]),
                             )
-                            .on_hover_text("The noise's RMS level (dBFS)");
+                            .on_hover_text(tr("The noise's RMS level (dBFS)"));
                             ui.add(
                                 VFader::new(&mut n.dc, -100.0..=100.0)
-                                    .label("DC Offset")
+                                    .label(tr("DC Offset"))
                                     .unit("%")
                                     .default_value(0.0)
                                     .height(214.0)
                                     .ticks(&[100.0, 50.0, 0.0, -50.0, -100.0]),
                             )
-                            .on_hover_text(
+                            .on_hover_text(tr(
                                 "A steady offset added to every sample, % of full scale",
-                            );
+                            ));
                         });
                     });
                 }
@@ -799,9 +800,9 @@ fn tones_window(ctx: &egui::Context, st: &mut State) {
             ui.horizontal(|ui| {
                 let mut on = g.tones.sweep;
                 if widgets::switch(ui, &mut on, "Sweep Frequencies")
-                    .on_hover_text(
+                    .on_hover_text(tr(
                         "Glide from the Start settings to the End settings over the duration",
-                    )
+                    ))
                     .changed()
                 {
                     g.tones.sweep = on;
@@ -879,7 +880,7 @@ fn tones_window(ctx: &egui::Context, st: &mut State) {
                                     &[],
                                     &|v| crate::widgets::fmt_unit(v, "Hz"),
                                 )
-                                .on_hover_text("How far the frequency swings (Hz)");
+                                .on_hover_text(tr("How far the frequency swings (Hz)"));
                             }
                             _ => {
                                 widgets::knob(
@@ -895,7 +896,7 @@ fn tones_window(ctx: &egui::Context, st: &mut State) {
                                     &[],
                                     &|v| format!("{v:.2} Hz"),
                                 )
-                                .on_hover_text("How fast it swings (Hz)");
+                                .on_hover_text(tr("How fast it swings (Hz)"));
                             }
                         });
                     });
@@ -929,9 +930,9 @@ fn tones_window(ctx: &egui::Context, st: &mut State) {
                                         &[],
                                         &|v| format!("{v:.0}%"),
                                     )
-                                    .on_hover_text(
+                                    .on_hover_text(tr(
                                         "The square's duty cycle, or how far the triangle leans",
-                                    );
+                                    ));
                                 });
                             } else {
                                 let set = if editing_end {
@@ -958,7 +959,7 @@ fn tones_window(ctx: &egui::Context, st: &mut State) {
                             ui.add_space(8.0);
                             ui.add(
                                 VFader::new(&mut set.volume, -60.0..=0.0)
-                                    .label("Volume")
+                                    .label(tr("Volume"))
                                     .unit("dB")
                                     .default_value(-6.0)
                                     .height(150.0)
@@ -970,7 +971,7 @@ fn tones_window(ctx: &egui::Context, st: &mut State) {
             });
             layout::last_height(ui, "gen-tones-left", Some(hs[0]));
             ui.add_space(4.0);
-            egui::CollapsingHeader::new(RichText::new("Advanced").color(c(th.text_dim)))
+            egui::CollapsingHeader::new(RichText::new(tr("Advanced")).color(c(th.text_dim)))
                 .id_salt("gen-tones-advanced")
                 .show(ui, |ui| {
                     ui.horizontal_top(|ui| {
@@ -1014,7 +1015,7 @@ fn tones_window(ctx: &egui::Context, st: &mut State) {
                             &[],
                             &|v| format!("{v:.0}°"),
                         )
-                        .on_hover_text("Each channel starts this far after the one before");
+                        .on_hover_text(tr("Each channel starts this far after the one before"));
                     });
                 });
             let spec = st.generate.tones.spec();
@@ -1039,7 +1040,7 @@ fn component(ui: &mut egui::Ui, th: &Theme, set: &mut ToneSetUi, k: usize) {
         ui.horizontal(|ui| {
             ui.add_space(6.0);
             widgets::switch(ui, &mut comp.on, &format!("{}", k + 1))
-                .on_hover_text("Turn this component on or off");
+                .on_hover_text(tr("Turn this component on or off"));
         });
         ui.add_enabled_ui(comp.on, |ui| {
             ui.add(
@@ -1061,7 +1062,7 @@ fn component(ui: &mut egui::Ui, th: &Theme, set: &mut ToneSetUi, k: usize) {
                 60.0,
                 &|v| crate::widgets::fmt_unit(v, "Hz"),
             )
-            .on_hover_text("This component's frequency")
+            .on_hover_text(tr("This component's frequency"))
             .changed()
             {
                 comp.mult = hz / base;
@@ -1076,7 +1077,7 @@ fn component(ui: &mut egui::Ui, th: &Theme, set: &mut ToneSetUi, k: usize) {
                 60.0,
                 &|v| format!("× {v:.3}"),
             )
-            .on_hover_text("Its multiple of the base frequency");
+            .on_hover_text(tr("Its multiple of the base frequency"));
         });
         let _ = th;
     });

@@ -26,7 +26,9 @@ pub struct Control {
 /// [(id, name)]). The same categories as the Effects menu (built-in and
 /// Audiform effects side by side), keeping only what runs live. Retired
 /// built-ins (the old Echo) still run in the sessions that have them but
-/// are not offered.
+/// are not offered. The menus themselves draw `fx_menu::effect_list`;
+/// this is what the tests check the live effects against.
+#[cfg(test)]
 pub fn catalog() -> Vec<(String, Vec<(String, String)>)> {
     use crate::fx_menu::Item;
     let mut out: Vec<(String, Vec<(String, String)>)> = Vec::new();
@@ -219,6 +221,9 @@ impl Live for FxLive {
 }
 
 fn factory(slot: &EffectSlot, rate: u32) -> Option<Box<dyn Live>> {
+    if af2_native::is_native(&slot.effect) {
+        return af2_native::build_live(slot, rate);
+    }
     if af2_core::plugin::is_plugin(&slot.effect) {
         return af2_vst3::build_live(slot, rate);
     }
@@ -277,12 +282,25 @@ fn wide_factory(
     Some(Box::new(FxWide { p, info, params }))
 }
 
+/// A MIDI track's plug-in instrument: native or VST3.
+fn instrument_factory(
+    slot: &EffectSlot,
+    rate: u32,
+    use_: af2_dsp::instrument::Use,
+) -> Option<Box<dyn af2_dsp::instrument::Instrument>> {
+    if af2_native::is_native(&slot.effect) {
+        return af2_native::build_instrument(slot, rate, use_);
+    }
+    af2_vst3::build_instrument(slot, rate, use_)
+}
+
 /// Lets every chain build the ported Audiform effects, on stereo and on
-/// a speaker bed, and MIDI tracks play VST3 instruments.
+/// a speaker bed, and plug-ins (native and VST3), and MIDI tracks play
+/// plug-in instruments.
 pub fn register() {
     af2_dsp::live::register_factory(factory);
     af2_dsp::wide::register_wide_factory(wide_factory);
-    af2_dsp::instrument::register_instrument_factory(af2_vst3::build_instrument);
+    af2_dsp::instrument::register_instrument_factory(instrument_factory);
 }
 
 /// Whether an effect can be keyed by another track or bus (a sidechain),

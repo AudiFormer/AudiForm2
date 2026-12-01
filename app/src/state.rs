@@ -16,6 +16,7 @@ use af2_core::{AudioBuffer, History, MediaId, Range, Session};
 use af2_dsp::{Effect, Peaks};
 use af2_engine::Engine;
 
+use crate::i18n::tr;
 use crate::theme::Theme;
 
 pub type DocId = u64;
@@ -58,8 +59,9 @@ pub struct Doc {
     pub path: Option<PathBuf>,
     pub buf: Arc<AudioBuffer>,
     pub peaks: Arc<Peaks>,
-    /// Undo steps: the audio and the markers as they were before each.
-    pub history: History<(Arc<AudioBuffer>, Vec<Marker>)>,
+    /// Undo steps: the audio and the markers as they were before each
+    /// (the audio as only the part an edit changed, when that is small).
+    pub history: History<(crate::undo_audio::Before, Vec<Marker>)>,
     pub dirty: bool,
     pub view: View,
     /// Time selection in seconds.
@@ -147,10 +149,27 @@ impl Doc {
     /// Replaces the audio, keeping the old version (and the markers as
     /// they were) for undo.
     pub fn set_buffer(&mut self, label: &str, buf: AudioBuffer) {
-        self.history
-            .push(label, (self.buf.clone(), self.markers.clone()));
-        self.buf = Arc::new(buf);
+        let buf = Arc::new(buf);
+        let before = crate::undo_audio::Before::of(&self.buf, &buf);
+        self.history.push(label, (before, self.markers.clone()));
+        self.trim_history();
+        self.buf = buf;
         self.after_change();
+    }
+
+    /// Forgets the oldest undo steps while the history holds more audio
+    /// than [`crate::memstat::undo_budget`] (the newest is always kept).
+    fn trim_history(&mut self) {
+        self.trim_history_to(crate::memstat::undo_budget());
+    }
+
+    pub(crate) fn trim_history_to(&mut self, budget: usize) {
+        let weigh = |h: &History<(crate::undo_audio::Before, Vec<Marker>)>| {
+            h.states().map(|(b, _)| b.bytes()).sum::<usize>()
+        };
+        while self.history.undo_len() > 1 && weigh(&self.history) > budget {
+            self.history.drop_oldest();
+        }
     }
 
     /// [`Doc::set_buffer`] for an edit that put `new_len` frames in place
@@ -170,7 +189,8 @@ impl Doc {
         let before = self.markers.clone();
         f(&mut self.markers);
         if self.markers != before {
-            self.history.push(label, (self.buf.clone(), before));
+            self.history
+                .push(label, (crate::undo_audio::Before::Same, before));
             self.dirty = true;
             self.version += 1;
         }
@@ -228,7 +248,12 @@ impl Doc {
     }
 
     pub fn undo(&mut self) -> bool {
-        match self.history.undo((self.buf.clone(), self.markers.clone())) {
+        let (now, marks) = (self.buf.clone(), self.markers.clone());
+        let step = self.history.undo_with(|(before, m)| {
+            let (b, keep) = before.restore(&now);
+            ((keep, marks), (b, m))
+        });
+        match step {
             Some((b, m)) => {
                 self.buf = b;
                 self.markers = m;
@@ -240,7 +265,12 @@ impl Doc {
     }
 
     pub fn redo(&mut self) -> bool {
-        match self.history.redo((self.buf.clone(), self.markers.clone())) {
+        let (now, marks) = (self.buf.clone(), self.markers.clone());
+        let step = self.history.redo_with(|(after, m)| {
+            let (b, keep) = after.restore(&now);
+            ((keep, marks), (b, m))
+        });
+        match step {
             Some((b, m)) => {
                 self.buf = b;
                 self.markers = m;
@@ -281,6 +311,9 @@ pub struct Toast {
     /// A finished file: the message offers to show it.
     pub reveal: Option<PathBuf>,
 }
+
+/// How often the playing mix is rebuilt while notes are dragged.
+pub const DRAG_REBUILD: Duration = Duration::from_millis(100);
 
 pub struct State {
     pub mode: Mode,
@@ -381,7 +414,7 @@ pub struct State {
     pub clip_slot: usize,
     /// The export dialog and any export running.
     pub export: crate::export::ExportUi,
-    /// File > Archive Session.
+    /// File > Export Session Audio (the archive is one of its choices).
     pub archive: crate::archive::ArchiveUi,
     /// Session clips: renders running and what was said.
     pub linked: crate::linked::LinkedUi,
@@ -495,6 +528,16 @@ pub struct State {
     pub clip_lanes: crate::clip_lanes::ClipLanesUi,
     /// A live-edit drag is under way (one undo step per drag).
     pub gesture: bool,
+    /// Notes are being dragged in the Piano Roll (set each frame by it):
+    /// the playing mix is rebuilt at most every [`DRAG_REBUILD`] then, not
+    /// on every frame, so a heavy instrument is not kept busy by the drag.
+    pub note_dragging: bool,
+    /// When the last new program went to the engine.
+    pub program_sent_at: Option<Instant>,
+    /// Plug-in late blocks already looked at, and when they were last
+    /// written to the audio log.
+    pub plug_late_seen: u64,
+    pub plug_late_logged: Option<Instant>,
     /// Bring the Piano Roll to the front.
     pub want_piano: bool,
     /// A file being loaded that must become the open file when it
@@ -843,6 +886,10 @@ impl State {
             want_properties: false,
             clip_lanes: Default::default(),
             gesture: false,
+            note_dragging: false,
+            program_sent_at: None,
+            plug_late_seen: 0,
+            plug_late_logged: None,
             want_piano: false,
             focus_on_load: None,
             session_base: None,
@@ -1225,7 +1272,9 @@ impl State {
     /// Its waveform leaves the editor (and stops playing) with it.
     pub fn close_doc(&mut self, id: DocId) {
         if self.doc_used(id) {
-            self.error("That file is used in an open session. Remove its clips first.");
+            self.error(tr(
+                "That file is used in an open session. Remove its clips first.",
+            ));
             return;
         }
         if self.current == Some(id) && self.mode == Mode::Waveform && self.is_playing() {
@@ -1605,6 +1654,11 @@ impl State {
         if key == self.program_key {
             return;
         }
+        // Third-party plug-ins with a native stand-in take it (and
+        // stand-ins whose plug-in went get their original back) before
+        // anything plays: sessions of every format, presets, templates
+        // and plug-ins picked from the menus all pass here.
+        crate::native_plugins::resolve_stand_ins(self);
         // A change that leaves the sound alone (track heights from a zoom,
         // names, colours, markers) keeps the playing mix: a new one starts
         // every effect afresh and catches up on the audio thread, which
@@ -1691,6 +1745,7 @@ impl State {
         if let Some(e) = &mut self.engine {
             e.set_program(program);
         }
+        self.program_sent_at = Some(Instant::now());
     }
 
     pub fn is_playing(&self) -> bool {
@@ -1793,6 +1848,28 @@ impl State {
         self.return_on_stop = on;
         self.prefs.space_returns = on;
         self.prefs.save();
+    }
+
+    /// Plug-ins that fell behind while playing (each such block is heard
+    /// as a gap: dry sound, or silence from an instrument) go in the audio
+    /// log, at most once a second, with how many blocks.
+    fn log_plugin_lateness(&mut self, now: Instant, dragging: bool) {
+        let late = af2_vst3::live::LATE_BLOCKS.load(std::sync::atomic::Ordering::Relaxed);
+        if late == self.plug_late_seen {
+            return;
+        }
+        if self.plug_late_logged.is_some_and(|t| now.duration_since(t) < Duration::from_secs(1)) {
+            return;
+        }
+        let n = late - self.plug_late_seen;
+        self.plug_late_seen = late;
+        self.plug_late_logged = Some(now);
+        if self.is_playing() {
+            af2_engine::health::log(&format!(
+                "plug-in late: {n} block(s) given dry or silent{}",
+                if dragging { " (notes being dragged)" } else { "" }
+            ));
+        }
     }
 
     /// Plays from the playhead (or continues from Pause).
@@ -2144,7 +2221,18 @@ impl State {
         crate::separation::poll(self);
         crate::spectral_select::poll(self);
         self.prerender_poll();
-        self.sync_program();
+        // While notes are dragged: a new mix a few times a second, not
+        // every frame (the last one follows the moment the drag rests).
+        let dragging = std::mem::take(&mut self.note_dragging);
+        let wait = dragging
+            && self.is_playing()
+            && self
+                .program_sent_at
+                .is_some_and(|t| now.duration_since(t) < DRAG_REBUILD);
+        if !wait {
+            self.sync_program();
+        }
+        self.log_plugin_lateness(now, dragging);
         if tr {
             eprintln!(
                 "tick: jobs {:.1} ms, program {:.1} ms",
@@ -2385,7 +2473,7 @@ impl State {
                 match armed.or(selected) {
                     Some(t) => RecordTarget::Track(t, self.session_cursor),
                     None => {
-                        self.error("Arm a track (R) to record onto it.");
+                        self.error(tr("Arm a track (R) to record onto it."));
                         return;
                     }
                 }
@@ -2446,7 +2534,7 @@ impl State {
             self.last_effect = Some((e, vals.clone()));
         }
         let Some(doc) = self.doc_mut() else {
-            self.error("Open a file in the Waveform editor first.");
+            self.error(tr("Open a file in the Waveform editor first."));
             return;
         };
         let r = doc.target();
@@ -2614,6 +2702,24 @@ impl State {
         d.set_buffer_moving(label, b, Range::new(at, at), c.frames());
         d.sel = Some((at as f64 / rate, (at + c.frames()) as f64 / rate));
         d.view = View::fit(d.duration());
+    }
+
+    /// Edit > Paste to New File (Ctrl+Shift+V): the current clipboard's
+    /// audio as a new untitled file, opened in the Waveform editor.
+    pub fn paste_to_new(&mut self) -> bool {
+        let Some(clip) = self.clipboards[self.clip_slot].clone() else {
+            self.toast(tr("Nothing copied yet: select audio and Copy first"));
+            return false;
+        };
+        let n = self.docs.len() + 1;
+        let id = self.add_doc(format!("Untitled {n}"), None, clip);
+        if let Some(d) = self.docs.iter_mut().find(|d| d.id == id) {
+            d.dirty = true;
+            d.view = View::fit(d.duration());
+        }
+        self.current = Some(id);
+        self.mode = Mode::Waveform;
+        true
     }
 
     pub fn new_file(&mut self, rate: u32, channels: usize) {

@@ -56,6 +56,14 @@ pub trait Live: Send {
     /// automation: it goes with the next block. Other effects ignore it.
     /// Must not allocate.
     fn set_plugin_param(&mut self, _id: u32, _v: f64) {}
+    /// [`Live::set_plugin_param`] at frame `offset` of the next block
+    /// (native plug-ins take it there, sample-accurately; others with
+    /// the block). Must not allocate.
+    fn set_plugin_param_at(&mut self, id: u32, v: f64, _offset: u32) {
+        self.set_plugin_param(id, v);
+    }
+    /// Where the session is, before each block. Only plug-ins use it.
+    fn set_transport(&mut self, _t: &Transport) {}
     /// What runs behind this effect, for [`Chain::adopt`]: a rebuilt
     /// chain keeps the playing effect only when both say the same. 0 for
     /// effects that run here; a VST3 slot gives its running copy, so a
@@ -64,6 +72,32 @@ pub trait Live: Send {
     /// for the old one.
     fn runs(&self) -> usize {
         0
+    }
+}
+
+/// Where the session is at a block's first frame, for plug-ins.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Transport {
+    /// Quarter notes per minute (0 when unknown).
+    pub tempo: f64,
+    /// Timeline seconds.
+    pub seconds: f64,
+    /// Quarter notes from the session start.
+    pub beats: f64,
+    pub playing: bool,
+    /// The time signature (0, 0 when unknown).
+    pub sig_num: u32,
+    pub sig_den: u32,
+}
+
+impl Transport {
+    /// The same transport at timeline time `seconds` (the tempo held).
+    pub fn at(&self, seconds: f64) -> Transport {
+        Transport {
+            beats: self.beats + (seconds - self.seconds) * self.tempo / 60.0,
+            seconds,
+            ..*self
+        }
     }
 }
 
@@ -816,6 +850,8 @@ pub struct Chain {
     pub output: f32,
     /// The whole rack is off: the sound passes untouched (no gains either).
     pub bypass: bool,
+    /// Where the session is for the next block (plug-ins hear it).
+    pub transport: Transport,
 }
 
 /// The stereo sidechain key one slot hears, if any.
@@ -835,6 +871,7 @@ impl Chain {
             input: 1.0,
             output: 1.0,
             bypass: false,
+            transport: Transport::default(),
         }
     }
 
@@ -929,6 +966,7 @@ impl Chain {
                     self.pads[i].run(l, r);
                     continue;
                 }
+                p.set_transport(&self.transport);
                 match key(i) {
                     Some((kl, kr)) if kl.len() >= n && kr.len() >= n => {
                         p.process_sidechain(l, r, &kl[..n], &kr[..n])
@@ -958,6 +996,14 @@ impl Chain {
     pub fn set_plugin_param(&mut self, slot: usize, id: u32, v: f64) {
         if let Some((p, _)) = self.slots.get_mut(slot) {
             p.set_plugin_param(id, v);
+        }
+    }
+
+    /// [`Chain::set_plugin_param`] at frame `offset` of the next block
+    /// (see [`Live::set_plugin_param_at`]). No allocation.
+    pub fn set_plugin_param_at(&mut self, slot: usize, id: u32, v: f64, offset: u32) {
+        if let Some((p, _)) = self.slots.get_mut(slot) {
+            p.set_plugin_param_at(id, v, offset);
         }
     }
 

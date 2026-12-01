@@ -15,6 +15,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::i18n::tr;
 use crate::state::{data_dir, State};
 
 const ID: &str = "io.github.audiformer.AudiForm2";
@@ -271,8 +272,8 @@ pub fn menu_item(ui: &mut egui::Ui, st: &mut State) {
     let Some(app) = appimage() else { return };
     if installed() {
         if ui
-            .button("Remove from Applications Menu")
-            .on_hover_text("Takes AudiForm 2 out of your desktop's applications menu. The AppImage itself stays.")
+            .button(tr("Remove from Applications Menu"))
+            .on_hover_text(tr("Takes AudiForm 2 out of your desktop's applications menu. The AppImage itself stays."))
             .clicked()
         {
             st.desktop_entry.result = Some(match remove() {
@@ -282,11 +283,11 @@ pub fn menu_item(ui: &mut egui::Ui, st: &mut State) {
             ui.close_menu();
         }
     } else if !crate::linux_desktop::integration_allowed(st) {
-        ui.add_enabled(false, egui::Button::new("Add to Applications Menu"))
-            .on_disabled_hover_text("Turned off in Preferences > General > Desktop.");
+        ui.add_enabled(false, egui::Button::new(tr("Add to Applications Menu")))
+            .on_disabled_hover_text(tr("Turned off in Settings > General > Desktop."));
     } else if ui
-        .button("Add to Applications Menu")
-        .on_hover_text("Lists AudiForm 2 in your desktop's applications menu, starting this AppImage from where it is.")
+        .button(tr("Add to Applications Menu"))
+        .on_hover_text(tr("Lists AudiForm 2 in your desktop's applications menu, starting this AppImage from where it is."))
         .clicked()
     {
         st.desktop_entry.result = Some(match add(&app) {
@@ -343,7 +344,7 @@ pub fn ui(ctx: &egui::Context, st: &mut State) {
         .resizable(false)
         .default_width(380.0)
         .show(ctx, |ui| {
-            ui.label("Add AudiForm 2 to your applications menu, so you can find it there next time?");
+            ui.label(tr("Add AudiForm 2 to your applications menu, so you can find it there next time?"));
             ui.label(
                 egui::RichText::new(format!(
                     "It starts this AppImage from where it is now ({}). If you move it, start it once from the new place and the menu follows.",
@@ -353,15 +354,15 @@ pub fn ui(ctx: &egui::Context, st: &mut State) {
             );
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                if ui.button(egui::RichText::new("Add").strong()).clicked() {
+                if ui.button(egui::RichText::new(tr("Add")).strong()).clicked() {
                     act = Some("add");
                 }
-                if ui.button("Not Now").clicked() {
+                if ui.button(tr("Not Now")).clicked() {
                     act = Some("later");
                 }
                 if ui
-                    .button("Don't Ask Again")
-                    .on_hover_text("Help > Add to Applications Menu still does it.")
+                    .button(tr("Don't Ask Again"))
+                    .on_hover_text(tr("Help > Add to Applications Menu still does it."))
                     .clicked()
                 {
                     act = Some("never");

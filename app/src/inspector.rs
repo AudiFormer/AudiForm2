@@ -8,6 +8,7 @@
 
 use egui::RichText;
 
+use crate::i18n::tr;
 use crate::state::State;
 use crate::theme::c;
 use af2_core::midi::Wave;
@@ -39,13 +40,13 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State) {
     match ti {
         Some(ti) => track(ui, st, ti),
         None => {
-            ui.label(RichText::new("MASTER").strong().color(c(th.accent)));
+            ui.label(RichText::new(tr("MASTER")).strong().color(c(th.accent)));
             let before = st.session.clone();
             let changed = ui
                 .add(
                     crate::widgets::Slider::new(&mut st.session.master_db, -60.0..=12.0)
                         .suffix(" dB")
-                        .text("Master"),
+                        .text(tr("Master")),
                 )
                 .changed();
             if changed {
@@ -55,7 +56,7 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State) {
             ui.separator();
             rack_link(ui, st, MASTER);
             ui.label(
-                RichText::new("Select a track to see its settings.")
+                RichText::new(tr("Select a track to see its settings."))
                     .size(10.0)
                     .color(c(th.text_dim)),
             );
@@ -79,14 +80,14 @@ pub fn track_settings(ui: &mut egui::Ui, st: &mut State, ti: usize) {
     ui.horizontal(|ui| {
         let t = &mut st.session.tracks[ti];
         let badge = match kind {
-            TrackKind::Audio => "AUDIO",
-            TrackKind::Bus => "BUS",
+            TrackKind::Audio => tr("AUDIO"),
+            TrackKind::Bus => tr("BUS"),
             TrackKind::Midi => "MIDI",
         };
         ui.label(RichText::new(badge).small().strong().color(c(t.color)));
         ui.add(egui::TextEdit::singleline(&mut t.name).desired_width(ui.available_width()));
     });
-    if ui.small_button("Show Master").clicked() {
+    if ui.small_button(tr("Show Master")).clicked() {
         st.selected_track = None;
         return;
     }
@@ -98,13 +99,13 @@ pub fn track_settings(ui: &mut egui::Ui, st: &mut State, ti: usize) {
             .add(
                 crate::widgets::Slider::new(&mut t.volume_db, -60.0..=12.0)
                     .suffix(" dB")
-                    .text("Volume"),
+                    .text(tr("Volume")),
             )
             .changed();
         if st.session.space.is_none() {
             let mut pan = t.pan * 100.0;
             if ui
-                .add(crate::widgets::Slider::new(&mut pan, -100.0..=100.0).text("Pan"))
+                .add(crate::widgets::Slider::new(&mut pan, -100.0..=100.0).text(tr("Pan")))
                 .changed()
             {
                 t.pan = pan / 100.0;
@@ -130,18 +131,20 @@ pub fn track_settings(ui: &mut egui::Ui, st: &mut State, ti: usize) {
     ui.horizontal_wrapped(|ui| {
         let t = &mut st.session.tracks[ti];
         structural |= ui
-            .checkbox(&mut t.mono, "Mono")
-            .on_hover_text("Fold left and right together after the effects")
+            .checkbox(&mut t.mono, tr("Mono"))
+            .on_hover_text(tr("Fold left and right together after the effects"))
             .changed();
         if t.kind != TrackKind::Bus {
-            structural |= ui.checkbox(&mut t.polarity, "Invert polarity").changed();
+            structural |= ui
+                .checkbox(&mut t.polarity, tr("Invert polarity"))
+                .changed();
         }
         structural |= ui
-            .checkbox(&mut t.solo_safe, "Solo safe")
-            .on_hover_text("Stays heard while other tracks are soloed")
+            .checkbox(&mut t.solo_safe, tr("Solo safe"))
+            .on_hover_text(tr("Stays heard while other tracks are soloed"))
             .changed();
     });
-    egui::ComboBox::from_label("Automation")
+    egui::ComboBox::new("Automation", tr("Automation"))
         .selected_text(st.session.tracks[ti].automation.label())
         .show_ui(ui, |ui| {
             let t = &mut st.session.tracks[ti];
@@ -154,12 +157,14 @@ pub fn track_settings(ui: &mut egui::Ui, st: &mut State, ti: usize) {
     let out_name = st.session.tracks[ti]
         .output
         .and_then(|o| buses.iter().find(|b| b.0 == o))
-        .map_or("Master".to_string(), |b| b.1.clone());
-    egui::ComboBox::from_label("Output")
+        .map_or(tr("Master").to_string(), |b| b.1.clone());
+    egui::ComboBox::new("Output", tr("Output"))
         .selected_text(out_name)
         .show_ui(ui, |ui| {
             let t = &mut st.session.tracks[ti];
-            structural |= ui.selectable_value(&mut t.output, None, "Master").changed();
+            structural |= ui
+                .selectable_value(&mut t.output, None, tr("Master"))
+                .changed();
             for (id, name) in &buses {
                 structural |= ui
                     .selectable_value(&mut t.output, Some(*id), name)
@@ -167,14 +172,14 @@ pub fn track_settings(ui: &mut egui::Ui, st: &mut State, ti: usize) {
             }
         });
     ui.collapsing(
-        format!("Sends ({})", st.session.tracks[ti].sends.len()),
+        tr!("Sends ({0})", st.session.tracks[ti].sends.len()),
         |ui| {
             let mut remove = None;
             for (i, s) in st.session.tracks[ti].sends.iter_mut().enumerate() {
                 let name = buses
                     .iter()
                     .find(|b| b.0 == s.bus)
-                    .map_or("(missing bus)".into(), |b| b.1.clone());
+                    .map_or(tr("(missing bus)").into(), |b| b.1.clone());
                 ui.horizontal(|ui| {
                     ui.label(name);
                     structural |= ui
@@ -198,8 +203,8 @@ pub fn track_settings(ui: &mut egui::Ui, st: &mut State, ti: usize) {
                         s.pan = pan / 100.0;
                         structural = true;
                     }
-                    structural |= ui.checkbox(&mut s.pre_fader, "Pre").changed();
-                    structural |= ui.checkbox(&mut s.enabled, "On").changed();
+                    structural |= ui.checkbox(&mut s.pre_fader, tr("Pre")).changed();
+                    structural |= ui.checkbox(&mut s.enabled, tr("On")).changed();
                     if ui.small_button("✕").clicked() {
                         remove = Some(i);
                     }
@@ -211,12 +216,12 @@ pub fn track_settings(ui: &mut egui::Ui, st: &mut State, ti: usize) {
             }
             if buses.is_empty() {
                 ui.label(
-                    RichText::new("Add a bus track to send to it.")
+                    RichText::new(tr("Add a bus track to send to it."))
                         .size(10.0)
                         .color(c(th.text_dim)),
                 );
             } else {
-                ui.menu_button("➕ Add Send", |ui| {
+                ui.menu_button(tr("➕ Add Send"), |ui| {
                     for (id, name) in &buses {
                         if ui.button(name).clicked() {
                             st.session.tracks[ti].sends.push(af2_core::Send {
@@ -241,7 +246,7 @@ pub fn track_settings(ui: &mut egui::Ui, st: &mut State, ti: usize) {
 
     // 3D position.
     if let Some(layout) = st.session.space {
-        ui.collapsing(format!("3D position ({})", layout.label()), |ui| {
+        ui.collapsing(tr!("3D position ({0})", layout.label()), |ui| {
             crate::space::spot_controls(ui, st, ti);
         });
     }
@@ -254,8 +259,8 @@ pub fn track_settings(ui: &mut egui::Ui, st: &mut State, ti: usize) {
             let id = st.session.tracks[ti].id;
             let open = crate::drums_ui::shown() == Some(id);
             if ui
-                .add_enabled(!open, egui::Button::new("Open AF2 Drums"))
-                .on_hover_text("The kit, and each piece's kit, level and tuning")
+                .add_enabled(!open, egui::Button::new(tr("Open AF2 Drums")))
+                .on_hover_text(tr("The kit, and each piece's kit, level and tuning"))
                 .clicked()
             {
                 crate::drums_ui::open(id);
@@ -266,17 +271,17 @@ pub fn track_settings(ui: &mut egui::Ui, st: &mut State, ti: usize) {
         && st.session.tracks[ti].soundfont.is_none()
         && st.session.tracks[ti].drum_kit().is_none()
     {
-        ui.collapsing("Instrument (built-in synth)", |ui| {
+        ui.collapsing(tr("Instrument (built-in synth)"), |ui| {
             let b2 = st.session.clone();
             let mut ch = false;
             {
                 let i = &mut st.session.tracks[ti].instrument;
                 ui.horizontal(|ui| {
                     for (w, n) in [
-                        (Wave::Sine, "Sine"),
-                        (Wave::Triangle, "Triangle"),
-                        (Wave::Saw, "Saw"),
-                        (Wave::Square, "Square"),
+                        (Wave::Sine, tr("Sine")),
+                        (Wave::Triangle, tr("Triangle")),
+                        (Wave::Saw, tr("Saw")),
+                        (Wave::Square, tr("Square")),
                     ] {
                         ch |= ui.selectable_value(&mut i.wave, w, n).changed();
                     }
@@ -285,7 +290,7 @@ pub fn track_settings(ui: &mut egui::Ui, st: &mut State, ti: usize) {
                     .add(
                         crate::widgets::Slider::new(&mut i.detune, 0.0..=50.0)
                             .suffix(" ct")
-                            .text("Detune"),
+                            .text(tr("Detune")),
                     )
                     .changed();
                 ch |= ui
@@ -293,7 +298,7 @@ pub fn track_settings(ui: &mut egui::Ui, st: &mut State, ti: usize) {
                         crate::widgets::Slider::new(&mut i.attack, 0.001..=2.0)
                             .logarithmic(true)
                             .suffix(" s")
-                            .text("Attack"),
+                            .text(tr("Attack")),
                     )
                     .changed();
                 ch |= ui
@@ -301,18 +306,18 @@ pub fn track_settings(ui: &mut egui::Ui, st: &mut State, ti: usize) {
                         crate::widgets::Slider::new(&mut i.decay, 0.01..=4.0)
                             .logarithmic(true)
                             .suffix(" s")
-                            .text("Decay"),
+                            .text(tr("Decay")),
                     )
                     .changed();
                 ch |= ui
-                    .add(crate::widgets::Slider::new(&mut i.sustain, 0.0..=1.0).text("Sustain"))
+                    .add(crate::widgets::Slider::new(&mut i.sustain, 0.0..=1.0).text(tr("Sustain")))
                     .changed();
                 ch |= ui
                     .add(
                         crate::widgets::Slider::new(&mut i.release, 0.01..=6.0)
                             .logarithmic(true)
                             .suffix(" s")
-                            .text("Release"),
+                            .text(tr("Release")),
                     )
                     .changed();
                 ch |= ui
@@ -320,17 +325,20 @@ pub fn track_settings(ui: &mut egui::Ui, st: &mut State, ti: usize) {
                         crate::widgets::Slider::new(&mut i.cutoff, 40.0..=18_000.0)
                             .logarithmic(true)
                             .suffix(" Hz")
-                            .text("Cutoff"),
+                            .text(tr("Cutoff")),
                     )
                     .changed();
                 ch |= ui
-                    .add(crate::widgets::Slider::new(&mut i.resonance, 0.0..=1.0).text("Resonance"))
+                    .add(
+                        crate::widgets::Slider::new(&mut i.resonance, 0.0..=1.0)
+                            .text(tr("Resonance")),
+                    )
                     .changed();
                 ch |= ui
                     .add(
                         crate::widgets::Slider::new(&mut i.gain_db, -40.0..=6.0)
                             .suffix(" dB")
-                            .text("Level"),
+                            .text(tr("Level")),
                     )
                     .changed();
             }
@@ -348,13 +356,14 @@ fn rack_link(ui: &mut egui::Ui, st: &mut State, track: u16) {
     let n = st.chain_mut(track).map_or(0, |c| c.len());
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new(format!(
-                "Effects rack: {n} effect{}",
-                if n == 1 { "" } else { "s" }
-            ))
+            RichText::new(if n == 1 {
+                tr("Effects rack: 1 effect").to_string()
+            } else {
+                tr!("Effects rack: {0} effects", n)
+            })
             .color(c(th.text_dim)),
         );
-        if ui.button("Open Rack").clicked() {
+        if ui.button(tr("Open Rack")).clicked() {
             st.rack_tab = if track == MASTER {
                 crate::rack::RackTab::Master
             } else {
@@ -415,7 +424,7 @@ fn instrument_choice(ui: &mut egui::Ui, st: &mut State, ti: usize) {
     // The same control as the track header's: the name opens the
     // instrument's window, the arrow its menu.
     ui.horizontal(|ui| {
-        ui.label("Instrument");
+        ui.label(tr("Instrument"));
         crate::track_views::instrument_control(ui, st, ti, &th, 190.0, false);
     });
     let set_file = set_soundfont;
@@ -430,7 +439,7 @@ fn instrument_choice(ui: &mut egui::Ui, st: &mut State, ti: usize) {
             .unwrap_or_default();
         ui.label(RichText::new(name).strong())
             .on_hover_text(sf.path.display().to_string());
-        if ui.small_button("Change File…").clicked() {
+        if ui.small_button(tr("Change File…")).clicked() {
             if let Some(p) = pick_sf2() {
                 set_file(st, ti, p);
             }
@@ -445,9 +454,9 @@ fn instrument_choice(ui: &mut egui::Ui, st: &mut State, ti: usize) {
                 .iter()
                 .map(|p| {
                     let group = if p.bank == 128 {
-                        "Bank 128 (drums)".to_string()
+                        tr("Bank 128 (drums)").to_string()
                     } else {
-                        format!("Bank {}", p.bank)
+                        tr!("Bank {0}", p.bank)
                     };
                     crate::preset_picker::Entry::new(format!("{:03} {}", p.program, p.name), group)
                         .on(p.bank == sf.bank && p.program == sf.program)
@@ -474,7 +483,7 @@ fn instrument_choice(ui: &mut egui::Ui, st: &mut State, ti: usize) {
             }
         }
         Err(e) => {
-            ui.label(RichText::new(format!("Silent: {e}")).color(c(th.text_dim)));
+            ui.label(RichText::new(tr!("Silent: {0}", e)).color(c(th.text_dim)));
         }
     }
     let mut db = sf.gain_db;
@@ -482,7 +491,7 @@ fn instrument_choice(ui: &mut egui::Ui, st: &mut State, ti: usize) {
         .add(
             crate::widgets::Slider::new(&mut db, -40.0..=12.0)
                 .suffix(" dB")
-                .text("Level"),
+                .text(tr("Level")),
         )
         .changed();
     // For undo; taken only on a change (a session can be megabytes).
@@ -508,9 +517,9 @@ fn instrument_choice(ui: &mut egui::Ui, st: &mut State, ti: usize) {
 fn chain(ui: &mut egui::Ui, st: &mut State, track: u16) {
     let th = st.theme.clone();
     let title = if track == MASTER {
-        "Master effects"
+        tr("Master effects")
     } else {
-        "Track effects"
+        tr("Track effects")
     };
     ui.label(RichText::new(title).strong().color(c(th.accent)));
     let before = st.session.clone();
@@ -524,7 +533,7 @@ fn chain(ui: &mut egui::Ui, st: &mut State, track: u16) {
             let mut on = !slot.bypass;
             if ui
                 .checkbox(&mut on, "")
-                .on_hover_text("On or bypassed")
+                .on_hover_text(tr("On or bypassed"))
                 .changed()
             {
                 if let Some(s) = st.chain_mut(track).and_then(|c| c.get_mut(i)) {
@@ -542,7 +551,7 @@ fn chain(ui: &mut egui::Ui, st: &mut State, track: u16) {
                 st.open_slot = if open { None } else { Some((track, i)) };
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("✕").on_hover_text("Remove").clicked() {
+                if ui.small_button("✕").on_hover_text(tr("Remove")).clicked() {
                     action = Some((i, 0));
                 }
                 if ui.small_button("⬇").clicked() {
@@ -636,29 +645,14 @@ fn chain(ui: &mut egui::Ui, st: &mut State, track: u16) {
         structural = true;
     }
     if slots.len() < af2_core::session::CHAIN_SLOTS {
-        ui.menu_button("➕ Add Effect", |ui| {
-            for (group, list) in crate::fx::catalog() {
-                ui.menu_button(group, |ui| {
-                    for (id, name) in list {
-                        if ui.button(&name).clicked() {
-                            if let Some(c) = st.chain_mut(track) {
-                                c.push(EffectSlot {
-                                    position: None,
-                                    sidechain: None,
-                                    values: crate::fx::defaults(&id),
-                                    effect: id.clone(),
-                                    bypass: false,
-                                    data: None,
-                                    ext_id: None,
-                                });
-                                let n = c.len() - 1;
-                                st.open_slot = Some((track, n));
-                            }
-                            structural = true;
-                            ui.close_menu();
-                        }
-                    }
-                });
+        ui.menu_button(tr("➕ Add Effect"), |ui| {
+            if let Some(id) = crate::rack::effect_picker(ui) {
+                if let Some(c) = st.chain_mut(track) {
+                    c.push(crate::rack::new_slot(&id));
+                    let n = c.len() - 1;
+                    st.open_slot = Some((track, n));
+                }
+                structural = true;
             }
         });
     }
@@ -680,7 +674,7 @@ fn file_info(ui: &mut egui::Ui, st: &State) {
         return;
     }
     let th = &st.theme;
-    egui::CollapsingHeader::new(RichText::new("FILE INFO").strong().color(c(th.accent)))
+    egui::CollapsingHeader::new(RichText::new(tr("FILE INFO")).strong().color(c(th.accent)))
         .id_salt(("file-info", d.id))
         .default_open(true)
         .show(ui, |ui| {
@@ -710,7 +704,7 @@ fn file_info(ui: &mut egui::Ui, st: &State) {
                     }
                 }
                 ui.label(
-                    RichText::new(format!("From the file: {}", parts.join(", ")))
+                    RichText::new(tr!("From the file: {0}", parts.join(", ")))
                         .size(10.0)
                         .color(c(th.text_dim)),
                 );

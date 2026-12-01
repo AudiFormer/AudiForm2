@@ -10,6 +10,7 @@
 
 use egui::{vec2, Id, RichText};
 
+use crate::i18n::tr;
 use crate::theme::{c, Theme};
 
 /// One choice in the picker.
@@ -74,10 +75,7 @@ pub fn groups(entries: &[Entry]) -> Vec<(&str, Vec<usize>)> {
 /// The entries matching `query`: every word in the label or the group,
 /// ignoring case; in list order.
 pub fn matches(entries: &[Entry], query: &str) -> Vec<usize> {
-    let words: Vec<String> = query
-        .split_whitespace()
-        .map(|w| w.to_lowercase())
-        .collect();
+    let words: Vec<String> = query.split_whitespace().map(|w| w.to_lowercase()).collect();
     entries
         .iter()
         .enumerate()
@@ -120,7 +118,7 @@ pub fn show(
         .wrap_mode(egui::TextWrapMode::Truncate);
     let resp = ui
         .add_sized([width, ui.spacing().interact_size.y], button)
-        .on_hover_text("Click to pick; type to search");
+        .on_hover_text(tr("Click to pick; type to search"));
     // The ▾ over the button's right end.
     ui.painter().text(
         resp.rect.right_center() - vec2(8.0, 0.0),
@@ -131,7 +129,8 @@ pub fn show(
     );
     if resp.clicked() {
         ui.memory_mut(|m| m.toggle_popup(id));
-        ui.ctx().data_mut(|d| d.insert_temp(query_id, String::new()));
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(query_id, String::new()));
     }
     let mut out = None;
     let screen = ui.ctx().screen_rect();
@@ -166,19 +165,17 @@ fn panel(
     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
     let te = ui.add(
         egui::TextEdit::singleline(&mut query)
-            .hint_text("\u{1f50d} Search")
+            .hint_text(tr("\u{1f50d} Search"))
             .desired_width(COL_W.max(200.0)),
     );
     te.request_focus();
-    ui.ctx().data_mut(|d| d.insert_temp(query_id, query.clone()));
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(query_id, query.clone()));
     let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
     ui.add_space(4.0);
     let mut item = |ui: &mut egui::Ui, k: usize, label: &str| {
         let e = &entries[k];
-        let mut r = ui.add_sized(
-            [COL_W - 8.0, 18.0],
-            egui::SelectableLabel::new(e.on, label),
-        );
+        let mut r = ui.add_sized([COL_W - 8.0, 18.0], egui::SelectableLabel::new(e.on, label));
         if let Some(h) = &e.hover {
             r = r.on_hover_text(h);
         } else {
@@ -208,19 +205,25 @@ fn panel(
             }
         }
         if found.is_empty() {
-            ui.label(RichText::new("Nothing matches").italics().color(c(th.text_dim)));
+            ui.label(
+                RichText::new(tr("Nothing matches"))
+                    .italics()
+                    .color(c(th.text_dim)),
+            );
         }
-        egui::ScrollArea::vertical().max_height(max_h).show(ui, |ui| {
-            for k in found {
-                let e = &entries[k];
-                let label = if e.group.is_empty() {
-                    e.label.clone()
-                } else {
-                    format!("{}  \u{00b7}  {}", e.label, e.group)
-                };
-                item(ui, k, &label);
-            }
-        });
+        egui::ScrollArea::vertical()
+            .max_height(max_h)
+            .show(ui, |ui| {
+                for k in found {
+                    let e = &entries[k];
+                    let label = if e.group.is_empty() {
+                        e.label.clone()
+                    } else {
+                        format!("{}  \u{00b7}  {}", e.label, e.group)
+                    };
+                    item(ui, k, &label);
+                }
+            });
         return out;
     }
     let gs = groups(entries);
@@ -231,30 +234,32 @@ fn panel(
     let fit = ((screen.width() - 48.0) / COL_W).floor().max(1.0) as usize;
     let need = ((rows as f32 * row_h) / max_h).ceil().max(1.0) as usize;
     let cols = columns(&gs, need.max(gs.len().min(4)).min(fit));
-    egui::ScrollArea::vertical().max_height(max_h).show(ui, |ui| {
-        ui.horizontal_top(|ui| {
-            for col in &cols {
-                ui.vertical(|ui| {
-                    ui.set_width(COL_W);
-                    for &g in col {
-                        let (name, items) = &gs[g];
-                        if !name.is_empty() {
-                            ui.label(
-                                RichText::new(name.to_uppercase())
-                                    .small()
-                                    .strong()
-                                    .color(c(th.accent)),
-                            );
+    egui::ScrollArea::vertical()
+        .max_height(max_h)
+        .show(ui, |ui| {
+            ui.horizontal_top(|ui| {
+                for col in &cols {
+                    ui.vertical(|ui| {
+                        ui.set_width(COL_W);
+                        for &g in col {
+                            let (name, items) = &gs[g];
+                            if !name.is_empty() {
+                                ui.label(
+                                    RichText::new(name.to_uppercase())
+                                        .small()
+                                        .strong()
+                                        .color(c(th.accent)),
+                                );
+                            }
+                            for &k in items {
+                                item(ui, k, &entries[k].label);
+                            }
+                            ui.add_space(6.0);
                         }
-                        for &k in items {
-                            item(ui, k, &entries[k].label);
-                        }
-                        ui.add_space(6.0);
-                    }
-                });
-            }
+                    });
+                }
+            });
         });
-    });
     out
 }
 
@@ -325,7 +330,7 @@ mod ui_tests {
         }
         let mut ui = Ui::new(1200.0, 800.0);
         let mut got = None;
-        let mut run = |ui: &mut Ui, ev: Vec<egui::Event>, got: &mut Option<Picked>| {
+        let run = |ui: &mut Ui, ev: Vec<egui::Event>, got: &mut Option<Picked>| {
             ui.panel(ev, |u| {
                 if let Some(p) = show(u, "t", RichText::new("Default"), 180.0, &entries, &th) {
                     *got = Some(p);
@@ -344,7 +349,12 @@ mod ui_tests {
         let at = ui.find("Bass 5").unwrap();
         run(&mut ui, vec![Ui::press(at, true)], &mut got);
         run(&mut ui, vec![Ui::press(at, false)], &mut got);
-        assert_eq!(got, Some(Picked::Pick(entries.iter().position(|e| e.label == "Bass 5").unwrap())));
+        assert_eq!(
+            got,
+            Some(Picked::Pick(
+                entries.iter().position(|e| e.label == "Bass 5").unwrap()
+            ))
+        );
         // Reopen, type, Enter.
         got = None;
         run(&mut ui, vec![], &mut got);
@@ -364,6 +374,11 @@ mod ui_tests {
             }],
             &mut got,
         );
-        assert_eq!(got, Some(Picked::Pick(entries.iter().position(|e| e.label == "Keys 4").unwrap())));
+        assert_eq!(
+            got,
+            Some(Picked::Pick(
+                entries.iter().position(|e| e.label == "Keys 4").unwrap()
+            ))
+        );
     }
 }

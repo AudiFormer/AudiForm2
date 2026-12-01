@@ -1,0 +1,17 @@
+[package]
+name = "af2-plugin"
+description = "Write native Rust plug-ins (effects and instruments) for AudiForm 2: a safe trait over a stable C ABI"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.70"
+# Deliberately not AudiForm 2's GPL: plug-ins built with this SDK may use
+# any licence their authors like.
+license = "MIT OR Apache-2.0"
+authors = ["The Audiform2 contributors"]
+repository = "https://github.com/AudiFormer/AudiForm2"
+readme = "README.md"
+keywords = ["audio", "plugin", "dsp", "audiform"]
+categories = ["multimedia::audio"]
+
+# No dependencies: a plug-in pulls in nothing but this crate.
+[dependencies]

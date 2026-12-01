@@ -7,6 +7,7 @@
 //! menu does, and always brings its window up.
 
 use crate::fx_menu::Item;
+use crate::i18n::tr;
 use crate::keymap::Cmd;
 use crate::state::State;
 use crate::ui::Tab;
@@ -92,29 +93,29 @@ fn button(
         Some(_) => ui.button(name),
         None => ui
             .add_enabled(false, egui::Button::new(name))
-            .on_disabled_hover_text("No longer offered here; right-click to remove it"),
+            .on_disabled_hover_text(tr("No longer offered here; right-click to remove it")),
     };
-    let r = r.on_hover_text("Right-click to remove or move");
+    let r = r.on_hover_text(tr("Right-click to remove or move"));
     if r.clicked() {
         if let Some(item) = item.clone() {
             crate::ui::pick_effect(st, item, true, &mut asked.tab, &mut asked.cmd);
         }
     }
     r.context_menu(|ui| {
-        if ui.button("Remove from Favorites").clicked() {
+        if ui.button(tr("Remove from Favorites")).clicked() {
             st.prefs.favorites.remove(at);
             st.prefs.save();
             ui.close_menu();
         }
         if ui
-            .add_enabled(at > 0, egui::Button::new("Move Earlier"))
+            .add_enabled(at > 0, egui::Button::new(tr("Move Earlier")))
             .clicked()
         {
             shift(st, at, true);
             ui.close_menu();
         }
         if ui
-            .add_enabled(at + 1 < n, egui::Button::new("Move Later"))
+            .add_enabled(at + 1 < n, egui::Button::new(tr("Move Later")))
             .clicked()
         {
             shift(st, at, false);
@@ -127,7 +128,7 @@ fn button(
 pub fn menu(ui: &mut egui::Ui, st: &mut State, asked: &mut Asked) {
     let list = items(st);
     if list.is_empty() {
-        ui.add_enabled(false, egui::Button::new("No favorites yet"));
+        ui.add_enabled(false, egui::Button::new(tr("No favorites yet")));
     }
     for (_, item, name) in list {
         let r = ui.add_enabled(item.is_some(), egui::Button::new(&name));
@@ -140,8 +141,8 @@ pub fn menu(ui: &mut egui::Ui, st: &mut State, asked: &mut Asked) {
     }
     ui.separator();
     if ui
-        .button("Show Favorites Bar")
-        .on_hover_text("Add and remove favorites there")
+        .button(tr("Show Favorites Bar"))
+        .on_hover_text(tr("Add and remove favorites there"))
         .clicked()
     {
         asked.tab = Some(Tab::Favorites);
@@ -164,7 +165,9 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State, open_tab: &mut Option<Tab>) {
         let add = if n == 0 { "+ Add an Effect" } else { "+" };
         ui.menu_button(add, |ui| add_menu(ui, st))
             .response
-            .on_hover_text("Add effects and plug-ins to this bar (ticked ones are on it)");
+            .on_hover_text(tr(
+                "Add effects and plug-ins to this bar (ticked ones are on it)",
+            ));
     });
     if asked.tab.is_some() {
         *open_tab = asked.tab;
@@ -183,7 +186,7 @@ fn add_menu(ui: &mut egui::Ui, st: &mut State) {
             toggle(st, &item);
         }
     };
-    ui.menu_button("Basic", |ui| {
+    ui.menu_button(tr("Basic"), |ui| {
         for e in [
             af2_dsp::Effect::Invert,
             af2_dsp::Effect::Reverse,
@@ -204,8 +207,14 @@ fn add_menu(ui: &mut egui::Ui, st: &mut State) {
         });
     }
     ui.separator();
-    ui.menu_button("VST 3", |ui| {
+    ui.menu_button("CLAP, VST3 and VST2", |ui| {
         if let Some(id) = crate::plugins::picker_items(ui) {
+            let name = crate::plugins::name(&id);
+            toggle(st, &Item::Plugin(id, name));
+        }
+    });
+    ui.menu_button(crate::native_plugins::MENU, |ui| {
+        if let Some(id) = crate::native_plugins::picker_items(ui) {
             let name = crate::plugins::name(&id);
             toggle(st, &Item::Plugin(id, name));
         }

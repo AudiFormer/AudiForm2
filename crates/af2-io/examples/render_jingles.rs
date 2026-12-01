@@ -3,7 +3,7 @@
 
 //! Renders the themes' start-up jingles (`assets/jingles/*.flac`), all
 //! composed for AudiForm 2 and made here from plain DSP: additive and FM
-//! bells, plucked strings (Karplus-Strong), band-limited saws and pulses,
+//! bells, band-limited saws and pulses,
 //! filtered noise, and AudiForm 2's own reverb, filters and loudness
 //! meter. Each is timed to its theme's splash or boot sequence (see
 //! `app/src/splash.rs` and `hud::boot`), levelled to the same loudness
@@ -220,45 +220,6 @@ fn fm(f: f32, secs: f32, ratio: f32, idx: impl Fn(f32) -> f32, amp: impl Fn(f32)
             (t * f * TAU + m).sin() * amp(t)
         })
         .collect()
-}
-
-/// A plucked string (Karplus-Strong with a tuned fractional delay).
-/// `bright` 0..1 shapes the pick, `decay` is the loop gain per period
-/// (0.99..0.9995), `pick` the pick position along the string (0..0.5).
-fn pluck(f: f32, secs: f32, bright: f32, decay: f32, pick: f32, seed: u32) -> Vec<f32> {
-    let period = SR / f;
-    let total = period - 0.5;
-    let n = total.floor().max(2.0) as usize;
-    let frac = total - n as f32;
-    let c = (1.0 - frac) / (1.0 + frac);
-    let mut rng = Rng(seed | 1);
-    // The excitation: noise, low-passed by `bright`, combed at the pick.
-    let mut ex: Vec<f32> = Vec::with_capacity(n);
-    let mut lp = 0.0;
-    let k = 0.15 + 0.85 * bright;
-    for _ in 0..n {
-        lp += k * (rng.bi() - lp);
-        ex.push(lp);
-    }
-    let d = ((pick * n as f32) as usize).max(1);
-    let combed: Vec<f32> = (0..n).map(|i| ex[i] - if i >= d { ex[i - d] } else { 0.0 }).collect();
-    let mean = combed.iter().sum::<f32>() / n as f32;
-    let mut buf: Vec<f32> = combed.iter().map(|x| x - mean).collect();
-    let mut out = Vec::with_capacity(ns(secs));
-    let (mut idx, mut prev, mut ap_x, mut ap_y) = (0usize, 0.0f32, 0.0f32, 0.0f32);
-    for _ in 0..ns(secs) {
-        let x = buf[idx];
-        let avg = 0.5 * (x + prev);
-        prev = x;
-        // Allpass for the fraction of a sample.
-        let y = c * avg + ap_x - c * ap_y;
-        ap_x = avg;
-        ap_y = y;
-        buf[idx] = y * decay;
-        idx = (idx + 1) % n;
-        out.push(x);
-    }
-    out
 }
 
 fn biquad(kind: Kind, f: f32, q: f32, gain_db: f32) -> Biquad {

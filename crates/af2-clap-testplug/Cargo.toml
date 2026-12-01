@@ -1,0 +1,19 @@
+[package]
+name = "af2-clap-testplug"
+description = "A tiny CLAP plug-in file (a gain effect and a note-driven synth) for AudiForm 2's plug-in hosting tests (never shipped)"
+version.workspace = true
+edition.workspace = true
+license = "MIT OR Apache-2.0"
+authors.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+# MIT or Apache-2.0: raw bindings to the CLAP headers (MIT, free-audio).
+clap-sys = "0.6"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }

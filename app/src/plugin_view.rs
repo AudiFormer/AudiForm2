@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) The Audiform2 contributors.
 
-//! How plug-ins are offered in menus, apart from the scan itself: VST2
-//! copies of plug-ins also installed as VST3 (hidden unless the user asks
-//! for both), the instrument categories (worked out from each plug-in, or
+//! How plug-ins are offered in menus, apart from the scan itself: copies
+//! of plug-ins also installed in a preferred format (CLAP over VST3 over
+//! VST2; hidden unless the user asks for all), the instrument categories (worked out from each plug-in, or
 //! the user's own), saved in `plugin_view.json` in the profile.
 
 use std::cell::RefCell;
@@ -19,7 +19,8 @@ use crate::state::data_dir;
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ViewPrefs {
-    /// Menus list a plug-in's VST2 copy even when its VST3 is installed.
+    /// Menus list a plug-in's every format even when a preferred one is
+    /// installed (VST2 next to VST3, VST3 next to CLAP).
     pub show_vst2_twins: bool,
     /// Instruments the user put in a category of their own: class id
     /// (upper case) to the category's name.
@@ -137,51 +138,89 @@ fn same_maker(a: &str, b: &str) -> bool {
     !a.is_empty() && !b.is_empty() && (a.starts_with(b) || b.starts_with(a))
 }
 
-/// VST2 plug-ins that are also installed as VST3: the VST2's class id
-/// (upper case) to its VST3 copy's name. A pair is the same maker (or a
-/// VST2 that names none, when only one VST3 has its name), the same
-/// normalised name and the same kind (effect or instrument).
-pub fn vst2_twins<'a>(plugins: impl IntoIterator<Item = &'a Found>) -> HashMap<String, String> {
+/// A format's place in the order menus prefer: CLAP, then VST3, then
+/// VST2.
+fn rank(f: &Found) -> u8 {
+    if f.is_clap() {
+        0
+    } else if f.is_vst2() {
+        2
+    } else {
+        1
+    }
+}
+
+/// The copy of a plug-in menus offer in its place: its name and format.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Twin {
+    pub name: String,
+    pub format: &'static str,
+}
+
+/// Plug-ins also installed in a format menus prefer (CLAP over VST3 over
+/// VST2): the class id (upper case) to the preferred copy. A pair is the
+/// same normalised name, the same kind (effect or instrument) and the
+/// same maker; only a VST2 that names no maker pairs with the one VST3 of
+/// its name. CLAP copies pair by maker only (no guessing).
+pub fn twins<'a>(plugins: impl IntoIterator<Item = &'a Found>) -> HashMap<String, Twin> {
     let all: Vec<&Found> = plugins.into_iter().collect();
-    let mut vst3: HashMap<String, Vec<&Found>> = HashMap::new();
-    for f in all.iter().filter(|f| !f.is_vst2()) {
+    let mut by_name: HashMap<String, Vec<&Found>> = HashMap::new();
+    for f in all.iter().filter(|f| rank(f) < 2) {
         let n = norm_name(&f.info.name);
         if !n.is_empty() {
-            vst3.entry(n).or_default().push(f);
+            by_name.entry(n).or_default().push(f);
         }
     }
     let mut out = HashMap::new();
-    for f in all.iter().filter(|f| f.is_vst2()) {
-        let Some(cands) = vst3.get(&norm_name(&f.info.name)) else {
+    for f in all.iter().filter(|f| rank(f) > 0) {
+        let Some(cands) = by_name.get(&norm_name(&f.info.name)) else {
             continue;
         };
-        let cands: Vec<&&Found> = cands
+        let cands: Vec<&Found> = cands
             .iter()
-            .filter(|c| c.info.instrument == f.info.instrument)
+            .filter(|c| c.info.instrument == f.info.instrument && rank(c) < rank(f))
+            .copied()
             .collect();
         let maker = norm_maker(&f.info.vendor);
-        let twin = if maker.is_empty() {
-            (cands.len() == 1).then(|| cands[0])
-        } else {
-            cands
-                .iter()
-                .find(|c| same_maker(&maker, &norm_maker(&c.info.vendor)))
-                .copied()
-        };
+        let mut twin = cands
+            .iter()
+            .filter(|c| same_maker(&maker, &norm_maker(&c.info.vendor)))
+            .min_by_key(|c| rank(c))
+            .copied();
+        if twin.is_none() && maker.is_empty() && f.is_vst2() {
+            let vst3: Vec<&Found> = cands.iter().filter(|c| rank(c) == 1).copied().collect();
+            twin = (vst3.len() == 1).then(|| vst3[0]);
+        }
         if let Some(t) = twin {
-            out.insert(f.info.cid.to_ascii_uppercase(), t.info.name.clone());
+            out.insert(
+                f.info.cid.to_ascii_uppercase(),
+                Twin {
+                    name: t.info.name.clone(),
+                    format: t.format_name(),
+                },
+            );
         }
     }
     out
 }
 
-/// The class ids (upper case) menus leave out as VST3-twinned VST2s, by
-/// the user's setting (none when they asked for both).
+/// [`twins`] by name only: the hidden copy's class id to the offered
+/// copy's name.
+pub fn vst2_twins<'a>(plugins: impl IntoIterator<Item = &'a Found>) -> HashMap<String, String> {
+    twins(plugins)
+        .into_iter()
+        .map(|(k, t)| (k, t.name))
+        .collect()
+}
+
+/// The class ids (upper case) menus leave out as copies of plug-ins in a
+/// preferred format, by the user's setting (none when they asked for
+/// every format).
 pub fn hidden_in_menus<'a>(plugins: impl IntoIterator<Item = &'a Found>) -> HashSet<String> {
     if prefs().show_vst2_twins {
         return HashSet::new();
     }
-    vst2_twins(plugins).into_keys().collect()
+    twins(plugins).into_keys().collect()
 }
 
 // ------------------------------------------------------------ instrument categories
@@ -269,6 +308,39 @@ pub fn all_groups(p: &ViewPrefs) -> Vec<String> {
 mod tests {
     use super::*;
     use af2_vst3::protocol::ClassInfo;
+
+    fn clap(cid: &str, name: &str, vendor: &str, inst: bool) -> Found {
+        let mut f = plug(cid, name, vendor, false, inst);
+        f.info.format = "CLAP".into();
+        f
+    }
+
+    #[test]
+    fn clap_comes_before_vst3_and_vst2_by_maker_only() {
+        let list = vec![
+            clap("SC", "Surge XT", "Surge Synth Team", true),
+            plug("S3", "Surge XT", "Surge Synth Team", false, true),
+            plug("S2", "Surge XT (x64)", "Surge Synth Team", true, true),
+            // A VST2 naming no maker: kept, since a CLAP pairs by maker.
+            clap("VC", "Vintage Verb", "Valhalla DSP", false),
+            plug("V2", "VintageVerb", "", true, false),
+            // Same name, another maker's CLAP: kept.
+            clap("OC", "Compressor", "Other", false),
+            plug("O3", "Compressor", "Big Maker", false, false),
+        ];
+        let t = twins(&list);
+        let s3 = t.get("S3").unwrap();
+        assert_eq!((s3.name.as_str(), s3.format), ("Surge XT", "CLAP"));
+        assert_eq!(
+            t.get("S2").unwrap().format,
+            "CLAP",
+            "the VST2 points at the CLAP"
+        );
+        for k in ["SC", "VC", "V2", "OC", "O3"] {
+            assert!(!t.contains_key(k), "{k} stays");
+        }
+        assert_eq!(t.len(), 2);
+    }
 
     fn plug(cid: &str, name: &str, vendor: &str, vst2: bool, inst: bool) -> Found {
         Found {
