@@ -349,7 +349,7 @@ mod tests {
     }
 
     fn history_bytes(d: &crate::state::Doc) -> usize {
-        d.history.states().map(|(b, _)| b.bytes()).sum()
+        d.history.states().map(|(b, ..)| b.bytes()).sum()
     }
 
     /// Selection edits on a long file keep about the audio they changed,

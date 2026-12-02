@@ -23,7 +23,7 @@
 //! spectrum offers its zoom, scale and resolution.
 //!
 //! Each channel's name at the right of its lane (L, R, C, LFE...) is a
-//! switch: click to switch the channel off or on, Ctrl+click to keep it
+//! switch: click to switch the channel off or on, Alt+click or Ctrl+click to keep it
 //! alone (again for every channel). See [`crate::wave_channels`].
 
 use egui::{pos2, vec2, Align2, Color32, FontId, Mesh, Pos2, Rect, Rounding, Sense, Shape, Stroke};
@@ -1001,8 +1001,23 @@ fn switch_rects(
     out
 }
 
+/// A click on channel `ch`'s name: Alt+click (as in Audition) or Ctrl
+/// (Cmd)+click keeps it alone, or brings every channel back when it
+/// already is; a plain click switches it off or on.
+pub fn switch_click(
+    set: crate::wave_channels::ChannelSet,
+    ch: usize,
+    m: egui::Modifiers,
+) -> crate::wave_channels::ChannelSet {
+    if m.command || m.ctrl || m.alt {
+        set.solo(ch)
+    } else {
+        set.toggle(ch)
+    }
+}
+
 /// The channel names as switches: a click switches that channel off or
-/// on, Ctrl+click keeps it alone (or every channel again).
+/// on, Alt+click or Ctrl+click keeps it alone (or every channel again).
 fn channel_switches(ui: &egui::Ui, st: &mut State, wave: Rect, spec: Option<Rect>) -> Vec<Switch> {
     let Some(d) = st.doc() else {
         return Vec::new();
@@ -1017,6 +1032,8 @@ fn channel_switches(ui: &egui::Ui, st: &mut State, wave: Rect, spec: Option<Rect
     };
     let mut out = Vec::new();
     let mut new_set = None;
+    let mut assign: Option<(usize, u32)> = None;
+    let bits = crate::speakers::assignable(nch).then(|| crate::speakers::bits_of(d));
     for (i, (ch, rect)) in switch_rects(ui, nch, mask, wave, spec)
         .into_iter()
         .enumerate()
@@ -1033,17 +1050,30 @@ fn channel_switches(ui: &egui::Ui, st: &mut State, wave: Rect, spec: Option<Rect
             r.on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_text(format!(
                     "{name}: click to switch this channel off (silent in playback; edits, \
-                     effects and selections pass it by). {solo_key}+click: this channel alone."
+                     effects and selections pass it by). Alt+click or {solo_key}+click: this channel alone.                      Right-click: which speaker it is for."
                 ))
         } else {
             r.on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_text(format!(
-                "{name} is off: click to switch it back on. {solo_key}+click: this channel alone."
+                "{name} is off: click to switch it back on. Alt+click or {solo_key}+click: this channel alone. Right-click: which speaker it is for."
             ))
         };
         if r.clicked() && nch > 1 {
-            let solo = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
-            new_set = Some(if solo { set.solo(ch) } else { set.toggle(ch) });
+            new_set = Some(switch_click(set, ch, ui.input(|i| i.modifiers)));
+        }
+        // Right-click: the speaker this channel is for, as in Audition.
+        if let Some(bits) = &bits {
+            let cur = bits.get(ch).copied();
+            r.context_menu(|ui| {
+                ui.label(egui::RichText::new(format!("Channel {}", ch + 1)).strong());
+                ui.separator();
+                for (bit, label) in crate::speakers::SPEAKERS {
+                    if ui.selectable_label(cur == Some(bit), label).clicked() {
+                        assign = Some((ch, bit));
+                        ui.close_menu();
+                    }
+                }
+            });
         }
         out.push(Switch {
             ch,
@@ -1053,6 +1083,9 @@ fn channel_switches(ui: &egui::Ui, st: &mut State, wave: Rect, spec: Option<Rect
     }
     if let (Some(n), Some(d)) = (new_set, st.doc_mut()) {
         d.chans = n;
+    }
+    if let (Some((ch, bit)), Some(d)) = (assign, st.doc_mut()) {
+        d.assign_speaker(ch, bit);
     }
     out
 }
@@ -1660,6 +1693,18 @@ pub fn empty_state(ui: &mut egui::Ui, th: &Theme, title: &str, hint: &str) {
 #[cfg(test)]
 mod spectro_tests {
     use super::*;
+
+    #[test]
+    fn alt_or_ctrl_click_on_a_channel_name_solos_it() {
+        use crate::wave_channels::ChannelSet;
+        let all = ChannelSet::all(8);
+        let alt = egui::Modifiers::ALT;
+        let c = switch_click(all, 2, alt);
+        assert_eq!(c.on(), vec![2], "Alt+click: Center alone");
+        assert_eq!(switch_click(c, 2, alt), all, "again: every channel back");
+        assert_eq!(switch_click(all, 2, egui::Modifiers::COMMAND).on(), vec![2]);
+        assert_eq!(switch_click(all, 2, egui::Modifiers::NONE).on(), vec![0, 1, 3, 4, 5, 6, 7]);
+    }
 
     /// The band painted row by row over threads is the picture the old
     /// column-by-column loop made.

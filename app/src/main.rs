@@ -110,6 +110,7 @@ mod undo_audio;
 mod updater;
 mod video;
 mod visualizer;
+mod speakers;
 mod wave_channels;
 mod waveform;
 mod wayland_dnd;
