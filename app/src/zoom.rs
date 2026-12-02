@@ -892,18 +892,26 @@ impl SpecView {
         let Some(_) = self.range else { return };
         let ny = ny.max(MIN_SPAN_HZ);
         let floor = self.floor();
-        let (nlo, nhi) = (self.freq_at(d, ny), self.freq_at(1.0 + d, ny));
-        let (nlo, nhi) = if nlo < floor {
-            // At the bottom: the same height on the scale from the floor.
-            let mut v = *self;
-            v.range = Some((floor, floor + (nhi - nlo)));
-            let span = v.freq_at(1.0, ny);
-            (floor, span)
-        } else if nhi > ny {
-            (nlo + (ny - nhi), ny)
-        } else {
-            (nlo, nhi)
-        };
+        // Stops where the view meets the floor or Nyquist: the move is cut
+        // there on the scale as it is, so the view keeps its size (moving
+        // the range in Hertz there squeezed a log scale, zooming in).
+        let up = (self.pos(ny, ny) - 1.0).max(0.0);
+        let down = self.pos(floor.max(0.0), ny).min(0.0);
+        let d = d.clamp(down, up);
+        if d.abs() < 1e-12 {
+            return;
+        }
+        let (mut nlo, mut nhi) = (self.freq_at(d, ny), self.freq_at(1.0 + d, ny));
+        if !(nlo.is_finite() && nhi.is_finite()) || nhi <= nlo {
+            return;
+        }
+        // Rounding at the ends.
+        if d == up {
+            nhi = ny;
+        }
+        if d == down {
+            nlo = floor.max(0.0);
+        }
         self.range = Some(clamp_range(nlo, nhi, ny));
     }
 
@@ -1675,5 +1683,18 @@ mod tests {
             (lo - 200.0 * 2f64.sqrt()).abs() < 1e-6,
             "a quarter of the view is half an octave"
         );
+        // Dragged into Nyquist and the floor: it stops there, two octaves
+        // still, and pulling on does nothing (no zooming in).
+        s.pan(100.0, ny);
+        let (lo, hi) = s.bounds(ny);
+        assert!((hi - ny).abs() < 1e-6, "{hi}");
+        assert!((hi / lo - 4.0).abs() < 1e-3, "kept its size at the top: {lo} {hi}");
+        s.pan(100.0, ny);
+        assert_eq!(s.bounds(ny), (lo, hi), "pulling past the top changes nothing");
+        s.pan(-100.0, ny);
+        let (lo2, hi2) = s.bounds(ny);
+        assert!((lo2 - s.floor()).abs() < 1e-6, "{lo2}");
+        s.pan(-100.0, ny);
+        assert_eq!(s.bounds(ny), (lo2, hi2), "pulling past the bottom changes nothing");
     }
 }

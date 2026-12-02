@@ -992,19 +992,26 @@ pub fn draw(ui: &egui::Ui, st: &State, sa: Rect, p: &egui::Painter) {
         let stretchable = st.tool.is_spectral() && st.tool != Tool::SpotRepair;
         let bounds = d.spec_sel.bounds();
         for k in 0..m.bands {
+            // Only the channels switched on (soloed) are edited, so only
+            // they show the selection.
+            if !d.chans.is_on(k) {
+                continue;
+            }
             let r = m.band_rect(k);
             let pc = p.with_clip_rect(r.intersect(p.clip_rect()));
             let s = Stroke::new(1.0_f32, ca(th.selection, 230));
-            if let Some((tex, outline)) = &tex {
+            if let Some((tex, outline, (ta, tb))) = &tex {
+                // The picture covers its own stretch of time.
+                let ir = Rect::from_min_max(pos2(m.x(*ta), r.top()), pos2(m.x(*tb), r.bottom()));
                 pc.image(
                     tex.id(),
-                    r,
+                    ir,
                     Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                     Color32::WHITE,
                 );
                 // One outline around everything selected: shapes that
                 // overlap share it.
-                let at = |q: Pos2| pos2(r.left() + q.x * r.width(), r.top() + q.y * r.height());
+                let at = |q: Pos2| pos2(ir.left() + q.x * ir.width(), ir.top() + q.y * ir.height());
                 let lines: Vec<egui::Shape> = outline
                     .iter()
                     .map(|[a, b]| egui::Shape::line_segment([at(*a), at(*b)], s))
@@ -1104,20 +1111,35 @@ pub fn outline(mask: &[f32], cols: usize, rows: usize) -> Vec<[Pos2; 2]> {
     out
 }
 
-type SelectionPicture = (egui::TextureHandle, std::sync::Arc<Vec<[Pos2; 2]>>);
+/// The picture, its outline, and the time span (seconds) it covers.
+type SelectionPicture = (egui::TextureHandle, std::sync::Arc<Vec<[Pos2; 2]>>, (f64, f64));
 
 /// The selection, rasterised at half the screen's resolution for one band,
 /// and its outline.
 fn selection_texture(ui: &egui::Ui, st: &State, m: &Mapper) -> Option<SelectionPicture> {
     let d = st.doc()?;
-    let cols = ((m.area.width() / 2.0) as usize).clamp(8, 2048);
+    // Over a window of time that moves only every half view (the view and
+    // as much again either side, cut to the selection), so scrolling and
+    // playback following the playhead don't rebuild it every frame.
+    let (t0, t1, _, _) = d.spec_sel.bounds()?;
+    let len = m.view.len.max(1e-9);
+    let step = len / 2.0;
+    let ws = ((m.view.start - len) / step).floor() * step;
+    let px_s = m.area.width() as f64 / len;
+    let pad = 4.0 / px_s.max(1e-9);
+    let (wa, wb) = ((t0 - pad).max(ws), (t1 + pad).min(ws + 3.0 * len));
+    if wb <= wa {
+        return None;
+    }
+    let cols = (((wb - wa) * px_s / 2.0) as usize).clamp(8, 4096);
     let rows = ((m.band_h() / 2.0) as usize).clamp(8, 1024);
     let key = format!(
-        "{}|{}|{}|{}|{:?}|{}|{}|{:?}",
+        "{}|{}|{}|{}|{}|{:?}|{}|{}|{:?}",
         d.id,
         d.spec_sel.version,
-        m.view.start,
-        m.view.len,
+        wa,
+        wb,
+        len,
         m.spec,
         cols,
         rows,
@@ -1129,11 +1151,11 @@ fn selection_texture(ui: &egui::Ui, st: &State, m: &Mapper) -> Option<SelectionP
         .data(|x| x.get_temp::<(String, egui::TextureHandle, std::sync::Arc<Vec<[Pos2; 2]>>)>(id));
     if let Some((k, tex, lines)) = &kept {
         if *k == key {
-            return Some((tex.clone(), lines.clone()));
+            return Some((tex.clone(), lines.clone(), (wa, wb)));
         }
     }
     let times: Vec<f64> = (0..cols)
-        .map(|c| m.view.start + (c as f64 + 0.5) / cols as f64 * m.view.len)
+        .map(|c| wa + (c as f64 + 0.5) / cols as f64 * (wb - wa))
         .collect();
     // Rows top first: high frequencies.
     let us: Vec<f64> = (0..rows)
@@ -1165,7 +1187,7 @@ fn selection_texture(ui: &egui::Ui, st: &State, m: &Mapper) -> Option<SelectionP
     let lines = std::sync::Arc::new(outline(&mask, cols, rows));
     ui.ctx()
         .data_mut(|x| x.insert_temp(id, (key, tex.clone(), lines.clone())));
-    Some((tex, lines))
+    Some((tex, lines, (wa, wb)))
 }
 
 /// The small floating bar over a selection: its actions.
@@ -1560,12 +1582,29 @@ pub fn process(
     action: Action,
     progress: &mut dyn FnMut(f32),
 ) -> Option<AudioBuffer> {
+    let all: Vec<usize> = (0..buf.num_channels()).collect();
+    process_on(buf, regions, fft, action, &all, progress)
+}
+
+/// The edit on the channels `on` only (those switched on, or soloed);
+/// the others keep their audio.
+pub fn process_on(
+    buf: &AudioBuffer,
+    regions: &[Region],
+    fft: usize,
+    action: Action,
+    on: &[usize],
+    progress: &mut dyn FnMut(f32),
+) -> Option<AudioBuffer> {
     let grid = edit_grid(regions, buf.rate as f64, buf.frames(), fft)?;
-    let nch = buf.num_channels();
+    let nch = on.len().max(1);
     let mut out = buf.clone();
     let mut changed = false;
-    for ch in 0..nch {
-        let mut p = |f: f32| progress((ch as f32 + f) / nch as f32);
+    for (i, &ch) in on.iter().enumerate() {
+        if ch >= buf.num_channels() {
+            continue;
+        }
+        let mut p = |f: f32| progress((i as f32 + f) / nch as f32);
         if let Some((first, seg)) = edit_channel(&buf.channels[ch], &grid, action, &mut p) {
             out.channels[ch][first..first + seg.len()].copy_from_slice(&seg);
             changed = true;
@@ -1667,12 +1706,13 @@ pub fn run(st: &mut State, action: Action, label: &str, clear_after: bool) {
     }
     let regions = d.spec_sel.regions.clone();
     let buf = d.buf.clone();
+    let on = d.chans.on();
     let (doc, version) = (d.id, d.version);
     let progress = Arc::new(AtomicU32::new(0));
     let p2 = progress.clone();
     let (tx, rx) = channel();
     std::thread::spawn(move || {
-        let r = process(&buf, &regions, fft, action, &mut |f| {
+        let r = process_on(&buf, &regions, fft, action, &on, &mut |f| {
             p2.store(f.to_bits(), Ordering::Relaxed)
         });
         let _ = tx.send(r);
@@ -2240,6 +2280,27 @@ mod tests {
         // The same point shows at the same height in every band.
         let q = m.point(0, pos2(500.0, 180.0));
         assert!((m.y(1, q.u) - m.y(0, q.u) - m.band_h()).abs() < 1e-3);
+    }
+
+    #[test]
+    fn edits_leave_the_channels_switched_off_alone() {
+        let n = 48_000;
+        let tone: Vec<f32> = (0..n)
+            .map(|i| (i as f32 * 2.0 * std::f32::consts::PI * 1000.0 / 48_000.0).sin() * 0.5)
+            .collect();
+        let mut buf = AudioBuffer::new(48_000, 3, n);
+        for ch in &mut buf.channels {
+            ch.copy_from_slice(&tone);
+        }
+        let sel = vec![Region::Box {
+            a: SPoint { t: 0.25, u: hz_to_u(500.0) },
+            b: SPoint { t: 0.75, u: hz_to_u(2000.0) },
+        }];
+        // Only the middle channel (soloed) is edited.
+        let out = process_on(&buf, &sel, 2048, Action::Gain(0.0), &[1], &mut |_| {}).unwrap();
+        assert_eq!(out.channels[0], buf.channels[0]);
+        assert_eq!(out.channels[2], buf.channels[2]);
+        assert_ne!(out.channels[1], buf.channels[1]);
     }
 
     #[test]
