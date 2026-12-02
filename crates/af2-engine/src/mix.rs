@@ -700,6 +700,11 @@ pub struct MixTrack {
     auto: Option<Box<StripAuto>>,
     /// Another strip's effect listens to this one.
     keyed: bool,
+    /// Its input is heard live (armed, monitoring): the delay that lines
+    /// it up with slower strips goes before the input, not on its way
+    /// out, so what the player hears of themselves never waits for the
+    /// session's slowest plug-in.
+    pub live_first: bool,
     /// The strip's sound this block: after the chain and the mono fold,
     /// before the fader.
     l: Vec<f32>,
@@ -1745,6 +1750,7 @@ pub fn build(
                 main_cur: [0.0; 2],
                 auto: strip_auto(t),
                 keyed: false,
+                live_first: t.monitor && t.armed && t.kind == TrackKind::Audio,
                 l: vec![0.0; BLOCK],
                 r: vec![0.0; BLOCK],
             }
@@ -1922,6 +1928,29 @@ fn align(
         master_in = master_in.max(tracks[*k].out_t);
     }
     let lead = master_in + master_chain.latency();
+    // A monitored track: what would wait on its routes out waits before
+    // its input instead (as late as every destination allows). Its clips
+    // come out exactly as before; the live input, added after that
+    // hold-back, skips it. Not for a track another effect keys from.
+    for i in 0..n {
+        let t = &tracks[i];
+        if !t.live_first || t.is_bus {
+            continue;
+        }
+        let keys_another = master_keys.contains(&Some(i))
+            || tracks.iter().any(|o| o.keys.contains(&Some(i)));
+        if keys_another {
+            continue;
+        }
+        let dest = t.output.map_or(master_in, |b| tracks[b].in_t);
+        let mut slack = dest.saturating_sub(t.out_t);
+        for s in &t.sends {
+            slack = slack.min(tracks[s.bus].in_t.saturating_sub(t.out_t));
+        }
+        let t = &mut tracks[i];
+        t.in_t += slack;
+        t.out_t += slack;
+    }
     for i in 0..n {
         let dest_in = |b: Option<usize>| b.map_or(master_in, |b| tracks[b].in_t);
         let out_t = tracks[i].out_t;

@@ -61,7 +61,9 @@ pub struct Doc {
     pub peaks: Arc<Peaks>,
     /// Undo steps: the audio and the markers as they were before each
     /// (the audio as only the part an edit changed, when that is small).
-    pub history: History<(crate::undo_audio::Before, Vec<Marker>)>,
+    /// Undo steps: the audio, the markers and the speaker layout as they
+    /// were before each.
+    pub history: History<(crate::undo_audio::Before, Vec<Marker>, Option<u32>)>,
     pub dirty: bool,
     pub view: View,
     /// Time selection in seconds.
@@ -151,7 +153,8 @@ impl Doc {
     pub fn set_buffer(&mut self, label: &str, buf: AudioBuffer) {
         let buf = Arc::new(buf);
         let before = crate::undo_audio::Before::of(&self.buf, &buf);
-        self.history.push(label, (before, self.markers.clone()));
+        self.history
+            .push(label, (before, self.markers.clone(), self.channel_mask));
         self.trim_history();
         self.buf = buf;
         self.after_change();
@@ -164,8 +167,8 @@ impl Doc {
     }
 
     pub(crate) fn trim_history_to(&mut self, budget: usize) {
-        let weigh = |h: &History<(crate::undo_audio::Before, Vec<Marker>)>| {
-            h.states().map(|(b, _)| b.bytes()).sum::<usize>()
+        let weigh = |h: &History<(crate::undo_audio::Before, Vec<Marker>, Option<u32>)>| {
+            h.states().map(|(b, ..)| b.bytes()).sum::<usize>()
         };
         while self.history.undo_len() > 1 && weigh(&self.history) > budget {
             self.history.drop_oldest();
@@ -190,7 +193,7 @@ impl Doc {
         f(&mut self.markers);
         if self.markers != before {
             self.history
-                .push(label, (crate::undo_audio::Before::Same, before));
+                .push(label, (crate::undo_audio::Before::Same, before, self.channel_mask));
             self.dirty = true;
             self.version += 1;
         }
@@ -248,15 +251,16 @@ impl Doc {
     }
 
     pub fn undo(&mut self) -> bool {
-        let (now, marks) = (self.buf.clone(), self.markers.clone());
-        let step = self.history.undo_with(|(before, m)| {
+        let (now, marks, mask) = (self.buf.clone(), self.markers.clone(), self.channel_mask);
+        let step = self.history.undo_with(|(before, m, k)| {
             let (b, keep) = before.restore(&now);
-            ((keep, marks), (b, m))
+            ((keep, marks, mask), (b, m, k))
         });
         match step {
-            Some((b, m)) => {
+            Some((b, m, k)) => {
                 self.buf = b;
                 self.markers = m;
+                self.channel_mask = k;
                 self.after_change();
                 true
             }
@@ -265,15 +269,16 @@ impl Doc {
     }
 
     pub fn redo(&mut self) -> bool {
-        let (now, marks) = (self.buf.clone(), self.markers.clone());
-        let step = self.history.redo_with(|(after, m)| {
+        let (now, marks, mask) = (self.buf.clone(), self.markers.clone(), self.channel_mask);
+        let step = self.history.redo_with(|(after, m, k)| {
             let (b, keep) = after.restore(&now);
-            ((keep, marks), (b, m))
+            ((keep, marks, mask), (b, m, k))
         });
         match step {
-            Some((b, m)) => {
+            Some((b, m, k)) => {
                 self.buf = b;
                 self.markers = m;
+                self.channel_mask = k;
                 self.after_change();
                 true
             }
@@ -538,6 +543,8 @@ pub struct State {
     /// written to the audio log.
     pub plug_late_seen: u64,
     pub plug_late_logged: Option<Instant>,
+    /// Dropped sound, for the status bar's short note.
+    pub dropouts: crate::dropouts::Watch,
     /// Bring the Piano Roll to the front.
     pub want_piano: bool,
     /// A file being loaded that must become the open file when it
@@ -890,6 +897,7 @@ impl State {
             program_sent_at: None,
             plug_late_seen: 0,
             plug_late_logged: None,
+            dropouts: Default::default(),
             want_piano: false,
             focus_on_load: None,
             session_base: None,
@@ -2233,6 +2241,7 @@ impl State {
             self.sync_program();
         }
         self.log_plugin_lateness(now, dragging);
+        self.dropouts.poll(now);
         if tr {
             eprintln!(
                 "tick: jobs {:.1} ms, program {:.1} ms",
@@ -2533,10 +2542,25 @@ impl State {
         if self.doc().is_some() {
             self.last_effect = Some((e, vals.clone()));
         }
+        let fft = crate::spectral_select::edit_fft(self);
         let Some(doc) = self.doc_mut() else {
             self.error(tr("Open a file in the Waveform editor first."));
             return;
         };
+        if doc.spectral_area().is_some() {
+            // A spectral selection: the effect runs over its stretch of
+            // time and only the sounds it covers take the result.
+            let r = doc.fx_target(fft);
+            if r.is_empty() {
+                return;
+            }
+            let out = e.process(&doc.buf.slice(r), &vals);
+            match doc.fx_merge(r, &out, fft) {
+                Some(b) => doc.set_buffer_on(e.name(), b),
+                None => self.toast(tr!("{0} changes the length, so it can't keep to a spectral selection.", tr(e.name()))),
+            }
+            return;
+        }
         let r = doc.target();
         if r.is_empty() {
             return;

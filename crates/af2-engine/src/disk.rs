@@ -373,6 +373,9 @@ impl StreamReader {
         }
         if missed {
             self.s.misses.fetch_add(1, Ordering::Relaxed);
+            if !self.blocking {
+                crate::health::DISK_LATE.fetch_add(1, Ordering::Relaxed);
+            }
         }
         &self.scratch
     }

@@ -3085,6 +3085,27 @@ fn status(ui: &mut egui::Ui, st: &State) {
                     );
                 }
             }
+            // Dropped sound, for a few seconds after it happens: left of
+            // the file or session info.
+            if let Some((list, left)) = st.dropouts.showing(std::time::Instant::now()) {
+                ui.separator();
+                let tip = list
+                    .iter()
+                    .map(|(c, n)| format!("{} ({n})", tr(c.meaning())))
+                    .collect::<Vec<_>>()
+                    .join("
+
+");
+                ui.label(
+                    RichText::new(crate::dropouts::label(&list))
+                        .color(c(th.accent_alt))
+                        .strong(),
+                )
+                .on_hover_text(format!("{}
+
+{tip}", tr("Sound dropped just now:")));
+                ui.ctx().request_repaint_after(left);
+            }
         });
     });
 }

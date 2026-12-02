@@ -3,7 +3,7 @@
 
 //! Which channels of the open file are switched on in the Waveform
 //! editor. Click a channel's name at the right of its lane to switch it
-//! off or on; Ctrl+click to hear and edit that channel alone. A channel
+//! off or on; Alt+click or Ctrl+click to hear and edit that channel alone. A channel
 //! that is off is silent in playback, and edits, effects, copy and paste
 //! pass it by. It is a view setting of the open file, never saved into
 //! the audio.
@@ -69,6 +69,18 @@ impl ChannelSet {
         }
     }
 
+    /// The switches after the channels were put in a new order: channel
+    /// `i` now holds what channel `order[i]` held, and keeps its switch.
+    pub fn permuted(self, order: &[usize]) -> ChannelSet {
+        let mut off = 0u64;
+        for (i, &from) in order.iter().enumerate().take(MAX_SWITCHED) {
+            if !self.is_on(from) {
+                off |= 1u64 << i;
+            }
+        }
+        ChannelSet { off, ..self }
+    }
+
     /// Click: channel `k` off, or on again. Switching off the last
     /// channel still on turns every other channel on instead, so the
     /// click still changes what is heard (in stereo it swaps sides).
@@ -91,7 +103,7 @@ impl ChannelSet {
         }
     }
 
-    /// Ctrl+click: channel `k` alone, or every channel again when it is
+    /// Alt+click or Ctrl+click: channel `k` alone, or every channel again when it is
     /// already alone.
     pub fn solo(self, k: usize) -> ChannelSet {
         if k >= self.n.min(MAX_SWITCHED) || self.n == 1 {

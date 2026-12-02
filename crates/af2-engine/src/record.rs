@@ -144,12 +144,18 @@ where
     f32: FromSample<T>,
 {
     let mut m = 0.0f32;
+    let mut lost = 0u64;
     for &s in d {
         let v: f32 = s.to_sample();
         m = m.max(v.abs());
-        let _ = tx.push(v);
+        if tx.push(v).is_err() {
+            lost += 1;
+        }
     }
     store_max_f32(peak, m);
+    if lost > 0 {
+        crate::health::INPUT_LOST.fetch_add(lost, Ordering::Relaxed);
+    }
 }
 
 /// Where an input source records from: its device and the channels it

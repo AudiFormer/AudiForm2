@@ -992,19 +992,26 @@ pub fn draw(ui: &egui::Ui, st: &State, sa: Rect, p: &egui::Painter) {
         let stretchable = st.tool.is_spectral() && st.tool != Tool::SpotRepair;
         let bounds = d.spec_sel.bounds();
         for k in 0..m.bands {
+            // Only the channels switched on (soloed) are edited, so only
+            // they show the selection.
+            if !d.chans.is_on(k) {
+                continue;
+            }
             let r = m.band_rect(k);
             let pc = p.with_clip_rect(r.intersect(p.clip_rect()));
             let s = Stroke::new(1.0_f32, ca(th.selection, 230));
-            if let Some((tex, outline)) = &tex {
+            if let Some((tex, outline, (ta, tb))) = &tex {
+                // The picture covers its own stretch of time.
+                let ir = Rect::from_min_max(pos2(m.x(*ta), r.top()), pos2(m.x(*tb), r.bottom()));
                 pc.image(
                     tex.id(),
-                    r,
+                    ir,
                     Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                     Color32::WHITE,
                 );
                 // One outline around everything selected: shapes that
                 // overlap share it.
-                let at = |q: Pos2| pos2(r.left() + q.x * r.width(), r.top() + q.y * r.height());
+                let at = |q: Pos2| pos2(ir.left() + q.x * ir.width(), ir.top() + q.y * ir.height());
                 let lines: Vec<egui::Shape> = outline
                     .iter()
                     .map(|[a, b]| egui::Shape::line_segment([at(*a), at(*b)], s))
@@ -1104,20 +1111,35 @@ pub fn outline(mask: &[f32], cols: usize, rows: usize) -> Vec<[Pos2; 2]> {
     out
 }
 
-type SelectionPicture = (egui::TextureHandle, std::sync::Arc<Vec<[Pos2; 2]>>);
+/// The picture, its outline, and the time span (seconds) it covers.
+type SelectionPicture = (egui::TextureHandle, std::sync::Arc<Vec<[Pos2; 2]>>, (f64, f64));
 
 /// The selection, rasterised at half the screen's resolution for one band,
 /// and its outline.
 fn selection_texture(ui: &egui::Ui, st: &State, m: &Mapper) -> Option<SelectionPicture> {
     let d = st.doc()?;
-    let cols = ((m.area.width() / 2.0) as usize).clamp(8, 2048);
+    // Over a window of time that moves only every half view (the view and
+    // as much again either side, cut to the selection), so scrolling and
+    // playback following the playhead don't rebuild it every frame.
+    let (t0, t1, _, _) = d.spec_sel.bounds()?;
+    let len = m.view.len.max(1e-9);
+    let step = len / 2.0;
+    let ws = ((m.view.start - len) / step).floor() * step;
+    let px_s = m.area.width() as f64 / len;
+    let pad = 4.0 / px_s.max(1e-9);
+    let (wa, wb) = ((t0 - pad).max(ws), (t1 + pad).min(ws + 3.0 * len));
+    if wb <= wa {
+        return None;
+    }
+    let cols = (((wb - wa) * px_s / 2.0) as usize).clamp(8, 4096);
     let rows = ((m.band_h() / 2.0) as usize).clamp(8, 1024);
     let key = format!(
-        "{}|{}|{}|{}|{:?}|{}|{}|{:?}",
+        "{}|{}|{}|{}|{}|{:?}|{}|{}|{:?}",
         d.id,
         d.spec_sel.version,
-        m.view.start,
-        m.view.len,
+        wa,
+        wb,
+        len,
         m.spec,
         cols,
         rows,
@@ -1129,11 +1151,11 @@ fn selection_texture(ui: &egui::Ui, st: &State, m: &Mapper) -> Option<SelectionP
         .data(|x| x.get_temp::<(String, egui::TextureHandle, std::sync::Arc<Vec<[Pos2; 2]>>)>(id));
     if let Some((k, tex, lines)) = &kept {
         if *k == key {
-            return Some((tex.clone(), lines.clone()));
+            return Some((tex.clone(), lines.clone(), (wa, wb)));
         }
     }
     let times: Vec<f64> = (0..cols)
-        .map(|c| m.view.start + (c as f64 + 0.5) / cols as f64 * m.view.len)
+        .map(|c| wa + (c as f64 + 0.5) / cols as f64 * (wb - wa))
         .collect();
     // Rows top first: high frequencies.
     let us: Vec<f64> = (0..rows)
@@ -1165,7 +1187,7 @@ fn selection_texture(ui: &egui::Ui, st: &State, m: &Mapper) -> Option<SelectionP
     let lines = std::sync::Arc::new(outline(&mask, cols, rows));
     ui.ctx()
         .data_mut(|x| x.insert_temp(id, (key, tex.clone(), lines.clone())));
-    Some((tex, lines))
+    Some((tex, lines, (wa, wb)))
 }
 
 /// The small floating bar over a selection: its actions.
@@ -1560,18 +1582,108 @@ pub fn process(
     action: Action,
     progress: &mut dyn FnMut(f32),
 ) -> Option<AudioBuffer> {
+    let all: Vec<usize> = (0..buf.num_channels()).collect();
+    process_on(buf, regions, fft, action, &all, progress)
+}
+
+/// The edit on the channels `on` only (those switched on, or soloed);
+/// the others keep their audio.
+pub fn process_on(
+    buf: &AudioBuffer,
+    regions: &[Region],
+    fft: usize,
+    action: Action,
+    on: &[usize],
+    progress: &mut dyn FnMut(f32),
+) -> Option<AudioBuffer> {
     let grid = edit_grid(regions, buf.rate as f64, buf.frames(), fft)?;
-    let nch = buf.num_channels();
+    let nch = on.len().max(1);
     let mut out = buf.clone();
     let mut changed = false;
-    for ch in 0..nch {
-        let mut p = |f: f32| progress((ch as f32 + f) / nch as f32);
+    for (i, &ch) in on.iter().enumerate() {
+        if ch >= buf.num_channels() {
+            continue;
+        }
+        let mut p = |f: f32| progress((i as f32 + f) / nch as f32);
         if let Some((first, seg)) = edit_channel(&buf.channels[ch], &grid, action, &mut p) {
             out.channels[ch][first..first + seg.len()].copy_from_slice(&seg);
             changed = true;
         }
     }
     changed.then_some(out)
+}
+
+/// The frame size spectral edits (and effects kept to a spectral
+/// selection) use.
+pub fn edit_fft(st: &State) -> usize {
+    st.spec.fft.clamp(512, 8192)
+}
+
+/// Effects, the level knob and the demixers on a file with a spectral
+/// selection: they work on its stretch of time and only what its shapes
+/// cover is kept from their result.
+impl crate::state::Doc {
+    /// The spectral selection effects keep to: its shapes, while the
+    /// spectral display is open and the selection selects something.
+    pub fn spectral_area(&self) -> Option<&[Region]> {
+        (self.spectral && self.spec_sel.adds_anything()).then_some(&self.spec_sel.regions[..])
+    }
+
+    /// Where an effect works: with a spectral selection, its stretch of
+    /// time with a frame to spare either side (for the shapes' soft edges
+    /// and the effect's own tails); otherwise the time selection, or the
+    /// whole file.
+    pub fn fx_target(&self, fft: usize) -> af2_core::Range {
+        let span = self.spectral_area().and(self.spec_sel.bounds());
+        let Some((t0, t1, _, _)) = span else {
+            return self.target();
+        };
+        let rate = self.buf.rate as f64;
+        let len = self.buf.frames() as i64;
+        let a = ((t0 * rate).floor() as i64 - fft as i64).clamp(0, len) as usize;
+        let b = ((t1 * rate).ceil() as i64 + fft as i64).clamp(0, len) as usize;
+        af2_core::Range::new(a.min(b), b)
+    }
+
+    /// The file with `out`, an effect's result for `r`, put in. With a
+    /// spectral selection only what its shapes cover comes from `out`
+    /// (soft-edged as the spectral edits are, on the channels switched
+    /// on); the rest stays the original exactly. None when, with a
+    /// spectral selection, the effect changed the length or channels.
+    pub fn fx_merge(&self, r: af2_core::Range, out: &AudioBuffer, fft: usize) -> Option<AudioBuffer> {
+        let mut b = (*self.buf).clone();
+        let Some(regions) = self.spectral_area() else {
+            b.replace(r, out);
+            return Some(b);
+        };
+        if out.frames() != r.len() || out.num_channels() != b.num_channels() {
+            return None;
+        }
+        let Some(grid) = edit_grid(regions, b.rate as f64, b.frames(), fft) else {
+            return Some(b);
+        };
+        let mut proc = b.clone();
+        proc.replace(r, out);
+        for ch in self.chans.on() {
+            let (Some(orig), Some(wet)) = (self.buf.channels.get(ch), proc.channels.get(ch)) else {
+                continue;
+            };
+            // Each without the area: the original keeps that, and the
+            // effect's result gives back only the area.
+            let none = &mut |_| {};
+            let ro = edit_channel(orig, &grid, Action::Gain(0.0), none);
+            let rw = edit_channel(wet, &grid, Action::Gain(0.0), none);
+            let (Some((first, ro)), Some((first_w, rw))) = (ro, rw) else {
+                continue;
+            };
+            debug_assert_eq!((first, ro.len()), (first_w, rw.len()));
+            let dst = &mut b.channels[ch];
+            for (i, (o, w)) in ro.iter().zip(&rw).enumerate() {
+                dst[first + i] = o + wet[first + i] - w;
+            }
+        }
+        Some(b)
+    }
 }
 
 /// Starts `action` on the current document's spectral selection. The
@@ -1581,7 +1693,7 @@ pub fn run(st: &mut State, action: Action, label: &str, clear_after: bool) {
         st.error(tr("A spectral edit is already running."));
         return;
     }
-    let fft = st.spec.fft.clamp(512, 8192);
+    let fft = edit_fft(st);
     let Some(d) = st.doc() else {
         st.error(tr("Open a file in the Waveform editor first."));
         return;
@@ -1594,12 +1706,13 @@ pub fn run(st: &mut State, action: Action, label: &str, clear_after: bool) {
     }
     let regions = d.spec_sel.regions.clone();
     let buf = d.buf.clone();
+    let on = d.chans.on();
     let (doc, version) = (d.id, d.version);
     let progress = Arc::new(AtomicU32::new(0));
     let p2 = progress.clone();
     let (tx, rx) = channel();
     std::thread::spawn(move || {
-        let r = process(&buf, &regions, fft, action, &mut |f| {
+        let r = process_on(&buf, &regions, fft, action, &on, &mut |f| {
             p2.store(f.to_bits(), Ordering::Relaxed)
         });
         let _ = tx.send(r);
@@ -2170,6 +2283,27 @@ mod tests {
     }
 
     #[test]
+    fn edits_leave_the_channels_switched_off_alone() {
+        let n = 48_000;
+        let tone: Vec<f32> = (0..n)
+            .map(|i| (i as f32 * 2.0 * std::f32::consts::PI * 1000.0 / 48_000.0).sin() * 0.5)
+            .collect();
+        let mut buf = AudioBuffer::new(48_000, 3, n);
+        for ch in &mut buf.channels {
+            ch.copy_from_slice(&tone);
+        }
+        let sel = vec![Region::Box {
+            a: SPoint { t: 0.25, u: hz_to_u(500.0) },
+            b: SPoint { t: 0.75, u: hz_to_u(2000.0) },
+        }];
+        // Only the middle channel (soloed) is edited.
+        let out = process_on(&buf, &sel, 2048, Action::Gain(0.0), &[1], &mut |_| {}).unwrap();
+        assert_eq!(out.channels[0], buf.channels[0]);
+        assert_eq!(out.channels[2], buf.channels[2]);
+        assert_ne!(out.channels[1], buf.channels[1]);
+    }
+
+    #[test]
     fn process_edits_every_channel_and_keeps_the_rest() {
         let rate = 48_000u32;
         let n = 96_000;
@@ -2210,6 +2344,91 @@ mod tests {
             assert!(lvl(&out.channels[ch], 1000.0) < 0.003);
             assert!((lvl(&out.channels[ch], 7000.0) - 0.3).abs() < 0.003);
         }
+    }
+
+    /// Two tones (1 kHz and 7 kHz) for two seconds, a box round the
+    /// 1 kHz tone from 0.8 s to 1.2 s, spectral display open.
+    fn two_tones_with_a_box() -> State {
+        let rate = 48_000u32;
+        let n = 96_000;
+        let mut buf = AudioBuffer::new(rate, 2, n);
+        for ch in 0..2 {
+            for i in 0..n {
+                let t = i as f64 / rate as f64;
+                buf.channels[ch][i] = (0.3 * (2.0 * std::f64::consts::PI * 1000.0 * t).sin()
+                    + 0.3 * (2.0 * std::f64::consts::PI * 7000.0 * t).sin())
+                    as f32;
+            }
+        }
+        let mut st = State::new();
+        let id = st.add_doc("t.wav".into(), None, buf);
+        st.current = Some(id);
+        st.mode = crate::state::Mode::Waveform;
+        let d = st.doc_mut().unwrap();
+        d.spectral = true;
+        d.spec_sel.push(Region::Box {
+            a: SPoint { t: 0.8, u: hz_to_u(700.0) },
+            b: SPoint { t: 1.2, u: hz_to_u(1400.0) },
+        });
+        st
+    }
+
+    /// The level of tone `hz` around the middle of the box (0.96 s to 1.04 s).
+    fn level(x: &[f32], hz: f64) -> f64 {
+        let (mut s, mut c) = (0.0, 0.0);
+        for (i, &v) in x.iter().enumerate().take(50_000).skip(46_000) {
+            let ph = 2.0 * std::f64::consts::PI * hz * i as f64 / 48_000.0;
+            s += v as f64 * ph.sin();
+            c += v as f64 * ph.cos();
+        }
+        2.0 * f64::hypot(s, c) / 4000.0
+    }
+
+    #[test]
+    fn the_level_knob_changes_only_the_sounds_in_a_spectral_selection() {
+        let mut st = two_tones_with_a_box();
+        let before = st.doc().unwrap().buf.clone();
+        assert!(crate::level_hud::apply(&mut st, -20.0 * 2f64.log10()));
+        let d = st.doc().unwrap();
+        assert_eq!(d.history.undo_label(), Some("Amplify -6.0 dB"));
+        for ch in 0..2 {
+            let x = &d.buf.channels[ch];
+            assert!((level(x, 1000.0) - 0.15).abs() < 0.003, "{}", level(x, 1000.0));
+            assert!((level(x, 7000.0) - 0.3).abs() < 0.003, "{}", level(x, 7000.0));
+            // Away from the box: the very same samples.
+            assert_eq!(&x[..30_000], &before.channels[ch][..30_000]);
+            assert_eq!(&x[70_000..], &before.channels[ch][70_000..]);
+        }
+    }
+
+    #[test]
+    fn an_effect_on_a_spectral_selection_reaches_only_inside_it() {
+        let st = two_tones_with_a_box();
+        let d = st.doc().unwrap();
+        let fft = edit_fft(&st);
+        let r = d.fx_target(fft);
+        // Its stretch of time, a frame to spare either side.
+        assert_eq!((r.start, r.end), (38_400 - fft, 57_600 + fft));
+        // An "effect" that silences everything it is given.
+        let silent = AudioBuffer::new(48_000, 2, r.len());
+        let b = d.fx_merge(r, &silent, fft).unwrap();
+        for ch in 0..2 {
+            assert!(level(&b.channels[ch], 1000.0) < 0.003);
+            assert!((level(&b.channels[ch], 7000.0) - 0.3).abs() < 0.003);
+            assert_eq!(&b.channels[ch][..30_000], &d.buf.channels[ch][..30_000]);
+        }
+        // One that changes the length can't keep to the shapes.
+        let longer = AudioBuffer::new(48_000, 2, r.len() + 10);
+        assert!(d.fx_merge(r, &longer, fft).is_none());
+    }
+
+    #[test]
+    fn a_hidden_spectrum_or_no_shapes_means_the_usual_target() {
+        let mut st = two_tones_with_a_box();
+        st.doc_mut().unwrap().spectral = false;
+        let d = st.doc().unwrap();
+        assert!(d.spectral_area().is_none());
+        assert_eq!(d.fx_target(2048), d.target());
     }
 
     #[test]

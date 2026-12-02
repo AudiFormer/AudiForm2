@@ -1904,7 +1904,16 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                 crate::overlap::overlaps(crate::overlap::span(u), (clip.start, clip.end()))
             });
             if covers {
+                // The lane's own ground again, theme art and all, so the
+                // clips under it are hidden but the art still shows
+                // through this clip as through any other.
                 lane_p.rect_filled(cr, rnd, c(th.wave_background));
+                crate::skin::editor_art(
+                    &lane_p.with_clip_rect(cr.intersect(lane_p.clip_rect())),
+                    rect,
+                    &th,
+                    false,
+                );
                 if selected {
                     lane_p.rect_filled(cr, rnd, ca(tr.color, 10));
                 }

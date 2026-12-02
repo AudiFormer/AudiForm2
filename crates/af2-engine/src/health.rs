@@ -247,6 +247,21 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
+    fn a_buffer_that_began_too_late_is_a_dropout() {
+        let p = 32.0 / 48_000.0;
+        // On time and quick: fine, even with ordinary jitter.
+        assert!(!missed(Some(p), p * 0.3, p));
+        assert!(!missed(Some(p * 1.4), p * 0.3, p));
+        // Took longer than it lasts.
+        assert!(missed(Some(p), p * 1.1, p));
+        // Began a buffer and a half late and took half a buffer: too late.
+        assert!(missed(Some(p * 1.6), p * 0.5, p));
+        // The first buffer, or one after a pause: not counted.
+        assert!(!missed(None, p * 0.5, p));
+        assert!(!missed(Some(2.0), p * 0.5, p));
+    }
+
+    #[test]
     fn hush_silences_and_counts_once_closing() {
         let h = Hush::default();
         let mut out = [0.5f32; 4];
@@ -381,6 +396,54 @@ mod tests {
         assert_eq!(s.lines().count(), 1);
         assert!(s.ends_with(" fresh\n"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+// ---------------------------------------------------------- dropouts
+
+/// Sound that didn't make it, counted where it happens (lock-free, so the
+/// audio threads can count). The app shows a short note on the status bar
+/// whenever one of these grows.
+///
+/// Output callbacks that took longer than the sound they made lasts: the
+/// device ran dry, so a gap or click was heard (the CPU was too slow for
+/// the buffer size).
+pub static OVERRUNS: AtomicU64 = AtomicU64::new(0);
+/// Recorded input frames lost because the take's buffer was full (the
+/// writer fell behind the device).
+pub static INPUT_LOST: AtomicU64 = AtomicU64::new(0);
+/// Playback reads of a long file that found its part not yet loaded from
+/// disk (heard as silence there).
+pub static DISK_LATE: AtomicU64 = AtomicU64::new(0);
+
+/// In the output callback: counts a dropout when this buffer of `frames`
+/// frames at `rate`, begun at `started` (the one before it at `prev`),
+/// missed the device (see [`missed`]).
+pub fn note_callback_time(started: Instant, prev: Option<Instant>, frames: usize, rate: u32) {
+    if rate == 0 || frames == 0 {
+        return;
+    }
+    let period = frames as f64 / rate as f64;
+    let took = started.elapsed().as_secs_f64();
+    let gap = prev.map(|p| started.duration_since(p).as_secs_f64());
+    if missed(gap, took, period) {
+        OVERRUNS.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Whether a buffer `period` seconds long missed the device: making it
+/// took longer than it lasts, or it began `gap` seconds after the one
+/// before and so late that, finished `took` seconds later, it was past
+/// the point the device needed it (one buffer playing while the next is
+/// made: two periods after the one before began). A gap of half a second
+/// or more is a pause or a new stream, not a dropout.
+pub fn missed(gap: Option<f64>, took: f64, period: f64) -> bool {
+    if took > period {
+        return true;
+    }
+    match gap {
+        Some(g) if g < 0.5 => g + took > 2.0 * period,
+        _ => false,
     }
 }
 

@@ -102,6 +102,10 @@ struct Dev {
     frames: Vec<f32>,
     /// Enough has arrived to start (again) without running dry at once.
     primed: bool,
+    /// The least waiting at the start of a callback, and frames played,
+    /// since the backlog was last looked at ([`WATCH`]).
+    low: usize,
+    watched: usize,
 }
 
 /// What the output callback owns: the rings and the block they fill.
@@ -122,6 +126,11 @@ pub struct FeedLane {
 /// Frames kept waiting beyond one callback's worth before the excess is
 /// dropped, at least.
 const MIN_CUSHION: usize = 128;
+/// Frames played between looks at the steady backlog (about a third of a
+/// second).
+const WATCH: usize = 16_384;
+/// Frames left waiting beyond one callback after a steady backlog is cut.
+const SLACK: usize = 32;
 
 impl Feed {
     /// UI thread: every buffer is allocated here.
@@ -133,6 +142,8 @@ impl Feed {
                 channels: channels.max(1),
                 frames: vec![0.0; BLOCK * channels.max(1)],
                 primed: false,
+                low: usize::MAX,
+                watched: 0,
             })
             .collect::<Vec<_>>();
         let lanes = lanes
@@ -162,11 +173,36 @@ impl Feed {
             if !d.primed && avail >= frames {
                 d.primed = true;
             }
+            let mut avail = avail;
             if avail > frames + 2 * cushion {
-                let drop = (avail - frames - cushion) * d.channels;
-                if let Ok(c) = d.rx.read_chunk(drop) {
+                let drop = avail - frames - cushion;
+                if let Ok(c) = d.rx.read_chunk(drop * d.channels) {
                     c.commit_all();
+                    avail -= drop;
                 }
+            }
+            // A backlog that never drains is pure delay: input that
+            // started before the output took it (or a cushion an ASIO
+            // device, whose input and output share a clock, never needs)
+            // stays queued for good. What is always waiting, beyond a
+            // callback and a little slack, goes.
+            if !d.primed {
+                d.low = usize::MAX;
+                d.watched = 0;
+                continue;
+            }
+            d.low = d.low.min(avail);
+            d.watched += frames;
+            if d.watched >= WATCH {
+                let keep = frames + SLACK;
+                if d.low > keep {
+                    let drop = d.low - keep;
+                    if let Ok(c) = d.rx.read_chunk(drop * d.channels) {
+                        c.commit_all();
+                    }
+                }
+                d.low = usize::MAX;
+                d.watched = 0;
             }
         }
     }
@@ -357,6 +393,39 @@ mod tests {
         let (l, _) = f.block.get(tid(1), 64).unwrap();
         // The newest audio is kept: what plays is from near the end.
         assert!(l[0] as i32 >= left - 64 - 128 - 64, "{}", l[0]);
+    }
+
+    #[test]
+    fn a_steady_backlog_is_cut_to_one_callback() {
+        // ASIO-like: input and output take turns a callback at a time,
+        // but the input started 600 frames early.
+        let (mut tx, mut f) = feed_of(
+            1,
+            vec![FeedLane {
+                track: tid(1),
+                dev: 0,
+                pick: [0, 0],
+            }],
+        );
+        let cb = 256;
+        let mut n = 0u32;
+        let push = |tx: &mut rtrb::Producer<f32>, n: &mut u32, k: usize| {
+            for _ in 0..k {
+                tx.push(*n as f32).unwrap();
+                *n += 1;
+            }
+        };
+        push(&mut tx, &mut n, 600);
+        let mut delay = 0.0;
+        for _ in 0..200 {
+            push(&mut tx, &mut n, cb);
+            f.begin(cb);
+            f.pull(cb);
+            let (l, _) = f.block.get(tid(1), cb).unwrap();
+            // How far behind the newest input the block ends.
+            delay = (n - 1) as f32 - l[cb - 1];
+        }
+        assert!(delay <= SLACK as f32, "still {delay} frames behind");
     }
 
     #[test]

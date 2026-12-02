@@ -212,6 +212,18 @@ fn base_name(name: &str) -> String {
 /// What Separate would work on: the file in the Waveform editor; in the
 /// Multitrack editor the selected clip; else the file picked in Files.
 pub fn source(st: &State) -> Option<Source> {
+    source_for(st, true)
+}
+
+/// What Separate would work on, without its audio (the label and names
+/// only; `buf` is the file as it is): cheap enough to ask every frame, as
+/// the panel does. The audio itself (a slice, or a spectral selection's
+/// sounds, a full spectral pass) is made once, when Separate is pressed.
+pub fn describe(st: &State) -> Option<Source> {
+    source_for(st, false)
+}
+
+fn source_for(st: &State, audio: bool) -> Option<Source> {
     if st.mode == Mode::Multitrack {
         if let Some((ti, ci)) = st.selected_clip.and_then(|id| st.session.find_clip(id)) {
             let clip = &st.session.tracks[ti].clips[ci];
@@ -236,6 +248,17 @@ pub fn source(st: &State) -> Option<Source> {
         }
     }
     let d = st.doc()?;
+    let fft = crate::spectral_select::edit_fft(st);
+    // A spectral selection: only its sounds are separated, over its
+    // stretch of time.
+    let spectral = d.spectral_area().map(|regions| {
+        let r = d.fx_target(fft);
+        if !audio {
+            return (r, d.buf.clone());
+        }
+        let only = crate::spectral_select::isolate(&d.buf, regions, fft, &d.chans.on());
+        (r, Arc::new(only.slice(r)))
+    });
     // A highlighted part of the file: only that part is separated, and the
     // stems are just as long as it.
     let rate = d.buf.rate.max(1) as f64;
@@ -247,7 +270,7 @@ pub fn source(st: &State) -> Option<Source> {
         };
         (r.end > r.start + 1).then_some((r, a, b))
     });
-    let (mut label, mut name, buf) = match part {
+    let (label, name, buf) = match part {
         Some((r, a, b)) => (
             format!(
                 "{} ({} to {})",
@@ -256,9 +279,26 @@ pub fn source(st: &State) -> Option<Source> {
                 af2_core::time::format_time(b)
             ),
             format!("{} (selection)", base_name(&d.name)),
-            Arc::new(d.buf.slice(r)),
+            if audio && spectral.is_none() {
+                Arc::new(d.buf.slice(r))
+            } else {
+                d.buf.clone()
+            },
         ),
         None => (d.name.clone(), base_name(&d.name), d.buf.clone()),
+    };
+    let (mut label, mut name, buf) = match spectral {
+        Some((r, only)) => (
+            format!(
+                "{} (spectral selection, {} to {})",
+                d.name,
+                af2_core::time::format_time(r.start as f64 / rate),
+                af2_core::time::format_time(r.end as f64 / rate)
+            ),
+            format!("{} (spectral selection)", base_name(&d.name)),
+            only,
+        ),
+        None => (label, name, buf),
     };
     // Channels switched off are not separated (silent in the stems); the
     // names say which were.
@@ -690,7 +730,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                     ui.label(dim(n));
                 }
             } else {
-                let src = source(st);
+                let src = describe(st);
                 ui.label(match &src {
                     Some(s) => tr!("Separates {0}.", s.label),
                     None => tr("Open a file in the Waveform editor, or select a clip or a file, to separate it.")
@@ -1187,6 +1227,34 @@ mod tests {
         let mut s = Session::new("t", 48_000, 1);
         assert!(add_separated_tracks(&mut s, &[1], 99, &[]).is_empty());
         assert_eq!(s.tracks.len(), 1);
+    }
+
+    #[test]
+    fn the_panel_s_description_makes_no_audio() {
+        // The panel asks every frame: with a time or a spectral selection
+        // it must not copy or process the audio (Separate does that once).
+        let mut st = State::new();
+        let buf = af2_core::AudioBuffer::new(48_000, 2, 48_000 * 4);
+        let id = st.add_doc("song.wav".into(), None, buf);
+        st.current = Some(id);
+        st.mode = Mode::Waveform;
+        st.doc_mut().unwrap().sel = Some((1.0, 3.0));
+        let d = describe(&st).unwrap();
+        assert!(Arc::ptr_eq(&d.buf, &st.doc().unwrap().buf));
+        assert_eq!(d.label, source(&st).unwrap().label);
+        let doc = st.doc_mut().unwrap();
+        doc.sel = None;
+        doc.spectral = true;
+        doc.spec_sel.push(crate::spectral_select::Region::Box {
+            a: crate::spectral_select::SPoint { t: 1.0, u: 1.0 },
+            b: crate::spectral_select::SPoint { t: 2.0, u: 3.0 },
+        });
+        let d = describe(&st).unwrap();
+        assert!(Arc::ptr_eq(&d.buf, &st.doc().unwrap().buf));
+        assert!(d.label.contains("spectral selection"), "{}", d.label);
+        let full = source(&st).unwrap();
+        assert_eq!(full.label, d.label);
+        assert!(full.buf.frames() < 48_000 * 4, "Separate gets the selection's span");
     }
 
     #[test]
