@@ -640,7 +640,9 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
     ));
     // The HUD's level waiting to apply, drawn over what it changes (the
     // selection or the whole file, the channels switched on).
-    let hud_gain = st.level_hud.pending_gain();
+    // (Not with a spectral selection: only some of the sound changes
+    // there, so scaling the whole waveform would mislead.)
+    let hud_gain = st.level_hud.pending_gain().filter(|_| d.spectral_area().is_none());
     let hud_span = match d.sel.filter(|s| (s.1 - s.0).abs() > 1e-6) {
         Some((a, b)) => (time_to_x(&v, wave_area, a), time_to_x(&v, wave_area, b)),
         None => (f32::NEG_INFINITY, f32::INFINITY),

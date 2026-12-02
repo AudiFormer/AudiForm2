@@ -384,6 +384,35 @@ mod tests {
     }
 }
 
+// ---------------------------------------------------------- dropouts
+
+/// Sound that didn't make it, counted where it happens (lock-free, so the
+/// audio threads can count). The app shows a short note on the status bar
+/// whenever one of these grows.
+///
+/// Output callbacks that took longer than the sound they made lasts: the
+/// device ran dry, so a gap or click was heard (the CPU was too slow for
+/// the buffer size).
+pub static OVERRUNS: AtomicU64 = AtomicU64::new(0);
+/// Recorded input frames lost because the take's buffer was full (the
+/// writer fell behind the device).
+pub static INPUT_LOST: AtomicU64 = AtomicU64::new(0);
+/// Playback reads of a long file that found its part not yet loaded from
+/// disk (heard as silence there).
+pub static DISK_LATE: AtomicU64 = AtomicU64::new(0);
+
+/// In the output callback: counts an overrun when producing `frames`
+/// frames at `rate` took longer than they last.
+pub fn note_callback_time(started: Instant, frames: usize, rate: u32) {
+    if rate == 0 || frames == 0 {
+        return;
+    }
+    let lasts = frames as f64 / rate as f64;
+    if started.elapsed().as_secs_f64() > lasts {
+        OVERRUNS.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 /// When set, the device gets silence: the engine still runs every block
 /// the same way, but nothing reaches the speakers. The app's tests set
 /// it, so they never play notes, jingles or playback out loud on the

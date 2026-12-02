@@ -235,6 +235,9 @@ fn dynamic_keys() -> BTreeSet<String> {
     for p in crate::settings::PAGES {
         keys.insert(p.to_string());
     }
+    for c in crate::dropouts::CAUSES {
+        keys.insert(c.meaning().to_string());
+    }
     for w in crate::workspace::Workspace::ALL {
         keys.insert(w.name().to_string());
         keys.insert(w.about().to_string());

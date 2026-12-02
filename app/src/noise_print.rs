@@ -115,6 +115,7 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
         let Some((prints, rate, _)) = st.noise_print.print.clone() else {
             return;
         };
+        let fft = crate::spectral_select::edit_fft(st);
         let Some(d) = st.doc_mut() else { return };
         if d.buf.rate != rate {
             st.toast(tr(
@@ -122,13 +123,14 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
             ));
             return;
         }
-        let r = d.target();
-        let mut b = (*d.buf).clone();
-        let mut seg = b.slice(r);
+        // (With a spectral selection, only the sounds it covers.)
+        let r = d.fx_target(fft);
+        let mut seg = d.buf.slice(r);
         reduce_all(&mut seg.channels, &prints, red, sens);
         let seg = d.chans.fit_len(seg, r.end - r.start);
-        b.replace(r, &seg);
-        d.set_buffer_on("Noise Reduction (print)", b);
+        if let Some(b) = d.fx_merge(r, &seg, fft) {
+            d.set_buffer_on("Noise Reduction (print)", b);
+        }
         open = false;
     }
     st.noise_print.open = open;

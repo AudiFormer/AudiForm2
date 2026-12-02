@@ -1005,6 +1005,7 @@ fn rack_controls(ui: &mut egui::Ui, st: &mut State, target: u16, th: &Theme) {
 /// Waveform: run the selection (or the whole file) through the rack.
 fn file_apply(ui: &mut egui::Ui, st: &mut State, th: &Theme) {
     let target = match st.doc() {
+        Some(d) if d.spectral_area().is_some() => "the spectral selection",
         Some(d) if d.sel.is_some() => "the selection",
         Some(_) => "the whole file",
         None => "no file open",
@@ -1033,8 +1034,10 @@ pub fn apply_file_rack(st: &mut State) {
     if rack.bypass {
         return;
     }
+    let fft = crate::spectral_select::edit_fft(st);
     let Some(d) = st.doc_mut() else { return };
-    let r = d.target();
+    // (With a spectral selection, only the sounds it covers.)
+    let r = d.fx_target(fft);
     if r.is_empty() {
         return;
     }
@@ -1059,8 +1062,10 @@ pub fn apply_file_rack(st: &mut State) {
         }
     }
     let seg = d.chans.fit_len(seg, r.len());
-    let mut b = (*d.buf).clone();
-    b.replace(r, &seg);
+    let Some(b) = d.fx_merge(r, &seg, fft) else {
+        st.toast(tr!("{0} changes the length, so it can't keep to a spectral selection.", tr("The rack")));
+        return;
+    };
     d.set_buffer_on(APPLIED, b);
     let doc = d.id;
     // Applied, the effects leave the rack (they're in the file now); Undo

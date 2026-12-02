@@ -169,14 +169,29 @@ pub fn apply(st: &mut State, db: f64) -> bool {
     if db.abs() < NOTHING || !db.is_finite() {
         return false;
     }
+    let fft = crate::spectral_select::edit_fft(st);
     let Some(doc) = st.doc_mut() else {
         return false;
     };
-    let r = doc.target();
+    let r = doc.fx_target(fft);
     if r.is_empty() {
         return false;
     }
     let g = db_gain(db);
+    if doc.spectral_area().is_some() {
+        // A spectral selection: only the sounds it covers.
+        let mut seg = doc.buf.slice(r);
+        for ch in &mut seg.channels {
+            for x in ch.iter_mut() {
+                *x *= g;
+            }
+        }
+        let Some(b) = doc.fx_merge(r, &seg, fft) else {
+            return false;
+        };
+        doc.set_buffer_on(&label(db), b);
+        return true;
+    }
     let mut b = (*doc.buf).clone();
     for ch in doc.chans.on() {
         if let Some(data) = b.channels.get_mut(ch) {
@@ -193,8 +208,9 @@ pub fn apply(st: &mut State, db: f64) -> bool {
 /// The loudest sample (linear) of what the HUD changes, from the cached
 /// peaks, kept until the file or the selection changes.
 fn peak(st: &mut State) -> f32 {
+    let fft = crate::spectral_select::edit_fft(st);
     let Some(d) = st.doc() else { return 0.0 };
-    let r = d.target();
+    let r = d.fx_target(fft);
     let key = (d.id, d.version, r.start, r.end);
     if let Some((k, p)) = st.level_hud.peak {
         if k == key {

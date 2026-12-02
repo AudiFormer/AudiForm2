@@ -19,6 +19,7 @@ mod corners;
 mod desktop_entry;
 mod diagnostics;
 mod dir_cache;
+mod dropouts;
 mod drum_roll;
 mod drums_ui;
 mod eq_editor;

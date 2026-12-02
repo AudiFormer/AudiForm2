@@ -236,6 +236,14 @@ pub fn source(st: &State) -> Option<Source> {
         }
     }
     let d = st.doc()?;
+    let fft = crate::spectral_select::edit_fft(st);
+    // A spectral selection: only its sounds are separated, over its
+    // stretch of time.
+    let spectral = d.spectral_area().map(|regions| {
+        let r = d.fx_target(fft);
+        let only = crate::spectral_select::isolate(&d.buf, regions, fft, &d.chans.on());
+        (r, Arc::new(only.slice(r)))
+    });
     // A highlighted part of the file: only that part is separated, and the
     // stems are just as long as it.
     let rate = d.buf.rate.max(1) as f64;
@@ -247,7 +255,7 @@ pub fn source(st: &State) -> Option<Source> {
         };
         (r.end > r.start + 1).then_some((r, a, b))
     });
-    let (mut label, mut name, buf) = match part {
+    let (label, name, buf) = match part {
         Some((r, a, b)) => (
             format!(
                 "{} ({} to {})",
@@ -259,6 +267,19 @@ pub fn source(st: &State) -> Option<Source> {
             Arc::new(d.buf.slice(r)),
         ),
         None => (d.name.clone(), base_name(&d.name), d.buf.clone()),
+    };
+    let (mut label, mut name, buf) = match spectral {
+        Some((r, only)) => (
+            format!(
+                "{} (spectral selection, {} to {})",
+                d.name,
+                af2_core::time::format_time(r.start as f64 / rate),
+                af2_core::time::format_time(r.end as f64 / rate)
+            ),
+            format!("{} (spectral selection)", base_name(&d.name)),
+            only,
+        ),
+        None => (label, name, buf),
     };
     // Channels switched off are not separated (silent in the stems); the
     // names say which were.

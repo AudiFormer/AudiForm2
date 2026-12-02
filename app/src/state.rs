@@ -538,6 +538,8 @@ pub struct State {
     /// written to the audio log.
     pub plug_late_seen: u64,
     pub plug_late_logged: Option<Instant>,
+    /// Dropped sound, for the status bar's short note.
+    pub dropouts: crate::dropouts::Watch,
     /// Bring the Piano Roll to the front.
     pub want_piano: bool,
     /// A file being loaded that must become the open file when it
@@ -890,6 +892,7 @@ impl State {
             program_sent_at: None,
             plug_late_seen: 0,
             plug_late_logged: None,
+            dropouts: Default::default(),
             want_piano: false,
             focus_on_load: None,
             session_base: None,
@@ -2233,6 +2236,7 @@ impl State {
             self.sync_program();
         }
         self.log_plugin_lateness(now, dragging);
+        self.dropouts.poll(now);
         if tr {
             eprintln!(
                 "tick: jobs {:.1} ms, program {:.1} ms",
@@ -2533,10 +2537,25 @@ impl State {
         if self.doc().is_some() {
             self.last_effect = Some((e, vals.clone()));
         }
+        let fft = crate::spectral_select::edit_fft(self);
         let Some(doc) = self.doc_mut() else {
             self.error(tr("Open a file in the Waveform editor first."));
             return;
         };
+        if doc.spectral_area().is_some() {
+            // A spectral selection: the effect runs over its stretch of
+            // time and only the sounds it covers take the result.
+            let r = doc.fx_target(fft);
+            if r.is_empty() {
+                return;
+            }
+            let out = e.process(&doc.buf.slice(r), &vals);
+            match doc.fx_merge(r, &out, fft) {
+                Some(b) => doc.set_buffer_on(e.name(), b),
+                None => self.toast(tr!("{0} changes the length, so it can't keep to a spectral selection.", tr(e.name()))),
+            }
+            return;
+        }
         let r = doc.target();
         if r.is_empty() {
             return;

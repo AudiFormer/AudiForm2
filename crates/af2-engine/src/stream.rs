@@ -381,6 +381,7 @@ impl Core {
         stats: &CallbackStats,
     ) {
         crate::denormal::flush_to_zero();
+        let started = std::time::Instant::now();
         stats.tick(data.len() / self.channels);
         if hush.silenced(data, T::EQUILIBRIUM) {
             return;
@@ -399,6 +400,7 @@ impl Core {
             }
             self.dev = dev;
         });
+        health::note_callback_time(started, data.len() / self.channels.max(1), self.rate);
         if health::SILENT_OUTPUT.load(Ordering::Relaxed) {
             data.fill(T::EQUILIBRIUM);
         }

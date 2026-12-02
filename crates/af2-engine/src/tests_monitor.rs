@@ -89,6 +89,77 @@ fn voice(s: &Session, buf: Option<Arc<AudioBuffer>>, playing: bool) -> Voice {
     }
 }
 
+fn limiter(look_ms: f32) -> EffectSlot {
+    EffectSlot {
+        position: None,
+        sidechain: None,
+        effect: "limiter".into(),
+        values: vec![0.0, 0.0, look_ms, 100.0],
+        bypass: false,
+        data: None,
+        ext_id: None,
+    }
+}
+
+/// Frames from the input starting to it being heard, on a monitored
+/// track (`armed`) beside a track whose limiter looks 20 ms ahead.
+fn heard_after(armed: bool) -> usize {
+    let (mut s, id, _) = session(0.0, 0.0);
+    let slow = s.add_track_of(TrackKind::Audio);
+    s.track_mut(slow).unwrap().chain.push(limiter(20.0));
+    {
+        let t = s.track_mut(id).unwrap();
+        t.armed = armed;
+        t.monitor = armed;
+    }
+    let mut v = voice(&s, None, true);
+    let (mut tx, mut f) = feed(id);
+    let mut out = vec![0.0f32; BLOCK * 2];
+    for b in 0..40 {
+        for _ in 0..BLOCK {
+            tx.push(0.1).unwrap();
+        }
+        f.begin(BLOCK);
+        f.silence();
+        v.render_live(&mut out, 2, RATE as f64, false, Some(&mut f));
+        if let Some(i) = out.chunks(2).position(|x| x[0].abs() > 1e-6) {
+            return b * BLOCK + i;
+        }
+    }
+    usize::MAX
+}
+
+#[test]
+fn a_monitored_input_does_not_wait_for_the_sessions_slowest_plug_in() {
+    let look = (RATE as f32 * 0.020) as usize;
+    let slow = heard_after(false);
+    assert!(slow >= look, "unarmed, it lines up with the limiter: {slow}");
+    let fast = heard_after(true);
+    assert_eq!(fast, 0, "monitored, heard at once (was {slow})");
+}
+
+#[test]
+fn an_armed_tracks_clips_stay_in_time_with_the_slow_track() {
+    let render = |armed: bool| {
+        let (mut s, id, buf) = session(0.2, 0.0);
+        let slow = s.add_track_of(TrackKind::Audio);
+        s.track_mut(slow).unwrap().chain.push(limiter(20.0));
+        {
+            let t = s.track_mut(id).unwrap();
+            t.armed = armed;
+            t.monitor = armed;
+        }
+        crate::render(
+            crate::mix_program(&s, &move |_| buf.clone(), RATE),
+            RATE,
+            0.0,
+            0.5,
+        )
+    };
+    let (a, b) = (render(false), render(true));
+    assert_eq!(a.channels, b.channels);
+}
+
 /// A feed of one mono device carrying `level`, heard on `track`.
 fn feed(track: TrackId) -> (rtrb::Producer<f32>, Feed) {
     let (tx, rx) = monitor::ring(RATE, 1);
