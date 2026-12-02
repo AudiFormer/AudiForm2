@@ -43,7 +43,7 @@ impl Cause {
     /// where shown).
     pub fn meaning(self) -> &'static str {
         match self {
-            Cause::Cpu => "CPU: the audio took longer to make than the buffer lasts, so the device ran dry (a click or gap). A larger buffer size, or fewer heavy plug-ins, helps.",
+            Cause::Cpu => "CPU: a buffer of sound wasn't ready in time (it took too long to make, or the computer started it late), so the device ran dry (a click or gap). A larger buffer size, or fewer heavy plug-ins, helps.",
             Cause::Plugin => "PLUG: an outside plug-in answered late, so a block played dry or silent. Pre-rendering that track, or a larger buffer, helps.",
             Cause::Record => "REC: recorded input was lost because the take could not be written fast enough. Close other programs using the disk.",
             Cause::Disk => "DISK: part of a long file was not read from disk in time, so it played as silence there.",

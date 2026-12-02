@@ -61,6 +61,8 @@ pub(crate) struct Core {
     /// Tests: always the full render, to compare the quiet path against.
     #[cfg(test)]
     pub(crate) never_rest: bool,
+    /// When the last callback began, to notice one that began too late.
+    last_start: Option<std::time::Instant>,
 }
 
 /// Silent this long (seconds) with nothing able to sound before the
@@ -107,6 +109,7 @@ impl Core {
             resting: false,
             #[cfg(test)]
             never_rest: false,
+            last_start: None,
         }
     }
 
@@ -382,6 +385,7 @@ impl Core {
     ) {
         crate::denormal::flush_to_zero();
         let started = std::time::Instant::now();
+        let prev = self.last_start.replace(started);
         stats.tick(data.len() / self.channels);
         if hush.silenced(data, T::EQUILIBRIUM) {
             return;
@@ -400,7 +404,7 @@ impl Core {
             }
             self.dev = dev;
         });
-        health::note_callback_time(started, data.len() / self.channels.max(1), self.rate);
+        health::note_callback_time(started, prev, data.len() / self.channels.max(1), self.rate);
         if health::SILENT_OUTPUT.load(Ordering::Relaxed) {
             data.fill(T::EQUILIBRIUM);
         }
