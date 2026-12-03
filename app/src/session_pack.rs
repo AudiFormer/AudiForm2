@@ -88,6 +88,7 @@ pub(crate) fn safe_name(n: &str) -> bool {
 /// Writes a pack to `path`: the session document and `members`, through a
 /// temporary file renamed into place once it is all on disk. Returns the
 /// pack's size.
+#[cfg(test)]
 pub fn write(path: &Path, session_json: &str, members: &[Member]) -> Result<u64, String> {
     write_then(path, session_json, members, |_| {})
 }

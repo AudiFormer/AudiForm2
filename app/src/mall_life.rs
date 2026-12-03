@@ -940,6 +940,7 @@ pub fn confetti(p: &Painter, rect: Rect, th: &Theme, t: f64, amount: f32) {
 
 /// How bright the fountain's light is at `(x, y)` points, at `t` seconds:
 /// thin bright threads where three slow, bent waves cross zero together.
+#[cfg(test)]
 pub fn fountain_light(x: f32, y: f32, t: f32) -> f32 {
     let (u, v) = (x * 0.05, y * 0.11);
     let across = (v * 2.3 - t * 0.7).sin();

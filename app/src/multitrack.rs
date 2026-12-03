@@ -3930,7 +3930,7 @@ fn strip_card(ui: &egui::Ui, rect: Rect, th: &crate::theme::Theme, master: bool)
 /// meter, in the leading editor's arrangement.
 pub fn mixer(ui: &mut egui::Ui, st: &mut State) {
     let th = st.theme.clone();
-    let before = st.session.clone();
+    let before = crate::state::Before::take(ui, st);
     let mut changed = false;
     // Mono or polarity: the mix changes shape.
     let mut reshaped = false;
@@ -4087,13 +4087,13 @@ pub fn mixer(ui: &mut egui::Ui, st: &mut State) {
         });
     });
     if reshaped {
-        st.commit_session("Mixer", before);
+        st.commit_session("Mixer", before.get(st));
         return;
     }
     if changed {
         let down = ui.input(|i| i.pointer.any_down());
         if !st.gesture {
-            st.commit_live("Mixer", before);
+            st.commit_live("Mixer", before.get(st));
             st.gesture = down;
         }
         for ti in 0..st.session.tracks.len() {

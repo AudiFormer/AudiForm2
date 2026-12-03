@@ -206,6 +206,7 @@ pub fn twins<'a>(plugins: impl IntoIterator<Item = &'a Found>) -> HashMap<String
 
 /// [`twins`] by name only: the hidden copy's class id to the offered
 /// copy's name.
+#[cfg(test)]
 pub fn vst2_twins<'a>(plugins: impl IntoIterator<Item = &'a Found>) -> HashMap<String, String> {
     twins(plugins)
         .into_iter()

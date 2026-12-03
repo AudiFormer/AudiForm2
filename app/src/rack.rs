@@ -7,7 +7,7 @@
 //! place in the order. Under the slots: the rack's power, input and output
 //! gain and dry/wet mix. Rack presets save and load whole chains.
 
-use egui::{pos2, vec2, Align2, Color32, FontId, Rect, RichText, Rounding, Sense, Stroke};
+use egui::{pos2, vec2, Align2, FontId, Rect, RichText, Rounding, Sense, Stroke};
 
 use af2_core::session::CHAIN_SLOTS;
 use af2_core::{Clip, ClipId, EffectSlot, Rack, TrackKind};
@@ -15,7 +15,7 @@ use af2_engine::MASTER;
 
 use crate::i18n::{mark, tr};
 use crate::state::{data_dir, Mode, State};
-use crate::theme::{c, ca, lerp, Theme};
+use crate::theme::{c, ca, Theme};
 
 /// The rack of the open file in the Waveform editor (applied, not live).
 pub const FILE: u16 = u16::MAX - 1;
@@ -1506,11 +1506,6 @@ pub fn slot_controls(ui: &mut egui::Ui, st: &mut State, target: u16, i: usize, t
             st.session_version += 1;
         }
     }
-}
-
-#[allow(dead_code)]
-fn faint(th: &Theme) -> Color32 {
-    lerp(th.panel, th.text, 0.1)
 }
 
 #[cfg(test)]

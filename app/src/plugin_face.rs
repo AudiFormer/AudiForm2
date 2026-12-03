@@ -607,6 +607,7 @@ pub struct Extra<'a> {
 }
 
 /// The device panel: the search row, then the sections and controls.
+#[cfg(test)]
 pub fn panel(ui: &mut egui::Ui, th: &Theme, src: &Source) -> Out {
     panel_with(ui, th, src, Extra::default())
 }

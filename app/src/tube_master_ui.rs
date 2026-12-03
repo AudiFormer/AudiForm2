@@ -907,7 +907,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut State, target: u16, slot: usize) -> bool {
         return false;
     };
     let th = st.theme.clone();
-    let before = st.session.clone();
+    let before = crate::state::Before::take(ui, st);
     let mut vals = values;
     let d = defaults();
     if vals.len() < d.len() {
@@ -1374,7 +1374,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut State, target: u16, slot: usize) -> bool {
             st.live_slot(target, slot);
             let down = ui.input(|i| i.pointer.any_down());
             if !st.gesture {
-                st.commit_live("Tube Master", before);
+                st.commit_live("Tube Master", before.get(st));
                 st.gesture = down;
             }
         }

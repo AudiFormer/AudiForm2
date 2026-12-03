@@ -287,6 +287,7 @@ pub struct DrumRows {
 impl DrumRows {
     /// The GM rows for a clip's `notes`; `hide_unused` keeps only the
     /// drums they use and the core kit.
+    #[cfg(test)]
     pub fn new(notes: &[MidiNote], hide_unused: bool) -> DrumRows {
         DrumRows::with_map(KeyMap::Gm, notes, hide_unused)
     }

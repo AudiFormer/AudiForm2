@@ -16,7 +16,6 @@ use std::ops::RangeInclusive;
 use af2_core::automation::{AutomationMode, LaneTarget};
 use af2_core::midi::{ClickSound, Subdivide};
 use af2_core::{Send, TrackId, TrackKind};
-use af2_engine::MASTER;
 
 use crate::i18n::{mark, tr};
 use crate::state::State;
@@ -1100,7 +1099,7 @@ fn track_name(ui: &mut egui::Ui, st: &mut State, ti: usize, w: f32) -> Response 
 /// One track's header, as the strip's view says.
 pub fn header(ui: &mut egui::Ui, st: &mut State, ti: usize, rect: Rect) {
     let th = st.theme.clone();
-    let before = st.session.clone();
+    let before = crate::state::Before::take(ui, st);
     let mut live = false;
     let mut structural = false;
     let mut clicked: Option<char> = None;
@@ -1131,7 +1130,8 @@ pub fn header(ui: &mut egui::Ui, st: &mut State, ti: usize, rect: Rect) {
             // running under them.
             let name_w = (ui.available_width() - fit.top_right_w - 4.0).max(12.0);
             let r = track_name(ui, st, ti, name_w);
-            structural |= r.lost_focus() && before.tracks[ti].name != st.session.tracks[ti].name;
+            structural |= r.lost_focus()
+                && before.session().is_some_and(|b| b.tracks[ti].name != st.session.tracks[ti].name);
             name_r = Some(r);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
@@ -1324,7 +1324,7 @@ pub fn header(ui: &mut egui::Ui, st: &mut State, ti: usize, rect: Rect) {
     if live {
         let down = ui.input(|i| i.pointer.any_down());
         if !st.gesture {
-            st.commit_live("Track settings", before.clone());
+            st.commit_live("Track settings", before.get(st));
             st.gesture = down;
         }
         st.live_track(ti);
@@ -1340,7 +1340,7 @@ pub fn header(ui: &mut egui::Ui, st: &mut State, ti: usize, rect: Rect) {
         _ => {}
     }
     if structural {
-        st.commit_session("Routing", before);
+        st.commit_session("Routing", before.get(st));
     }
 }
 
@@ -1939,7 +1939,7 @@ fn sends_rows(ui: &mut egui::Ui, st: &mut State, ti: usize, th: &Theme, room: us
     let me = st.session.tracks[ti].id;
     let mut changed = false;
     let mut live = false;
-    let before = st.session.clone();
+    let before = crate::state::Before::take(ui, st);
     let mut remove = None;
     let names: Vec<(TrackId, String)> = st
         .session
@@ -2047,7 +2047,7 @@ fn sends_rows(ui: &mut egui::Ui, st: &mut State, ti: usize, th: &Theme, room: us
     if live && !changed {
         let down = ui.input(|i| i.pointer.any_down());
         if !st.gesture {
-            st.commit_live("Send", before);
+            st.commit_live("Send", before.get(st));
             st.gesture = down;
         }
         st.live_track(ti);
@@ -2211,7 +2211,7 @@ fn key_rows(ui: &mut egui::Ui, st: &mut State, ti: usize, th: &Theme) -> bool {
 /// The track's rack in the header: the rack power, then the slots.
 fn rack_rows(ui: &mut egui::Ui, st: &mut State, ti: usize, h: f32, th: &Theme) {
     let target = ti as u16;
-    let before = st.session.clone();
+    let before = crate::state::Before::take(ui, st);
     let n = st.session.tracks[ti].chain.len();
     let room = (((h - 30.0) / 19.0).floor() as usize).max(1);
     let mut toggle = None;
@@ -2262,7 +2262,7 @@ fn rack_rows(ui: &mut egui::Ui, st: &mut State, ti: usize, h: f32, th: &Theme) {
         let s = &mut st.session.tracks[ti].chain[i];
         s.bypass = !s.bypass;
         st.live_slot(target, i);
-        st.commit_live("Bypass", before.clone());
+        st.commit_live("Bypass", before.get(st));
     }
     if let Some(i) = open {
         crate::rack::open_window(st, target, i);
@@ -2271,7 +2271,7 @@ fn rack_rows(ui: &mut egui::Ui, st: &mut State, ti: usize, h: f32, th: &Theme) {
         st.session.tracks[ti].chain.push(crate::rack::new_slot(&id));
         let at = st.session.tracks[ti].chain.len() - 1;
         crate::rack::open_window(st, target, at);
-        st.commit_session("Add effect", before);
+        st.commit_session("Add effect", before.get(st));
     }
 }
 
@@ -2280,7 +2280,7 @@ fn rack_rows(ui: &mut egui::Ui, st: &mut State, ti: usize, h: f32, th: &Theme) {
 /// The Master row closing the track list.
 pub fn master_header(ui: &mut egui::Ui, st: &mut State, rect: Rect) {
     let th = st.theme.clone();
-    let before = st.session.clone();
+    let before = crate::state::Before::take(ui, st);
     let mut changed = false;
     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(rect), |ui| {
         ui.spacing_mut().item_spacing = vec2(4.0, 3.0);
@@ -2375,7 +2375,7 @@ pub fn master_header(ui: &mut egui::Ui, st: &mut State, rect: Rect) {
         st.live_master();
         let down = ui.input(|i| i.pointer.any_down());
         if !st.gesture {
-            st.commit_live("Master", before);
+            st.commit_live("Master", before.get(st));
             st.gesture = down;
         }
     }
@@ -2618,11 +2618,6 @@ pub fn metronome_lane(
         [row.left_bottom(), row.right_bottom()],
         Stroke::new(1.0_f32, c(th.border)),
     );
-}
-
-#[allow(dead_code)]
-fn unused(_: u16) -> u16 {
-    MASTER
 }
 
 // ------------------------------------------------------------ track colour

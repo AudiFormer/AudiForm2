@@ -502,8 +502,6 @@ pub struct State {
     pub scope_cache: Option<((u64, u64, i64), Vec<[f32; 2]>)>,
     /// A stopped-playback scope mix being made in the background.
     pub scope_job: Option<((u64, u64, i64), std::sync::mpsc::Receiver<Vec<[f32; 2]>>)>,
-    /// Effect slot open for editing in the Inspector: (track or MASTER, slot).
-    pub open_slot: Option<(u16, usize)>,
     /// Effect windows open: (rack, slot).
     pub fx_windows: Vec<(u16, usize)>,
     /// The Waveform editor's rack (applied to the file).
@@ -892,7 +890,6 @@ impl State {
             viz: crate::visualizer::Visualizer::load(),
             scope_cache: None,
             scope_job: None,
-            open_slot: None,
             fx_windows: Vec::new(),
             file_chain: Vec::new(),
             file_rack_undo: HashMap::new(),
@@ -3653,4 +3650,37 @@ pub fn silence_under_recording(
         }
     }
     out
+}
+
+/// The session as a panel found it this frame, for the undo step of an
+/// edit made in it. Copying a whole session every frame costs (clips,
+/// notes, plug-in settings), so it is only taken on frames with input:
+/// a widget can only change something when a key, click, drag, scroll
+/// or text came in. (If something changed anyway, the step falls back
+/// to the session as it is.)
+pub struct Before(Option<Session>);
+
+impl Before {
+    pub fn take(ui: &egui::Ui, st: &State) -> Self {
+        let quiet = ui.input(|i| {
+            !i.pointer.any_down()
+                && i.events
+                    .iter()
+                    .all(|e| matches!(e, egui::Event::PointerMoved(_) | egui::Event::PointerGone))
+        });
+        Before((!quiet).then(|| st.session.clone()))
+    }
+
+    pub fn of(s: Session) -> Self {
+        Before(Some(s))
+    }
+
+    /// The session before this frame's edits.
+    pub fn get(&self, st: &State) -> Session {
+        self.0.clone().unwrap_or_else(|| st.session.clone())
+    }
+
+    pub fn session(&self) -> Option<&Session> {
+        self.0.as_ref()
+    }
 }

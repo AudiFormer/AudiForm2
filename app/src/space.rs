@@ -99,7 +99,7 @@ fn set_last_layout(ui: &egui::Ui, l: SpaceLayout) {
 
 pub fn panel(ui: &mut egui::Ui, st: &mut State, dragging: &mut Option<usize>) {
     let th = st.theme.clone();
-    let before = st.session.clone();
+    let before = crate::state::Before::take(ui, st);
     let snap_id = egui::Id::new("space_snap");
     let mut snap: bool = ui.data_mut(|d| *d.get_persisted_mut_or(snap_id, true));
     ui.horizontal_wrapped(|ui| {
@@ -113,7 +113,7 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State, dragging: &mut Option<usize>) {
                 set_last_layout(ui, l);
             }
             st.session.space = on.then(|| last_layout(ui));
-            st.commit_session("3D Space", before.clone());
+            st.commit_session("3D Space", before.get(st));
         }
         if let Some(layout) = st.session.space {
             egui::ComboBox::from_id_salt("layout")
@@ -124,7 +124,7 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State, dragging: &mut Option<usize>) {
                         if ui.selectable_label(layout == l, l.label()).clicked() {
                             st.session.space = Some(l);
                             set_last_layout(ui, l);
-                            st.commit_session("Speaker layout", before.clone());
+                            st.commit_session("Speaker layout", before.get(st));
                         }
                     }
                 })
@@ -141,7 +141,7 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State, dragging: &mut Option<usize>) {
                             .clicked()
                         {
                             st.session.monitor = v;
-                            st.commit_session("Listen", before.clone());
+                            st.commit_session("Listen", before.get(st));
                         }
                     }
                 })
@@ -182,7 +182,7 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State, dragging: &mut Option<usize>) {
             set_last_layout(ui, l);
             if ui.button(tr("Turn On 3D Space")).clicked() {
                 st.session.space = Some(l);
-                st.commit_session("3D Space", before.clone());
+                st.commit_session("3D Space", before.get(st));
             }
         });
         return;
@@ -366,7 +366,7 @@ fn room_view(
     picked: Option<usize>,
     dragging: &mut Option<usize>,
     snap: bool,
-    before: &Session,
+    before: &crate::state::Before,
 ) {
     let th = st.theme.clone();
     let room = rect.shrink(rect.width() * 0.1);
@@ -585,7 +585,7 @@ fn room_view(
         ui.data_mut(|d| d.insert_temp(grab_id, hit.map(|h| h.1)));
         if let Some((i, _)) = hit {
             st.selected_track = Some(st.session.tracks[i].id);
-            st.commit_live("Move in 3D", before.clone());
+            st.commit_live("Move in 3D", before.get(st));
         }
     }
     let grab: Option<Grab> = ui.data(|d| d.get_temp(grab_id)).flatten();
@@ -658,10 +658,10 @@ fn room_view(
 }
 
 /// Ends a live edit: one undo step per gesture (as the Inspector does).
-fn live_commit(st: &mut State, ui: &egui::Ui, label: &str, before: &Session, changed: bool) {
+fn live_commit(st: &mut State, ui: &egui::Ui, label: &str, before: &crate::state::Before, changed: bool) {
     let down = ui.input(|i| i.pointer.any_down());
     if changed && !st.gesture {
-        st.commit_live(label, before.clone());
+        st.commit_live(label, before.get(st));
         st.gesture = down;
     }
     if !down {
@@ -675,7 +675,7 @@ pub fn spot_controls(ui: &mut egui::Ui, st: &mut State, ti: usize) {
     let Some(t) = st.session.tracks.get(ti) else {
         return;
     };
-    let before = st.session.clone();
+    let before = crate::state::Before::take(ui, st);
     let is_bus = t.kind == TrackKind::Bus;
     if is_bus {
         let mut room = t.spatial.room;
@@ -685,7 +685,7 @@ pub fn spot_controls(ui: &mut egui::Ui, st: &mut State, ti: usize) {
             .changed()
         {
             st.session.tracks[ti].spatial.room = room;
-            st.commit_session("3D Bus", before.clone());
+            st.commit_session("3D Bus", before.get(st));
             return;
         }
         if room {
@@ -814,7 +814,7 @@ pub fn spot_controls(ui: &mut egui::Ui, st: &mut State, ti: usize) {
         );
     }
     if rebuild {
-        st.commit_session("Spatialize method", before);
+        st.commit_session("Spatialize method", before.get(st));
         return;
     }
     if ch {

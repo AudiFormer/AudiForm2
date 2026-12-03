@@ -1701,6 +1701,7 @@ pub fn progress(st: &State) -> Option<f32> {
 }
 
 /// The edit itself: every channel, one at a time.
+#[cfg(test)]
 pub fn process(
     buf: &AudioBuffer,
     regions: &[Region],

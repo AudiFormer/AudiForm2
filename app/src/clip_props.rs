@@ -189,7 +189,7 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State) {
         ui.label(RichText::new(tr("Select a clip to see its properties.")).color(c(th.text_dim)));
         return;
     };
-    let before = st.session.clone();
+    let before = crate::state::Before::take(ui, st);
     let track_name = st.session.tracks[ti].name.clone();
     let clip = st.session.tracks[ti].clips[ci].clone();
     let media = st.session.media(clip.media).cloned();
@@ -513,10 +513,10 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State) {
         st.session_version += 1;
         if live_drag && !done {
             if st.gesture_before.is_none() {
-                st.gesture_before = Some(before);
+                st.gesture_before = Some(before.get(st));
             }
         } else {
-            let b = st.gesture_before.take().unwrap_or(before);
+            let b = st.gesture_before.take().unwrap_or_else(|| before.get(st));
             st.commit_session("Clip properties", b);
         }
     } else if done {
@@ -679,7 +679,7 @@ fn source_channels(
 fn midi_panel(ui: &mut egui::Ui, st: &mut State, ti: usize, ci: usize) {
     use af2_core::midi::{ClipTiming, MIDI_STRETCH_MAX, MIDI_STRETCH_MIN};
     let th = st.theme.clone();
-    let before = st.session.clone();
+    let before = crate::state::Before::take(ui, st);
     let tempo = st.session.tempo.clone();
     let track_name = st.session.tracks[ti].name.clone();
     let clip = st.session.tracks[ti].midi[ci].clone();
@@ -792,10 +792,10 @@ fn midi_panel(ui: &mut egui::Ui, st: &mut State, ti: usize, ci: usize) {
         st.session_version += 1;
         if live_drag && !done {
             if st.gesture_before.is_none() {
-                st.gesture_before = Some(before);
+                st.gesture_before = Some(before.get(st));
             }
         } else {
-            let b = st.gesture_before.take().unwrap_or(before);
+            let b = st.gesture_before.take().unwrap_or_else(|| before.get(st));
             st.commit_session("MIDI clip properties", b);
         }
     } else if done {

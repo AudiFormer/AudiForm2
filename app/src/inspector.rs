@@ -12,7 +12,7 @@ use crate::i18n::tr;
 use crate::state::State;
 use crate::theme::c;
 use af2_core::midi::Wave;
-use af2_core::{EffectSlot, TrackKind};
+use af2_core::TrackKind;
 use af2_engine::MASTER;
 
 /// Tracks one pointer gesture so a drag makes a single undo step.
@@ -20,12 +20,12 @@ fn live_commit(
     st: &mut State,
     ui: &egui::Ui,
     label: &str,
-    before: &af2_core::Session,
+    before: &crate::state::Before,
     changed: bool,
 ) {
     let down = ui.input(|i| i.pointer.any_down());
     if changed && !st.gesture {
-        st.commit_live(label, before.clone());
+        st.commit_live(label, before.get(st));
         st.gesture = down;
     }
     if !down {
@@ -41,7 +41,7 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State) {
         Some(ti) => track(ui, st, ti),
         None => {
             ui.label(RichText::new(tr("MASTER")).strong().color(c(th.accent)));
-            let before = st.session.clone();
+            let before = crate::state::Before::take(ui, st);
             let changed = ui
                 .add(
                     crate::widgets::Slider::new(&mut st.session.master_db, -60.0..=12.0)
@@ -74,7 +74,7 @@ fn track(ui: &mut egui::Ui, st: &mut State, ti: usize) {
 /// instrument), shown in the Effects tab above its rack.
 pub fn track_settings(ui: &mut egui::Ui, st: &mut State, ti: usize) {
     let th = st.theme.clone();
-    let before = st.session.clone();
+    let before = crate::state::Before::take(ui, st);
     let kind = st.session.tracks[ti].kind;
     let tid = st.session.tracks[ti].id;
     ui.horizontal(|ui| {
@@ -241,7 +241,7 @@ pub fn track_settings(ui: &mut egui::Ui, st: &mut State, ti: usize) {
         },
     );
     if structural {
-        st.commit_session("Routing", before.clone());
+        st.commit_session("Routing", before.get(st));
     }
 
     // 3D position.
@@ -272,7 +272,7 @@ pub fn track_settings(ui: &mut egui::Ui, st: &mut State, ti: usize) {
         && st.session.tracks[ti].drum_kit().is_none()
     {
         ui.collapsing(tr("Instrument (built-in synth)"), |ui| {
-            let b2 = st.session.clone();
+            let b2 = crate::state::Before::take(ui, st);
             let mut ch = false;
             {
                 let i = &mut st.session.tracks[ti].instrument;
@@ -502,7 +502,7 @@ fn instrument_choice(ui: &mut egui::Ui, st: &mut State, ti: usize) {
         }
         return;
     }
-    let before = st.session.clone();
+    let before = crate::state::Before::of(st.session.clone());
     {
         if let Some(x) = st.session.tracks[ti].soundfont.as_mut() {
             x.gain_db = db;
@@ -510,155 +510,6 @@ fn instrument_choice(ui: &mut egui::Ui, st: &mut State, ti: usize) {
         st.live_instrument(ti);
     }
     live_commit(st, ui, "Instrument level", &before, ch);
-}
-
-/// An effect chain: up to 16 slots, each with bypass, order and settings.
-#[allow(dead_code)]
-fn chain(ui: &mut egui::Ui, st: &mut State, track: u16) {
-    let th = st.theme.clone();
-    let title = if track == MASTER {
-        tr("Master effects")
-    } else {
-        tr("Track effects")
-    };
-    ui.label(RichText::new(title).strong().color(c(th.accent)));
-    let before = st.session.clone();
-    let slots: Vec<EffectSlot> = st.chain_mut(track).cloned().unwrap_or_default();
-    let mut structural = false;
-    let mut action: Option<(usize, i32)> = None;
-    for (i, slot) in slots.iter().enumerate() {
-        let name = crate::fx::name(&slot.effect);
-        let open = st.open_slot == Some((track, i));
-        ui.horizontal(|ui| {
-            let mut on = !slot.bypass;
-            if ui
-                .checkbox(&mut on, "")
-                .on_hover_text(tr("On or bypassed"))
-                .changed()
-            {
-                if let Some(s) = st.chain_mut(track).and_then(|c| c.get_mut(i)) {
-                    s.bypass = !on;
-                }
-                st.live_slot(track, i);
-                st.commit_live("Bypass", before.clone());
-            }
-            let label = RichText::new(format!("{} {}", i + 1, name)).color(if slot.bypass {
-                c(th.text_dim)
-            } else {
-                c(th.text)
-            });
-            if ui.selectable_label(open, label).clicked() {
-                st.open_slot = if open { None } else { Some((track, i)) };
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("✕").on_hover_text(tr("Remove")).clicked() {
-                    action = Some((i, 0));
-                }
-                if ui.small_button("⬇").clicked() {
-                    action = Some((i, 1));
-                }
-                if ui.small_button("⬆").clicked() {
-                    action = Some((i, -1));
-                }
-            });
-        });
-        if open {
-            let controls = crate::fx::controls(&slot.effect);
-            let mut vals = slot.values.clone();
-            vals.resize(controls.len(), 0.0);
-            let mut ch = false;
-            let mut released = false;
-            egui::Frame::none()
-                .inner_margin(egui::Margin::symmetric(14.0, 2.0))
-                .show(ui, |ui| {
-                    let mut group = String::new();
-                    for (k, p) in controls.iter().enumerate() {
-                        if p.hidden {
-                            continue;
-                        }
-                        if !p.group.is_empty() && p.group != group {
-                            group = p.group.clone();
-                            ui.label(RichText::new(&group).small().strong().color(c(th.text_dim)));
-                        }
-                        let r = if p.toggle {
-                            let mut on = vals[k] >= 0.5;
-                            let r = ui.checkbox(&mut on, &p.name);
-                            vals[k] = if on { 1.0 } else { 0.0 };
-                            r
-                        } else if !p.choices.is_empty() {
-                            let cur = (vals[k].round() as usize).min(p.choices.len() - 1);
-                            let mut pick = cur;
-                            egui::ComboBox::from_label(&p.name)
-                                .selected_text(&p.choices[cur])
-                                .show_ui(ui, |ui| {
-                                    for (ci, cname) in p.choices.iter().enumerate() {
-                                        ui.selectable_value(&mut pick, ci, cname);
-                                    }
-                                });
-                            if pick != cur {
-                                vals[k] = (p.min + pick as f32).min(p.max);
-                                ch = true;
-                                released = true;
-                            }
-                            continue;
-                        } else {
-                            let mut s = crate::widgets::Slider::new(&mut vals[k], p.min..=p.max)
-                                .text(&p.name);
-                            if !p.unit.is_empty() {
-                                s = s.suffix(format!(" {}", p.unit));
-                            }
-                            if p.log && p.min > 0.0 {
-                                s = s.logarithmic(true);
-                            }
-                            ui.add(s)
-                        };
-                        ch |= r.changed();
-                        released |= r.drag_stopped() || (r.changed() && !r.dragged());
-                    }
-                });
-            if ch {
-                if let Some(s) = st.chain_mut(track).and_then(|c| c.get_mut(i)) {
-                    s.values = vals;
-                }
-                st.live_slot(track, i);
-            }
-            live_commit(st, ui, &name, &before, ch);
-            // Effects that cannot retune while playing are rebuilt when a
-            // change is finished.
-            if released && crate::fx::is_fx(&slot.effect) {
-                st.session_version += 1;
-            }
-        }
-    }
-    if let Some((i, dir)) = action {
-        if let Some(c) = st.chain_mut(track) {
-            match dir {
-                0 => {
-                    c.remove(i);
-                }
-                -1 if i > 0 => c.swap(i, i - 1),
-                1 if i + 1 < c.len() => c.swap(i, i + 1),
-                _ => {}
-            }
-        }
-        st.open_slot = None;
-        structural = true;
-    }
-    if slots.len() < af2_core::session::CHAIN_SLOTS {
-        ui.menu_button(tr("➕ Add Effect"), |ui| {
-            if let Some(id) = crate::rack::effect_picker(ui) {
-                if let Some(c) = st.chain_mut(track) {
-                    c.push(crate::rack::new_slot(&id));
-                    let n = c.len() - 1;
-                    st.open_slot = Some((track, n));
-                }
-                structural = true;
-            }
-        });
-    }
-    if structural {
-        st.commit_session("Effect chain", before);
-    }
 }
 
 /// Read-only tags of the open file and what was found in it (markers,
