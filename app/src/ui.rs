@@ -243,6 +243,8 @@ impl App {
         crate::app_icon::apply(&cc.egui_ctx, &st.theme);
         st.theme_changed = false;
         st.open_paths(files);
+        // The first time AudiForm 2 starts: the Getting Started tour.
+        crate::guide::on_start(&mut st);
         let dock = load_layout(st.workspace);
         App {
             live: Default::default(),
@@ -1819,6 +1821,15 @@ fn menus(app: &mut App, ui: &mut egui::Ui) {
             cmd_item(ui, km, Cmd::ResetLayout, "Reset Layout", true, &mut cmd);
         });
         ui.menu_button(tr("Help"), |ui| {
+            if ui
+                .button(tr("Getting Started..."))
+                .on_hover_text(tr("Short guides to AudiForm 2's editors, tracks, recording, effects, MIDI, 3D Space and AI Stems"))
+                .clicked()
+            {
+                st.guide.open_guide();
+                ui.close_menu();
+            }
+            ui.separator();
             cmd_item(
                 ui,
                 km,
@@ -3953,6 +3964,7 @@ impl App {
         crate::tempo::replace_prompt(ctx, &mut self.st);
         crate::synth_ui::window(ctx, &mut self.st);
         about_window(ctx, &mut self.st);
+        crate::guide::window(ctx, &mut self.st);
         crate::updater::ui(ctx, &mut self.st);
         crate::desktop_entry::ui(ctx, &mut self.st);
         self.settings.show(ctx, &mut self.st);

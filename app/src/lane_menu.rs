@@ -603,6 +603,21 @@ fn track_items(ui: &mut egui::Ui, st: &mut State, ti: usize, below: bool) {
             ui.close_menu();
         }
     }
+    // Unfold the track into its layers (when its clips overlap), or fold
+    // it back.
+    if t.kind == TrackKind::Audio && (st.unfolded(ti) || crate::layers::count(&t.clips) >= 2) {
+        let open = st.unfolded(ti);
+        if ui
+            .add(egui::SelectableLabel::new(open, tr("Unfold Layers")))
+            .on_hover_text(tr(
+                "Every clip in a band of its own, the top layer at the top. Drag a clip up or down to change which one is heard where they overlap.",
+            ))
+            .clicked()
+        {
+            st.toggle_layers(ti);
+            ui.close_menu();
+        }
+    }
     ui.menu_button(tr("Automation"), |ui| {
         for m in af2_core::automation::AutomationMode::ALL {
             if ui.radio(t.automation == m, m.label()).clicked() {

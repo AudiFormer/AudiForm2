@@ -758,6 +758,14 @@ pub fn title_button(
         return false;
     }
     let th = st.theme.clone();
+    // A press on the button never starts a clip drag underneath: this
+    // catches the drag, under the button (on top of it, egui gives it
+    // the click too and the button never opens).
+    let _ = ui.interact(
+        r,
+        egui::Id::new(("af2-clip-lanes-block", id)),
+        Sense::drag(),
+    );
     let mut child = ui.new_child(
         egui::UiBuilder::new()
             .id_salt(("af2-clip-lanes-button", id))
@@ -778,12 +786,6 @@ pub fn title_button(
     let inner = egui::menu::menu_custom_button(&mut child, button, |ui| menu(ui, st, id));
     let resp = inner.response;
     let button_id = resp.id;
-    // A press on the button never starts a clip drag underneath.
-    let _ = ui.interact(
-        r,
-        egui::Id::new(("af2-clip-lanes-block", id)),
-        Sense::drag(),
-    );
     resp.on_hover_text(tr("The lines shown on this clip: volume, pan, its effects' values and its effects rack's controls"));
     if std::env::var_os("AF2_OPEN_CLIP_LANES").is_some()
         && !OPEN_FOR_SHOT.swap(true, Ordering::Relaxed)

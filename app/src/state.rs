@@ -372,6 +372,8 @@ pub struct State {
     transport_live: bool,
     /// Automation writing and lane display (see `mixing`).
     pub mixing: crate::mixing::Mixing,
+    /// Tracks unfolded into their layers (see `layers`).
+    pub layers: crate::layers::LayersUi,
     /// MIDI input for armed MIDI tracks (see `midi_in`).
     pub midi: crate::midi_in::MidiIn,
     /// The MIDI track whose built-in synth's settings window is open.
@@ -455,6 +457,8 @@ pub struct State {
     pub spatialize: crate::spatialize_ui::SpatializeUi,
     pub tool: Tool,
     pub show_about: bool,
+    /// Getting Started: the first-run tour and Help's guide.
+    pub guide: crate::guide::GuideUi,
     /// Updates: the background check and its window.
     pub updater: crate::updater::Updater,
     pub desktop_entry: crate::desktop_entry::Ui,
@@ -805,6 +809,7 @@ impl State {
             paused: false,
             transport_live: false,
             mixing: Default::default(),
+            layers: Default::default(),
             midi: Default::default(),
             synth_editor: None,
             loop_watch: Default::default(),
@@ -858,6 +863,7 @@ impl State {
             spatialize: Default::default(),
             tool: Tool::Move,
             show_about: false,
+            guide: Default::default(),
             updater: Default::default(),
             desktop_entry: Default::default(),
             update_checked: false,
@@ -1274,6 +1280,27 @@ impl State {
                 self.commit_session("Add clip", before);
             }
         }
+    }
+
+    /// While recording onto tracks: the tracks recorded onto (the armed
+    /// audio tracks, and the one recorded into) and where the recording
+    /// began. Their clips from there on are not heard until it stops, so
+    /// what is recorded over never plays under the new recording.
+    pub fn recording_cut(&self) -> Option<(Vec<af2_core::TrackId>, f64)> {
+        let Some(RecordTarget::Track(target, at)) = self.recording_target else {
+            return None;
+        };
+        let mut tracks: Vec<af2_core::TrackId> = self
+            .session
+            .tracks
+            .iter()
+            .filter(|t| t.armed && t.kind == af2_core::TrackKind::Audio)
+            .map(|t| t.id)
+            .collect();
+        if !tracks.contains(&target) {
+            tracks.push(target);
+        }
+        Some((tracks, at))
     }
 
     /// Closes a file. A file a clip plays, in any open session, stays.
@@ -1742,6 +1769,13 @@ impl State {
             Mode::Multitrack => {
                 let rate = self.engine.as_ref().map_or(self.session.rate, |e| e.rate);
                 let heard = self.heard_session();
+                // While recording, what is being recorded over is not heard.
+                let heard = match self.recording_cut() {
+                    Some((tracks, at)) => {
+                        std::borrow::Cow::Owned(silence_under_recording(&heard, &tracks, at))
+                    }
+                    None => heard,
+                };
                 let p = af2_engine::mix_program(&heard, &|m| self.heard_media(m), rate);
                 if let af2_engine::Program::Mix(m) = &p {
                     self.rack_meters = m.tracks.iter().map(|t| t.meter.clone()).collect();
@@ -2493,6 +2527,9 @@ impl State {
         match e.start_recording_from(&sources) {
             Ok(()) => {
                 self.recording_target = Some(target);
+                // The clips being recorded over fall silent (see
+                // `recording_cut`): the mix is built again.
+                self.rebuild_program();
                 if matches!(target, RecordTarget::Track(..)) {
                     if self.midi_armed() {
                         self.midi_record_start();
@@ -2525,6 +2562,8 @@ impl State {
             self.finish(reached);
         }
         let target = self.recording_target.take();
+        // What was recorded over is heard again.
+        self.rebuild_program();
         crate::record_input::finish(self, takes, target);
     }
 
@@ -3683,4 +3722,34 @@ mod video_drop_tests {
         assert_eq!(clips, 1, "{msgs:?}");
         assert!(st.session.video.is_some());
     }
+}
+
+/// `s` as heard while recording from `at` onto `tracks`: on those tracks,
+/// clips from `at` on are silent and a clip running into `at` ends there
+/// (its fade-out shortened to fit), so only what came before the
+/// recording plays.
+pub fn silence_under_recording(
+    s: &Session,
+    tracks: &[af2_core::TrackId],
+    at: f64,
+) -> Session {
+    let mut out = s.clone();
+    for t in out.tracks.iter_mut().filter(|t| tracks.contains(&t.id)) {
+        for c in &mut t.clips {
+            if c.start >= at - 1e-9 {
+                c.muted = true;
+            } else if c.end() > at {
+                let cut = c.end() - at;
+                // A reversed clip's right end is the start of its span in
+                // the file: what is left keeps playing the same audio.
+                if c.props.reversed {
+                    c.offset += cut / c.props.stretch.applied_ratio();
+                }
+                c.length = at - c.start;
+                c.fade_in = c.fade_in.min(c.length);
+                c.fade_out = c.fade_out.min(c.length - c.fade_in);
+            }
+        }
+    }
+    out
 }

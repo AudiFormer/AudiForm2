@@ -944,13 +944,28 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
         .and_then(|pp| crate::ruler::edge_at(st.session_sel, &v, lanes, pp.x));
 
     // Hit-test clips under a point: (track index, clip id, near left edge, near right edge).
+    // Unfolded tracks' layer bands, as the frame began.
+    let bands = crate::layers::Bands::of(st);
+    let row_of = |st: &State, ti: usize| -> Rect {
+        let top = lanes.top() - scroll
+            + st.session.tracks[..ti]
+                .iter()
+                .map(|t| t.height)
+                .sum::<f32>();
+        Rect::from_min_size(pos2(lanes.left(), top), vec2(lanes.width(), st.session.tracks[ti].height))
+    };
     let hit = |st: &State, pp: egui::Pos2| -> Option<(usize, ClipId, bool, bool)> {
         let ti = track_at(st, lanes.top(), scroll, pp.y)?;
         let t = x_to_time(&v, lanes, pp.x);
         let tr = &st.session.tracks[ti];
+        let row = row_of(st, ti);
         tr.clips
             .iter()
             .rev()
+            .filter(|c| {
+                let b = bands.row(row, c.id);
+                pp.y >= b.top() && pp.y < b.bottom()
+            })
             .find(|c| t >= c.start && t <= c.end())
             .map(|c| {
                 let x0 = time_to_x(&v, lanes, c.start);
@@ -970,10 +985,12 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                 .map(|t| t.height)
                 .sum::<f32>();
         let tr = &st.session.tracks[ti];
+        let row = Rect::from_min_size(pos2(lanes.left(), row_top), vec2(lanes.width(), tr.height));
         for c in tr.clips.iter().rev() {
             let x0 = time_to_x(&v, lanes, c.start);
             let x1 = time_to_x(&v, lanes, c.end());
-            let cr = clip_rect(row_top, tr.height, x0, x1);
+            let b = bands.row(row, c.id);
+            let cr = clip_rect(b.top(), b.height(), x0, x1);
             if !cr.expand(4.0).contains(pp) || cr.width() < 24.0 || cr.height() < 34.0 {
                 continue;
             }
@@ -1010,6 +1027,9 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
             return None;
         }
         let ti = track_at(st, lanes.top(), scroll, pp.y)?;
+        if st.unfolded(ti) {
+            return None;
+        }
         let row_top = lanes.top() - scroll
             + st.session.tracks[..ti]
                 .iter()
@@ -1377,9 +1397,18 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                         // tucked under it; then the automatic crossfades,
                         // from where the drag began.
                         if let Some((ti, _)) = st.session.find_clip(clip) {
-                            let clips = &mut st.session.tracks[ti].clips;
-                            crate::overlap::prune_tucked(clips, clip, &mut drag.tucked);
-                            crate::overlap::restack(clips, clip, &drag.tucked);
+                            if st.unfolded(ti) {
+                                // Unfolded: the band under the pointer is
+                                // the layer it goes to.
+                                let row = row_of(st, ti);
+                                let n = crate::layers::count(&st.session.tracks[ti].clips);
+                                let to = crate::layers::layer_at(row.top(), row.height(), n, pp.y);
+                                crate::layers::move_to_layer(&mut st.session.tracks[ti].clips, clip, to);
+                            } else {
+                                let clips = &mut st.session.tracks[ti].clips;
+                                crate::overlap::prune_tucked(clips, clip, &mut drag.tucked);
+                                crate::overlap::restack(clips, clip, &drag.tucked);
+                            }
                         }
                         if st.prefs.auto_crossfade {
                             if let Some(before) = &drag.before {
@@ -1846,6 +1875,7 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
     let mut top = lanes.top() - scroll;
     let heard_all = st.session.heard();
     let tracks = st.session.tracks.clone();
+    let bands = crate::layers::Bands::of(st);
     let sel_ids = crate::clip_ops::selected(st);
     // Pre-rendered lanes, labelled over their clips once every lane is drawn.
     let mut pre_rows: Vec<(Rect, crate::prerender::Status)> = Vec::new();
@@ -1882,6 +1912,11 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
         if let Some(ps) = st.prerender_status(tr.id) {
             pre_rows.push((row, ps));
         }
+        // Unfolded: a band per layer, the top layer at the top.
+        let unfolded = st.unfolded(ti);
+        if unfolded {
+            crate::layers::draw_bands(&lane_p, row, crate::layers::count(&tr.clips), &th);
+        }
         // Clips draw in stacking order (list order, later on top), so a
         // clip on top is drawn last, over the ones under it.
         for (ci, clip) in tr.clips.iter().enumerate() {
@@ -1890,9 +1925,10 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
             if x1 < lanes.left() || x0 > lanes.right() {
                 continue;
             }
+            let band = bands.row(row, clip.id);
             let cr = Rect::from_min_max(
-                pos2(x0, row.top() + 2.0),
-                pos2(x1.max(x0 + 2.0), row.bottom() - 2.0),
+                pos2(x0, band.top() + 2.0),
+                pos2(x1.max(x0 + 2.0), band.bottom() - 2.0),
             );
             let sel = sel_ids.contains(&clip.id);
             let alpha = if heard && !clip.muted { 255 } else { 90 };
@@ -1900,9 +1936,10 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
             let ccol = clip.props.color.unwrap_or(tr.color);
             // A clip lying over others hides them (they come through only
             // under its fades, drawn below as their dashed fade lines).
-            let covers = tr.clips[..ci].iter().any(|u| {
-                crate::overlap::overlaps(crate::overlap::span(u), (clip.start, clip.end()))
-            });
+            let covers = !unfolded
+                && tr.clips[..ci].iter().any(|u| {
+                    crate::overlap::overlaps(crate::overlap::span(u), (clip.start, clip.end()))
+                });
             if covers {
                 // The lane's own ground again, theme art and all, so the
                 // clips under it are hidden but the art still shows
@@ -2321,12 +2358,16 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
         // own fade line across the overlap, dashed in its colour, beside
         // the top clip's solid one. And a thin line at each of its edges
         // hidden under a clip on top (they can be grabbed low in the lane).
-        {
+        // Unfolded, nothing lies under anything.
+        if !unfolded {
             let cr_top = row.top() + 2.0;
             let cr_bottom = row.bottom() - 2.0;
             let body_top = cr_top + 15.0;
             let y_of = |g: f64| cr_bottom - (cr_bottom - body_top) * g as f32;
             for (i, lower) in tr.clips.iter().enumerate() {
+                if crate::overlap::wholly_covered(&tr.clips, i) {
+                    continue;
+                }
                 let col = lower.props.color.unwrap_or(tr.color);
                 for upper in &tr.clips[i + 1..] {
                     let (lo, hi) = (lower.start.max(upper.start), lower.end().min(upper.end()));
@@ -2504,7 +2545,8 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                             && !hit(st, hp).is_some_and(|h| h.1 == clip.id && (h.2 || h.3))
                             && hidden_at(st, hp).is_none()
                     });
-                crate::clip_lanes::overlay(ui, st, clip.id, row, &v, lanes, idle, free);
+                let band = bands.row(row, clip.id);
+                crate::clip_lanes::overlay(ui, st, clip.id, band, &v, lanes, idle, free);
             }
             // The lines menu at the right of each clip's title bar (on
             // rows tall enough to show lines).
@@ -2513,15 +2555,17 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                     // Not on a clip whose end lies under a clip on top
                     // (the button would sit on the top clip's title).
                     let end = clip.end();
-                    if tr.clips[ci + 1..]
-                        .iter()
-                        .any(|u| u.start < end && end <= u.end())
+                    if !unfolded
+                        && tr.clips[ci + 1..]
+                            .iter()
+                            .any(|u| u.start < end && end <= u.end())
                     {
                         continue;
                     }
                     let x0 = time_to_x(&v, lanes, clip.start);
                     let x1 = time_to_x(&v, lanes, clip.end());
-                    let cr = clip_rect(row.top(), row.height(), x0, x1);
+                    let band = bands.row(row, clip.id);
+                    let cr = clip_rect(band.top(), band.height(), x0, x1);
                     let title = Rect::from_min_size(cr.min, vec2(cr.width(), 15.0));
                     // Clear of the stretch handle in the corner.
                     let pad = if stretch_on && cr.width() >= 24.0 && cr.height() >= 34.0 {
@@ -3846,14 +3890,8 @@ fn key(
         );
     }
     let tc = if *on { c(th.background) } else { c(th.text) };
-    if !crate::track_views::button_symbol(p, rect, label, tc) {
-        p.text(
-            rect.center(),
-            Align2::CENTER_CENTER,
-            label,
-            FontId::proportional(11.0),
-            tc,
-        );
+    if !crate::track_views::button_symbol(p, rect, label, tc, th.key_symbols) {
+        crate::track_views::key_letter(p, rect, label, tc);
     }
     if resp.on_hover_text(tip).clicked() {
         *on = !*on;
@@ -3927,7 +3965,7 @@ pub fn mixer(ui: &mut egui::Ui, st: &mut State) {
                         ui,
                         &mut m,
                         "M",
-                        th.meter_mid,
+                        th.mute_key(),
                         "Mute (Ctrl+Shift: every track)",
                         &th,
                     ) {
@@ -3937,7 +3975,7 @@ pub fn mixer(ui: &mut egui::Ui, st: &mut State) {
                         ui,
                         &mut s,
                         "S",
-                        th.accent,
+                        th.solo_key(),
                         "Solo (Ctrl: this one only; Ctrl+Shift: every track)",
                         &th,
                     ) {
@@ -3948,7 +3986,7 @@ pub fn mixer(ui: &mut egui::Ui, st: &mut State) {
                             ui,
                             &mut r,
                             "R",
-                            th.accent_alt,
+                            th.arm_key(),
                             "Arm for recording (Ctrl+Shift: every track)",
                             &th,
                         )

@@ -2561,18 +2561,18 @@ mod track_header {
     }
 
     #[test]
-    fn the_pre_render_button_is_an_r_beside_polarity_and_switches_it() {
+    fn the_pre_render_button_is_a_p_beside_polarity_and_switches_it() {
         let (mut st, mut caches, mut ui) = setup();
         frame(&mut ui, &mut st, &mut caches, vec![]);
         frame(&mut ui, &mut st, &mut caches, vec![]);
-        // Drawn as the letter (the arm button's "R" is a dot), on the
-        // input row with polarity.
+        // Drawn as the letter P (R is the record key), on the input row
+        // with polarity.
         let r = ui
             .last
             .iter()
-            .find(|t| t.0 == "R")
+            .find(|t| t.0 == "P")
             .map(|t| t.1)
-            .unwrap_or_else(|| panic!("no R: {:?}", ui.texts()));
+            .unwrap_or_else(|| panic!("no P: {:?}", ui.texts()));
         let input = ui.last.iter().find(|t| t.0 == "In").map(|t| t.1).unwrap();
         assert!(
             (r.center().y - input.center().y).abs() < 3.0,
@@ -2587,6 +2587,398 @@ mod track_header {
         // Undoable like any track setting.
         st.undo();
         assert!(st.session.tracks[0].prerender);
+    }
+
+    /// Where text `t` was drawn last frame between `y0` and `y1`.
+    fn find_in(ui: &Ui, t: &str, y0: f32, y1: f32) -> Option<egui::Rect> {
+        ui.last
+            .iter()
+            .find(|x| x.0 == t && x.1.center().y > y0 && x.1.center().y < y1)
+            .map(|x| x.1)
+    }
+
+    #[test]
+    fn mute_solo_and_record_show_their_letters_and_nothing_overlaps_at_any_size() {
+        for w in [170.0, 190.0, 210.0, 280.0, 400.0, 560.0] {
+            for h in [44.0, 70.0, 120.0] {
+                let (mut st, mut caches, mut ui) = setup();
+                st.prefs.header_w = w;
+                st.session.tracks[0].height = h;
+                st.session.tracks[0].name = "Lead vocal, second verse, doubled".into();
+                frame(&mut ui, &mut st, &mut caches, vec![]);
+                frame(&mut ui, &mut st, &mut caches, vec![]);
+                let top = row_top(&st);
+                let at = format!("header {w} x {h}");
+                let key = |l: &str| {
+                    find_in(&ui, l, top, top + 30.0)
+                        .unwrap_or_else(|| panic!("no {l} at {at}: {:?}", ui.texts()))
+                };
+                let (m, s, r) = (key("M"), key("S"), key("R"));
+                // Letters, in order, on one row, inside the header.
+                assert!(
+                    m.center().x < s.center().x && s.center().x < r.center().x,
+                    "{at}"
+                );
+                assert!((m.center().y - r.center().y).abs() < 1.0, "{at}");
+                assert!(r.right() <= w, "{at}: {r:?}");
+                // The name is cut short with "…" and ends before M's key.
+                let name = ui
+                    .last
+                    .iter()
+                    .find(|x| {
+                        let shown = x.0.trim_end_matches('\u{2026}');
+                        x.0.starts_with('L')
+                            && !shown.is_empty()
+                            && "Lead vocal, second verse, doubled".starts_with(shown)
+                    })
+                    .map(|x| (x.0.clone(), x.1))
+                    .unwrap_or_else(|| panic!("no name at {at}: {:?}", ui.texts()));
+                assert!(
+                    name.1.right() <= m.center().x - 8.5 + 0.5,
+                    "{at}: the name {name:?} runs under M {m:?}"
+                );
+                if w < 400.0 {
+                    assert!(name.0.ends_with('\u{2026}'), "{at}: {name:?}");
+                }
+                // The input's name ends before Monitor Input, left of P.
+                if let Some(p) = find_in(&ui, "P", top + 30.0, top + h) {
+                    let input = ui
+                        .last
+                        .iter()
+                        .find(|x| {
+                            (x.1.center().y - p.center().y).abs() < 4.0
+                                && x.1.right() < p.left()
+                                && x.0.chars().count() > 2
+                        })
+                        .map(|x| x.1)
+                        .unwrap_or_else(|| panic!("no input at {at}: {:?}", ui.texts()));
+                    let monitor_left = p.center().x - 8.5 - 2.0 - 17.0;
+                    assert!(
+                        input.right() <= monitor_left + 0.5,
+                        "{at}: the input {input:?} runs under the monitor key at {monitor_left}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_short_track_keeps_its_volume_as_a_small_dial_beside_the_letters() {
+        let (mut st, mut caches, mut ui) = setup();
+        st.prefs.header_w = 260.0;
+        st.session.tracks[0].height = 44.0;
+        frame(&mut ui, &mut st, &mut caches, vec![]);
+        frame(&mut ui, &mut st, &mut caches, vec![]);
+        let top = row_top(&st);
+        let m = find_in(&ui, "M", top, top + 30.0).expect("M");
+        // Left of M: a gap, the pan dial, then the volume dial.
+        let vol = egui::pos2(m.center().x - 8.5 - 29.0, m.center().y);
+        let mut ev = |e: Vec<egui::Event>| frame(&mut ui, &mut st, &mut caches, e);
+        ev(vec![egui::Event::PointerMoved(vol)]);
+        ev(vec![Ui::press(vol, true)]);
+        for k in 1..=4 {
+            ev(vec![egui::Event::PointerMoved(
+                vol - egui::vec2(0.0, 10.0 * k as f32),
+            )]);
+        }
+        ev(vec![Ui::press(vol - egui::vec2(0.0, 40.0), false)]);
+        assert!(
+            st.session.tracks[0].volume_db > 1.0,
+            "dragged up: {}",
+            st.session.tracks[0].volume_db
+        );
+    }
+
+    #[test]
+    fn clicking_a_track_name_edits_it() {
+        let (mut st, mut caches, mut ui) = setup();
+        frame(&mut ui, &mut st, &mut caches, vec![]);
+        frame(&mut ui, &mut st, &mut caches, vec![]);
+        let name = st.session.tracks[0].name.clone();
+        let at = ui.find(&name).unwrap_or_else(|| panic!("{:?}", ui.texts()));
+        click(&mut ui, &mut st, &mut caches, at);
+        frame(&mut ui, &mut st, &mut caches, vec![]);
+        let id = egui::Id::new(("track-name-edit", st.session.tracks[0].id)).with("text");
+        assert_eq!(ui.ctx.memory(|m| m.focused()), Some(id));
+    }
+}
+
+// ------------------------------------------------------------ unfolded layers
+
+mod layers {
+    use super::*;
+
+    /// One audio track (120 high) with a long clip and a short one lying
+    /// on it, in the Multitrack editor (1600 x 900).
+    fn setup() -> (State, crate::ui::Caches, Ui) {
+        let mut st = State::new();
+        st.mode = Mode::Multitrack;
+        let a = st.add_doc("under.wav".into(), None, ramp(8_000, 2, 32_000));
+        let b = st.add_doc("upper.wav".into(), None, ramp(8_000, 2, 8_000));
+        let t = st.add_track_kind(af2_core::TrackKind::Audio);
+        st.session.tracks.retain(|x| x.id == t);
+        st.place_doc(a, t, 0.0);
+        st.place_doc(b, t, 1.0);
+        st.session.tracks[0].height = 120.0;
+        st.session_view = View {
+            start: 0.0,
+            len: 10.0,
+        };
+        (st, crate::ui::Caches::default(), Ui::new(1600.0, 900.0))
+    }
+
+    fn frame(ui: &mut Ui, st: &mut State, caches: &mut crate::ui::Caches, ev: Vec<egui::Event>) {
+        ui.frame(ev, |ctx| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::none())
+                .show(ctx, |u| crate::multitrack::editor(u, st, caches));
+        });
+    }
+
+    fn click(ui: &mut Ui, st: &mut State, caches: &mut crate::ui::Caches, p: egui::Pos2) {
+        frame(ui, st, caches, vec![egui::Event::PointerMoved(p)]);
+        frame(ui, st, caches, vec![Ui::press(p, true)]);
+        frame(ui, st, caches, vec![Ui::press(p, false)]);
+        frame(ui, st, caches, vec![]);
+    }
+
+    fn drag(ui: &mut Ui, st: &mut State, caches: &mut crate::ui::Caches, from: egui::Pos2, to: egui::Pos2) {
+        frame(ui, st, caches, vec![egui::Event::PointerMoved(from)]);
+        frame(ui, st, caches, vec![Ui::press(from, true)]);
+        for k in 1..=6 {
+            let p = from + (to - from) * (k as f32 / 6.0);
+            frame(ui, st, caches, vec![egui::Event::PointerMoved(p)]);
+        }
+        frame(ui, st, caches, vec![Ui::press(to, false)]);
+        frame(ui, st, caches, vec![]);
+    }
+
+    fn names(st: &State) -> Vec<String> {
+        st.session.tracks[0].clips.iter().map(|c| c.name.clone()).collect()
+    }
+
+    /// The middle of the header's Layers key, if it was drawn.
+    fn key(ui: &Ui, st: &State) -> Option<egui::Pos2> {
+        let id = egui::Id::new(("af2-layers-key", st.session.tracks[0].id));
+        ui.ctx.data(|d| d.get_temp::<egui::Rect>(id)).map(|r| r.center())
+    }
+
+    /// Where the clip whose name starts `name` has its title drawn.
+    fn title(ui: &Ui, name: &str) -> egui::Pos2 {
+        ui.texts()
+            .iter()
+            .find(|t| t.starts_with(name))
+            .and_then(|t| ui.find(t))
+            .unwrap_or_else(|| panic!("no {name}: {:?}", ui.texts()))
+    }
+
+    #[test]
+    fn overlapping_clips_unfold_into_layers_and_dragging_one_down_restacks_it() {
+        let (mut st, mut caches, mut ui) = setup();
+        assert!(names(&st)[1].starts_with("upper"), "{:?}", names(&st));
+        frame(&mut ui, &mut st, &mut caches, vec![]);
+        frame(&mut ui, &mut st, &mut caches, vec![]);
+        // The header's Layers key unfolds it.
+        let chip = key(&ui, &st).expect("no Layers key");
+        click(&mut ui, &mut st, &mut caches, chip);
+        assert!(st.unfolded(0));
+        assert!(st.session.tracks[0].height >= 2.0 * crate::layers::BAND_MIN);
+        let texts = ui.texts();
+        for t in ["Layer 2 (top)", "Layer 1"] {
+            assert!(texts.iter().any(|x| x == t), "no {t}: {texts:?}");
+        }
+        // Each clip whole, in its own band: the top one above.
+        let (up, low) = (title(&ui, "upper"), title(&ui, "under"));
+        assert!(up.y < low.y, "upper {up:?} under {low:?}");
+        // Down into the bottom band: it goes under the long clip.
+        let band = st.session.tracks[0].height / 2.0;
+        drag(
+            &mut ui,
+            &mut st,
+            &mut caches,
+            up + egui::vec2(10.0, 8.0),
+            up + egui::vec2(10.0, 8.0 + band),
+        );
+        assert!(names(&st)[0].starts_with("upper"), "{:?}", names(&st));
+        let start = st.session.tracks[0].clips[0].start;
+        assert!((start - 1.0).abs() < 0.05, "kept its time: {start}");
+        let (up, low) = (title(&ui, "upper"), title(&ui, "under"));
+        assert!(up.y > low.y, "now under: upper {up:?} under {low:?}");
+        // One undo puts it back on top.
+        st.undo();
+        assert!(names(&st)[1].starts_with("upper"), "{:?}", names(&st));
+        // Folding gives the track its height back.
+        frame(&mut ui, &mut st, &mut caches, vec![]);
+        let chip = key(&ui, &st).expect("no Layers key");
+        click(&mut ui, &mut st, &mut caches, chip);
+        assert!(!st.unfolded(0));
+        assert_eq!(st.session.tracks[0].height, 120.0);
+    }
+
+    #[test]
+    fn a_track_without_overlaps_has_no_layers_button() {
+        let (mut st, mut caches, mut ui) = setup();
+        st.session.tracks[0].clips[1].start = 6.0;
+        frame(&mut ui, &mut st, &mut caches, vec![]);
+        frame(&mut ui, &mut st, &mut caches, vec![]);
+        assert!(key(&ui, &st).is_none(), "a Layers key with nothing overlapping");
+    }
+}
+
+// ------------------------------------------------------------ recording over clips
+
+mod recording_over {
+    use super::*;
+    use crate::state::{silence_under_recording, RecordTarget};
+
+    #[test]
+    fn what_is_recorded_over_is_not_heard_until_recording_stops() {
+        let mut st = State::new();
+        st.mode = Mode::Multitrack;
+        let a = st.add_track_kind(af2_core::TrackKind::Audio);
+        let b = st.add_track_kind(af2_core::TrackKind::Audio);
+        st.session.tracks.retain(|t| t.id == a || t.id == b);
+        let d = st.add_doc("old take.wav".into(), None, ramp(8_000, 2, 16_000));
+        st.place_doc(d, a, 0.0); // 0..2 s
+        st.place_doc(d, a, 3.0); // 3..5 s
+        st.place_doc(d, b, 0.0); // on a track not recorded onto
+        st.session.tracks[0].clips[0].fade_out = 1.0;
+        st.session.tracks[0].armed = true;
+        assert!(st.recording_cut().is_none(), "only while recording");
+        st.recording_target = Some(RecordTarget::Track(a, 0.5));
+        let (tracks, at) = st.recording_cut().expect("recording");
+        assert_eq!((tracks.as_slice(), at), (&[a][..], 0.5));
+        let heard = silence_under_recording(&st.session, &tracks, at);
+        let ca = &heard.tracks[0].clips;
+        assert_eq!(ca[0].length, 0.5, "the clip under the recording ends there");
+        assert!(ca[0].fade_out <= 0.5);
+        assert!(!ca[0].muted);
+        assert!(ca[1].muted, "a clip later on is silent too");
+        assert_eq!(heard.tracks[1].clips[0], st.session.tracks[1].clips[0]);
+        // The session itself is untouched.
+        assert_eq!(st.session.tracks[0].clips[0].length, 2.0);
+    }
+
+    #[test]
+    fn a_reversed_clip_cut_short_keeps_playing_the_same_audio() {
+        let mut c = af2_core::Clip {
+            id: 1,
+            media: 1,
+            name: "r".into(),
+            start: 1.0,
+            offset: 0.25,
+            length: 2.0,
+            gain_db: 0.0,
+            fade_in: 0.0,
+            fade_out: 0.0,
+            muted: false,
+            props: Default::default(),
+            ext_id: None,
+        };
+        c.props.reversed = true;
+        let mut s = af2_core::Session::new("s", 8_000, 2);
+        let t = s.add_track();
+        s.track_mut(t).unwrap().clips.push(c.clone());
+        let heard = silence_under_recording(&s, &[t], 2.0);
+        let h = &heard.tracks.iter().find(|x| x.id == t).unwrap().clips[0];
+        assert_eq!(h.length, 1.0);
+        for time in [1.0, 1.5, 1.99] {
+            assert!((h.timeline_to_source(time) - c.timeline_to_source(time)).abs() < 1e-9);
+        }
+    }
+}
+
+// ------------------------------------------------------------ getting started
+
+mod getting_started {
+    use super::*;
+
+    fn frame(ui: &mut Ui, st: &mut State, ev: Vec<egui::Event>) {
+        ui.frame(ev, |ctx| crate::guide::window(ctx, st));
+    }
+
+    /// A few frames for the window to size itself and settle.
+    fn settle(ui: &mut Ui, st: &mut State) {
+        for _ in 0..4 {
+            frame(ui, st, vec![]);
+        }
+    }
+
+    fn click(ui: &mut Ui, st: &mut State, text: &str) {
+        let p = ui
+            .find(text)
+            .unwrap_or_else(|| panic!("no {text:?}: {:?}", ui.texts()));
+        frame(ui, st, vec![egui::Event::PointerMoved(p)]);
+        frame(ui, st, vec![Ui::press(p, true)]);
+        frame(ui, st, vec![Ui::press(p, false)]);
+        settle(ui, st);
+    }
+
+    #[test]
+    fn the_tour_opens_on_first_start_and_skipping_it_is_remembered() {
+        let mut st = State::new();
+        st.prefs.guide_seen = false;
+        crate::guide::on_start(&mut st);
+        assert!(st.guide.open && st.guide.tour);
+        let mut ui = Ui::new(1400.0, 900.0);
+        settle(&mut ui, &mut st);
+        assert!(
+            ui.texts().iter().any(|t| t == "Welcome to AudiForm 2"),
+            "{:?}",
+            ui.texts()
+        );
+        click(&mut ui, &mut st, "Next");
+        assert_eq!(st.guide.page, 1);
+        assert!(ui.texts().iter().any(|t| t == "The Multitrack editor"));
+        click(&mut ui, &mut st, "Back");
+        assert_eq!(st.guide.page, 0);
+        click(&mut ui, &mut st, "Skip");
+        assert!(!st.guide.open);
+        assert!(st.prefs.guide_seen, "remembered");
+        crate::guide::on_start(&mut st);
+        assert!(!st.guide.open, "not shown at the next start");
+    }
+
+    #[test]
+    fn finishing_the_tour_walks_every_page_to_done() {
+        let mut st = State::new();
+        st.guide.start_tour();
+        let mut ui = Ui::new(1400.0, 900.0);
+        settle(&mut ui, &mut st);
+        for _ in 1..crate::guide::tour_len() {
+            click(&mut ui, &mut st, "Next");
+        }
+        assert!(ui.texts().iter().any(|t| t == "You're ready"));
+        click(&mut ui, &mut st, "Done");
+        assert!(!st.guide.open && st.prefs.guide_seen);
+    }
+
+    #[test]
+    fn help_getting_started_shows_every_topic_and_can_bring_the_tour_back() {
+        let mut st = State::new();
+        st.prefs.guide_seen = true;
+        st.guide.open_guide();
+        let mut ui = Ui::new(1400.0, 900.0);
+        settle(&mut ui, &mut st);
+        let texts = ui.texts();
+        for s in crate::guide::SECTIONS {
+            assert!(texts.iter().any(|t| t == s.title), "no {}", s.title);
+            for tp in s.topics {
+                assert!(texts.iter().any(|t| t == tp.title), "no {}", tp.title);
+            }
+        }
+        click(&mut ui, &mut st, "The Piano Roll");
+        assert!(
+            ui.texts()
+                .iter()
+                .any(|t| t.starts_with("Double-click a MIDI clip to open it")),
+            "{:?}",
+            ui.texts()
+        );
+        click(&mut ui, &mut st, "Show the tour at start-up");
+        assert!(!st.prefs.guide_seen, "the tour comes back at start-up");
+        click(&mut ui, &mut st, "Take the Tour");
+        assert!(st.guide.tour && st.guide.open);
     }
 }
 

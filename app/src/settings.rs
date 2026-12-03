@@ -156,6 +156,10 @@ pub struct Prefs {
     /// The Multitrack's track headers' width in points (drag the line
     /// between headers and lanes).
     pub header_w: f32,
+    /// The Getting Started tour was skipped or finished: it does not open
+    /// at start-up (Help > Getting Started has it, and a box there brings
+    /// it back at start-up).
+    pub guide_seen: bool,
     /// Stretch handles on clip corners.
     pub stretch_handles: bool,
     /// Every audio clip shows its volume and pan lines.
@@ -432,6 +436,7 @@ impl Default for Prefs {
             audio: AudioPrefs::default(),
             header_view: Default::default(),
             header_w: 210.0,
+            guide_seen: false,
             stretch_handles: false,
             clip_lines: true,
             midi_velocity_lines: false,
@@ -739,6 +744,7 @@ impl Draft {
         prefs.snap_ruler = st.prefs.snap_ruler;
         prefs.header_view = st.prefs.header_view;
         prefs.header_w = st.prefs.header_w;
+        prefs.guide_seen = st.prefs.guide_seen;
         prefs.stretch_handles = st.prefs.stretch_handles;
         prefs.clip_lines = st.prefs.clip_lines;
         prefs.midi_velocity_lines = st.prefs.midi_velocity_lines;

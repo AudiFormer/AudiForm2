@@ -192,6 +192,14 @@ pub struct Theme {
     /// or empty for none.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub jingle: String,
+    /// The colours a track's Mute, Solo and Record keys fill with when on
+    /// (None: the meter's middle colour, the accent and the second accent).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub track_keys: Option<[Rgb; 3]>,
+    /// Draw the Mute, Solo and Record keys as little pictures (a struck-out
+    /// speaker, headphones, a dot) instead of their letters M, S and R.
+    #[serde(skip_serializing_if = "is_false")]
+    pub key_symbols: bool,
 }
 
 fn is_false(x: &bool) -> bool {
@@ -395,6 +403,8 @@ impl Theme {
             font: String::new(),
             icon: String::new(),
             jingle: "zero-point".into(),
+            track_keys: None,
+            key_symbols: false,
         }
     }
 
@@ -552,6 +562,19 @@ impl Theme {
         .chain(Theme::classics())
         .chain([Theme::system_placeholder()])
         .collect()
+    }
+
+    /// The colour a track's Mute key fills with when on.
+    pub fn mute_key(&self) -> Rgb {
+        self.track_keys.map_or(self.meter_mid, |k| k[0])
+    }
+    /// The colour a track's Solo key fills with when on.
+    pub fn solo_key(&self) -> Rgb {
+        self.track_keys.map_or(self.accent, |k| k[1])
+    }
+    /// The colour a track's Record (arm) key fills with when on.
+    pub fn arm_key(&self) -> Rgb {
+        self.track_keys.map_or(self.accent_alt, |k| k[2])
     }
 
     pub fn meter_color(&self, db: f32) -> Color32 {

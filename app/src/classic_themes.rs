@@ -129,6 +129,8 @@ impl Theme {
             // Studio Lite's picture.
             icon: String::new(),
             jingle: "system".into(),
+            track_keys: None,
+            key_symbols: false,
             ..lite
         };
         crate::system_look::guard(&mut t);
@@ -145,6 +147,8 @@ impl Theme {
             name: "Studio Lite".into(),
             icon: "studio".into(),
             jingle: "studio-lite".into(),
+            track_keys: None,
+            key_symbols: false,
             author: "Audiform".into(),
             background: [29, 29, 31],
             panel: [38, 38, 40],
@@ -316,6 +320,8 @@ impl Theme {
             pointers: "".into(),
             icon: "analog".into(),
             jingle: "analog".into(),
+            track_keys: None,
+            key_symbols: false,
             columns: "".into(),
             title_text: "".into(),
             title_picture: "".into(),
@@ -420,6 +426,8 @@ impl Theme {
             pointers: "glass".into(),
             icon: "aero".into(),
             jingle: "moonlight-aero".into(),
+            track_keys: None,
+            key_symbols: false,
             columns: "".into(),
             title_text: "".into(),
             title_picture: "".into(),
@@ -525,6 +533,8 @@ impl Theme {
             pointers: "glass".into(),
             icon: "prism".into(),
             jingle: "prism".into(),
+            track_keys: None,
+            key_symbols: false,
             columns: "".into(),
             title_text: "".into(),
             title_picture: "".into(),
@@ -634,6 +644,8 @@ impl Theme {
             pointers: "".into(),
             icon: "desktop95".into(),
             jingle: "grey-desktop-95".into(),
+            track_keys: None,
+            key_symbols: false,
             columns: "".into(),
             title_text: "".into(),
             title_picture: "".into(),
@@ -738,6 +750,8 @@ impl Theme {
             pointers: "mall".into(),
             icon: "pastel".into(),
             jingle: "mall-day".into(),
+            track_keys: None,
+            key_symbols: false,
             columns: "mall-day".into(),
             title_text: "ＡＵＤＩＦＯＲＭ".into(),
             title_picture: "mall-day-neon".into(),
@@ -769,6 +783,8 @@ impl Theme {
             // By the clock: the day's jingle, or after dusk the night's (the
             // blend takes the night's name with the night).
             jingle: "mall-day".into(),
+            track_keys: None,
+            key_symbols: false,
             ..Theme::mall_pastel_95()
         }
     }
@@ -855,6 +871,8 @@ impl Theme {
             pointers: "mall".into(),
             icon: "pastel-night".into(),
             jingle: "mall-night".into(),
+            track_keys: None,
+            key_symbols: false,
             columns: "mall-night".into(),
             title_text: "ＡＵＤＩＦＯＲＭ".into(),
             title_picture: "mall-night-neon".into(),
@@ -959,6 +977,8 @@ impl Theme {
             pointers: "phosphor".into(),
             icon: "phosphor".into(),
             jingle: "phosphor".into(),
+            track_keys: None,
+            key_symbols: false,
             columns: "".into(),
             title_text: "".into(),
             title_picture: "".into(),
@@ -1063,6 +1083,8 @@ impl Theme {
             pointers: "".into(),
             icon: "undercurrent".into(),
             jingle: "undercurrent".into(),
+            track_keys: None,
+            key_symbols: false,
             columns: "".into(),
             title_text: "".into(),
             title_picture: "title-audiform".into(),

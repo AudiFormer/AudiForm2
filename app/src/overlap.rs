@@ -359,6 +359,11 @@ pub struct HiddenEdge {
 pub fn hidden_edges(clips: &[Clip]) -> Vec<HiddenEdge> {
     let mut out = Vec::new();
     for (i, c) in clips.iter().enumerate() {
+        // A clip wholly under others shows nothing of itself: no edge to
+        // see or grab (unfold the track's layers to reach it).
+        if wholly_covered(clips, i) {
+            continue;
+        }
         for (end, t) in [(false, c.start), (true, c.end())] {
             let cover = clips[i + 1..]
                 .iter()
@@ -375,6 +380,31 @@ pub fn hidden_edges(clips: &[Clip]) -> Vec<HiddenEdge> {
         }
     }
     out
+}
+
+/// Whether clip `i` of `clips` lies wholly under the clips on top of it
+/// (together they cover all of it).
+pub fn wholly_covered(clips: &[Clip], i: usize) -> bool {
+    let Some(c) = clips.get(i) else {
+        return false;
+    };
+    let mut over: Vec<(f64, f64)> = clips[i + 1..]
+        .iter()
+        .map(span)
+        .filter(|&s| overlaps(s, span(c)))
+        .collect();
+    over.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut reach = c.start;
+    for (a, b) in over {
+        if a > reach + 1e-9 {
+            return false;
+        }
+        reach = reach.max(b);
+        if reach >= c.end() - 1e-9 {
+            return true;
+        }
+    }
+    false
 }
 
 /// The hidden edge nearest `x` within `tol` pixels (`x_of` maps time to
@@ -706,11 +736,10 @@ mod tests {
                 to: 2.0
             }]
         );
-        // Under a clip wholly over it, both of its edges are hidden.
+        // A clip wholly under another shows no edges at all: nothing of
+        // it is seen or grabbed (unfold the track's layers to reach it).
         let cl = vec![clip(1, 2.0, 1.0), clip(2, 0.0, 10.0)];
-        let e = hidden_edges(&cl);
-        assert_eq!(e.len(), 2);
-        assert!(e.iter().all(|e| e.clip == 1));
+        assert!(hidden_edges(&cl).is_empty());
         // A clip on top hides nothing of its own.
         let cl = vec![clip(2, 0.0, 10.0), clip(1, 2.0, 1.0)];
         assert!(hidden_edges(&cl).is_empty());

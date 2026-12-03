@@ -818,11 +818,17 @@ pub fn track_input(ui: &mut Ui, st: &mut State, track: TrackId) {
         &[th.text_dim, th.text],
         crate::theme::READ_TEXT,
     );
-    ui.label(
-        RichText::new(tr("In"))
-            .size(10.0)
-            .color(crate::theme::c(dim)),
-    );
+    // In a narrow header the word "In" goes first, then the source's
+    // name is cut short (in full in the tooltip).
+    if ui.available_width() >= 96.0 {
+        ui.label(
+            RichText::new(tr("In"))
+                .size(10.0)
+                .color(crate::theme::c(dim)),
+        );
+    }
+    let room = (ui.available_width() - 2.0 * ui.spacing().button_padding.x - 2.0).max(10.0);
+    let text = crate::track_views::elide(ui, &text, &egui::FontId::proportional(10.0), room);
     let mut act: Option<InputAct> = None;
     let r = ui.menu_button(RichText::new(text).size(10.0), |ui| {
         ui.set_min_width(220.0);
