@@ -170,6 +170,20 @@ fn disabled(effect: &str) -> bool {
 
 /// The Native (Rust) menu's inside: effects by group. Returns the effect
 /// id picked.
+/// Every native effect the menus offer, as (id, name, group), for the
+/// effects lists' search.
+pub fn effect_entries() -> Vec<(String, String, &'static str)> {
+    manager()
+        .plugins()
+        .iter()
+        .filter_map(|l| {
+            let i = l.info();
+            let id = af2_native::effect_id(&i.id);
+            (!i.is_instrument() && !disabled(&id)).then(|| (id, i.name.clone(), crate::plugins::menu_group(&i.category)))
+        })
+        .collect()
+}
+
 pub fn picker_items(ui: &mut egui::Ui) -> Option<String> {
     let mut picked = None;
     let mut tree: BTreeMap<&'static str, Vec<(String, String)>> = BTreeMap::new();

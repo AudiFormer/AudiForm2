@@ -328,6 +328,20 @@ fn spectrogram_texture(
         let band = &mut img.pixels[ch * rows_per_ch * cols..(ch + 1) * rows_per_ch * cols];
         paint_band(band, &spec, &row_bins, &lut, cols, bins, threads);
     }
+    // The colour under the frequency scale, row by row (the picture's
+    // right-hand columns the scale covers).
+    // (The picture has a column per two pixels.)
+    let edge_cols = ((SCALE_W / 2.0) as usize).clamp(1, cols);
+    caches.spectro_edge = img
+        .pixels
+        .chunks(cols)
+        .map(|row| {
+            let tail = &row[cols - edge_cols..];
+            let n = tail.len() as u32;
+            let sum = tail.iter().fold([0u32; 3], |a, p| [a[0] + p.r() as u32, a[1] + p.g() as u32, a[2] + p.b() as u32]);
+            [(sum[0] / n) as u8, (sum[1] / n) as u8, (sum[2] / n) as u8]
+        })
+        .collect();
     // Drawn into the same texture again rather than a new one: a texture
     // made and freed between two paints (as before the window is first
     // shown) would be written to after it is gone.
@@ -786,17 +800,25 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
         let d = st.doc().unwrap();
         let lane_h = sa.height() / nch.min(SPEC_MAX_CH) as f32;
         let ny = d.buf.rate as f64 / 2.0;
-        // The frequency scale, as Audiform 1 draws it: a column of its own,
-        // a short mark off its left edge and the label beside it, and a
-        // heading at the top of each band.
+        // The frequency scale, as Audiform 1 draws it: a short mark and the
+        // label beside it, and a heading at the top of each band. Nothing is
+        // drawn behind it: the words sit on the spectrogram, each in the
+        // colour that reads on what is under it there.
         let scale = Rect::from_min_max(pos2(sa.right() - SCALE_W, sa.top()), sa.max);
-        p.rect_filled(scale, Rounding::ZERO, c(th.panel));
-        // Each band's heading: the accent where it reads on the panel.
-        let heading_col = c(crate::theme::readable(
-            &[th.panel],
-            &[th.accent, th.text],
-            crate::theme::READ_LABEL,
-        ));
+        let edge = &caches.spectro_edge;
+        let ground_at = |y: f32| -> Vec<crate::theme::Rgb> {
+            if edge.is_empty() {
+                return vec![th.wave_background];
+            }
+            let row = |y: f32| (((y - sa.top()) / sa.height().max(1.0)) * edge.len() as f32).clamp(0.0, edge.len() as f32 - 1.0) as usize;
+            let (a, b) = (row(y - 6.0), row(y + 6.0));
+            edge[a.min(b)..=a.max(b)].to_vec()
+        };
+        let word_col = |y: f32, picks: &[crate::theme::Rgb]| {
+            let mut all = picks.to_vec();
+            all.extend([[255, 255, 255], [0, 0, 0]]);
+            c(crate::theme::readable(&ground_at(y), &all, crate::theme::READ_TEXT))
+        };
         let bands = nch.min(SPEC_MAX_CH);
         for ch in 0..bands {
             let lane = Rect::from_min_size(
@@ -815,7 +837,7 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                 Align2::LEFT_TOP,
                 heading,
                 FontId::proportional(10.0),
-                heading_col,
+                word_col(lane.top() + 8.0, &[th.accent, th.text]),
             );
             let labels = lane.height() >= 40.0;
             for (f, label) in freq_ticks(&st.spec, ny, lane.height()) {
@@ -825,18 +847,10 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                 if from_top < 18.0 || from_top > lane.height() - 6.0 {
                     continue;
                 }
-                p.line_segment(
-                    [pos2(x, y), pos2(x + 4.0, y)],
-                    Stroke::new(1.0_f32, c(th.text_dim)),
-                );
+                let col = word_col(y, &[th.text_dim, th.text]);
+                p.line_segment([pos2(x, y), pos2(x + 4.0, y)], Stroke::new(1.0_f32, col));
                 if labels {
-                    p.text(
-                        pos2(x + 7.0, y),
-                        Align2::LEFT_CENTER,
-                        label,
-                        FontId::proportional(10.0),
-                        c(th.text_dim),
-                    );
+                    p.text(pos2(x + 7.0, y), Align2::LEFT_CENTER, label, FontId::proportional(10.0), col);
                 }
             }
             if ch > 0 {

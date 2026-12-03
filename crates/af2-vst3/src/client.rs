@@ -84,7 +84,13 @@ impl Conn {
             .arg(std::process::id().to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            // AF2_PLUGHOST_STDERR: what plug-ins log, shown (for finding
+            // why one fails).
+            .stderr(if std::env::var_os("AF2_PLUGHOST_STDERR").is_some() {
+                Stdio::inherit()
+            } else {
+                Stdio::null()
+            });
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;

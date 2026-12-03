@@ -224,6 +224,44 @@ pub fn runs_live(item: &Item) -> bool {
 pub fn effect_list(ui: &mut egui::Ui, live: bool) -> Option<Item> {
     use crate::i18n::tr;
     let mut picked = None;
+    // The search box: typing lists every effect and plug-in whose name,
+    // maker or category has the words, in place of the categories.
+    let key = egui::Id::new(("af2-fx-search", live));
+    let mut q: String = ui.data_mut(|d| d.get_temp(key).unwrap_or_default());
+    let r = ui.add(
+        egui::TextEdit::singleline(&mut q)
+            .hint_text(tr("Search effects and plug-ins"))
+            .desired_width(230.0),
+    );
+    if ui.memory(|m| m.focused().is_none()) {
+        r.request_focus();
+    }
+    if r.changed() {
+        ui.data_mut(|d| d.insert_temp(key, q.clone()));
+    }
+    let words: Vec<String> = q.split_whitespace().map(str::to_lowercase).collect();
+    if !words.is_empty() {
+        let hits = search(&words, live);
+        if hits.is_empty() {
+            ui.label(tr("Nothing matches."));
+        }
+        egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+            for (item, label, ok) in hits {
+                let r = ui
+                    .add_enabled(ok, egui::Button::new(label))
+                    .on_disabled_hover_text(tr(
+                        "Works on the selection only; it can't run in a rack. Use it from the Effects menu.",
+                    ));
+                if r.clicked() {
+                    picked = Some(item);
+                    ui.data_mut(|d| d.remove::<String>(key));
+                    ui.close_menu();
+                }
+            }
+        });
+        return picked;
+    }
+    ui.separator();
     for (cat, mut items) in categories() {
         if live && cat == "Special" {
             items.extend(
@@ -274,6 +312,41 @@ pub fn effect_list(ui: &mut egui::Ui, live: bool) -> Option<Item> {
         ui.close_menu();
     }
     picked
+}
+
+/// What the search finds for `words` (lowercase; every one must match
+/// the name, maker or category): (item, its label, whether it can be
+/// picked here).
+fn search(words: &[String], live: bool) -> Vec<(Item, String, bool)> {
+    use crate::i18n::tr;
+    let has = |hay: &str| {
+        let hay = hay.to_lowercase();
+        words.iter().all(|w| hay.contains(w.as_str()))
+    };
+    let mut out = Vec::new();
+    let mut builtins: Vec<(&str, Item)> = categories()
+        .into_iter()
+        .flat_map(|(cat, items)| items.into_iter().map(move |i| (cat, i)))
+        .collect();
+    builtins.extend(TOP_LEVEL.iter().map(|e| ("Special", Item::Builtin(*e))));
+    for (cat, item) in builtins {
+        let name = tr(&item.name()).to_string();
+        if has(&format!("{name} {} {} {}", item.name(), tr(cat), cat)) {
+            let ok = !live || runs_live(&item);
+            out.push((item, name, ok));
+        }
+    }
+    for (id, name, maker, group) in crate::plugins::effect_entries() {
+        if has(&format!("{name} {maker} {group} {}", tr(group))) {
+            out.push((Item::Plugin(id, name.clone()), format!("{name} ({maker})"), true));
+        }
+    }
+    for (id, name, group) in crate::native_plugins::effect_entries() {
+        if has(&format!("{name} {group} {} native", tr(group))) {
+            out.push((Item::Plugin(id, name.clone()), name, true));
+        }
+    }
+    out
 }
 
 /// The rack id of an item that runs live.

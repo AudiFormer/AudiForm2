@@ -99,3 +99,58 @@ fn real_plugins_scan_process_keep_settings_and_open_windows() {
         }
     }
 }
+
+/// Real installed instruments (ignored by default), step by step, saying
+/// which step a crash comes at:
+/// `AF2_REAL_INSTR="C:\...\Synth.clap" cargo test -p af2-vst3 --test real real_instruments -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn real_instruments_load_and_play() {
+    use af2_dsp::instrument::{NoteEvent, Timed};
+    let Some(list) = std::env::var_os("AF2_REAL_INSTR") else {
+        return;
+    };
+    let host = PathBuf::from(env!("CARGO_BIN_EXE_af2-plughost"));
+    for b in list.to_string_lossy().split(';').filter(|s| !s.is_empty()) {
+        let b = PathBuf::from(b);
+        eprintln!("scan {}", b.display());
+        let r = scan_bundle(&host, &b, Duration::from_secs(60), &AtomicBool::new(false));
+        assert!(r.error.is_none(), "{}: {:?}", b.display(), r.error);
+        for c in &r.classes {
+            eprintln!("load {} (instrument {})", c.name, c.instrument);
+            let conn = Conn::spawn(&host).unwrap();
+            let p = Plug::load(&conn, &b, &c.cid, 48_000, None, vec![]).unwrap();
+            eprintln!("loaded; playing");
+            let (mut out, mut bytes) = (Vec::new(), Vec::new());
+            let mut energy = 0.0f64;
+            for k in 0..40 {
+                let ev = match k {
+                    2 => vec![Timed { offset: 10, event: NoteEvent::On { pitch: 60, velocity: 0.8, channel: 0, tuning: 0.0 } }],
+                    30 => vec![Timed { offset: 0, event: NoteEvent::Off { pitch: 60, channel: 0 } }],
+                    _ => vec![],
+                };
+                let input = vec![0.0f32; 512 * 2];
+                let ok = p.process_events(512, Some(&input), None, &[], &ev, &mut out, &mut bytes, Duration::from_secs(10));
+                assert!(matches!(ok, Ok(true)), "{} block {k}: {:?}", c.name, ok.map_err(|e| format!("{e:?}")));
+                energy += out.iter().map(|v| (*v as f64).powi(2)).sum::<f64>();
+            }
+            eprintln!("{} played, energy {energy:.3}", c.name);
+            eprintln!("state: {:?}", p.state().map(|s| s.len()));
+            if c.has_editor {
+                eprintln!("opening its window");
+                let r = p.request(&Request::OpenEditor { title: c.name.clone(), owner: 0, bypassed: false });
+                eprintln!("window: {:?}", r.as_ref().map(|_| ()));
+                std::thread::sleep(Duration::from_millis(3000));
+                // Playing with the window open.
+                for _ in 0..20 {
+                    let input = vec![0.0f32; 512 * 2];
+                    let ok = p.process_events(512, Some(&input), None, &[], &[], &mut out, &mut bytes, Duration::from_secs(10));
+                    assert!(matches!(ok, Ok(true)), "{} with its window: {:?}", c.name, ok.map_err(|e| format!("{e:?}")));
+                }
+                eprintln!("closing: {:?}", p.request(&Request::CloseEditor).map(|_| ()));
+                std::thread::sleep(Duration::from_millis(500));
+                eprintln!("alive after: {}", p.alive());
+            }
+        }
+    }
+}

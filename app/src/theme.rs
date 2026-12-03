@@ -247,8 +247,6 @@ pub fn over(ground: Rgb, c: Color32) -> Rgb {
 
 /// The contrast normal text wants against its ground (WCAG AA).
 pub const READ_TEXT: f32 = 4.5;
-/// The contrast small labels and large text want against their ground.
-pub const READ_LABEL: f32 = 3.0;
 
 /// The first of `picks` (the theme's own colours, the one it draws with
 /// first) that reads at least `min`:1 on every one of `grounds` (the

@@ -1287,8 +1287,15 @@ impl ClapPlugin {
                 #[cfg(windows)]
                 if let Some(win) = &self.window {
                     win.resize(w, h);
-                    if let Some(set) = self.gui().and_then(|g| g.set_size) {
-                        unsafe { set(self.core.plugin, w as u32, h as u32) };
+                    // Its own request: told the size back only if its
+                    // window can be resized at all (a fixed one, such as
+                    // u-he Diva's, stops the program if told).
+                    if let Some(g) = self.gui() {
+                        let plugin = self.core.plugin;
+                        let resizable = g.can_resize.is_some_and(|f| unsafe { f(plugin) });
+                        if let (true, Some(set)) = (resizable, g.set_size) {
+                            unsafe { set(plugin, w as u32, h as u32) };
+                        }
                     }
                 }
                 #[cfg(not(windows))]

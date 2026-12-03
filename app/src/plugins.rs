@@ -263,6 +263,18 @@ pub fn tall_list<R>(
 }
 
 /// The inside of the VST3 menu.
+/// Every plug-in effect the menus offer, as (id, name, maker, group),
+/// for the effects lists' search.
+pub fn effect_entries() -> Vec<(String, String, String, &'static str)> {
+    let reg = manager().registry();
+    let hidden = crate::plugin_view::hidden_in_menus(&reg.plugins);
+    reg.effects()
+        .into_iter()
+        .filter(|f| !hidden.contains(&f.info.cid.to_ascii_uppercase()))
+        .map(|f| (format!("{}{}", af2_vst3::PREFIX, f.info.cid), f.label(), f.maker(), menu_group(&f.category())))
+        .collect()
+}
+
 pub fn picker_items(ui: &mut egui::Ui) -> Option<String> {
     let mut picked = None;
     let tree: BTreeMap<&'static str, BTreeMap<String, Vec<(String, String)>>> = {

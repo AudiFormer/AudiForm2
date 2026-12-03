@@ -187,6 +187,9 @@ pub type SpectroKey = (u64, u64, i64, i64, usize, usize, String);
 #[derive(Default)]
 pub struct Caches {
     pub spectro: Option<(egui::TextureHandle, SpectroKey)>,
+    /// Per row of the spectrogram picture, the colour under its frequency
+    /// scale (so the scale's words take a colour that reads on it).
+    pub spectro_edge: Vec<[u8; 3]>,
     pub drag: crate::multitrack::Drag,
     pub wave_drag: Option<crate::waveform::WaveDrag>,
     pub marker_edit: Option<usize>,
@@ -1860,23 +1863,25 @@ fn menus(app: &mut App, ui: &mut egui::Ui) {
             crate::desktop_entry::menu_item(ui, st);
             cmd_item(ui, km, Cmd::About, "About AudiForm 2", true, &mut cmd);
         });
-        // The community, a click away on the top row.
-        // Discord's own colour, so it doesn't pass for one more menu.
-        let discord = egui::Button::new(
-            egui::RichText::new(tr("Discord"))
-                .color(egui::Color32::WHITE)
-                .strong(),
-        )
-        .fill(egui::Color32::from_rgb(88, 101, 242))
-        .rounding(10.0);
-        ui.add_space(6.0);
-        if ui
-            .add(discord)
-            .on_hover_text(tr("AudiForm's Discord server: help, ideas and news"))
-            .clicked()
-        {
-            ui.ctx().open_url(egui::OpenUrl::new_tab(DISCORD_URL));
-        }
+        // The community, a click away at the right end of the top row, in
+        // Discord's own colour so it doesn't pass for one more menu.
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let discord = egui::Button::new(
+                egui::RichText::new(tr("Discord"))
+                    .color(egui::Color32::WHITE)
+                    .strong(),
+            )
+            .fill(egui::Color32::from_rgb(88, 101, 242))
+            .rounding(10.0);
+            ui.add_space(4.0);
+            if ui
+                .add(discord)
+                .on_hover_text(tr("AudiForm's Discord server: help, ideas and news"))
+                .clicked()
+            {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(DISCORD_URL));
+            }
+        });
     });
     if let Some(t) = open_tab {
         app.show_tab(t);
