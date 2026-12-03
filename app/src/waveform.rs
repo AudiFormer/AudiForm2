@@ -804,7 +804,6 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
         // label beside it, and a heading at the top of each band. Nothing is
         // drawn behind it: the words sit on the spectrogram, each in the
         // colour that reads on what is under it there.
-        let scale = Rect::from_min_max(pos2(sa.right() - SCALE_W, sa.top()), sa.max);
         let edge = &caches.spectro_edge;
         let ground_at = |y: f32| -> Vec<crate::theme::Rgb> {
             if edge.is_empty() {
@@ -825,7 +824,9 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                 pos2(sa.left(), sa.top() + lane_h * ch as f32),
                 vec2(sa.width(), lane_h),
             );
-            let x = scale.left();
+            // Flush to the right edge, as the dB scale above is: marks on
+            // the edge, words right-aligned just inside them.
+            let x = sa.right();
             // (Each band's channel name is its on/off switch, beside this.)
             let heading = if st.spec.notes {
                 "Note".to_string()
@@ -833,8 +834,8 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                 "Hz".to_string()
             };
             p.text(
-                pos2(x + 7.0, lane.top() + 2.0),
-                Align2::LEFT_TOP,
+                pos2(x - 8.0, lane.top() + 2.0),
+                Align2::RIGHT_TOP,
                 heading,
                 FontId::proportional(10.0),
                 word_col(lane.top() + 8.0, &[th.accent, th.text]),
@@ -848,9 +849,9 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                     continue;
                 }
                 let col = word_col(y, &[th.text_dim, th.text]);
-                p.line_segment([pos2(x, y), pos2(x + 4.0, y)], Stroke::new(1.0_f32, col));
+                p.line_segment([pos2(x - 6.0, y), pos2(x, y)], Stroke::new(1.0_f32, col));
                 if labels {
-                    p.text(pos2(x + 7.0, y), Align2::LEFT_CENTER, label, FontId::proportional(10.0), col);
+                    p.text(pos2(x - 8.0, y), Align2::RIGHT_CENTER, label, FontId::proportional(10.0), col);
                 }
             }
             if ch > 0 {
@@ -1008,7 +1009,7 @@ fn switch_rects(
                 ch,
                 place(
                     ch,
-                    sa.right() - SCALE_W - 8.0,
+                    sa.right() - 30.0,
                     sa.top() + band_h * ch as f32 + 3.0,
                 ),
             )
