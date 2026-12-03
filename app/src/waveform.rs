@@ -1291,10 +1291,18 @@ fn freq_at_y(st: &State, sa: Rect, y: f32, nch: usize, ny: f64) -> f64 {
 /// frequencies at the same zoom (only when zoomed in).
 fn freq_scale_drag(ui: &egui::Ui, st: &mut State, sa: Rect) {
     let scale = Rect::from_min_max(pos2(sa.right() - SCALE_W, sa.top()), sa.max);
-    let r = ui.interact(scale, ui.id().with("af2-freq-scale"), Sense::drag());
-    if !st.spec.zoomed() {
+    let id = ui.id().with("af2-freq-scale");
+    // Not zoomed in, the scale has nothing to slide, and over a spectral
+    // selection the selection tools take the pointer: selections reach
+    // behind the numbers and their edges there can be grabbed.
+    let ours = ui.ctx().dragged_id() == Some(id);
+    let hover = ui.ctx().pointer_hover_pos().filter(|p| scale.contains(*p));
+    if !st.spec.zoomed()
+        || !ours && hover.is_some_and(|p| crate::spectral_select::takes_pointer(st, sa, p))
+    {
         return;
     }
+    let r = ui.interact(scale, id, Sense::drag());
     if r.hovered() || r.dragged() {
         ui.ctx().set_cursor_icon(if r.dragged() {
             egui::CursorIcon::Grabbing
@@ -1837,7 +1845,7 @@ mod wheel_tests {
     }
 
     #[test]
-    fn a_box_stops_at_the_frequency_scale() {
+    fn a_box_reaches_behind_the_frequency_scale() {
         use egui::PointerButton;
         let press = |pos, pressed| Event::PointerButton {
             pos,
@@ -1850,21 +1858,28 @@ mod wheel_tests {
         if let Some(d) = st.doc_mut() {
             d.view = View { start: 0.0, len: 10.0 };
         }
-        // Drawn from the middle out over the scale (the right 46 px of 1600).
-        let (from, to) = (pos2(800.0, 700.0), pos2(1590.0, 650.0));
-        run(&mut st, &mut caches, vec![]);
-        run(&mut st, &mut caches, vec![Event::PointerMoved(from)]);
-        run(&mut st, &mut caches, vec![press(from, true)]);
-        for k in 1..=10 {
-            let p = from + (to - from) * (k as f32 / 10.0);
-            run(&mut st, &mut caches, vec![Event::PointerMoved(p)]);
-        }
-        run(&mut st, &mut caches, vec![press(to, false)]);
-        run(&mut st, &mut caches, vec![]);
+        let mut drag = |st: &mut State, from: egui::Pos2, to: egui::Pos2| {
+            run(st, &mut caches, vec![]);
+            run(st, &mut caches, vec![Event::PointerMoved(from)]);
+            run(st, &mut caches, vec![press(from, true)]);
+            for k in 1..=10 {
+                let p = from + (to - from) * (k as f32 / 10.0);
+                run(st, &mut caches, vec![Event::PointerMoved(p)]);
+            }
+            run(st, &mut caches, vec![press(to, false)]);
+            run(st, &mut caches, vec![]);
+        };
+        // Drawn from the middle out over the scale (the right 46 px of
+        // 1600): the box goes in behind its numbers.
+        drag(&mut st, pos2(800.0, 700.0), pos2(1590.0, 650.0));
         let (_, t1, _, _) = st.doc().unwrap().spec_sel.bounds().expect("a box");
         let scale_t = (1600.0 - SCALE_W) as f64 / 1600.0 * 10.0;
-        assert!(t1 < scale_t, "the box ends left of the scale: {t1} vs {scale_t}");
-        assert!(t1 > scale_t - 0.05, "right up to it: {t1}");
+        assert!(t1 > scale_t + 0.1, "past where the numbers start: {t1} vs {scale_t}");
+        // Its edge there grabs: dragged back to the middle of the screen.
+        let x = (t1 / 10.0 * 1600.0) as f32;
+        drag(&mut st, pos2(x, 680.0), pos2(1200.0, 680.0));
+        let (_, t2, _, _) = st.doc().unwrap().spec_sel.bounds().unwrap();
+        assert!((t2 - 7.5).abs() < 0.05, "the edge moved: {t2}");
     }
 
     #[test]

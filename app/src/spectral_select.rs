@@ -542,6 +542,22 @@ pub fn hz_at(st: &State, sa: Rect, pos: Pos2) -> Option<f64> {
     Some(u_to_hz(m.point(m.band_of(pos.y), pos).u))
 }
 
+/// Whether the selection tools, not the frequency scale, take the
+/// pointer at `pos`: always when the scale is not zoomed in (then it does
+/// nothing), else over the selection or one of its edges.
+pub fn takes_pointer(st: &State, sa: Rect, pos: Pos2) -> bool {
+    if !st.tool.is_spectral() {
+        return false;
+    }
+    if !st.spec.zoomed() {
+        return true;
+    }
+    let (Some(m), Some(d)) = (mapper(st, sa), st.doc()) else {
+        return false;
+    };
+    edge_hit(&m, &d.spec_sel, pos).is_some() || d.spec_sel.covers(m.point(m.band_of(pos.y), pos))
+}
+
 fn mapper(st: &State, area: Rect) -> Option<Mapper> {
     let d = st.doc()?;
     Some(Mapper {
@@ -856,10 +872,10 @@ pub fn overlay(ui: &mut egui::Ui, st: &mut State, sa: Rect) -> Option<egui::Resp
     let erase = tool == Tool::BrushSelect && ui.input(|i| i.modifiers.alt);
     let brush_r = st.brush_px / 2.0;
     let can_stretch = tool != Tool::SpotRepair && !shift && !erase;
-    // Shapes stop at the frequency scale: an edge under it could not be
-    // grabbed again (the scale takes the pointer there).
-    let plot_right = sa.right() - SCALE_W - 1.0;
-    let inside = |p: Pos2| pos2(p.x.min(plot_right), p.y);
+    // Shapes reach the right edge, behind the frequency scale's numbers:
+    // the scale gives the pointer up over a selection (see
+    // [`takes_pointer`]), so an edge there can be grabbed again.
+    let inside = |p: Pos2| pos2(p.x.min(sa.right()), p.y);
     let edge_at = |pp: Pos2| {
         Some(pp)
             .filter(|_| can_stretch)
@@ -1059,7 +1075,7 @@ pub fn overlay(ui: &mut egui::Ui, st: &mut State, sa: Rect) -> Option<egui::Resp
         }
     }
     if let Some(hp) = resp.hover_pos() {
-        if hp.x < sa.right() - SCALE_W {
+        if hp.x < sa.right() - SCALE_W || hit.is_some() || hover_in || !st.spec.zoomed() {
             let icon = match hit {
                 Some((e, _)) if drag.is_none() => e.cursor(),
                 _ if drag.is_none() && hover_in => egui::CursorIcon::Grab,
@@ -1168,7 +1184,7 @@ pub fn draw(ui: &egui::Ui, st: &State, sa: Rect, p: &egui::Painter) {
     }
     if matches!(st.tool, Tool::BrushSelect | Tool::SpotRepair) {
         if let Some(hp) = ui.ctx().pointer_hover_pos() {
-            if sa.contains(hp) && hp.x < sa.right() - SCALE_W {
+            if sa.contains(hp) && (hp.x < sa.right() - SCALE_W || !st.spec.zoomed()) {
                 // Alt (erase): the outline in the second accent, with a
                 // minus sign in it.
                 let erasing = st.tool == Tool::BrushSelect && ui.input(|i| i.modifiers.alt);
@@ -2678,6 +2694,22 @@ mod drag_tests {
         let span2 = u_to_hz(v1) - u_to_hz(v0);
         assert!((span2 - span).abs() < span * 1e-6, "{span} {span2}");
         assert!(v1 - v0 < u1 - u0);
+    }
+
+    #[test]
+    fn a_box_reaches_behind_the_frequency_scale_and_its_edge_there_grabs() {
+        let ctx = egui::Context::default();
+        let mut st = setup(HARM_OFF);
+        // Past the right edge: the box ends at the view's end (10 s), not
+        // where the scale's numbers start.
+        drag(&ctx, &mut st, pos2(800.0, 560.0), pos2(1100.0, 400.0));
+        let (_, t1, _, _) = st.doc().unwrap().spec_sel.bounds().unwrap();
+        assert!((t1 - 10.0).abs() < 0.02, "{t1}");
+        // Its edge, under the numbers, is the selection's to grab.
+        assert!(takes_pointer(&st, SA, pos2(998.0, 500.0)));
+        drag(&ctx, &mut st, pos2(998.0, 500.0), pos2(900.0, 500.0));
+        let (t0, t1, _, _) = st.doc().unwrap().spec_sel.bounds().unwrap();
+        assert!((t1 - 9.0).abs() < 0.05 && (t0 - 8.0).abs() < 0.02, "{t0} {t1}");
     }
 
     #[test]
