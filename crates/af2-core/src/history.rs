@@ -102,6 +102,10 @@ impl<T: Clone> History<T> {
     pub fn labels(&self) -> impl Iterator<Item = &str> {
         self.undo.iter().map(|(l, _)| l.as_str())
     }
+    /// Redo labels, the next one first, for the History panel.
+    pub fn redo_labels(&self) -> impl Iterator<Item = &str> {
+        self.redo.iter().rev().map(|(l, _)| l.as_str())
+    }
     pub fn clear(&mut self) {
         self.undo.clear();
         self.redo.clear();
@@ -111,6 +115,18 @@ impl<T: Clone> History<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn redo_labels_come_next_first() {
+        let mut h = History::new(10);
+        h.push("one", 0);
+        h.push("two", 1);
+        h.push("three", 2);
+        let s = h.undo(3).unwrap();
+        let _ = h.undo(s).unwrap();
+        assert_eq!(h.labels().collect::<Vec<_>>(), vec!["one"]);
+        assert_eq!(h.redo_labels().collect::<Vec<_>>(), vec!["two", "three"]);
+    }
 
     #[test]
     fn undo_redo_walk() {

@@ -390,26 +390,64 @@ pub fn history(ui: &mut egui::Ui, st: &mut State) {
         }
     });
     ui.separator();
-    let labels: Vec<String> = match st.mode {
+    // Undo steps oldest first, then the steps that can be redone.
+    let (labels, ahead): (Vec<String>, Vec<String>) = match st.mode {
         Mode::Waveform => st
             .doc()
-            .map(|d| d.history.labels().map(str::to_string).collect())
+            .map(|d| {
+                (
+                    d.history.labels().map(str::to_string).collect(),
+                    d.history.redo_labels().map(str::to_string).collect(),
+                )
+            })
             .unwrap_or_default(),
-        Mode::Multitrack => st.session_history.labels().map(str::to_string).collect(),
+        Mode::Multitrack => (
+            st.session_history.labels().map(str::to_string).collect(),
+            st.session_history.redo_labels().map(str::to_string).collect(),
+        ),
     };
-    ui.label(
-        RichText::new(if st.mode == Mode::Waveform {
-            tr("🗁 Open")
-        } else {
-            tr("☰ Session")
-        })
-        .color(c(th.text_dim)),
-    );
-    for l in &labels {
-        ui.label(format!("• {}", tr(l)));
+    let now = labels.len();
+    let first = if st.mode == Mode::Waveform {
+        tr("🗁 Open")
+    } else {
+        tr("☰ Session")
+    };
+    // Row k is the state after k steps; clicking one undoes or redoes to it.
+    let mut go: Option<usize> = None;
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, true])
+        .stick_to_bottom(true)
+        .show(ui, |ui| {
+            let rows = std::iter::once(first.to_string())
+                .chain(labels.iter().chain(&ahead).map(|l| format!("• {}", tr(l))));
+            for (k, text) in rows.enumerate() {
+                // The current point is marked and bold (not filled: some
+                // themes' selection colour is too close to their text).
+                let t = if k == now {
+                    RichText::new(format!("▶ {text}")).strong().color(c(th.text))
+                } else if k > now {
+                    RichText::new(text).color(c(th.text_dim))
+                } else {
+                    RichText::new(text).color(c(th.text))
+                };
+                let r = ui
+                    .selectable_label(false, t)
+                    .on_hover_text(tr("Click to go back or forward to this point"));
+                if r.clicked() && k != now {
+                    go = Some(k);
+                }
+            }
+        });
+    if let Some(k) = go {
+        for _ in k..now {
+            st.undo();
+        }
+        for _ in now..k {
+            st.redo();
+        }
     }
     ui.label(
-        RichText::new(tr!("{0} undo step(s)", labels.len()))
+        RichText::new(tr!("{0} undo step(s)", now))
             .size(10.0)
             .color(c(th.text_dim)),
     );
