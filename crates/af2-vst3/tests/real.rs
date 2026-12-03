@@ -154,3 +154,38 @@ fn real_instruments_load_and_play() {
         }
     }
 }
+
+/// What a block costs at each size, to tell the round trip to the host
+/// process apart from the plug-in's own work (ignored by default):
+/// `AF2_REAL_VST3="C:\...\A.vst3" cargo test -p af2-vst3 --test real block_cost -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn block_cost_by_size() {
+    let Some(list) = std::env::var_os("AF2_REAL_VST3") else {
+        return;
+    };
+    let host = PathBuf::from(env!("CARGO_BIN_EXE_af2-plughost"));
+    for b in list.to_string_lossy().split(';').filter(|s| !s.is_empty()) {
+        let b = PathBuf::from(b);
+        let r = scan_bundle(&host, &b, Duration::from_secs(60), &AtomicBool::new(false));
+        let Some(c) = r.classes.iter().find(|c| !c.instrument) else { continue };
+        let conn = Conn::spawn(&host).unwrap();
+        let p = Plug::load(&conn, &b, &c.cid, 48_000, None, vec![]).unwrap();
+        let (mut out, mut bytes) = (Vec::new(), Vec::new());
+        let mut line = String::new();
+        for n in [64usize, 256, 1024, 4096] {
+            let noise: Vec<f32> = (0..n * 2).map(|i| ((i * 7919) % 1000) as f32 / 4000.0 - 0.125).collect();
+            for _ in 0..20 {
+                p.process(&noise, None, &[], &mut out, &mut bytes, Duration::from_secs(10)).unwrap();
+            }
+            let reps = 200;
+            let t = std::time::Instant::now();
+            for _ in 0..reps {
+                p.process(&noise, None, &[], &mut out, &mut bytes, Duration::from_secs(10)).unwrap();
+            }
+            let us = t.elapsed().as_secs_f64() * 1e6 / reps as f64;
+            line += &format!("  {n}: {us:.0} us ({:.2} us/frame)", us / n as f64);
+        }
+        eprintln!("{}:{line}", c.name);
+    }
+}

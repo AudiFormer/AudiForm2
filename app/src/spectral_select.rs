@@ -584,10 +584,16 @@ fn harmonic_shift(r: &Region, from: f64, to: f64) -> Region {
     let Some(c) = centre_hz(r) else {
         return r.clone();
     };
-    let d = c / from * (to - from);
+    shifted(r, 0.0, c / from * (to - from))
+}
+
+/// `r` moved `dt` seconds and `dhz` Hz: every point keeps its distance
+/// in Hz from the others, so the shape keeps its size in Hz (on a
+/// logarithmic display it looks smaller higher up).
+pub fn shifted(r: &Region, dt: f64, dhz: f64) -> Region {
     let mv = |p: &SPoint| SPoint {
-        t: p.t,
-        u: hz_to_u((u_to_hz(p.u) + d).max(0.0)),
+        t: p.t + dt,
+        u: hz_to_u((u_to_hz(p.u) + dhz).max(0.0)),
     };
     match r {
         Region::Box { a, b } => Region::Box { a: mv(a), b: mv(b) },
@@ -600,7 +606,7 @@ fn harmonic_shift(r: &Region, from: f64, to: f64) -> Region {
             ru: {
                 let mid = pts.iter().map(|p| p.u).sum::<f64>() / pts.len().max(1) as f64;
                 let half = (u_to_hz(mid + ru) - u_to_hz(mid - ru)) / 2.0;
-                let m = u_to_hz(mid) + d;
+                let m = u_to_hz(mid) + dhz;
                 ((hz_to_u(m + half) - hz_to_u((m - half).max(0.0))) / 2.0).max(1e-4)
             },
         },
@@ -742,6 +748,52 @@ impl Mapper {
     }
 }
 
+/// Moving the whole selection by dragging inside it.
+#[derive(Debug, Clone)]
+struct Move {
+    band: usize,
+    orig: Vec<Region>,
+    /// Where the drag began: seconds and Hz.
+    t: f64,
+    hz: f64,
+}
+
+fn move_id() -> egui::Id {
+    egui::Id::new("af2-spec-move")
+}
+
+impl SpecSel {
+    /// Whether point `p` is in the selection (in a shape, not erased).
+    fn covers(&self, p: SPoint) -> bool {
+        let mut iv = Vec::new();
+        let mut inside = false;
+        for r in &self.regions {
+            iv.clear();
+            row_intervals(r, p.u, &mut iv);
+            if iv.iter().any(|&(a, b)| p.t >= a && p.t <= b) {
+                inside = !r.erases();
+            }
+        }
+        inside
+    }
+}
+
+/// The selection moved so the point grabbed at (`mv.t`, `mv.hz`) is at
+/// `to`, kept inside the file and below `ny` Hz.
+fn moved(mv: &Move, to: SPoint, dur: f64, ny: f64) -> Vec<Region> {
+    let sel = SpecSel {
+        regions: mv.orig.clone(),
+        ..Default::default()
+    };
+    let Some((t0, t1, u0, u1)) = sel.bounds() else {
+        return mv.orig.clone();
+    };
+    let (lo, hi) = (u_to_hz(u0).max(0.0), u_to_hz(u1));
+    let dt = (to.t - mv.t).clamp(-t0, (dur - t1).max(-t0));
+    let dhz = (u_to_hz(to.u) - mv.hz).clamp(-lo, (ny - hi).max(-lo));
+    mv.orig.iter().map(|r| shifted(r, dt, dhz)).collect()
+}
+
 /// The selection stretched so its outline's dragged edges follow `pp`.
 fn stretched(m: &Mapper, rz: &Resize, pp: Pos2) -> Vec<Region> {
     let r = m.band_rect(rz.band);
@@ -849,6 +901,46 @@ pub fn overlay(ui: &mut egui::Ui, st: &mut State, sa: Rect) -> Option<egui::Resp
             ui.data_mut(|x| x.remove::<Resize>(resize_id()));
         }
         ui.ctx().set_cursor_icon(rz.edges.cursor());
+        return Some(resp);
+    }
+    // Dragging inside the selection moves it.
+    let in_sel = |pp: Pos2| {
+        can_stretch
+            && st.doc().is_some_and(|d| {
+                let k = m.band_of(pp.y);
+                d.spec_sel.covers(m.point(k, pp))
+            })
+    };
+    let hover_in = resp.hover_pos().map(inside).is_some_and(in_sel);
+    let mut moving = ui.data(|x| x.get_temp::<Move>(move_id()));
+    if resp.drag_started() && moving.is_none() {
+        let at = pressed_at.filter(|p| sa.contains(*p)).or(resp.interact_pointer_pos());
+        if let (Some(pp), Some(d)) = (at.map(inside).filter(|p| in_sel(*p)), st.doc()) {
+            let k = m.band_of(pp.y);
+            let p = m.point(k, pp);
+            let mv = Move {
+                band: k,
+                orig: d.spec_sel.regions.clone(),
+                t: p.t,
+                hz: u_to_hz(p.u),
+            };
+            ui.data_mut(|x| x.insert_temp(move_id(), mv.clone()));
+            moving = Some(mv);
+        }
+    }
+    if let Some(mv) = &moving {
+        if let Some(pp) = resp.interact_pointer_pos().filter(|_| resp.dragged()) {
+            let to = m.point(mv.band, inside(pp));
+            let regions = moved(mv, to, m.dur, m.ny);
+            if let Some(d) = st.doc_mut() {
+                d.spec_sel.regions = regions;
+                d.spec_sel.bump();
+            }
+        }
+        if resp.drag_stopped() || !resp.dragged() && !resp.drag_started() {
+            ui.data_mut(|x| x.remove::<Move>(move_id()));
+        }
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
         return Some(resp);
     }
     if resp.drag_started() {
@@ -970,6 +1062,7 @@ pub fn overlay(ui: &mut egui::Ui, st: &mut State, sa: Rect) -> Option<egui::Resp
         if hp.x < sa.right() - SCALE_W {
             let icon = match hit {
                 Some((e, _)) if drag.is_none() => e.cursor(),
+                _ if drag.is_none() && hover_in => egui::CursorIcon::Grab,
                 _ => egui::CursorIcon::Crosshair,
             };
             ui.ctx().set_cursor_icon(icon);
@@ -2560,6 +2653,43 @@ mod drag_tests {
         }
         frame(ctx, st, vec![press(to, false)]);
         frame(ctx, st, vec![]);
+    }
+
+    #[test]
+    fn dragging_inside_moves_the_box_keeping_its_size_in_hz() {
+        let ctx = egui::Context::default();
+        let mut st = setup(HARM_OFF);
+        drag(&ctx, &mut st, pos2(200.0, 560.0), pos2(400.0, 500.0));
+        let before = st.doc().unwrap().spec_sel.clone();
+        let (t0, t1, u0, u1) = before.bounds().unwrap();
+        let span = u_to_hz(u1) - u_to_hz(u0);
+        // Grab its middle and drag it right and up.
+        let (x0, x1) = (200.0 + (t0 as f32 - 2.0) * 0.0, 400.0);
+        let mid = pos2((x0 + x1) / 2.0, 530.0);
+        drag(&ctx, &mut st, mid, mid + vec2(100.0, -250.0));
+        let after = &st.doc().unwrap().spec_sel;
+        assert_eq!(after.regions.len(), 1, "moved, not a new box");
+        let (n0, n1, v0, v1) = after.bounds().unwrap();
+        // One second later (100 px of 1000 over 10 s).
+        assert!(((n0 - t0) - 1.0).abs() < 0.02 && ((n1 - t1) - 1.0).abs() < 0.02, "{t0} {n0}");
+        // Higher, the same width in Hz, so a smaller box on this scale.
+        assert!(v0 > u0);
+        let span2 = u_to_hz(v1) - u_to_hz(v0);
+        assert!((span2 - span).abs() < span * 1e-6, "{span} {span2}");
+        assert!(v1 - v0 < u1 - u0);
+    }
+
+    #[test]
+    fn a_moved_selection_stays_inside_the_file_and_the_spectrum() {
+        let ctx = egui::Context::default();
+        let mut st = setup(HARM_OFF);
+        drag(&ctx, &mut st, pos2(200.0, 560.0), pos2(400.0, 500.0));
+        let (t0, t1, _, _) = st.doc().unwrap().spec_sel.bounds().unwrap();
+        drag(&ctx, &mut st, pos2(300.0, 530.0), pos2(-500.0, -400.0));
+        let (n0, n1, _, v1) = st.doc().unwrap().spec_sel.bounds().unwrap();
+        assert!(n0.abs() < 1e-9, "at the start: {n0}");
+        assert!(((n1 - n0) - (t1 - t0)).abs() < 1e-9);
+        assert!(u_to_hz(v1) <= 24_000.0 + 1e-3, "{}", u_to_hz(v1));
     }
 
     #[test]
