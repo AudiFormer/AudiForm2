@@ -865,5 +865,186 @@
    "chunk_size": 352800,
    "num_overlap": 2
   }
+ },
+ {
+  "id": "apollo",
+  "name": "Apollo (music restoration)",
+  "category": "Enhance",
+  "sdr": null,
+  "sdr_note": "",
+  "target_name": "Restored",
+  "rest_name": "",
+  "stems": [
+   {
+    "name": "Restored",
+    "sdr": 0
+   }
+  ],
+  "author": "Kai Li, Yi Luo (Tsinghua University, Tencent AI Lab)",
+  "page": "https://github.com/JusperLee/Apollo",
+  "url": "https://huggingface.co/JusperLee/Apollo/resolve/main/pytorch_model.bin",
+  "sha256": "99d9af7f1ff20e63c393035513a655392818d66b4d7fc23d658175c1f15e8d76",
+  "bytes": 66541845,
+  "licence": "CC BY-SA 4.0 (code and weights)",
+  "runner": "native",
+  "spec": {
+   "arch": "apollo",
+   "sample_rate": 44100
+  }
+ },
+ {
+  "id": "audiosr",
+  "name": "AudioSR (any sound, to 48 kHz)",
+  "category": "Enhance",
+  "sdr": null,
+  "sdr_note": "",
+  "target_name": "Widened",
+  "rest_name": "",
+  "stems": [
+   {
+    "name": "Widened",
+    "sdr": 0
+   }
+  ],
+  "author": "Haohe Liu, Ke Chen, Qiao Tian, Wenwu Wang, Mark D. Plumbley (University of Surrey, ByteDance)",
+  "page": "https://github.com/haoheliu/versatile_audio_super_resolution",
+  "url": "https://huggingface.co/haoheliu/audiosr_basic/resolve/main/pytorch_model.bin",
+  "sha256": "8a3506b9619ed32435ce2c115604750c7bddb5ad8502be7b1a3131bde878aa01",
+  "bytes": 6178189563,
+  "licence": "MIT (code); Apache-2.0 (the basic weights)",
+  "runner": "native",
+  "cutoff": {
+   "min_hz": 2000,
+   "max_hz": 16000
+  },
+  "spec": {
+   "arch": "audiosr",
+   "sample_rate": 48000
+  },
+  "steps": [
+   25,
+   50,
+   100
+  ]
+ },
+ {
+  "id": "ap-bwe",
+  "name": "AP-BWE (speech, to 48 kHz)",
+  "category": "Enhance",
+  "sdr": null,
+  "sdr_note": "",
+  "target_name": "Widened",
+  "rest_name": "",
+  "stems": [
+   {
+    "name": "Widened",
+    "sdr": 0
+   }
+  ],
+  "author": "Ye-Xin Lu, Yang Ai, Hui-Peng Du, Zhen-Hua Ling (USTC); weights mirrored by rsxdalv",
+  "page": "https://github.com/yxlu-0102/AP-BWE",
+  "url": "https://huggingface.co/rsxdalv/AP-BWE/resolve/main/weights/16kto48k/g_16kto48k.safetensors",
+  "sha256": "89471f6d001a9a5a12109cbf17ed3abcf14a9a0cb2911eaeecc50163181250d9",
+  "bytes": 119057532,
+  "licence": "MIT (code and weights)",
+  "runner": "native",
+  "input_cutoff_hz": 8000,
+  "spec": {
+   "arch": "ap-bwe",
+   "sample_rate": 48000
+  },
+  "cutoff": {
+   "min_hz": 4000,
+   "max_hz": 12000
+  },
+  "variants": [
+   "ap-bwe-8k",
+   "ap-bwe-12k",
+   "ap-bwe-24k"
+  ]
+ },
+ {
+  "id": "ap-bwe-8k",
+  "name": "AP-BWE (speech, from 4 kHz)",
+  "category": "Enhance",
+  "sdr": null,
+  "sdr_note": "",
+  "target_name": "Widened",
+  "rest_name": "",
+  "stems": [
+   {
+    "name": "Widened",
+    "sdr": 0
+   }
+  ],
+  "author": "Ye-Xin Lu, Yang Ai, Hui-Peng Du, Zhen-Hua Ling (USTC); weights mirrored by rsxdalv",
+  "page": "https://github.com/yxlu-0102/AP-BWE",
+  "url": "https://huggingface.co/rsxdalv/AP-BWE/resolve/main/weights/8kto48k/g_8kto48k.safetensors",
+  "sha256": "e2c2c0bcec6897938fec334c1d217e098a9fdad436a4f5c958d1f3f29d93d121",
+  "bytes": 119057532,
+  "licence": "MIT (code and weights)",
+  "runner": "native",
+  "input_cutoff_hz": 4000,
+  "spec": {
+   "arch": "ap-bwe",
+   "sample_rate": 48000
+  },
+  "hidden": true
+ },
+ {
+  "id": "ap-bwe-12k",
+  "name": "AP-BWE (speech, from 6 kHz)",
+  "category": "Enhance",
+  "sdr": null,
+  "sdr_note": "",
+  "target_name": "Widened",
+  "rest_name": "",
+  "stems": [
+   {
+    "name": "Widened",
+    "sdr": 0
+   }
+  ],
+  "author": "Ye-Xin Lu, Yang Ai, Hui-Peng Du, Zhen-Hua Ling (USTC); weights mirrored by rsxdalv",
+  "page": "https://github.com/yxlu-0102/AP-BWE",
+  "url": "https://huggingface.co/rsxdalv/AP-BWE/resolve/main/weights/12kto48k/g_12kto48k.safetensors",
+  "sha256": "102bef3825d1630d6ff5db4eb06725e2ea95b33fb149347a5c05697b3fd5c7bf",
+  "bytes": 119057532,
+  "licence": "MIT (code and weights)",
+  "runner": "native",
+  "input_cutoff_hz": 6000,
+  "spec": {
+   "arch": "ap-bwe",
+   "sample_rate": 48000
+  },
+  "hidden": true
+ },
+ {
+  "id": "ap-bwe-24k",
+  "name": "AP-BWE (speech, from 12 kHz)",
+  "category": "Enhance",
+  "sdr": null,
+  "sdr_note": "",
+  "target_name": "Widened",
+  "rest_name": "",
+  "stems": [
+   {
+    "name": "Widened",
+    "sdr": 0
+   }
+  ],
+  "author": "Ye-Xin Lu, Yang Ai, Hui-Peng Du, Zhen-Hua Ling (USTC); weights mirrored by rsxdalv",
+  "page": "https://github.com/yxlu-0102/AP-BWE",
+  "url": "https://huggingface.co/rsxdalv/AP-BWE/resolve/main/weights/24kto48k/g_24kto48k.safetensors",
+  "sha256": "09af95615d751ccc4c6287de5207e175e079227f97dba872eac074b26ca562bf",
+  "bytes": 119057532,
+  "licence": "MIT (code and weights)",
+  "runner": "native",
+  "input_cutoff_hz": 12000,
+  "spec": {
+   "arch": "ap-bwe",
+   "sample_rate": 48000
+  },
+  "hidden": true
  }
 ]

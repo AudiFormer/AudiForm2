@@ -23,7 +23,37 @@
 | `clap-sys` 0.6 (Micah Johnston, Robbert van der Helm) | MIT or Apache-2.0 | Raw Rust bindings to the CLAP headers, as a crate dependency of `crates/af2-vst3` and of the test plug-in `crates/af2-clap-testplug` (tests only, never shipped) |
 | `windows-sys` (Microsoft) | MIT or Apache-2.0 | Loading plug-in libraries and their windows (`crates/af2-vst3/src/host`), as a crate dependency |
 | `libloading` (Simonas Kazlauskas) | ISC | Loading native (Rust) plug-in libraries (`crates/af2-native`), as a crate dependency; already in the tree through wgpu |
+| DeepFilterNet 3 (Hendrik Schröter, https://github.com/Rikorose/DeepFilterNet), its built-in model, and `tract` (Sonos) | MIT or Apache-2.0 (code and model weights) | Voice Clean-up (AI) (`crates/af2-dsp/src/voice.rs`), through the `deep_filter` crate (v0.5.6) as a Cargo dependency; the model file is built into the program. Its notice follows below |
+| `burn` (Tracel AI and contributors) with `cubecl` and `wgpu` | MIT or Apache-2.0 | Running the AI enhancement models on the graphics card (`crates/af2-enhance/src/gpu.rs`, `audiosr.rs`), as crate dependencies |
+| `candle-core` and `candle-nn` (Hugging Face) and `gemm` (Sarah Quiñones El Kazdadi) | MIT or Apache-2.0 / MIT | Reading model weights and the matrix products of the AI enhancement models (`crates/af2-enhance`), as crate dependencies |
+| Apollo (Kai Li and Yi Luo, https://github.com/JusperLee/Apollo) | CC BY-SA 4.0 | Music restoration in Audio Separation's Enhance tab (`crates/af2-enhance/src/apollo.rs`), written for AudiForm 2 from the paper and the published model layout. The weights are not shipped: they are downloaded from the authors' page when first used |
+| AudioSR (Haohe Liu, Ke Chen, Qiao Tian, Wenwu Wang, Mark D. Plumbley, https://github.com/haoheliu/versatile_audio_super_resolution) | MIT (code); Apache-2.0 (the basic weights) | Super-resolution of any sound to 48 kHz in the Enhance tab (`crates/af2-enhance/src/audiosr.rs`, on the graphics card through Burn), written for AudiForm 2 from the paper and the published model layout; its mel filterbank follows librosa's (ISC). The weights are not shipped: they are downloaded from the authors' Hugging Face page when first used |
+| AP-BWE (Ye-Xin Lu, Yang Ai, Hui-Peng Du, Zhen-Hua Ling, https://github.com/yxlu-0102/AP-BWE) | MIT (code and weights) | Speech bandwidth extension in the Enhance tab (`crates/af2-enhance/src/apbwe.rs`), written for AudiForm 2 from the paper and the published model layout. The weights are not shipped: they are downloaded from a mirror of the authors' files when first used |
 | `wgpu`'s DirectX 12 backend, with its `d3d12` and `range-alloc` crates (the wgpu authors, gfx-rs) | MIT or Apache-2.0 | Drawing the window with DirectX 12 on Windows when Vulkan can't start (`app/src/main.rs`), as crate dependencies; wgpu itself was already in the tree through eframe |
+
+### DeepFilterNet's notice
+
+```
+The MIT License (MIT)
+Copyright (c) 2021 Hendrik Schröter
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
 
 ### NeuralAmpModelerCore's notice
 

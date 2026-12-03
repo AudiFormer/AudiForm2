@@ -73,10 +73,73 @@ pub struct Model {
     pub bytes: u64,
     #[serde(default)]
     pub licence: String,
+    /// Super-resolution models: the input cutoffs they can work from
+    /// (where the recording's sound stops; they rebuild what is above).
+    /// AudiForm 2 measures it or takes the user's, and sends it in the
+    /// job as `spec.input_cutoff_hz`.
+    #[serde(default)]
+    pub cutoff: Option<CutoffRange>,
+    /// "native": AudiForm 2 runs it itself (`af2-enhance`, kind
+    /// `spec.arch`); otherwise the separation engine does.
+    #[serde(default)]
+    pub runner: String,
+    /// Not listed: one of another entry's [`Model::variants`].
+    #[serde(default)]
+    pub hidden: bool,
+    /// Versions of this model trained for other input cutoffs (their ids;
+    /// see [`pick_variant`]).
+    #[serde(default)]
+    pub variants: Vec<String>,
+    /// The cutoff this file was trained to rebuild from, in Hz.
+    #[serde(default)]
+    pub input_cutoff_hz: Option<f32>,
+    /// Diffusion models: the step counts offered (fewer is faster, more a
+    /// little finer); the middle one is the usual. Sent as `spec.steps`.
+    #[serde(default)]
+    pub steps: Vec<u32>,
     pub spec: Value,
 }
 
+/// The input cutoffs a model takes, in Hz.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct CutoffRange {
+    pub min_hz: f32,
+    pub max_hz: f32,
+}
+
+impl CutoffRange {
+    pub fn clamp(&self, hz: f32) -> f32 {
+        hz.clamp(self.min_hz, self.max_hz)
+    }
+}
+
+/// The version of `m` to run for a recording whose sound stops at
+/// `cutoff` Hz: the one trained for the highest cutoff not above it (so
+/// it rebuilds everything missing), or the lowest when it is below them
+/// all. `m` itself when it has no versions or nothing is known.
+pub fn pick_variant(catalog: &[Model], m: &Model, cutoff: Option<f32>) -> Model {
+    let Some(hz) = cutoff else { return m.clone() };
+    let mut all: Vec<&Model> = std::iter::once(m)
+        .chain(m.variants.iter().filter_map(|id| catalog.iter().find(|x| &x.id == id)))
+        .filter(|x| x.input_cutoff_hz.is_some())
+        .collect();
+    if all.is_empty() {
+        return m.clone();
+    }
+    all.sort_by(|a, b| a.input_cutoff_hz.partial_cmp(&b.input_cutoff_hz).unwrap());
+    let best = all
+        .iter()
+        .rev()
+        .find(|x| x.input_cutoff_hz.unwrap() <= hz * 1.02)
+        .unwrap_or(&all[0]);
+    (*best).clone()
+}
+
 impl Model {
+    pub fn native(&self) -> bool {
+        self.runner == "native"
+    }
+
     /// Names of the results, in output order.
     pub fn output_names(&self) -> Vec<String> {
         if self.stems.is_empty() {
@@ -84,6 +147,27 @@ impl Model {
         } else {
             self.stems.iter().map(|s| s.name.clone()).collect()
         }
+    }
+
+    /// This model with the input cutoff `hz` in its job (models without a
+    /// cutoff setting are left as they are). The value is kept to what
+    /// the model takes.
+    pub fn with_cutoff(&self, hz: Option<f32>) -> Model {
+        let mut m = self.clone();
+        if let (Some(r), Some(hz)) = (self.cutoff, hz) {
+            m.spec["input_cutoff_hz"] = json!(r.clamp(hz).round());
+        }
+        m
+    }
+
+    /// This model with `steps` diffusion steps in its job (one of those it
+    /// offers; others are left as they are).
+    pub fn with_steps(&self, steps: Option<u32>) -> Model {
+        let mut m = self.clone();
+        if let Some(n) = steps.filter(|n| self.steps.contains(n)) {
+            m.spec["steps"] = json!(n);
+        }
+        m
     }
 
     pub fn sample_rate(&self) -> u32 {
@@ -464,12 +548,15 @@ fn run(
     p: &Shared,
     channels: &Channels,
 ) -> Result<Vec<(String, PathBuf)>, String> {
-    let engine = dirs
-        .engine()
-        .ok_or("The separation engine is not installed. Use Download Engine first.")?;
     let ckpt = dirs
         .model(m)
         .ok_or_else(|| format!("{} is not downloaded yet.", m.name))?;
+    if m.native() {
+        return run_native(m, &ckpt, source, name, out_dir, gpu, cancel, p, channels);
+    }
+    let engine = dirs
+        .engine()
+        .ok_or("The separation engine is not installed. Use Download Engine first.")?;
     let groups =
         multichannel::channel_groups(source.num_channels(), channels.mask, &channels.enabled);
     if groups.is_empty() {
@@ -535,6 +622,89 @@ fn run(
         outs.push((stem.clone(), dest));
     }
     Ok(outs)
+}
+
+/// A model AudiForm 2 runs itself: every channel switched on, one at a
+/// time, at the model's rate; the result keeps that rate (a
+/// super-resolution model's whole point is the higher one).
+#[allow(clippy::too_many_arguments)]
+fn run_native(
+    m: &Model,
+    ckpt: &Path,
+    source: &AudioBuffer,
+    name: &str,
+    out_dir: &Path,
+    gpu: bool,
+    cancel: &AtomicBool,
+    p: &Shared,
+    channels: &Channels,
+) -> Result<Vec<(String, PathBuf)>, String> {
+    set(p, |g| g.status = "Loading the model".into());
+    let arch = m.spec["arch"].as_str().unwrap_or_default();
+    let cutoff = m.spec["input_cutoff_hz"].as_f64().map(|v| v as f32);
+    let steps = m.spec["steps"].as_u64().map(|v| v as usize);
+    let model = af2_enhance::load(arch, ckpt, gpu, cutoff, steps)?;
+    let rate = model.rate();
+    let mut input = af2_dsp::resample::resample(source, rate);
+    // Trained on sound cut off at its input cutoff: cut it there too, so
+    // it rebuilds from where it learned to.
+    if let Some(hz) = m.input_cutoff_hz {
+        let low = (hz * 2.0).round() as u32;
+        if low < rate {
+            let frames = input.frames();
+            input = af2_dsp::resample::resample(&af2_dsp::resample::resample(&input, low), rate);
+            for c in &mut input.channels {
+                c.resize(frames, 0.0);
+            }
+        }
+    }
+    let on: Vec<usize> = (0..input.num_channels())
+        .filter(|&k| channels.enabled.get(k).copied().unwrap_or(true))
+        .collect();
+    if on.is_empty() {
+        return Err("No channels are switched on to enhance.".into());
+    }
+    let mut out = input.clone();
+    for (i, &k) in on.iter().enumerate() {
+        set(p, |g| {
+            g.status = "Enhancing".into();
+            g.notes = if on.len() > 1 {
+                vec![format!("Channel {} of {}", i + 1, on.len())]
+            } else {
+                Vec::new()
+            };
+        });
+        let n = on.len() as f32;
+        let r = model.run(&input.channels[k], &|f| {
+            set(p, |g| g.fraction = (i as f32 + f) / n);
+            !cancel.load(Ordering::Relaxed)
+        });
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Cancelled".into());
+        }
+        out.channels[k] = r?;
+    }
+    set(p, |g| {
+        g.status = "Writing results".into();
+        g.notes.clear();
+    });
+    std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
+    let stem = m.output_names().into_iter().next().unwrap_or_else(|| "Enhanced".into());
+    let dest = unique(out_dir, &format!("{name} ({stem})"));
+    if out.num_channels() > 2 {
+        let opts = af2_io::export::Options {
+            format: af2_io::export::SampleFormat::F32,
+            dither: false,
+            channel_mask: channels
+                .mask
+                .filter(|mk| mk.count_ones() as usize == out.num_channels()),
+            ..Default::default()
+        };
+        af2_io::export::export_buffer(&dest, &out, &opts, &Default::default())?;
+    } else {
+        af2_io::write_wav(&dest, &out, af2_io::WavFormat::Float32)?;
+    }
+    Ok(vec![(stem, dest)])
 }
 
 /// What one run of the model needs.
@@ -835,12 +1005,14 @@ pub fn size_text(bytes: u64) -> String {
 }
 
 /// The tabs of the model list, in order. Every catalog category is one.
-pub const TABS: [&str; 3] = ["Vocals", "Instruments", "Denoise"];
+pub const TABS: [&str; 4] = ["Vocals", "Instruments", "Denoise", "Enhance"];
 
 /// What a model gives, for the headings in the list.
 pub fn mode_label(m: &Model) -> &'static str {
     match m.category.as_str() {
         "Denoise" => "Clean and removed noise",
+        "Enhance" if m.cutoff.is_some() => "Rebuild the missing top end (super-resolution)",
+        "Enhance" => "Restore damaged or compressed sound",
         _ if m.stems.len() > 2 => "Six stems: vocals, drums, bass, guitar, piano, other",
         "Instruments" => "Single instrument and the rest",
         // Trained for a full instrumental and scored on it: a group of
@@ -877,6 +1049,10 @@ pub fn by_mode<'a>(
 /// "SDR 11.00 dB", or "SDR not published". A several-stem model lists
 /// each stem's score.
 pub fn sdr_text(m: &Model) -> String {
+    if m.native() {
+        // No separation score: say where it runs instead.
+        return "Runs inside AudiForm 2".into();
+    }
     if !m.stems.is_empty() {
         let parts: Vec<String> = m
             .stems
@@ -1032,6 +1208,125 @@ mod tests {
         assert_eq!(app_dir_in(&root), root.join(APP_DIR));
         assert!(root.join("Audiform27").is_dir());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_super_resolution_model_gets_its_cutoff_in_the_job() {
+        let entry = r#"[{"id": "sr", "name": "SR", "category": "Enhance", "sdr": null,
+            "target_name": "Restored", "rest_name": "", "stems": [{"name": "Restored", "sdr": 0}],
+            "cutoff": {"min_hz": 2000, "max_hz": 16000},
+            "spec": {"sample_rate": 48000}}]"#;
+        let m = &serde_json::from_str::<Vec<Model>>(entry).unwrap()[0];
+        let j = |hz| job(&m.with_cutoff(hz), Path::new("c"), Path::new("i"), &[PathBuf::from("o")], true, None);
+        assert_eq!(j(Some(11_025.4))["spec"]["input_cutoff_hz"], 11_025.0);
+        assert_eq!(j(Some(22_050.0))["spec"]["input_cutoff_hz"], 16_000.0, "kept to what it takes");
+        assert!(j(None)["spec"].get("input_cutoff_hz").is_none());
+        // A separation model has no such setting.
+        let dirs = Dirs { own: std::env::temp_dir().join("af2-none"), legacy: None };
+        let sep = catalog(&dirs).into_iter().find(|m| m.id == "bs-roformer-sw").unwrap();
+        assert!(sep.cutoff.is_none());
+        assert_eq!(sep.with_cutoff(Some(8000.0)), sep);
+    }
+
+    /// The enhancement models through the whole job, with their real
+    /// weights (large, not in the repository: set `AF2_ENHANCE_REF` to the
+    /// folder holding `apollo.bin` and `g_16kto48k.safetensors`).
+    #[test]
+    #[ignore]
+    fn enhancement_models_run_as_a_job() {
+        let Some(refdir) = std::env::var_os("AF2_ENHANCE_REF").map(PathBuf::from) else { return };
+        let own = std::env::temp_dir().join(format!("af2-enhance-job-{}", std::process::id()));
+        std::fs::create_dir_all(own.join("models")).unwrap();
+        std::fs::copy(refdir.join("apollo.bin"), own.join("models/apollo.ckpt")).unwrap();
+        std::fs::copy(refdir.join("g_16kto48k.safetensors"), own.join("models/ap-bwe.ckpt")).unwrap();
+        // 6 GB: linked, not copied.
+        let big = refdir.join("audiosr_basic.bin");
+        let with_audiosr = big.is_file() && std::fs::hard_link(&big, own.join("models/audiosr.ckpt")).is_ok();
+        let dirs = Dirs { own: own.clone(), legacy: None };
+        let c = catalog(&dirs);
+        // A voice-like buzz recorded at 16 kHz (nothing above 8 kHz), stereo.
+        let rate = 16_000;
+        let n = rate as usize * 2;
+        let ch: Vec<f32> = (0..n)
+            .map(|i| {
+                let t = i as f32 / rate as f32;
+                (0..30).map(|h| ((h + 1) as f32 * 2.0 * std::f32::consts::PI * 140.0 * t).sin() / (h + 1) as f32).sum::<f32>() * 0.1
+            })
+            .collect();
+        let src = Arc::new(AudioBuffer { rate, channels: vec![ch.clone(), ch] });
+        let mut runs = vec![("ap-bwe", Some(8_000.0)), ("apollo", None)];
+        if with_audiosr {
+            runs.push(("audiosr", Some(8_000.0)));
+        }
+        for (id, cutoff) in runs {
+            let m = pick_variant(&c, c.iter().find(|m| m.id == id).unwrap(), cutoff).with_cutoff(cutoff);
+            assert_eq!(m.id, id);
+            let out_dir = own.join("out");
+            let p = spawn_channels(
+                dirs.clone(), m.clone(), src.clone(), "voice".into(), out_dir.clone(), id == "audiosr", None,
+                Arc::new(AtomicBool::new(false)), Channels { mask: None, enabled: vec![true, true] },
+            );
+            let t = std::time::Instant::now();
+            loop {
+                let g = p.lock().unwrap();
+                if g.done {
+                    assert!(g.error.is_none(), "{id}: {:?}", g.error);
+                    let (stem, file) = &g.outputs[0];
+                    let b = af2_io::decode_file(file).unwrap();
+                    eprintln!("{id}: {stem} at {} Hz, {} frames, took {:?}", b.rate, b.frames(), t.elapsed());
+                    assert_eq!(b.rate, m.sample_rate());
+                    assert_eq!(b.num_channels(), 2);
+                    // The result has sound above the old 8 kHz top.
+                    let above = af2_dsp::bandwidth::cutoff(&b).unwrap_or(b.rate as f32 / 2.0);
+                    eprintln!("{id}: sound now reaches {above} Hz");
+                    if id != "apollo" {
+                        assert!(above > 12_000.0, "{id} rebuilt nothing above 8 kHz");
+                    }
+                    break;
+                }
+                drop(g);
+                assert!(t.elapsed().as_secs() < 300);
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+        let _ = std::fs::remove_dir_all(&own);
+    }
+
+    #[test]
+    fn audiosr_takes_its_steps_in_the_job() {
+        let dirs = Dirs { own: std::env::temp_dir().join("af2-none"), legacy: None };
+        let c = catalog(&dirs);
+        let m = c.iter().find(|m| m.id == "audiosr").unwrap();
+        assert_eq!(m.steps, vec![25, 50, 100]);
+        assert_eq!(m.with_steps(Some(25)).spec["steps"], 25);
+        assert!(m.with_steps(Some(7)).spec.get("steps").is_none(), "only what it offers");
+        assert!(m.with_steps(None).spec.get("steps").is_none());
+        assert!(c.iter().find(|m| m.id == "apollo").unwrap().steps.is_empty());
+    }
+
+    #[test]
+    fn the_ap_bwe_file_is_picked_by_where_the_sound_stops() {
+        let dirs = Dirs { own: std::env::temp_dir().join("af2-none"), legacy: None };
+        let c = catalog(&dirs);
+        let m = c.iter().find(|m| m.id == "ap-bwe").unwrap();
+        assert!(m.native() && !m.hidden && m.cutoff.is_some());
+        let pick = |hz| pick_variant(&c, m, hz).id;
+        assert_eq!(pick(None), "ap-bwe");
+        assert_eq!(pick(Some(3_400.0)), "ap-bwe-8k", "a phone call: the lowest there is");
+        assert_eq!(pick(Some(4_000.0)), "ap-bwe-8k");
+        assert_eq!(pick(Some(5_512.0)), "ap-bwe-8k");
+        assert_eq!(pick(Some(6_100.0)), "ap-bwe-12k");
+        assert_eq!(pick(Some(8_000.0)), "ap-bwe");
+        assert_eq!(pick(Some(11_025.0)), "ap-bwe");
+        assert_eq!(pick(Some(16_000.0)), "ap-bwe-24k");
+        // Every version is in the list, hidden, with its own file.
+        for id in &m.variants {
+            let v = c.iter().find(|x| &x.id == id).unwrap();
+            assert!(v.hidden && v.native() && v.sha256.len() == 64 && v.input_cutoff_hz.is_some());
+        }
+        let apollo = c.iter().find(|m| m.id == "apollo").unwrap();
+        assert_eq!(apollo.sample_rate(), 44_100);
+        assert_eq!(pick_variant(&c, apollo, Some(16_000.0)).id, "apollo");
     }
 
     #[test]

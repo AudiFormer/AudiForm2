@@ -145,7 +145,9 @@ fn builtin_category(e: Effect) -> Option<&'static str> {
         | E::DeEsser => "Amplitude and Compression",
         E::Echo => "Delay and Echo",
         E::ParametricEq | E::HighPass | E::LowPass | E::Notch => "Filter and EQ",
-        E::NoiseReduction | E::HumRemover | E::DcOffset => "Noise Reduction / Restoration",
+        E::NoiseReduction | E::VoiceCleanup | E::HumRemover | E::DcOffset => {
+            "Noise Reduction / Restoration"
+        }
         E::Reverb => "Reverb",
         E::StereoWidth => "Stereo Imagery",
         E::Speed => "Time and Pitch",

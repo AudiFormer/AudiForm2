@@ -8,6 +8,7 @@
 //! spectral noise reduction, and a phase-locked phase vocoder for time
 //! stretch and pitch shift (Laroche & Dolson).
 
+pub mod bandwidth;
 pub mod biquad;
 pub mod effects;
 pub mod fft;
@@ -23,6 +24,7 @@ pub mod resample;
 pub mod reverb;
 pub mod spectral_edit;
 pub mod stretch;
+pub mod voice;
 pub mod wide;
 
 pub use effects::{Effect, ParamSpec};

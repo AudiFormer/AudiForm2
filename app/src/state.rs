@@ -232,6 +232,25 @@ impl Doc {
     /// [`Doc::set_buffer`] for an edit of the channels that are on: the
     /// channels switched off keep their audio, and the history names the
     /// channels edited.
+    /// Puts `out`, an effect's result for `r`, into the file as one
+    /// undoable edit named `label` (on the channels switched on), with the
+    /// markers and the selection following a change of length.
+    pub fn land_effect(&mut self, label: &str, r: Range, out: AudioBuffer) {
+        let mut b = (*self.buf).clone();
+        let out = self.chans.fit_len(out, r.len());
+        let new_len = out.frames();
+        b.replace(r, &out);
+        let before = self.markers.clone();
+        self.markers_follow(r, new_len);
+        let moved = std::mem::replace(&mut self.markers, before);
+        self.set_buffer_on(label, b);
+        self.markers = moved;
+        if self.sel.is_some() {
+            let rate = self.buf.rate as f64;
+            self.sel = Some((r.start as f64 / rate, (r.start + new_len) as f64 / rate));
+        }
+    }
+
     pub fn set_buffer_on(&mut self, label: &str, buf: AudioBuffer) {
         let buf = self.chans.merge(&self.buf, buf);
         let label = format!("{label}{}", self.chans.edit_suffix());
@@ -589,6 +608,8 @@ pub struct State {
     /// The spectrogram's two colours (quiet, loud), blended around the
     /// colour wheel; None uses the theme's gradient.
     pub spec_colors: Option<[[u8; 3]; 2]>,
+    /// A slow built-in effect running in the background.
+    pub fx_job: Option<crate::fx_job::FxJob>,
     /// A spectral edit running in the background.
     pub spectral_job: Option<crate::spectral_select::SpecJob>,
     /// The spectral selection's sounds alone, for playback.
@@ -935,6 +956,7 @@ impl State {
             harmonics: crate::spectral_select::HARM_OFF,
             spec_split: 0.5,
             spec_colors: None,
+            fx_job: None,
             spectral_job: None,
             spec_play: None,
             sessions: crate::sessions::Sessions::load(),
@@ -2262,6 +2284,7 @@ impl State {
         let t1 = Instant::now();
         crate::separation::poll(self);
         crate::spectral_select::poll(self);
+        crate::fx_job::poll(self);
         self.prerender_poll();
         // While notes are dragged: a new mix a few times a second, not
         // every frame (the last one follows the moment the drag rests).
@@ -2581,11 +2604,16 @@ impl State {
         if self.doc().is_some() {
             self.last_effect = Some((e, vals.clone()));
         }
-        let fft = crate::spectral_select::edit_fft(self);
-        let Some(doc) = self.doc_mut() else {
+        if self.doc().is_none() {
             self.error(tr("Open a file in the Waveform editor first."));
             return;
-        };
+        }
+        if e.slow() {
+            crate::fx_job::start(self, e, vals);
+            return;
+        }
+        let fft = crate::spectral_select::edit_fft(self);
+        let Some(doc) = self.doc_mut() else { return };
         if doc.spectral_area().is_some() {
             // A spectral selection: the effect runs over its stretch of
             // time and only the sounds it covers take the result.
@@ -2604,20 +2632,8 @@ impl State {
         if r.is_empty() {
             return;
         }
-        let mut b = (*doc.buf).clone();
-        let seg = b.slice(r);
-        let out = doc.chans.fit_len(e.process(&seg, &vals), seg.frames());
-        let new_len = out.frames();
-        b.replace(r, &out);
-        let before = doc.markers.clone();
-        doc.markers_follow(r, new_len);
-        let moved = std::mem::replace(&mut doc.markers, before);
-        doc.set_buffer_on(e.name(), b);
-        doc.markers = moved;
-        if doc.sel.is_some() {
-            let rate = doc.buf.rate as f64;
-            doc.sel = Some((r.start as f64 / rate, (r.start + new_len) as f64 / rate));
-        }
+        let out = e.process(&doc.buf.slice(r), &vals);
+        doc.land_effect(e.name(), r, out);
     }
 
     pub fn edit_copy(&mut self) {

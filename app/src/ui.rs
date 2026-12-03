@@ -3044,6 +3044,9 @@ fn status(ui: &mut egui::Ui, st: &State) {
                     crate::sessions::reveal(p);
                 }
             }
+        } else if let Some((e, p)) = crate::fx_job::progress(st) {
+            ui.spinner();
+            ui.label(format!("{} {:.0}%", tr(e.name()), p * 100.0));
         } else if let Some(p) = crate::spectral_select::progress(st) {
             ui.spinner();
             ui.label(format!("Spectral edit {:.0}%", p * 100.0));
@@ -4007,6 +4010,7 @@ impl App {
             || !self.st.jobs.is_empty()
             || self.st.separation.job.is_some()
             || self.st.spectral_job.is_some()
+            || self.st.fx_job.is_some()
             || self.st.levels.active(&self.st.prefs.meters)
         {
             ctx.request_repaint();

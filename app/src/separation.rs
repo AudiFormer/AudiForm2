@@ -115,6 +115,12 @@ struct Prefs {
     model: Option<String>,
     gpu: bool,
     overlap: u32,
+    /// Super-resolution models' input cutoff, Hz; None measures each file.
+    #[serde(default)]
+    cutoff: Option<f32>,
+    /// Diffusion models' steps; None is the model's usual.
+    #[serde(default)]
+    steps: Option<u32>,
 }
 
 impl Default for Prefs {
@@ -124,6 +130,8 @@ impl Default for Prefs {
             model: None,
             gpu: true,
             overlap: 2,
+            cutoff: None,
+            steps: None,
         }
     }
 }
@@ -133,6 +141,12 @@ pub struct SeparationUi {
     model: Option<String>,
     gpu: bool,
     overlap: u32,
+    /// Super-resolution models' input cutoff, Hz; None measures each file.
+    cutoff: Option<f32>,
+    /// Diffusion models' steps; None is the model's usual.
+    steps: Option<u32>,
+    /// The current file's measured cutoff, by its id and version.
+    measured: Option<((crate::state::DocId, u64), Option<f32>)>,
     /// The running download, check or separation (the window keeps
     /// repainting while it is set).
     pub job: Option<Shared>,
@@ -170,6 +184,9 @@ impl SeparationUi {
             model: p.model,
             gpu: p.gpu,
             overlap: p.overlap.clamp(1, 8),
+            cutoff: p.cutoff,
+            steps: p.steps,
+            measured: None,
             job: None,
             job_title: String::new(),
             step: None,
@@ -190,6 +207,8 @@ impl SeparationUi {
             model: self.model.clone(),
             gpu: self.gpu,
             overlap: self.overlap,
+            cutoff: self.cutoff,
+            steps: self.steps,
         };
         let _ = std::fs::create_dir_all(data_dir());
         if let Ok(t) = serde_json::to_string_pretty(&p) {
@@ -480,9 +499,17 @@ fn start(st: &mut State, step: Step) {
                     req.model.name
                 )
             };
+            // Super-resolution: where the sound stops, the user's or measured.
+            let model = if req.model.cutoff.is_some() {
+                let hz = ui.cutoff.or_else(|| Some(measured_cutoff(&req.source.buf)));
+                req.model.with_cutoff(hz)
+            } else {
+                req.model.clone()
+            };
+            let model = model.with_steps(ui.steps);
             sep::spawn_channels(
                 dirs,
-                req.model.clone(),
+                model,
                 req.source.buf.clone(),
                 req.source.name.clone(),
                 req.source.out_dir.clone(),
@@ -635,12 +662,21 @@ fn add_tracks(st: &mut State, clips: &[ClipId], media: MediaId, outputs: &[(Stri
 /// Separate pressed: asks to download what is missing first.
 fn separate(st: &mut State, model: Model) {
     let Some(source) = source(st) else { return };
+    // A model trained in versions for different cutoffs: the one for this
+    // recording (the user's cutoff, or where its sound is measured to stop).
+    let model = if model.variants.is_empty() {
+        model
+    } else {
+        let hz = st.separation.cutoff.or_else(|| Some(measured_cutoff(&source.buf)));
+        let catalog = st.separation.catalog.clone().unwrap_or_default();
+        sep::pick_variant(&catalog, &model, hz)
+    };
     let req = Request {
         model: model.clone(),
         source,
         gpu: st.separation.gpu,
     };
-    let engine = st.sep_dirs.engine().is_none();
+    let engine = !model.native() && st.sep_dirs.engine().is_none();
     let missing_model = st.sep_dirs.model(&model).is_none();
     if engine && sep::engine_asset().is_none() {
         st.error(tr(
@@ -690,10 +726,10 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
     let tab = st.separation.tab.clone();
     let model = catalog
         .iter()
-        .filter(|m| m.category == tab)
+        .filter(|m| m.category == tab && !m.hidden)
         .find(|m| st.separation.model.as_deref() == Some(m.id.as_str()))
         .or_else(|| {
-            sep::by_mode(catalog.iter().filter(|m| m.category == tab))
+            sep::by_mode(catalog.iter().filter(|m| m.category == tab && !m.hidden))
                 .first()
                 .and_then(|g| g.1.first().copied())
         })
@@ -731,14 +767,18 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                 }
             } else {
                 let src = describe(st);
+                let native = model.as_ref().is_some_and(|m| m.native());
                 ui.label(match &src {
+                    Some(s) if native => tr!("Enhances {0}.", s.label),
                     Some(s) => tr!("Separates {0}.", s.label),
                     None => tr("Open a file in the Waveform editor, or select a clip or a file, to separate it.")
                         .into(),
                 });
                 ui.horizontal_wrapped(|ui| {
                     let b = egui::Button::new(
-                        RichText::new(tr("Separate")).strong().color(th.on_accent()),
+                        RichText::new(if native { tr("Enhance") } else { tr("Separate") })
+                            .strong()
+                            .color(th.on_accent()),
                     )
                     .fill(c(th.accent));
                     if ui
@@ -749,7 +789,11 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                             action = Some(Box::new(move |st| separate(st, m)));
                         }
                     }
-                    ui.label(dim(if st.separation.gpu {
+                    ui.label(dim(if native && st.separation.gpu {
+                        tr("Inside AudiForm 2, on the graphics card when it can be used (else the processor). A song takes from under a minute to a few minutes, by your computer.")
+                    } else if native {
+                        tr("Inside AudiForm 2, on the processor. Speed depends on your computer; a song can take a few minutes.")
+                    } else if st.separation.gpu {
                         tr("On the graphics card when it can be used. Runs on this computer; speed and results depend on your hardware.")
                     } else {
                         tr("On the processor. Runs on this computer; speed and results depend on your hardware.")
@@ -846,7 +890,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                 });
                 ui.separator();
 
-                for (mode, models) in sep::by_mode(catalog.iter().filter(|m| m.category == tab)) {
+                for (mode, models) in sep::by_mode(catalog.iter().filter(|m| m.category == tab && !m.hidden)) {
                     ui.label(RichText::new(mode).size(11.0).strong().color(c(th.text_dim)));
                     for m in models {
                         let copies = installed.get(&m.id).cloned().unwrap_or_default();
@@ -869,7 +913,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                                 );
                                 ui.label(dim(&sep::size_text(m.bytes)));
                                 if copies.is_empty() {
-                                    let can = !busy && sep::engine_asset().is_some();
+                                    let can = !busy && (m.native() || sep::engine_asset().is_some());
                                     if ui
                                         .add_enabled(can, egui::Button::new(tr("Download")).small())
                                         .clicked()
@@ -946,6 +990,8 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                         }
                         ui.label(dim(tr("Each moment is separated this many times in overlapping pieces and blended, which hides the seams between pieces. 2 is what the models were measured with.")));
                         ui.label(dim(tr("A graphics card is usually many times faster. If it cannot be used, AudiForm 2 offers the processor instead.")));
+                        cutoff_setting(ui, st);
+                        steps_setting(ui, st);
                     });
                 ui.add_space(4.0);
                 ui.label(dim(tr(CONSENT)));
@@ -956,6 +1002,112 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
         f(st);
     }
     dialogs(ui.ctx(), st);
+}
+
+/// How many diffusion steps, shown while a model offering a choice is
+/// picked: fewer is faster, more a little finer.
+fn steps_setting(ui: &mut egui::Ui, st: &mut State) {
+    let picked = st.separation.model.clone();
+    let offered = st
+        .separation
+        .catalog
+        .as_ref()
+        .and_then(|c| c.iter().find(|m| Some(&m.id) == picked.as_ref()))
+        .map(|m| m.steps.clone())
+        .unwrap_or_default();
+    if offered.len() < 2 {
+        return;
+    }
+    let th = st.theme.clone();
+    let dim = |t: &str| RichText::new(t).size(11.0).color(c(th.text_dim));
+    let usual = offered[offered.len() / 2];
+    let mut now = st.separation.steps.filter(|n| offered.contains(n)).unwrap_or(usual);
+    let name = |n: u32| -> String {
+        let kind = if n < usual {
+            tr("Fast")
+        } else if n > usual {
+            tr("Fine")
+        } else {
+            tr("Standard")
+        };
+        tr!("{0} ({1} steps)", kind, n)
+    };
+    ui.add_space(6.0);
+    egui::ComboBox::new("separation_steps", tr("Detail"))
+        .selected_text(name(now))
+        .show_ui(ui, |ui| {
+            for &n in &offered {
+                ui.selectable_value(&mut now, n, name(n));
+            }
+        });
+    let next = (now != usual).then_some(now);
+    if next != st.separation.steps {
+        st.separation.steps = next;
+        st.separation.save();
+    }
+    ui.label(dim(tr("How many times the model refines the sound. Fast takes half the time; Fine twice as long, a little cleaner.")));
+}
+
+/// Where `buf`'s sound stops: measured, or the top its sample rate allows
+/// when it reaches that.
+fn measured_cutoff(buf: &af2_core::AudioBuffer) -> f32 {
+    af2_dsp::bandwidth::cutoff(buf).unwrap_or(buf.rate as f32 / 2.0)
+}
+
+/// The input cutoff, shown while a super-resolution model is picked:
+/// Auto (measured on each file) or a frequency of the user's.
+fn cutoff_setting(ui: &mut egui::Ui, st: &mut State) {
+    let picked = st.separation.model.clone();
+    let range = st
+        .separation
+        .catalog
+        .as_ref()
+        .and_then(|c| c.iter().find(|m| Some(&m.id) == picked.as_ref()))
+        .and_then(|m| m.cutoff);
+    let Some(range) = range else { return };
+    let th = st.theme.clone();
+    let dim = |t: &str| RichText::new(t).size(11.0).color(c(th.text_dim));
+    ui.add_space(6.0);
+    ui.label(tr("Input cutoff"));
+    let mut auto = st.separation.cutoff.is_none();
+    let mut hz = st.separation.cutoff.unwrap_or(range.max_hz.min(16_000.0));
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut auto, tr("Auto"))
+            .on_hover_text(tr("Measure where each file's sound stops"));
+        if !auto {
+            let mut khz = hz / 1000.0;
+            ui.add(
+                egui::Slider::new(&mut khz, range.min_hz / 1000.0..=range.max_hz / 1000.0)
+                    .suffix(" kHz")
+                    .fixed_decimals(1),
+            );
+            hz = khz * 1000.0;
+        }
+    });
+    if auto {
+        if let Some(d) = st.doc() {
+            let key = (d.id, d.version);
+            let top = d.buf.rate as f32 / 2000.0;
+            if st.separation.measured.as_ref().map(|m| m.0) != Some(key) {
+                let m = af2_dsp::bandwidth::cutoff(&d.buf);
+                st.separation.measured = Some((key, m));
+            }
+            let text = match st.separation.measured.as_ref().and_then(|m| m.1) {
+                Some(c) => tr!("This file's sound stops at {0} kHz.", format!("{:.1}", c / 1000.0)),
+                None => tr!(
+                    "This file's sound reaches the top its sample rate allows ({0} kHz).",
+                    format!("{:.1}", top)
+                ),
+            };
+            ui.label(dim(&text));
+        }
+    }
+    let next = (!auto).then_some(range.clamp(hz));
+    if next != st.separation.cutoff {
+        st.separation.cutoff = next;
+        st.separation.save();
+    }
+    ui.label(dim(tr("Where the recording's sound stops: an MP3's low-pass, a phone call's top. The model rebuilds what is above it. Set it by hand when Auto guesses wrong, such as on a dull-sounding file.")));
 }
 
 fn overlap_text(o: u32) -> &'static str {
@@ -979,7 +1131,11 @@ fn hover(m: &Model) -> String {
         sep::size_text(m.bytes),
         tr!("By {0}.", m.author),
         m.licence,
-        tr!("Score: {0}. Higher is better.", m.sdr_note),
+        if m.sdr_note.is_empty() {
+            String::new()
+        } else {
+            tr!("Score: {0}. Higher is better.", m.sdr_note)
+        },
         m.page
     )
 }
@@ -1227,6 +1383,46 @@ mod tests {
         let mut s = Session::new("t", 48_000, 1);
         assert!(add_separated_tracks(&mut s, &[1], 99, &[]).is_empty());
         assert_eq!(s.tracks.len(), 1);
+    }
+
+    /// Runs `cutoff_setting` for one headless frame.
+    fn cutoff_row(st: &mut State) {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| cutoff_setting(ui, st));
+        });
+    }
+
+    #[test]
+    fn a_super_resolution_model_shows_the_input_cutoff_and_measures_the_file() {
+        let mut st = State::new();
+        // Noise recorded at 16 kHz (nothing above 8 kHz), opened at 48 kHz.
+        let mut seed = 3u32;
+        let n = 1 << 17;
+        let x: Vec<f32> = (0..n / 3)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5
+            })
+            .collect();
+        let up = af2_dsp::resample::resample(&af2_core::AudioBuffer { rate: 16_000, channels: vec![x] }, 48_000);
+        let id = st.add_doc("phone.wav".into(), None, up);
+        st.current = Some(id);
+        st.mode = Mode::Waveform;
+        let sr: Vec<Model> = serde_json::from_str(r#"[{"id": "sr", "name": "SR", "category": "Enhance",
+            "sdr": null, "target_name": "Restored", "rest_name": "",
+            "cutoff": {"min_hz": 2000, "max_hz": 16000}, "spec": {"sample_rate": 48000}}]"#).unwrap();
+        st.separation.catalog = Some(sr);
+        st.separation.cutoff = None;
+        // A separation model picked: no row, nothing measured.
+        st.separation.model = Some("bs-roformer-sw".into());
+        cutoff_row(&mut st);
+        assert!(st.separation.measured.is_none());
+        st.separation.model = Some("sr".into());
+        cutoff_row(&mut st);
+        let m = st.separation.measured.as_ref().and_then(|m| m.1).expect("measured");
+        // The resampler's slope fades out a little above 8 kHz.
+        assert!((7_500.0..9_000.0).contains(&m), "{m}");
     }
 
     #[test]

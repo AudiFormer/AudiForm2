@@ -1,0 +1,18 @@
+[package]
+name = "af2-enhance"
+description = "Audiform2 AI audio enhancement: super-resolution and restoration models run in Rust"
+version.workspace = true
+edition.workspace = true
+license = "GPL-3.0-or-later"
+authors.workspace = true
+
+[dependencies]
+af2-core.workspace = true
+af2-dsp.workspace = true
+candle-core = "0.11.1"
+candle-nn = "0.11.1"
+rustfft = "6.4"
+gemm = "0.19.0"
+rayon = "1.12"
+# The graphics card: Burn on wgpu (Vulkan, DirectX 12 or Metal), pure Rust.
+burn = { version = "0.22.1", default-features = false, features = ["std", "wgpu"] }
