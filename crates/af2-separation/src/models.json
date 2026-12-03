@@ -156,6 +156,43 @@
   }
  },
  {
+  "id": "duet-drypaintman",
+  "name": "Mel-Band Roformer Duet",
+  "category": "Vocals",
+  "sdr": 7.93,
+  "sdr_note": "Splits two voices singing together (a duet, or a lead and its double) into one file each. Give it vocals only: separate the vocals from the song first.",
+  "target_name": "Singer 1",
+  "rest_name": "Singer 2",
+  "stems": [
+   {
+    "name": "Singer 1",
+    "sdr": 0
+   },
+   {
+    "name": "Singer 2",
+    "sdr": 0
+   }
+  ],
+  "author": "Dry Paint Dealer Undr",
+  "page": "https://huggingface.co/noblebarkrr/mvsepless_resources/tree/main/mel_band_roformer",
+  "url": "https://huggingface.co/noblebarkrr/mvsepless_resources/resolve/main/mel_band_roformer/mbr_duet_drypaint.ckpt",
+  "sha256": "9ae8ae1a7d2fab0a7c405fee27ac8332702a31d689de58c9fb6f63b30410832b",
+  "bytes": 630204333,
+  "licence": "No licence is stated for the weights (shared by the author in the community; this is a mirror).",
+  "spec": {
+   "arch": "mel",
+   "num_bands": 60,
+   "sample_rate": 44100,
+   "n_fft": 2048,
+   "hop": 441,
+   "win": 2048,
+   "heads": 8,
+   "dim_head": 64,
+   "chunk_size": 352800,
+   "num_overlap": 2
+  }
+ },
+ {
   "id": "mel-denoise",
   "name": "Mel-Band Roformer Denoise",
   "category": "Denoise",
