@@ -3,3 +3,4 @@
 /test-builds
 /target-*/
 __pycache__/
+app/target/

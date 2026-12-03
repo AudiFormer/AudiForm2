@@ -1131,7 +1131,7 @@ fn hover(m: &Model) -> String {
         sep::size_text(m.bytes),
         tr!("By {0}.", m.author),
         m.licence,
-        if m.sdr_note.is_empty() {
+        if m.sdr_note.is_empty() || m.native() {
             String::new()
         } else {
             tr!("Score: {0}. Higher is better.", m.sdr_note)

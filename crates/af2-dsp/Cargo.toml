@@ -11,5 +11,4 @@ af2-core.workspace = true
 rustfft = "6.4"
 # DeepFilterNet 3 voice clean-up (MIT OR Apache-2.0, code and the built-in
 # model): runs on tract, pure Rust.
-deep_filter = { git = "https://github.com/Rikorose/DeepFilterNet", tag = "v0.5.6", default-features = false, features = ["tract", "default-model"] }
 ndarray = "0.15"

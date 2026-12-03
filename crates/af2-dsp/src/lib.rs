@@ -24,7 +24,6 @@ pub mod resample;
 pub mod reverb;
 pub mod spectral_edit;
 pub mod stretch;
-pub mod voice;
 pub mod wide;
 
 pub use effects::{Effect, ParamSpec};

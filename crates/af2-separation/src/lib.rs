@@ -41,6 +41,7 @@ pub const HOST_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 use audiform_separate_client as client;
 
+pub mod enhance_engine;
 pub mod multichannel;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -552,7 +553,7 @@ fn run(
         .model(m)
         .ok_or_else(|| format!("{} is not downloaded yet.", m.name))?;
     if m.native() {
-        return run_native(m, &ckpt, source, name, out_dir, gpu, cancel, p, channels);
+        return run_native(dirs, m, &ckpt, source, name, out_dir, gpu, cancel, p, channels);
     }
     let engine = dirs
         .engine()
@@ -629,6 +630,7 @@ fn run(
 /// super-resolution model's whole point is the higher one).
 #[allow(clippy::too_many_arguments)]
 fn run_native(
+    dirs: &Dirs,
     m: &Model,
     ckpt: &Path,
     source: &AudioBuffer,
@@ -639,12 +641,21 @@ fn run_native(
     p: &Shared,
     channels: &Channels,
 ) -> Result<Vec<(String, PathBuf)>, String> {
-    set(p, |g| g.status = "Loading the model".into());
+    let engine = enhance_engine::ensure(dirs, cancel, p)?;
+    set(p, |g| {
+        g.status = "Loading the model".into();
+        g.indeterminate = false;
+        g.fraction = 0.0;
+    });
     let arch = m.spec["arch"].as_str().unwrap_or_default();
-    let cutoff = m.spec["input_cutoff_hz"].as_f64().map(|v| v as f32);
-    let steps = m.spec["steps"].as_u64().map(|v| v as usize);
-    let model = af2_enhance::load(arch, ckpt, gpu, cutoff, steps)?;
-    let rate = model.rate();
+    let job = enhance_engine::Job {
+        arch,
+        weights: ckpt,
+        gpu,
+        cutoff_hz: m.spec["input_cutoff_hz"].as_f64().map(|v| v as f32),
+        steps: m.spec["steps"].as_u64().map(|v| v as usize),
+    };
+    let rate = m.sample_rate();
     let mut input = af2_dsp::resample::resample(source, rate);
     // Trained on sound cut off at its input cutoff: cut it there too, so
     // it rebuilds from where it learned to.
@@ -664,25 +675,42 @@ fn run_native(
     if on.is_empty() {
         return Err("No channels are switched on to enhance.".into());
     }
+    // A model that rebuilds each channel on its own gives the two sides of
+    // a stereo pair top ends that don't line up (it sounds phasey): such a
+    // model works on the middle and the side instead, then back to left
+    // and right.
+    let mid_side = m.spec["mid_side"].as_bool() == Some(true) && input.num_channels() == 2 && on == [0, 1];
+    if mid_side {
+        let (l, r) = (&input.channels[0], &input.channels[1]);
+        let mid: Vec<f32> = l.iter().zip(r).map(|(a, b)| (a + b) * 0.5).collect();
+        let side: Vec<f32> = l.iter().zip(r).map(|(a, b)| (a - b) * 0.5).collect();
+        input.channels = vec![mid, side];
+    }
     let mut out = input.clone();
-    for (i, &k) in on.iter().enumerate() {
-        set(p, |g| {
-            g.status = "Enhancing".into();
-            g.notes = if on.len() > 1 {
-                vec![format!("Channel {} of {}", i + 1, on.len())]
-            } else {
-                Vec::new()
-            };
-        });
-        let n = on.len() as f32;
-        let r = model.run(&input.channels[k], &|f| {
-            set(p, |g| g.fraction = (i as f32 + f) / n);
-            !cancel.load(Ordering::Relaxed)
-        });
-        if cancel.load(Ordering::Relaxed) {
-            return Err("Cancelled".into());
-        }
-        out.channels[k] = r?;
+    set(p, |g| {
+        g.status = "Enhancing".into();
+        g.notes = if mid_side {
+            vec!["Middle and side".into()]
+        } else if on.len() > 1 {
+            vec![format!("{} channels", on.len())]
+        } else {
+            Vec::new()
+        };
+    });
+    let parts: Vec<Vec<f32>> = on.iter().map(|&k| input.channels[k].clone()).collect();
+    let work = std::env::temp_dir().join("audiform2-enhance");
+    let done = enhance_engine::run(&engine, &job, &parts, &work, cancel, &|f| set(p, |g| g.fraction = f));
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Cancelled".into());
+    }
+    for (&k, c) in on.iter().zip(done?) {
+        out.channels[k] = c;
+    }
+    if mid_side {
+        let (mid, side) = (&out.channels[0], &out.channels[1]);
+        let l: Vec<f32> = mid.iter().zip(side).map(|(a, b)| a + b).collect();
+        let r: Vec<f32> = mid.iter().zip(side).map(|(a, b)| a - b).collect();
+        out.channels = vec![l, r];
     }
     set(p, |g| {
         g.status = "Writing results".into();
@@ -823,6 +851,7 @@ fn with_engine<T>(
 /// Frees the loaded model's memory (after a while idle); the engine keeps
 /// running for the next Separate.
 pub fn unload_engine_model() {
+    enhance_engine::stop();
     if let Ok(mut g) = ENGINE.lock() {
         if let Some(e) = g.as_mut() {
             if e.loaded().is_some() {
@@ -837,6 +866,7 @@ pub fn stop_engine() {
     if let Ok(mut g) = ENGINE.lock() {
         *g = None;
     }
+    enhance_engine::stop();
 }
 
 fn unique(dir: &Path, stem: &str) -> PathBuf {
@@ -1050,7 +1080,10 @@ pub fn by_mode<'a>(
 /// each stem's score.
 pub fn sdr_text(m: &Model) -> String {
     if m.native() {
-        // No separation score: say where it runs instead.
+        // No separation score: what it is for (its note), or where it runs.
+        if !m.sdr_note.is_empty() {
+            return m.sdr_note.clone();
+        }
         return "Runs inside AudiForm 2".into();
     }
     if !m.stems.is_empty() {
@@ -1230,7 +1263,9 @@ mod tests {
 
     /// The enhancement models through the whole job, with their real
     /// weights (large, not in the repository: set `AF2_ENHANCE_REF` to the
-    /// folder holding `apollo.bin` and `g_16kto48k.safetensors`).
+    /// folder holding `apollo.bin`, `apollo_uni.ckpt` and
+    /// `g_16kto48k.safetensors`), in the engine program
+    /// (`AF2_ENHANCE_ENGINE`, else one beside the test).
     #[test]
     #[ignore]
     fn enhancement_models_run_as_a_job() {
@@ -1239,6 +1274,7 @@ mod tests {
         std::fs::create_dir_all(own.join("models")).unwrap();
         std::fs::copy(refdir.join("apollo.bin"), own.join("models/apollo.ckpt")).unwrap();
         std::fs::copy(refdir.join("g_16kto48k.safetensors"), own.join("models/ap-bwe.ckpt")).unwrap();
+        std::fs::copy(refdir.join("apollo_uni.ckpt"), own.join("models/apollo-uni.ckpt")).unwrap();
         // 6 GB: linked, not copied.
         let big = refdir.join("audiosr_basic.bin");
         let with_audiosr = big.is_file() && std::fs::hard_link(&big, own.join("models/audiosr.ckpt")).is_ok();
@@ -1254,8 +1290,8 @@ mod tests {
             })
             .collect();
         let src = Arc::new(AudioBuffer { rate, channels: vec![ch.clone(), ch] });
-        let mut runs = vec![("ap-bwe", Some(8_000.0)), ("apollo", None)];
-        if with_audiosr {
+        let mut runs = vec![("ap-bwe", Some(8_000.0)), ("apollo", None), ("apollo-uni", None)];
+        if with_audiosr && std::env::var_os("AF2_SKIP_AUDIOSR").is_none() {
             runs.push(("audiosr", Some(8_000.0)));
         }
         for (id, cutoff) in runs {
@@ -1279,7 +1315,7 @@ mod tests {
                     // The result has sound above the old 8 kHz top.
                     let above = af2_dsp::bandwidth::cutoff(&b).unwrap_or(b.rate as f32 / 2.0);
                     eprintln!("{id}: sound now reaches {above} Hz");
-                    if id != "apollo" {
+                    if !id.starts_with("apollo") {
                         assert!(above > 12_000.0, "{id} rebuilt nothing above 8 kHz");
                     }
                     break;
@@ -1289,6 +1325,33 @@ mod tests {
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
         }
+        // Cancelled partway: stops at once, and the next job still runs.
+        let m = c.iter().find(|m| m.id == "apollo-uni").unwrap().clone();
+        let long = Arc::new(AudioBuffer { rate: 44_100, channels: vec![vec![0.1; 44_100 * 120]] });
+        let cancel = Arc::new(AtomicBool::new(false));
+        let p = spawn_channels(
+            dirs.clone(), m.clone(), long, "long".into(), own.join("out"), false, None,
+            cancel.clone(), Channels { mask: None, enabled: vec![true] },
+        );
+        while p.lock().unwrap().status != "Enhancing" {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let t = std::time::Instant::now();
+        cancel.store(true, Ordering::Relaxed);
+        while !p.lock().unwrap().done {
+            assert!(t.elapsed().as_secs() < 5, "cancel is prompt");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        eprintln!("cancelled in {:?}: {:?}", t.elapsed(), p.lock().unwrap().error);
+        let p = spawn_channels(
+            dirs.clone(), m, src.clone(), "again".into(), own.join("out"), false, None,
+            Arc::new(AtomicBool::new(false)), Channels { mask: None, enabled: vec![true, true] },
+        );
+        while !p.lock().unwrap().done {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(p.lock().unwrap().error.is_none(), "{:?}", p.lock().unwrap().error);
         let _ = std::fs::remove_dir_all(&own);
     }
 

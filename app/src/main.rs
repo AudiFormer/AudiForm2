@@ -97,7 +97,6 @@ mod space;
 mod space_export;
 mod spatialize_ui;
 mod spectral_select;
-mod fx_job;
 mod splash;
 mod state;
 mod sun;

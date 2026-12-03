@@ -1861,8 +1861,17 @@ fn menus(app: &mut App, ui: &mut egui::Ui) {
             cmd_item(ui, km, Cmd::About, "About AudiForm 2", true, &mut cmd);
         });
         // The community, a click away on the top row.
+        // Discord's own colour, so it doesn't pass for one more menu.
+        let discord = egui::Button::new(
+            egui::RichText::new(tr("Discord"))
+                .color(egui::Color32::WHITE)
+                .strong(),
+        )
+        .fill(egui::Color32::from_rgb(88, 101, 242))
+        .rounding(10.0);
+        ui.add_space(6.0);
         if ui
-            .button(tr("Discord"))
+            .add(discord)
             .on_hover_text(tr("AudiForm's Discord server: help, ideas and news"))
             .clicked()
         {
@@ -3063,9 +3072,6 @@ fn status(ui: &mut egui::Ui, st: &State) {
                     crate::sessions::reveal(p);
                 }
             }
-        } else if let Some((e, p)) = crate::fx_job::progress(st) {
-            ui.spinner();
-            ui.label(format!("{} {:.0}%", tr(e.name()), p * 100.0));
         } else if let Some(p) = crate::spectral_select::progress(st) {
             ui.spinner();
             ui.label(format!("Spectral edit {:.0}%", p * 100.0));
@@ -4029,7 +4035,6 @@ impl App {
             || !self.st.jobs.is_empty()
             || self.st.separation.job.is_some()
             || self.st.spectral_job.is_some()
-            || self.st.fx_job.is_some()
             || self.st.levels.active(&self.st.prefs.meters)
         {
             ctx.request_repaint();

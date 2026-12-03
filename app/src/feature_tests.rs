@@ -231,29 +231,6 @@ mod wave {
     }
 
     #[test]
-    fn the_ai_voice_clean_up_runs_in_the_background_and_lands_as_one_edit() {
-        let (mut st, _) = wave_state(ramp(48_000, 2, 48_000));
-        let orig = (*doc(&st).buf).clone();
-        st.doc_mut().unwrap().sel = Some((0.25, 0.75));
-        st.apply_effect(Effect::VoiceCleanup);
-        assert!(st.fx_job.is_some(), "it runs in the background");
-        assert_eq!(&*doc(&st).buf, &orig, "nothing changes until it is done");
-        let t = std::time::Instant::now();
-        while st.fx_job.is_some() {
-            assert!(t.elapsed().as_secs() < 60, "it finishes");
-            std::thread::sleep(std::time::Duration::from_millis(20));
-            crate::fx_job::poll(&mut st);
-        }
-        let now = &doc(&st).buf;
-        assert_eq!(now.frames(), orig.frames());
-        assert_eq!(now.channels[0][..12_000], orig.channels[0][..12_000], "outside the selection kept");
-        assert_ne!(now.channels[0][12_000..36_000], orig.channels[0][12_000..36_000]);
-        assert_eq!(doc(&st).history.undo_label(), Some("Voice Clean-up (AI)"));
-        st.undo();
-        assert_eq!(&*doc(&st).buf, &orig);
-    }
-
-    #[test]
     fn a_new_edit_after_undo_drops_the_redo() {
         let (mut st, _) = wave_state(ramp(8_000, 1, 8_000));
         st.apply_effect(Effect::Invert);

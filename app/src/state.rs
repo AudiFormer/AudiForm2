@@ -608,8 +608,6 @@ pub struct State {
     /// The spectrogram's two colours (quiet, loud), blended around the
     /// colour wheel; None uses the theme's gradient.
     pub spec_colors: Option<[[u8; 3]; 2]>,
-    /// A slow built-in effect running in the background.
-    pub fx_job: Option<crate::fx_job::FxJob>,
     /// A spectral edit running in the background.
     pub spectral_job: Option<crate::spectral_select::SpecJob>,
     /// The spectral selection's sounds alone, for playback.
@@ -956,7 +954,6 @@ impl State {
             harmonics: crate::spectral_select::HARM_OFF,
             spec_split: 0.5,
             spec_colors: None,
-            fx_job: None,
             spectral_job: None,
             spec_play: None,
             sessions: crate::sessions::Sessions::load(),
@@ -2284,7 +2281,6 @@ impl State {
         let t1 = Instant::now();
         crate::separation::poll(self);
         crate::spectral_select::poll(self);
-        crate::fx_job::poll(self);
         self.prerender_poll();
         // While notes are dragged: a new mix a few times a second, not
         // every frame (the last one follows the moment the drag rests).
@@ -2606,10 +2602,6 @@ impl State {
         }
         if self.doc().is_none() {
             self.error(tr("Open a file in the Waveform editor first."));
-            return;
-        }
-        if e.slow() {
-            crate::fx_job::start(self, e, vals);
             return;
         }
         let fft = crate::spectral_select::edit_fft(self);

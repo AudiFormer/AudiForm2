@@ -6,7 +6,14 @@ edition.workspace = true
 license = "GPL-3.0-or-later"
 authors.workspace = true
 
+# The engine program AudiForm 2 starts for its Enhance models.
+[[bin]]
+name = "audiform2-enhance"
+path = "src/main.rs"
+
 [dependencies]
+serde.workspace = true
+serde_json.workspace = true
 af2-core.workspace = true
 af2-dsp.workspace = true
 candle-core = "0.11.1"

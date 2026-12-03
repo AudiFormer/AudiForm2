@@ -147,9 +147,7 @@ pub use burn::tensor::activation::sigmoid;
 pub mod apollo {
     use super::*;
 
-    const DIM: usize = 256;
     const HEADS: usize = 8;
-    const HEAD: usize = DIM / HEADS;
     const EPS: f32 = 1e-5;
 
     pub struct Roformer {
@@ -192,18 +190,19 @@ pub mod apollo {
     impl Roformer {
         /// `x` is (T, bands, C).
         fn forward(&self, x: Tensor<3>) -> Tensor<3> {
-            let [t, l, _] = x.dims();
+            let [t, l, dim] = x.dims();
+            let head = dim / HEADS;
             let w = self.qkv.run(rms(x.clone(), &self.norm, EPS)); // T, L, 3C
-            let w = w.reshape([t, l, HEADS, HEAD * 3]).swap_dims(1, 2); // T, H, L, 3n
-            let q = rope(w.clone().narrow(3, 0, HEAD), &self.cos, &self.sin);
-            let k = rope(w.clone().narrow(3, HEAD, HEAD), &self.cos, &self.sin);
-            let v = w.narrow(3, 2 * HEAD, HEAD);
-            let att = softmax(q.matmul(k.swap_dims(2, 3)) / (HEAD as f32).sqrt(), 3);
-            let a = att.matmul(v).swap_dims(1, 2).reshape([t, l, DIM]);
+            let w = w.reshape([t, l, HEADS, head * 3]).swap_dims(1, 2); // T, H, L, 3n
+            let q = rope(w.clone().narrow(3, 0, head), &self.cos, &self.sin);
+            let k = rope(w.clone().narrow(3, head, head), &self.cos, &self.sin);
+            let v = w.narrow(3, 2 * head, head);
+            let att = softmax(q.matmul(k.swap_dims(2, 3)) / (head as f32).sqrt(), 3);
+            let a = att.matmul(v).swap_dims(1, 2).reshape([t, l, dim]);
             let out = self.out.run(a) + x;
             let m = silu(self.mlp.run(rms(out.clone(), &self.mlp_norm, EPS)));
-            let gate = m.clone().narrow(2, 0, DIM * 4);
-            let z = m.narrow(2, DIM * 4, DIM * 4);
+            let gate = m.clone().narrow(2, 0, dim * 4);
+            let z = m.narrow(2, dim * 4, dim * 4);
             out.clone() + self.mlp_out.run(silu(gate) * z)
         }
     }

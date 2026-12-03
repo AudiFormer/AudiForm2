@@ -27,9 +27,9 @@ use crate::stft::{Spec, Stft};
 pub const RATE: u32 = 44_100;
 const WIN: usize = 882;
 const HOP: usize = 441;
-const DIM: usize = 256;
+/// Attention heads; the feature width (256 in the original, 384 in the
+/// universal model) is read from the weights.
 const HEADS: usize = 8;
-const HEAD: usize = DIM / HEADS;
 const LAYERS: usize = 6;
 const BANDS: usize = 80;
 /// The network reaches 54 frames each way along time.
@@ -80,6 +80,7 @@ impl Lin {
 }
 
 struct Roformer {
+    dim: usize,
     cos: Vec<f32>,
     sin: Vec<f32>,
     norm: Vec<f32>,
@@ -91,6 +92,7 @@ struct Roformer {
 }
 
 struct ConvBlock {
+    dim: usize,
     dw: Vec<f32>,
     dw_b: Vec<f32>,
     norm: Vec<f32>,
@@ -104,6 +106,8 @@ struct Layer {
 }
 
 pub struct Apollo {
+    /// The feature width.
+    dim: usize,
     widths: Vec<usize>,
     inp: Vec<(Vec<f32>, Lin)>,
     layers: Vec<Layer>,
@@ -118,37 +122,38 @@ const GPU_CHUNK: usize = 1500;
 impl Roformer {
     /// `x` is (frames, bands, C), in place.
     fn forward(&self, x: &mut Vec<f32>, frames: usize) {
+        let (dim, head) = (self.dim, self.dim / HEADS);
         let rows = frames * BANDS;
         let mut h = x.clone();
-        kern::rms_norm(&mut h, DIM, &self.norm, NORM_EPS);
-        let qkv = self.qkv.run(&h, rows); // rows x 768: per head q, k, v
-        let mut att = vec![0.0f32; rows * DIM];
-        let scale = 1.0 / (HEAD as f32).sqrt();
-        att.par_chunks_mut(BANDS * DIM).enumerate().for_each(|(f, o)| {
-            let base = &qkv[f * BANDS * DIM * 3..(f + 1) * BANDS * DIM * 3];
-            let mut q = vec![0.0f32; BANDS * HEAD];
-            let mut k = vec![0.0f32; BANDS * HEAD];
-            let mut v = vec![0.0f32; BANDS * HEAD];
+        kern::rms_norm(&mut h, dim, &self.norm, NORM_EPS);
+        let qkv = self.qkv.run(&h, rows); // rows x 3C: per head q, k, v
+        let mut att = vec![0.0f32; rows * dim];
+        let scale = 1.0 / (head as f32).sqrt();
+        att.par_chunks_mut(BANDS * dim).enumerate().for_each(|(f, o)| {
+            let base = &qkv[f * BANDS * dim * 3..(f + 1) * BANDS * dim * 3];
+            let mut q = vec![0.0f32; BANDS * head];
+            let mut k = vec![0.0f32; BANDS * head];
+            let mut v = vec![0.0f32; BANDS * head];
             let mut p = vec![0.0f32; BANDS];
             for hd in 0..HEADS {
                 for l in 0..BANDS {
-                    let src = &base[l * DIM * 3 + hd * HEAD * 3..l * DIM * 3 + (hd + 1) * HEAD * 3];
-                    for d in (0..HEAD).step_by(2) {
-                        let (c, s) = (self.cos[l * HEAD + d], self.sin[l * HEAD + d]);
+                    let src = &base[l * dim * 3 + hd * head * 3..l * dim * 3 + (hd + 1) * head * 3];
+                    for d in (0..head).step_by(2) {
+                        let (c, s) = (self.cos[l * head + d], self.sin[l * head + d]);
                         let (q0, q1) = (src[d], src[d + 1]);
-                        q[l * HEAD + d] = q0 * c - q1 * s;
-                        q[l * HEAD + d + 1] = q1 * c + q0 * s;
-                        let (k0, k1) = (src[HEAD + d], src[HEAD + d + 1]);
-                        k[l * HEAD + d] = k0 * c - k1 * s;
-                        k[l * HEAD + d + 1] = k1 * c + k0 * s;
+                        q[l * head + d] = q0 * c - q1 * s;
+                        q[l * head + d + 1] = q1 * c + q0 * s;
+                        let (k0, k1) = (src[head + d], src[head + d + 1]);
+                        k[l * head + d] = k0 * c - k1 * s;
+                        k[l * head + d + 1] = k1 * c + k0 * s;
                     }
-                    v[l * HEAD..(l + 1) * HEAD].copy_from_slice(&src[2 * HEAD..3 * HEAD]);
+                    v[l * head..(l + 1) * head].copy_from_slice(&src[2 * head..3 * head]);
                 }
                 for l in 0..BANDS {
-                    let ql = &q[l * HEAD..(l + 1) * HEAD];
+                    let ql = &q[l * head..(l + 1) * head];
                     let mut top = f32::MIN;
                     for m in 0..BANDS {
-                        let km = &k[m * HEAD..(m + 1) * HEAD];
+                        let km = &k[m * head..(m + 1) * head];
                         let s = ql.iter().zip(km).map(|(a, b)| a * b).sum::<f32>() * scale;
                         p[m] = s;
                         top = top.max(s);
@@ -158,11 +163,11 @@ impl Roformer {
                         *e = (*e - top).exp();
                         sum += *e;
                     }
-                    let dst = &mut o[l * DIM + hd * HEAD..l * DIM + (hd + 1) * HEAD];
+                    let dst = &mut o[l * dim + hd * head..l * dim + (hd + 1) * head];
                     dst.fill(0.0);
                     for m in 0..BANDS {
                         let w = p[m] / sum;
-                        for (d, vm) in dst.iter_mut().zip(&v[m * HEAD..(m + 1) * HEAD]) {
+                        for (d, vm) in dst.iter_mut().zip(&v[m * head..(m + 1) * head]) {
                             *d += w * vm;
                         }
                     }
@@ -172,9 +177,9 @@ impl Roformer {
         let o = self.out.run(&att, rows);
         kern::add(x, &o);
         let mut h = x.clone();
-        kern::rms_norm(&mut h, DIM, &self.mlp_norm, NORM_EPS);
-        let m = self.mlp.run(&h, rows); // rows x 2048
-        let half = DIM * 4;
+        kern::rms_norm(&mut h, dim, &self.mlp_norm, NORM_EPS);
+        let m = self.mlp.run(&h, rows); // rows x 8C
+        let half = dim * 4;
         let mut g = vec![0.0f32; rows * half];
         g.par_chunks_mut(half).zip(m.par_chunks(half * 2)).for_each(|(g, m)| {
             for j in 0..half {
@@ -190,9 +195,10 @@ impl Roformer {
 impl ConvBlock {
     /// `x` is (bands, frames, C), in place.
     fn forward(&self, x: &mut Vec<f32>, frames: usize) {
+        let dim = self.dim;
         let rows = BANDS * frames;
-        let mut y = kern::depthwise_time(x, BANDS, frames, DIM, &self.dw, 7, &self.dw_b);
-        kern::rms_norm(&mut y, DIM, &self.norm, NORM_EPS);
+        let mut y = kern::depthwise_time(x, BANDS, frames, dim, &self.dw, 7, &self.dw_b);
+        kern::rms_norm(&mut y, dim, &self.norm, NORM_EPS);
         let mut h = self.up.run(&y, rows);
         kern::silu_all(&mut h);
         let y = self.down.run(&h, rows);
@@ -213,13 +219,14 @@ impl Apollo {
     pub fn load_with(path: &std::path::Path, gpu: bool) -> Result<Apollo> {
         let t = Weights(crate::read_weights(path, Some("state_dict"))?);
         let widths = band_widths();
+        let dim = t.0.get("BN.0.1.bias").map(|b| b.elem_count()).unwrap_or(256);
         let inp = widths
             .iter()
             .enumerate()
             .map(|(i, &b)| {
                 Ok((
                     t.get(&format!("BN.{i}.0.weight"))?,
-                    Lin::load(&t, &format!("BN.{i}.1"), b * 2 + 1, DIM, true)?,
+                    Lin::load(&t, &format!("BN.{i}.1"), b * 2 + 1, dim, true)?,
                 ))
             })
             .collect::<Result<_>>()?;
@@ -229,24 +236,26 @@ impl Apollo {
                 let r = format!("{p}.band_net");
                 Ok(Layer {
                     band: Roformer {
+                        dim,
                         cos: t.get(&format!("{r}.cos_freq"))?,
                         sin: t.get(&format!("{r}.sin_freq"))?,
                         norm: t.get(&format!("{r}.input_norm.weight"))?,
-                        qkv: Lin::load(&t, &format!("{r}.weight"), DIM, DIM * 3, false)?,
-                        out: Lin::load(&t, &format!("{r}.output"), DIM, DIM, false)?,
+                        qkv: Lin::load(&t, &format!("{r}.weight"), dim, dim * 3, false)?,
+                        out: Lin::load(&t, &format!("{r}.output"), dim, dim, false)?,
                         mlp_norm: t.get(&format!("{r}.MLP.0.weight"))?,
-                        mlp: Lin::load(&t, &format!("{r}.MLP.1"), DIM, DIM * 8, false)?,
-                        mlp_out: Lin::load(&t, &format!("{r}.MLP_output"), DIM * 4, DIM, false)?,
+                        mlp: Lin::load(&t, &format!("{r}.MLP.1"), dim, dim * 8, false)?,
+                        mlp_out: Lin::load(&t, &format!("{r}.MLP_output"), dim * 4, dim, false)?,
                     },
                     seq: (0..3)
                         .map(|j| {
                             let c = format!("{p}.seq_net.blocks.{j}.conv");
                             Ok(ConvBlock {
+                                dim,
                                 dw: t.get(&format!("{c}.0.weight"))?,
                                 dw_b: t.get(&format!("{c}.0.bias"))?,
                                 norm: t.get(&format!("{c}.1.weight"))?,
-                                up: Lin::load(&t, &format!("{c}.2"), DIM, DIM * 4, true)?,
-                                down: Lin::load(&t, &format!("{c}.4"), DIM * 4, DIM, true)?,
+                                up: Lin::load(&t, &format!("{c}.2"), dim, dim * 4, true)?,
+                                down: Lin::load(&t, &format!("{c}.4"), dim * 4, dim, true)?,
                             })
                         })
                         .collect::<Result<_>>()?,
@@ -259,11 +268,11 @@ impl Apollo {
             .map(|(i, &b)| {
                 Ok((
                     t.get(&format!("output.{i}.0.weight"))?,
-                    Lin::load(&t, &format!("output.{i}.1"), DIM, b * 4, true)?,
+                    Lin::load(&t, &format!("output.{i}.1"), dim, b * 4, true)?,
                 ))
             })
             .collect::<Result<_>>()?;
-        let mut m = Apollo { widths, inp, layers, out, gpu: None };
+        let mut m = Apollo { dim, widths, inp, layers, out, gpu: None };
         if gpu && crate::gpu::available() {
             m.gpu = Some(m.to_gpu());
         }
@@ -290,8 +299,8 @@ impl Apollo {
             .iter()
             .map(|l| g::Layer {
                 band: g::Roformer {
-                    cos: gpu::t2(&l.band.cos, [l.band.cos.len() / HEAD, HEAD], &d),
-                    sin: gpu::t2(&l.band.sin, [l.band.sin.len() / HEAD, HEAD], &d),
+                    cos: gpu::t2(&l.band.cos, [l.band.cos.len() / (self.dim / HEADS), self.dim / HEADS], &d),
+                    sin: gpu::t2(&l.band.sin, [l.band.sin.len() / (self.dim / HEADS), self.dim / HEADS], &d),
                     norm: gpu::t1(&l.band.norm, &d),
                     qkv: lin(&l.band.qkv),
                     out: lin(&l.band.out),
@@ -303,7 +312,7 @@ impl Apollo {
                     .seq
                     .iter()
                     .map(|c| g::Block {
-                        dw: gpu::t3(c.dw.clone(), [DIM, 1, 7], &d),
+                        dw: gpu::t3(c.dw.clone(), [self.dim, 1, 7], &d),
                         dw_b: gpu::t1(&c.dw_b, &d),
                         norm: gpu::t1(&c.norm, &d),
                         up: lin(&c.up),
@@ -350,9 +359,9 @@ impl Apollo {
     }
 
     fn layer(&self, l: &Layer, f: &mut Vec<f32>, t: usize) {
-        let mut x = kern::swap01(f, BANDS, t, DIM); // frames, bands, C
+        let mut x = kern::swap01(f, BANDS, t, self.dim); // frames, bands, C
         l.band.forward(&mut x, t);
-        *f = kern::swap01(&x, t, BANDS, DIM);
+        *f = kern::swap01(&x, t, BANDS, self.dim);
         for c in &l.seq {
             c.forward(f, t);
         }
@@ -367,7 +376,7 @@ impl Apollo {
                 // Start each chunk from the card's memory tidied: the pool's
                 // leftovers otherwise slow later chunks several times.
                 d.memory_cleanup();
-                let x = crate::gpu::t3(f, [BANDS, t, DIM], d);
+                let x = crate::gpu::t3(f, [BANDS, t, self.dim], d);
                 f = crate::gpu::read3(crate::gpu::apollo::Layer::run_all(layers, x));
             }
             None => {
@@ -379,9 +388,9 @@ impl Apollo {
         let mut out = vec![Complex32::new(0.0, 0.0); t * spec.bins];
         let mut lo = 0;
         for (k, &w) in self.widths.iter().enumerate() {
-            let mut x = f[k * t * DIM..(k + 1) * t * DIM].to_vec();
+            let mut x = f[k * t * self.dim..(k + 1) * t * self.dim].to_vec();
             let (norm, lin) = &self.out[k];
-            kern::rms_norm(&mut x, DIM, norm, NORM_EPS);
+            kern::rms_norm(&mut x, self.dim, norm, NORM_EPS);
             let y = lin.run(&x, t); // t x 4w
             for fr in 0..t {
                 let r = &y[fr * 4 * w..(fr + 1) * 4 * w];
@@ -400,6 +409,12 @@ impl Apollo {
     /// Repairs `x`, mono at 44.1 kHz, telling `progress` how far it is
     /// (0..1). Same length back.
     pub fn run(&self, x: &[f32], progress: &dyn Fn(f32) -> bool) -> Result<Vec<f32>> {
+        let chunk = if self.gpu.is_some() { GPU_CHUNK } else { CHUNK };
+        self.run_in(x, chunk, progress)
+    }
+
+    /// [`Apollo::run`], `chunk` frames at a time.
+    fn run_in(&self, x: &[f32], chunk: usize, progress: &dyn Fn(f32) -> bool) -> Result<Vec<f32>> {
         if x.is_empty() {
             return Ok(Vec::new());
         }
@@ -416,7 +431,6 @@ impl Apollo {
             if !progress(start as f32 / frames as f32) {
                 return Err(candle_core::Error::Msg("Cancelled".into()));
             }
-            let chunk = if self.gpu.is_some() { GPU_CHUNK } else { CHUNK };
             let end = (start + chunk).min(frames);
             let (a, b) = (start.saturating_sub(MARGIN), (end + MARGIN).min(frames));
             let r = self.net(&spec, a, b);
@@ -439,7 +453,7 @@ impl Apollo {
         let mut f1 = f0.clone();
         self.layer(&self.layers[0], &mut f1, t);
         let as_t = |v: Vec<f32>| -> Result<Tensor> {
-            Tensor::from_vec(v, (BANDS, t, DIM), &Device::Cpu)?.transpose(1, 2)?.contiguous()
+            Tensor::from_vec(v, (BANDS, t, self.dim), &Device::Cpu)?.transpose(1, 2)?.contiguous()
         };
         Ok((as_t(f0)?, as_t(f1)?))
     }

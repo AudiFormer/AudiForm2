@@ -867,11 +867,38 @@
   }
  },
  {
-  "id": "apollo",
-  "name": "Apollo (music restoration)",
+  "id": "apollo-uni",
+  "name": "Apollo Universal (Lew)",
   "category": "Enhance",
   "sdr": null,
-  "sdr_note": "",
+  "sdr_note": "For any low-quality or band-limited music: rebuilds the top end.",
+  "target_name": "Restored",
+  "rest_name": "",
+  "stems": [
+   {
+    "name": "Restored",
+    "sdr": 0
+   }
+  ],
+  "author": "Lew, trained from Apollo by Kai Li and Yi Luo",
+  "page": "https://huggingface.co/ASesYusuf1/Apollo_universal_model",
+  "url": "https://huggingface.co/ASesYusuf1/Apollo_universal_model/resolve/main/apollo_universal_model.ckpt",
+  "sha256": "11433256eca90143d32f1108d156ac756fd0201fbc69e5f736def4062fb52186",
+  "bytes": 146867952,
+  "licence": "Not stated (Apollo itself is CC BY-SA 4.0)",
+  "runner": "native",
+  "spec": {
+   "arch": "apollo",
+   "sample_rate": 44100,
+   "mid_side": true
+  }
+ },
+ {
+  "id": "apollo",
+  "name": "Apollo MP3 Enhancer (original)",
+  "category": "Enhance",
+  "sdr": null,
+  "sdr_note": "For MP3 and AAC songs: repairs compression damage.",
   "target_name": "Restored",
   "rest_name": "",
   "stems": [
@@ -889,7 +916,8 @@
   "runner": "native",
   "spec": {
    "arch": "apollo",
-   "sample_rate": 44100
+   "sample_rate": 44100,
+   "mid_side": true
   }
  },
  {

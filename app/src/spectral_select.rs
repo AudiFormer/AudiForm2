@@ -142,6 +142,39 @@ impl SpecSel {
         self.regions.is_empty()
     }
 
+    /// The selection's lowest and highest frequency, in Hz.
+    pub fn freq_edges(&self) -> Option<(f64, f64)> {
+        let (_, _, u0, u1) = self.bounds()?;
+        Some((u_to_hz(u0).max(0.0), u_to_hz(u1).max(0.0)))
+    }
+
+    /// Moves the selection's low and high edges to `lo` and `hi` Hz, its
+    /// shapes stretched along frequency to fit between them (a box's
+    /// edges are simply set).
+    pub fn set_freq_edges(&mut self, lo: f64, hi: f64) {
+        let Some((_, _, u0, u1)) = self.bounds() else { return };
+        let (n0, n1) = (hz_to_u(lo.min(hi)), hz_to_u(lo.max(hi)));
+        if n1 - n0 < 1e-6 || u1 - u0 < 1e-9 {
+            return;
+        }
+        let s = (n1 - n0) / (u1 - u0);
+        let map = |u: f64| n0 + (u - u0) * s;
+        for r in &mut self.regions {
+            match r {
+                Region::Box { a, b } => {
+                    a.u = map(a.u);
+                    b.u = map(b.u);
+                }
+                Region::Lasso(pts) => pts.iter_mut().for_each(|p| p.u = map(p.u)),
+                Region::Brush { pts, ru, .. } => {
+                    pts.iter_mut().for_each(|p| p.u = map(p.u));
+                    *ru *= s;
+                }
+            }
+        }
+        self.bump();
+    }
+
     fn bump(&mut self) {
         self.version = NEXT_VERSION.fetch_add(1, Ordering::Relaxed);
     }
@@ -1878,6 +1911,28 @@ pub fn audition(st: &mut State) -> Audition {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_edges_move_a_box_and_stretch_other_shapes() {
+        let pt = |t, f: f64| SPoint { t, u: hz_to_u(f) };
+        let mut sel = SpecSel::default();
+        sel.push(Region::Box { a: pt(0.1, 1000.0), b: pt(0.5, 4000.0) });
+        let (lo, hi) = sel.freq_edges().unwrap();
+        assert!((lo - 1000.0).abs() < 1e-6 && (hi - 4000.0).abs() < 1e-6);
+        let v = sel.version;
+        sel.set_freq_edges(200.0, 8000.0);
+        assert_ne!(sel.version, v, "the picture redraws");
+        let (lo, hi) = sel.freq_edges().unwrap();
+        assert!((lo - 200.0).abs() < 1e-6 && (hi - 8000.0).abs() < 1e-6, "{lo} {hi}");
+        // Time is left alone.
+        let (t0, t1, _, _) = sel.bounds().unwrap();
+        assert_eq!((t0, t1), (0.1, 0.5));
+        // A brush stroke with a box: the whole selection fits the edges.
+        sel.push(Region::Brush { pts: vec![pt(0.2, 500.0)], rt: 0.01, ru: 0.2, erase: false });
+        sel.set_freq_edges(100.0, 10_000.0);
+        let (lo, hi) = sel.freq_edges().unwrap();
+        assert!((lo - 100.0).abs() < 1e-6 && (hi - 10_000.0).abs() < 1e-6, "{lo} {hi}");
+    }
 
     /// Lightness never drops as the level rises, and silence is dark and
     /// loud bright, on every built-in theme (light ones too).

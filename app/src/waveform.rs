@@ -624,12 +624,15 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
         );
     }
     let lane_h = wave_area.height() / nch as f32;
-    // The dB scale's words sit straight on the lane with a thin outline
-    // of its ground (a plate hid the waveform under them); their colour
-    // is the theme's first that reads on that ground (once a frame).
-    // See-through, so the copies count as a halo, not more words; eight
-    // of them overlap into a firm edge.
-    let db_halo = ca(th.wave_background, 140);
+    // The dB scale's words sit straight on the lane, nothing drawn
+    // behind them (plates and outlines both hid the waveform). Each takes
+    // the colour that reads on what is under it: the lane's ground, or the
+    // waveform where the sound reaches its level (picked once a frame).
+    let db_on_wave = c(crate::theme::readable(
+        &[th.wave_peak, th.wave_centre],
+        &[th.wave_background, th.text, th.text_dim, th.panel],
+        crate::theme::READ_TEXT,
+    ));
     let db_col = c(crate::theme::readable(
         &[th.wave_background],
         &[
@@ -709,6 +712,15 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
         let mut last_label = f32::NEG_INFINITY;
         let mut last_tick = f32::NEG_INFINITY;
         let half = lane.height() * WAVE_HALF;
+        // How far the waveform reaches under the labels (y, top and
+        // bottom), so a label over it can take the waveform's colour.
+        let under = {
+            let rate = d.buf.rate as f64;
+            let s = |x: f32| (x_to_time(&v, lane, x).max(0.0) * rate) as usize;
+            let (lo, hi) = d.peaks.range(&d.buf.channels[ch], ch, s(lane.right() - 30.0), s(lane.right() - 6.0) + 1);
+            let k = d.amp * half;
+            (lane.center().y - hi.max(0.0) * k, lane.center().y - lo.min(0.0) * k)
+        };
         if d.amp < 0.999 {
             // Zoomed out past 0 dB: full scale marked across the lane, the
             // headroom above it.
@@ -750,13 +762,10 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                 } else {
                     format!("{db:.0}")
                 };
-                // A one-pixel outline of the lanes' ground keeps the words
-                // reading where the waveform runs under them, without a
-                // plate covering it.
-                for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0), (-1.0, -1.0), (1.0, 1.0), (-1.0, 1.0), (1.0, -1.0)] {
-                    p.text(at + vec2(dx, dy), align, &words, FontId::proportional(8.5), db_halo);
-                }
-                p.text(at, align, words, FontId::proportional(8.5), db_col);
+                // Over the waveform when most of the word's height is.
+                let mid = if at_top { at.y + 4.5 } else { at.y };
+                let on_wave = mid >= under.0 && mid <= under.1;
+                p.text(at, align, words, FontId::proportional(8.5), if on_wave { db_on_wave } else { db_col });
                 last_label = y;
             }
         }
@@ -1432,6 +1441,26 @@ fn spectrum_menu(ui: &egui::Ui, st: &mut State, resp: &egui::Response, sa: Rect)
             if ui.button(tr("Play Selected Area")).clicked() {
                 crate::spectral_select::play_selected_area(st);
                 ui.close_menu();
+            }
+            // The selection's frequency edges, typed in (click a value to
+            // type it; drag it to slide).
+            if let Some((lo, hi)) = st.doc().and_then(|d| d.spec_sel.freq_edges()) {
+                let (lo, hi) = (lo.round(), hi.round().min(ny));
+                let (mut l, mut h) = (lo, hi);
+                egui::Grid::new("af2-spec-edges").num_columns(2).show(ui, |ui| {
+                    ui.label(tr("Low edge"));
+                    ui.add(egui::DragValue::new(&mut l).range(0.0..=ny).speed(10.0).suffix(" Hz"));
+                    ui.end_row();
+                    ui.label(tr("High edge"));
+                    ui.add(egui::DragValue::new(&mut h).range(0.0..=ny).speed(10.0).suffix(" Hz"));
+                    ui.end_row();
+                });
+                if l != lo || h != hi {
+                    let (l, h) = if l != lo { (l.min(h - 1.0).max(0.0), h) } else { (l, h.max(l + 1.0).min(ny)) };
+                    if let Some(d) = st.doc_mut() {
+                        d.spec_sel.set_freq_edges(l, h);
+                    }
+                }
             }
             ui.separator();
         }

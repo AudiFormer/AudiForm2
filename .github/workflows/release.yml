@@ -11,6 +11,11 @@ name: Release builds (Linux, macOS, Windows)
 # that is the file in-app updates install (any asset ending
 # `-windows-x64.exe`, see app/src/updater.rs), so this job's file must never
 # end that way, and it never overwrites it.
+#
+# Each job also attaches the AI enhancement engine for its system
+# (audiform2-enhance-<system>-engine, plus a .sha256), which AudiForm 2
+# downloads from its own version's release the first time an Enhance model
+# runs (crates/af2-separation/src/enhance_engine.rs).
 
 on:
   release:
@@ -95,6 +100,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "$TAG" AudiForm2-*-linux-x64.tar.gz --clobber --repo "$GITHUB_REPOSITORY"
+      - name: The AI enhancement engine
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cargo build --profile dist -p af2-enhance --bin audiform2-enhance
+          E=audiform2-enhance-linux-x64-engine
+          cp target/dist/audiform2-enhance "$E"
+          chmod +x "$E"
+          sha256sum "$E" > "$E.sha256"
+          gh release upload "$TAG" "$E" "$E.sha256" --clobber --repo "$GITHUB_REPOSITORY"
 
   flatpak:
     # The same Linux program in a Flatpak bundle (a .flatpak file people
@@ -223,6 +238,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "$TAG" AudiForm2-*-macos-universal.zip --clobber --repo "$GITHUB_REPOSITORY"
+      - name: The AI enhancement engine
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: |
+          for T in aarch64:arm64 x86_64:x64; do
+            cargo build --profile dist -p af2-enhance --bin audiform2-enhance --target "${T%%:*}-apple-darwin"
+            E="audiform2-enhance-macos-${T##*:}-engine"
+            cp "target/${T%%:*}-apple-darwin/dist/audiform2-enhance" "$E"
+            codesign --force --sign - "$E"
+            shasum -a 256 "$E" > "$E.sha256"
+            gh release upload "$TAG" "$E" "$E.sha256" --clobber --repo "$GITHUB_REPOSITORY"
+          done
 
   windows:
     if: ${{ !inputs.skip_windows }}
@@ -263,6 +291,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "$env:TAG" (Get-Item AudiForm2-*-windows-x64-wasapi.zip).Name --clobber --repo "$env:GITHUB_REPOSITORY"
+      - name: The AI enhancement engine
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cargo build --profile dist -p af2-enhance --bin audiform2-enhance
+          $E = "audiform2-enhance-windows-x64-engine.exe"
+          Copy-Item target/dist/audiform2-enhance.exe $E
+          "$((Get-FileHash $E -Algorithm SHA256).Hash.ToLower())  $E" | Set-Content -Encoding ascii -NoNewline "$E.sha256"
+          gh release upload "$env:TAG" $E "$E.sha256" --clobber --repo "$env:GITHUB_REPOSITORY"
 
   # The Windows installer: the ASIO program attached by hand to the release
   # (AudiForm2-<version>-windows-x64.exe), wrapped by the WiX Toolset into

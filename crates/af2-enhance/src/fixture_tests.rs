@@ -483,3 +483,88 @@ fn audiosr_long_run_speed() {
     let peak = y.iter().fold(0.0f32, |a, v| a.max(v.abs()));
     assert!(peak > 0.05 && peak <= 1.0, "{peak}");
 }
+
+/// The universal Apollo (wider features) from its published checkpoint,
+/// over 12 s, so the processor's 4 s chunks and the card's 15 s ones both
+/// join inside it: the joins must not show.
+#[test]
+#[ignore]
+fn apollo_universal_matches_the_original() {
+    let Some(dir) = refdir() else { return };
+    let f = candle_core::safetensors::load(dir.join("apollo_uni_fixture.safetensors"), &Device::Cpu).unwrap();
+    let x: Vec<f32> = f["input"].to_vec1().unwrap();
+    let r: Vec<f32> = f["output"].to_vec1().unwrap();
+    let snr = |y: &[f32]| {
+        let e2: f64 = y.iter().zip(&r).map(|(a, b)| ((a - b) * (a - b)) as f64).sum();
+        let s2: f64 = r.iter().map(|b| (b * b) as f64).sum();
+        10.0 * (s2 / e2).log10()
+    };
+    // Worst 0.1 s stretch, where a join would show.
+    let worst = |y: &[f32]| {
+        y.chunks(4410).zip(r.chunks(4410)).map(|(a, b)| {
+            let e2: f64 = a.iter().zip(b).map(|(a, b)| ((a - b) * (a - b)) as f64).sum();
+            let s2: f64 = b.iter().map(|b| (b * b) as f64).sum();
+            10.0 * (s2 / e2.max(1e-30)).log10()
+        }).fold(f64::MAX, f64::min)
+    };
+    let m = crate::apollo::Apollo::load(&dir.join("apollo_uni.ckpt")).unwrap();
+    let t = std::time::Instant::now();
+    let y = m.run(&x, &|_| true).unwrap();
+    eprintln!("card {}: 12 s took {:?}, SNR {:.1} dB, worst stretch {:.1} dB", m.on_gpu(), t.elapsed(), snr(&y), worst(&y));
+    assert!(snr(&y) > 45.0 && worst(&y) > 35.0);
+    let m = m.processor_only();
+    let t = std::time::Instant::now();
+    let y = m.run(&x, &|_| true).unwrap();
+    eprintln!("processor: 12 s took {:?}, SNR {:.1} dB, worst stretch {:.1} dB", t.elapsed(), snr(&y), worst(&y));
+    assert!(snr(&y) > 45.0 && worst(&y) > 35.0);
+}
+
+/// How alike the two channels' rebuilt top ends come out when the two
+/// channels nearly match (as most of a stereo mix does): diagnostic.
+#[test]
+#[ignore]
+fn apollo_stereo_coherence() {
+    let Some(dir) = refdir() else { return };
+    let f = candle_core::safetensors::load(dir.join("apollo_uni_fixture.safetensors"), &Device::Cpu).unwrap();
+    let l: Vec<f32> = f["input"].to_vec1().unwrap();
+    let l = l[..44_100 * 6].to_vec();
+    // The right: the left plus a little of its own noise (-40 dB).
+    let mut s = 7u32;
+    let r: Vec<f32> = l.iter().map(|v| { s = s.wrapping_mul(1664525).wrapping_add(1013904223); v + ((s >> 8) as f32 / 16777216.0 - 0.5) * 0.006 }).collect();
+    let high = |x: &[f32]| -> Vec<f32> {
+        // Above 12 kHz only (where the model rebuilds).
+        let st = crate::stft::Stft::new(2048, 512, 2048);
+        let mut sp = st.forward(x);
+        let cut = (12_000.0 / 44_100.0 * 2048.0) as usize;
+        for t in 0..sp.frames { for k in 0..cut { sp.data[t * sp.bins + k] = Default::default(); } }
+        st.inverse(&sp)
+    };
+    let corr = |a: &[f32], b: &[f32]| {
+        let ab: f64 = a.iter().zip(b).map(|(x, y)| (*x as f64) * (*y as f64)).sum();
+        let aa: f64 = a.iter().map(|x| (*x as f64).powi(2)).sum();
+        let bb: f64 = b.iter().map(|x| (*x as f64).powi(2)).sum();
+        ab / (aa * bb).sqrt()
+    };
+    for name in ["apollo.bin", "apollo_uni.ckpt"] {
+        let m = crate::apollo::Apollo::load(&dir.join(name)).unwrap();
+        let yl = m.run(&l, &|_| true).unwrap();
+        let yr = m.run(&r, &|_| true).unwrap();
+        let (hl, hr) = (high(&yl), high(&yr));
+        let side: f64 = hl.iter().zip(&hr).map(|(a, b)| ((a - b) as f64 / 2.0).powi(2)).sum();
+        let mid: f64 = hl.iter().zip(&hr).map(|(a, b)| ((a + b) as f64 / 2.0).powi(2)).sum();
+        // Mid and side instead.
+        let mi: Vec<f32> = l.iter().zip(&r).map(|(a, b)| (a + b) / 2.0).collect();
+        let si: Vec<f32> = l.iter().zip(&r).map(|(a, b)| (a - b) / 2.0).collect();
+        let (ym, ys) = (m.run(&mi, &|_| true).unwrap(), m.run(&si, &|_| true).unwrap());
+        let ml: Vec<f32> = ym.iter().zip(&ys).map(|(a, b)| a + b).collect();
+        let mr: Vec<f32> = ym.iter().zip(&ys).map(|(a, b)| a - b).collect();
+        let (gl, gr) = (high(&ml), high(&mr));
+        let side2: f64 = gl.iter().zip(&gr).map(|(a, b)| ((a - b) as f64 / 2.0).powi(2)).sum();
+        let mid2: f64 = gl.iter().zip(&gr).map(|(a, b)| ((a + b) as f64 / 2.0).powi(2)).sum();
+        let e = |x: &[f32]| x.iter().map(|v| (*v as f64).powi(2)).sum::<f64>();
+        eprintln!("{name} mid/side: top ends alike to {:.3}; side {:.1} dB under; top level vs L/R run {:.1} dB",
+            corr(&gl, &gr), 10.0 * (mid2 / side2).log10(), 10.0 * ((e(&gl) + e(&gr)) / (e(&hl) + e(&hr))).log10());
+        eprintln!("{name}: inputs alike to {:.4}; rebuilt top ends alike to {:.3}; their side {:.1} dB under the middle",
+            corr(&l, &r), corr(&hl, &hr), 10.0 * (mid / side).log10());
+    }
+}

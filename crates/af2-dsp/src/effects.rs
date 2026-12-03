@@ -64,7 +64,6 @@ pub enum Effect {
     NoiseGate,
     DeEsser,
     NoiseReduction,
-    VoiceCleanup,
     Echo,
     Reverb,
     StereoWidth,
@@ -105,7 +104,6 @@ pub const GROUPS: &[(&str, &[Effect])] = &[
         "Restoration",
         &[
             Effect::NoiseReduction,
-            Effect::VoiceCleanup,
             Effect::HumRemover,
             Effect::DcOffset,
         ],
@@ -147,7 +145,6 @@ impl Effect {
             Effect::NoiseGate => "Noise Gate",
             Effect::DeEsser => "De-Esser",
             Effect::NoiseReduction => "Noise Reduction",
-            Effect::VoiceCleanup => "Voice Clean-up (AI)",
             Effect::Echo => "Echo",
             Effect::Reverb => "Reverb",
             Effect::StereoWidth => "Stereo Width",
@@ -177,7 +174,6 @@ impl Effect {
             Effect::NoiseGate => "noise-gate",
             Effect::DeEsser => "de-esser",
             Effect::NoiseReduction => "noise-reduction",
-            Effect::VoiceCleanup => "voice-cleanup",
             Effect::Echo => "echo",
             Effect::Reverb => "reverb",
             Effect::StereoWidth => "stereo-width",
@@ -201,36 +197,8 @@ impl Effect {
                 | Effect::Reverse
                 | Effect::Silence
                 | Effect::NoiseReduction
-                | Effect::VoiceCleanup
                 | Effect::Speed
         )
-    }
-
-    /// Whether the effect takes long enough on a long file to run in the
-    /// background with a progress readout (the AI clean-up).
-    pub fn slow(self) -> bool {
-        matches!(self, Effect::VoiceCleanup)
-    }
-
-    /// [`Effect::process`], telling `progress` how far it is (0..1) where
-    /// the effect can say.
-    pub fn process_with(
-        self,
-        input: &AudioBuffer,
-        v: &[f32],
-        progress: &(dyn Fn(f32) + Sync),
-    ) -> AudioBuffer {
-        if self == Effect::VoiceCleanup {
-            let d = self.defaults();
-            let val = |i: usize| v.get(i).copied().unwrap_or(d[i]);
-            if let Some(b) = crate::voice::clean_with(input, val(0), val(1), progress) {
-                return b;
-            }
-            return input.clone();
-        }
-        let out = self.process(input, v);
-        progress(1.0);
-        out
     }
 
     /// Whether the effect has a level detector another track can key
@@ -307,10 +275,6 @@ impl Effect {
             Effect::NoiseReduction => vec![
                 p("Reduction", 0.0, 40.0, 12.0, "dB"),
                 p("Sensitivity", 1.0, 4.0, 1.6, "x"),
-            ],
-            Effect::VoiceCleanup => vec![
-                p("Noise limit", 0.0, 100.0, 100.0, "dB"),
-                p("Mix", 0.0, 1.0, 1.0, ""),
             ],
             Effect::Echo => vec![
                 p("Delay", 1.0, 2000.0, 350.0, "ms"),
@@ -392,11 +356,6 @@ impl Effect {
                 for c in &mut out.channels {
                     let print = noise::estimate(c);
                     noise::reduce(c, &print, val(0) as f64, val(1) as f64);
-                }
-            }
-            Effect::VoiceCleanup => {
-                if let Some(b) = crate::voice::clean(input, val(0), val(1)) {
-                    out = b;
                 }
             }
             Effect::Echo | Effect::Reverb => run_live(self, &mut out, v),
