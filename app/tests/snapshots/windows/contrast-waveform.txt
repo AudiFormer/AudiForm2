@@ -10,6 +10,7 @@
 ## - Mall Pastel '95, the Effects panel's "Apply" (Waveform editor, empty rack): the
 ##   button is disabled, and egui fades a disabled control toward the panel colour
 ##   (WCAG exempts inactive controls). Enabled, its words read 5:1 on the accent.
+waveform-grey-desktop-95	-12
 waveform-grey-desktop-95	3D Space
 waveform-grey-desktop-95	Effects
 waveform-grey-desktop-95	Files
@@ -22,3 +23,7 @@ waveform-mall-pastel-95	Apply
 waveform-mall-pastel-95	ショッピングモール ・ ａｅｓｔｈｅｔｉｃ
 waveform-mall-pastel-95-dusk	Apply
 waveform-mall-pastel-95-dusk	ショッピングモール ・ ナイト
+waveform-studio-lite	-12
+waveform-studio-lite	-36
+waveform-zero-point	-12
+waveform-zero-point	-36

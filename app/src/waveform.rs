@@ -624,10 +624,12 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
         );
     }
     let lane_h = wave_area.height() / nch as f32;
-    // The dB scale's words sit on a small plate of the lanes' ground, so
-    // they read over the waveform too; their colour is the theme's first
-    // that reads on that ground (once a frame).
-    let db_plate = ca(th.wave_background, 245);
+    // The dB scale's words sit straight on the lane with a thin outline
+    // of its ground (a plate hid the waveform under them); their colour
+    // is the theme's first that reads on that ground (once a frame).
+    // See-through, so the copies count as a halo, not more words; eight
+    // of them overlap into a firm edge.
+    let db_halo = ca(th.wave_background, 140);
     let db_col = c(crate::theme::readable(
         &[th.wave_background],
         &[
@@ -739,31 +741,22 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
             // just under the edge, so it reads as the edge's level.
             let at_top = y < lane.top() + 5.0;
             if (y - last_label).abs() >= 11.0 && (!at_top || y > lane.top() - 0.5) {
-                let plate = p.add(Shape::Noop);
-                let r = p.text(
-                    pos2(
-                        lane.right() - 8.0,
-                        if at_top { lane.top() + 1.0 } else { y },
-                    ),
-                    if at_top {
-                        Align2::RIGHT_TOP
-                    } else {
-                        Align2::RIGHT_CENTER
-                    },
-                    if db == 0.0 {
-                        "0".to_string()
-                    } else if db > 0.0 {
-                        format!("+{db:.0}")
-                    } else {
-                        format!("{db:.0}")
-                    },
-                    FontId::proportional(8.5),
-                    db_col,
-                );
-                p.set(
-                    plate,
-                    Shape::rect_filled(r.expand2(vec2(1.5, 0.0)), Rounding::same(2.0), db_plate),
-                );
+                let at = pos2(lane.right() - 8.0, if at_top { lane.top() + 1.0 } else { y });
+                let align = if at_top { Align2::RIGHT_TOP } else { Align2::RIGHT_CENTER };
+                let words = if db == 0.0 {
+                    "0".to_string()
+                } else if db > 0.0 {
+                    format!("+{db:.0}")
+                } else {
+                    format!("{db:.0}")
+                };
+                // A one-pixel outline of the lanes' ground keeps the words
+                // reading where the waveform runs under them, without a
+                // plate covering it.
+                for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0), (-1.0, -1.0), (1.0, 1.0), (-1.0, 1.0), (1.0, -1.0)] {
+                    p.text(at + vec2(dx, dy), align, &words, FontId::proportional(8.5), db_halo);
+                }
+                p.text(at, align, words, FontId::proportional(8.5), db_col);
                 last_label = y;
             }
         }
