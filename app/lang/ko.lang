@@ -994,7 +994,6 @@ Mode = 모드
 Model folders = 모델 폴더
 Modern = 모던
 Modulation = 변조
-Monitor Input Off (feedback) = 입력 모니터링 끔(피드백)
 Monitor input: off. Click to hear this track's input live through its effects, fader and pan while it is armed (R). Recordings stay dry. Use headphones: speakers feed back into the microphone. (Ctrl+Shift: every audio track) = 입력 모니터링: 끔. 클릭하면 트랙이 녹음 준비(R)된 동안 입력을 효과, 페이더, 팬을 거쳐 실시간으로 듣습니다. 녹음은 원음으로 유지됩니다. 스피커 소리가 마이크로 피드백되므로 헤드폰을 사용하세요. (Ctrl+Shift: 모든 오디오 트랙)
 Monitor input: on, heard once the track is armed (R). Click to turn it off. = 입력 모니터링: 켬, 트랙이 녹음 준비(R)되면 들립니다. 클릭하여 끕니다.
 Monitor input: on, heard through the track's effects. Click to turn it off. = 입력 모니터링: 켬, 트랙 효과를 거쳐 들립니다. 클릭하여 끕니다.

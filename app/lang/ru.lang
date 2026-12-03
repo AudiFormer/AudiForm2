@@ -994,7 +994,6 @@ Mode = Режим
 Model folders = Папки моделей
 Modern = Современный
 Modulation = Модуляция
-Monitor Input Off (feedback) = Мониторинг входа выкл. (обратная связь)
 Monitor input: off. Click to hear this track's input live through its effects, fader and pan while it is armed (R). Recordings stay dry. Use headphones: speakers feed back into the microphone. (Ctrl+Shift: every audio track) = Мониторинг входа: выкл. Щелкните, чтобы слышать вход дорожки через ее эффекты, фейдер и панораму, пока включена готовность к записи (R). Записи остаются необработанными. Используйте наушники: громкоговорители дают обратную связь в микрофон. (Ctrl+Shift: все аудиодорожки)
 Monitor input: on, heard once the track is armed (R). Click to turn it off. = Мониторинг входа: вкл., слышен после включения готовности к записи (R). Щелкните, чтобы выключить.
 Monitor input: on, heard through the track's effects. Click to turn it off. = Мониторинг входа: вкл., слышен через эффекты дорожки. Щелкните, чтобы выключить.

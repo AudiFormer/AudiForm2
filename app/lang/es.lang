@@ -994,7 +994,6 @@ Mode = Modo
 Model folders = Carpetas de modelos
 Modern = Moderno
 Modulation = Modulación
-Monitor Input Off (feedback) = Monitorización de entrada desactivada (realimentación)
 Monitor input: off. Click to hear this track's input live through its effects, fader and pan while it is armed (R). Recordings stay dry. Use headphones: speakers feed back into the microphone. (Ctrl+Shift: every audio track) = Monitorización de entrada: desactivada. Haga clic para oír en directo la entrada de esta pista a través de sus efectos, fader y panorámica mientras está preparada (R). Las grabaciones quedan sin efectos. Use auriculares: los altavoces se realimentan en el micrófono. (Ctrl+Shift: todas las pistas de audio)
 Monitor input: on, heard once the track is armed (R). Click to turn it off. = Monitorización de entrada: activada, se oye cuando la pista está preparada (R). Haga clic para desactivarla.
 Monitor input: on, heard through the track's effects. Click to turn it off. = Monitorización de entrada: activada, se oye a través de los efectos de la pista. Haga clic para desactivarla.

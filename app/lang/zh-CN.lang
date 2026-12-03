@@ -994,7 +994,6 @@ Mode = 模式
 Model folders = 模型文件夹
 Modern = 现代
 Modulation = 调制
-Monitor Input Off (feedback) = 输入监听已关闭（反馈）
 Monitor input: off. Click to hear this track's input live through its effects, fader and pan while it is armed (R). Recordings stay dry. Use headphones: speakers feed back into the microphone. (Ctrl+Shift: every audio track) = 输入监听：关。单击后，轨道录音准备 (R) 时可通过其效果、推子和声像实时监听此轨道的输入。录音保持干声。请使用耳机：扬声器会反馈到话筒。（Ctrl+Shift：所有音频轨道）
 Monitor input: on, heard once the track is armed (R). Click to turn it off. = 输入监听：开，轨道录音准备 (R) 后即可听到。单击以关闭。
 Monitor input: on, heard through the track's effects. Click to turn it off. = 输入监听：开，通过轨道效果监听。单击以关闭。

@@ -416,9 +416,6 @@ pub struct State {
     /// A surround file in the Waveform editor: one meter per channel,
     /// before the fold (empty otherwise).
     pub src_levels: Vec<crate::meters::Channel>,
-    /// How long the output has sat at full scale while monitoring an
-    /// input (feedback guard), seconds.
-    pub howl_secs: f32,
     /// When the meters last moved on, for their per-second fall.
     meter_at: Option<Instant>,
     /// Motion and music state for the HUD chrome.
@@ -853,7 +850,6 @@ impl State {
             visuals_lite: false,
             levels: Default::default(),
             src_levels: Vec::new(),
-            howl_secs: 0.0,
             meter_at: None,
             clipboards: Default::default(),
             clip_slot: 0,
@@ -2220,21 +2216,6 @@ impl State {
     }
 
     pub fn tick(&mut self) {
-        // The feedback guard tripped last frame: monitoring stops.
-        if self.howl_secs >= HOWL_SECS {
-            self.howl_secs = 0.0;
-            let before = self.session.clone();
-            for t in &mut self.session.tracks {
-                t.monitor = false;
-            }
-            self.commit_live("Monitor Input Off (feedback)", before);
-            self.error(
-                "Feedback: the input was howling, so monitoring is off. Move the \
-                 headphones away from the microphone or turn them down, then turn \
-                 monitoring on again."
-                    .to_string(),
-            );
-        }
         crate::record_input::poll_saves(self);
         let now = Instant::now();
         if std::env::var_os("AF2_MEMLOG").is_some() {
@@ -2327,13 +2308,6 @@ impl State {
             };
             self.levels.step((l, r), ms, meter_dt, &self.prefs.meters);
             self.meter = self.levels.peaks();
-            // Feedback guard: monitoring an input while the output sits
-            // at full scale for half a second is a howl; monitoring stops.
-            let monitoring = self.session.tracks.iter().any(|t| t.monitor && t.armed);
-            // (It is acted on at the start of the next tick.)
-            // The louder side's mean square, for how tonal it is.
-            let pms = ms.map(|(a, b)| if l >= r { a } else { b });
-            self.howl_secs = howl_step(self.howl_secs, monitoring, l.max(r), pms, meter_dt);
             // A surround file: each channel before the fold.
             let src = e.take_source_peaks();
             let n = match self.mode {
@@ -3510,87 +3484,6 @@ fn decode_turn() -> impl Drop {
     }
     *busy += 1;
     Turn(gate)
-}
-
-/// How long a howl must last before monitoring is stopped, seconds.
-pub const HOWL_SECS: f32 = 0.5;
-
-/// The feedback guard's clock: grows while an input is monitored and the
-/// output howls, falls back twice as fast otherwise. A howl is either the
-/// output at full scale, or a loud near-pure tone: feedback rings at one
-/// frequency, so its peak is close to a sine's (peak² about twice its mean
-/// square), where voices and instruments run three to ten times. A howl
-/// clipping at the input can come out well under full scale (a centred
-/// mono track's pan law alone takes 3 dB), hence the tone test. `ms` is the
-/// mean square of the frame's sound, when the meter had any.
-pub fn howl_step(secs: f32, monitoring: bool, peak: f32, ms: Option<f32>, dt: f32) -> f32 {
-    let tone = ms.is_some_and(|m| m > 0.0 && peak >= 0.1 && peak * peak / m <= 2.6);
-    if monitoring && (peak >= 0.97 || tone) {
-        secs + dt
-    } else {
-        (secs - 2.0 * dt).max(0.0)
-    }
-}
-
-#[cfg(test)]
-mod howl_tests {
-    use super::*;
-
-    #[test]
-    fn a_sustained_full_scale_howl_trips_the_guard_but_peaks_do_not() {
-        // Half a second at full scale while monitoring: trips.
-        let mut s = 0.0;
-        for _ in 0..32 {
-            s = howl_step(s, true, 1.0, None, 1.0 / 60.0);
-        }
-        assert!(s >= HOWL_SECS);
-        // Loud drum hits (a frame at full scale now and then) never add up.
-        let mut s = 0.0;
-        for k in 0..600 {
-            let pk = if k % 6 == 0 { 1.0 } else { 0.5 };
-            // Drums: peaks far above their mean.
-            s = howl_step(s, true, pk, Some(pk * pk / 8.0), 1.0 / 60.0);
-        }
-        assert!(s < HOWL_SECS);
-        // Not monitoring: full-scale playback is not a howl.
-        assert_eq!(howl_step(0.0, false, 1.0, None, 1.0), 0.0);
-    }
-
-    /// The mean square and peak of a frame of `f`.
-    fn frame(f: impl Fn(f32) -> f32) -> (f32, f32) {
-        let xs: Vec<f32> = (0..800).map(|i| f(i as f32 / 48_000.0)).collect();
-        let pk = xs.iter().fold(0.0f32, |m, v| m.max(v.abs()));
-        let ms = xs.iter().map(|v| v * v).sum::<f32>() / xs.len() as f32;
-        (pk, ms)
-    }
-
-    #[test]
-    fn a_ringing_tone_under_full_scale_trips_but_a_voice_does_not() {
-        use std::f32::consts::TAU;
-        // A howl at 2.7 kHz, 3 dB under full scale (a centred mono track).
-        let (pk, ms) = frame(|t| 0.7 * (TAU * 2_700.0 * t).sin());
-        let mut s = 0.0;
-        for _ in 0..32 {
-            s = howl_step(s, true, pk, Some(ms), 1.0 / 60.0);
-        }
-        assert!(s >= HOWL_SECS, "tone {pk} {ms}");
-        // A loud sung vowel: a fundamental and strong harmonics.
-        let (pk, ms) = frame(|t| {
-            let f = 220.0;
-            0.35 * (TAU * f * t).sin()
-                + 0.25 * (TAU * 2.0 * f * t).sin()
-                + 0.2 * (TAU * 3.0 * f * t).sin()
-                + 0.12 * (TAU * 5.0 * f * t).sin()
-        });
-        let mut s = 0.0;
-        for _ in 0..120 {
-            s = howl_step(s, true, pk, Some(ms), 1.0 / 60.0);
-        }
-        assert!(s < HOWL_SECS, "voice {pk} {ms} crest² {}", pk * pk / ms);
-        // A quiet tone (a tuner's beep in the room) is no howl either.
-        let (pk, ms) = frame(|t| 0.05 * (TAU * 440.0 * t).sin());
-        assert_eq!(howl_step(0.0, true, pk, Some(ms), 1.0), 0.0);
-    }
 }
 
 #[cfg(test)]

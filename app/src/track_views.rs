@@ -567,8 +567,7 @@ fn click_monitor(ui: &egui::Ui, st: &mut State, ti: usize, mods: egui::Modifiers
         ui.ctx().data_mut(|d| d.insert_temp(warned, true));
         st.toast(
             "Monitoring plays the input straight back out: use headphones, and keep them away \
-             from the microphone (it can still howl). If it feeds back, monitoring turns \
-             itself off."
+             from the microphone, or it will howl."
                 .to_string(),
         );
     }
