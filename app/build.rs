@@ -5,9 +5,26 @@
 //! audiform2.exe on Windows. `embed-resource` finds the Windows SDK's
 //! rc.exe through the registry, so it need not be on PATH.
 
+/// The built-in translations, packed (deflate) into OUT_DIR: unpacked,
+/// each repeats every English text, so all nine came to 1.5 MB of the
+/// program. Only the one chosen is unpacked (src/i18n.rs).
+const LANGS: [&str; 9] = ["es", "fr", "de", "pt-BR", "it", "ja", "ko", "zh-CN", "ru"];
+
+fn pack_languages() {
+    let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
+    for code in LANGS {
+        let src = format!("lang/{code}.lang");
+        println!("cargo:rerun-if-changed={src}");
+        let text = std::fs::read(&src).unwrap_or_else(|e| panic!("{src}: {e}"));
+        let packed = miniz_oxide::deflate::compress_to_vec(&text, 10);
+        std::fs::write(out.join(format!("{code}.lang.z")), packed).unwrap();
+    }
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=../assets/icon/audiform2.ico");
+    pack_languages();
     #[cfg(windows)]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         windows_resource();

@@ -314,7 +314,7 @@ fn stops(list: &[[f32; 3]], t: f32) -> [f32; 3] {
     ]
 }
 
-fn rgb_to_hsl([r, g, b]: Rgb) -> [f32; 3] {
+pub(crate) fn rgb_to_hsl([r, g, b]: Rgb) -> [f32; 3] {
     let (r, g, b) = (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
     let max = r.max(g).max(b);
     let min = r.min(g).min(b);
@@ -339,7 +339,7 @@ fn rgb_to_hsl([r, g, b]: Rgb) -> [f32; 3] {
 }
 
 /// Hue 0 to 360, saturation and lightness 0 to 1.
-fn hsl_to_rgb(h: f32, s: f32, l: f32) -> [f32; 3] {
+pub(crate) fn hsl_to_rgb(h: f32, s: f32, l: f32) -> [f32; 3] {
     let hue = h.rem_euclid(360.0) / 360.0;
     if s == 0.0 {
         return [l * 255.0; 3];

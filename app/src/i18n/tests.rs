@@ -363,7 +363,8 @@ fn catalog_report() {
     let code: String = source_texts().into_iter().map(|(_, t)| t).collect();
     let mut report = String::new();
     let mut bad = String::new();
-    for (lang, text) in BUILT_IN.iter().skip(1) {
+    for lang in BUILT_IN.iter().skip(1) {
+        let text = built_in_text(lang).unwrap();
         assert!(
             header(text, "name").is_some(),
             "{lang}.lang has no @name line"
@@ -562,7 +563,7 @@ fn fixed_width_labels_fit() {
     ];
     let ctx = egui::Context::default();
     let mut too_wide = Vec::new();
-    for (lang, _) in BUILT_IN {
+    for lang in BUILT_IN {
         set(Some(lang));
         crate::skin::install_fonts(&ctx, "");
         let _ = ctx.run(Default::default(), |_| {});

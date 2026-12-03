@@ -42,19 +42,46 @@ macro_rules! tr {
     };
 }
 
-/// The languages built into the program: (code, file).
-pub const BUILT_IN: [(&str, &str); 10] = [
-    ("en", ""),
-    ("es", include_str!("../lang/es.lang")),
-    ("fr", include_str!("../lang/fr.lang")),
-    ("de", include_str!("../lang/de.lang")),
-    ("pt-BR", include_str!("../lang/pt-BR.lang")),
-    ("it", include_str!("../lang/it.lang")),
-    ("ja", include_str!("../lang/ja.lang")),
-    ("ko", include_str!("../lang/ko.lang")),
-    ("zh-CN", include_str!("../lang/zh-CN.lang")),
-    ("ru", include_str!("../lang/ru.lang")),
+/// The languages built into the program: (code, file packed by build.rs;
+/// empty for English).
+const PACKED: [(&str, &[u8]); 10] = [
+    ("en", &[]),
+    ("es", include_bytes!(concat!(env!("OUT_DIR"), "/es.lang.z"))),
+    ("fr", include_bytes!(concat!(env!("OUT_DIR"), "/fr.lang.z"))),
+    ("de", include_bytes!(concat!(env!("OUT_DIR"), "/de.lang.z"))),
+    ("pt-BR", include_bytes!(concat!(env!("OUT_DIR"), "/pt-BR.lang.z"))),
+    ("it", include_bytes!(concat!(env!("OUT_DIR"), "/it.lang.z"))),
+    ("ja", include_bytes!(concat!(env!("OUT_DIR"), "/ja.lang.z"))),
+    ("ko", include_bytes!(concat!(env!("OUT_DIR"), "/ko.lang.z"))),
+    ("zh-CN", include_bytes!(concat!(env!("OUT_DIR"), "/zh-CN.lang.z"))),
+    ("ru", include_bytes!(concat!(env!("OUT_DIR"), "/ru.lang.z"))),
 ];
+
+/// The codes of the languages built into the program, English first.
+pub const BUILT_IN: [&str; 10] = {
+    let mut out = [""; 10];
+    let mut i = 0;
+    while i < 10 {
+        out[i] = PACKED[i].0;
+        i += 1;
+    }
+    out
+};
+
+/// A built-in language's file, unpacked the first time it is asked for
+/// ("" for English; None for a language not built in).
+pub fn built_in_text(code: &str) -> Option<&'static str> {
+    static TEXTS: [OnceLock<&'static str>; 10] = [const { OnceLock::new() }; 10];
+    let i = PACKED.iter().position(|(c, _)| *c == code)?;
+    Some(TEXTS[i].get_or_init(|| {
+        let packed = PACKED[i].1;
+        if packed.is_empty() {
+            return "";
+        }
+        let bytes = miniz_oxide::inflate::decompress_to_vec(packed).unwrap_or_default();
+        Box::leak(String::from_utf8_lossy(&bytes).into_owned().into_boxed_str())
+    }))
+}
 
 /// FxHash (as in rustc): a multiply and a rotate per eight bytes, far
 /// cheaper than the default SipHash for short UI strings. The keys are
@@ -239,7 +266,8 @@ pub fn set(code: Option<&str>) {
 pub fn languages() -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = BUILT_IN
         .iter()
-        .map(|(code, text)| {
+        .map(|code| {
+            let text = built_in_text(code).unwrap_or("");
             let name = if text.is_empty() {
                 "English".to_string()
             } else {
@@ -257,7 +285,7 @@ pub fn languages() -> Vec<(String, String)> {
                     return None;
                 }
                 let code = path.file_stem()?.to_str()?.to_string();
-                if BUILT_IN.iter().any(|(c, _)| *c == code) {
+                if BUILT_IN.contains(&code.as_str()) {
                     return None;
                 }
                 let text = std::fs::read_to_string(&path).ok()?;
@@ -287,7 +315,7 @@ fn load(code: &str) -> Option<&'static Lang> {
     if let Some(l) = map.get(code) {
         return Some(l);
     }
-    let built_in: Option<&'static str> = BUILT_IN.iter().find(|(c, _)| *c == code).map(|(_, t)| *t);
+    let built_in: Option<&'static str> = built_in_text(code).filter(|t| !t.is_empty());
     let user = std::fs::read_to_string(user_dir().join(format!("{code}.lang"))).ok();
     if built_in.is_none() && user.is_none() {
         return None;
@@ -449,7 +477,7 @@ pub fn closest(tag: &str) -> String {
         "zh" => "zh-CN",
         p => p,
     };
-    if BUILT_IN.iter().any(|(c, _)| *c == code) {
+    if BUILT_IN.contains(&code) {
         code.to_string()
     } else {
         "en".to_string()

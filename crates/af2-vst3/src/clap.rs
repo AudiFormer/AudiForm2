@@ -21,7 +21,8 @@ pub const CID_PREFIX: &str = "434C4150";
 /// What `ClassInfo::format` says for a CLAP plug-in.
 pub const FORMAT: &str = "CLAP";
 
-fn fnv1a64(s: &str) -> u64 {
+/// FNV-1a, 64 bits (ids from names; VST 2 uses it too).
+pub(crate) fn fnv1a64(s: &str) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in s.bytes() {
         h ^= u64::from(b);

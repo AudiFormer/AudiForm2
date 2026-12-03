@@ -11,6 +11,8 @@ name = "audiform2"
 path = "src/main.rs"
 
 [dependencies]
+# Unpacks the built-in language files (see build.rs).
+miniz_oxide = "0.8"
 af2-core.workspace = true
 af2-io.workspace = true
 af2-osdecode.workspace = true
@@ -70,6 +72,11 @@ winreg = "0.56"
 # driver still draw with the graphics card before falling back to OpenGL
 # (main.rs). Adds wgpu's `d3d12` and `range-alloc` crates (MIT or Apache-2.0).
 wgpu = { version = "22", default-features = false, features = ["dx12"] }
+
+[build-dependencies]
+# Packs the built-in language files (MIT/Zlib/Apache-2.0; already in the
+# tree through png and flate2).
+miniz_oxide = "0.8"
 
 [target.'cfg(windows)'.build-dependencies]
 # Builds the icon into the exe (MIT/Apache-2.0).

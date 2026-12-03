@@ -9,6 +9,3 @@ authors.workspace = true
 [dependencies]
 af2-core.workspace = true
 rustfft = "6.4"
-# DeepFilterNet 3 voice clean-up (MIT OR Apache-2.0, code and the built-in
-# model): runs on tract, pure Rust.
-ndarray = "0.15"

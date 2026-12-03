@@ -25,6 +25,7 @@ use crate::i18n::tr;
 use crate::state::{data_dir, State};
 use crate::theme::{c, Rgb};
 use af2_dsp::phase::{analyse, Bin, Signal, RATES, SIZES};
+use crate::visualizer::{hsl_to_rgb, rgb_to_hsl};
 
 pub const PHASE_LOW: Rgb = [0xff, 0x2a, 0x2a];
 pub const PHASE_HIGH: Rgb = [0xe0, 0x2a, 0xff];
@@ -100,62 +101,6 @@ impl PhasePrefs {
             serde_json::to_string_pretty(self).unwrap_or_default(),
         );
     }
-}
-
-fn rgb_to_hsl([r, g, b]: Rgb) -> [f32; 3] {
-    let (r, g, b) = (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
-    let max = r.max(g).max(b);
-    let min = r.min(g).min(b);
-    let l = (max + min) / 2.0;
-    if max == min {
-        return [0.0, 0.0, l];
-    }
-    let d = max - min;
-    let s = if l > 0.5 {
-        d / (2.0 - max - min)
-    } else {
-        d / (max + min)
-    };
-    let h = if max == r {
-        (g - b) / d + if g < b { 6.0 } else { 0.0 }
-    } else if max == g {
-        (b - r) / d + 2.0
-    } else {
-        (r - g) / d + 4.0
-    };
-    [h * 60.0, s, l]
-}
-
-fn hsl_to_rgb(h: f32, s: f32, l: f32) -> [f32; 3] {
-    let h = h.rem_euclid(360.0) / 360.0;
-    if s == 0.0 {
-        return [l * 255.0; 3];
-    }
-    let q = if l < 0.5 {
-        l * (1.0 + s)
-    } else {
-        l + s - l * s
-    };
-    let p = 2.0 * l - q;
-    let f = |mut t: f32| {
-        if t < 0.0 {
-            t += 1.0;
-        }
-        if t > 1.0 {
-            t -= 1.0;
-        }
-        let v = if t < 1.0 / 6.0 {
-            p + (q - p) * 6.0 * t
-        } else if t < 0.5 {
-            q
-        } else if t < 2.0 / 3.0 {
-            p + (q - p) * (2.0 / 3.0 - t) * 6.0
-        } else {
-            p
-        };
-        v * 255.0
-    };
-    [f(h + 1.0 / 3.0), f(h), f(h - 1.0 / 3.0)]
 }
 
 /// From `low` to `high` up the colour wheel (hue rising), as the original.
