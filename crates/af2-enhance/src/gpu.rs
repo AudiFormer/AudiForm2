@@ -7,9 +7,14 @@
 //! (spectra, each band's way in and out) stays on the processor.
 
 use burn::tensor::activation::{silu, softmax};
-use burn::tensor::module::conv1d;
-use burn::tensor::ops::ConvOptions;
-use burn::tensor::{Device, Tensor, TensorData};
+use burn::tensor::{DType, Device, Tensor, TensorData};
+
+/// Whether the models' layers run in half precision on the card (twice as
+/// fast for their matrix products; norms still work in full).
+/// `AF2_GPU_FULL` keeps everything in full precision.
+pub fn half() -> bool {
+    std::env::var_os("AF2_GPU_FULL").is_none()
+}
 
 /// The graphics card that can be used, by name (checked once: it must be a
 /// real card, not a software stand-in, and a tiny sum must come out right
@@ -68,13 +73,28 @@ pub struct GLin {
 }
 
 impl GLin {
+    /// Its weights in half precision (it then takes and gives half).
+    pub fn to_half(mut self) -> GLin {
+        self.wt = self.wt.cast(DType::F16);
+        self.b = self.b.map(|b| b.cast(DType::F16));
+        self
+    }
+}
+
+impl GLin {
     /// From PyTorch's (n x k) weight.
     pub fn new(w: &[f32], b: Option<&[f32]>, k: usize, n: usize, d: &Device) -> GLin {
-        GLin {
+        Self::new_in(w, b, k, n, d, half())
+    }
+
+    /// [`GLin::new`], in half precision only if `half`.
+    pub fn new_in(w: &[f32], b: Option<&[f32]>, k: usize, n: usize, d: &Device, half: bool) -> GLin {
+        let l = GLin {
             wt: t2(w, [n, k], d).transpose(),
             b: b.map(|b| t1(b, d)),
             n,
-        }
+        };
+        if half { l.to_half() } else { l }
     }
 
     /// `x` (A, B, k) to (A, B, n).
@@ -89,22 +109,36 @@ impl GLin {
     }
 }
 
-/// Root-mean-square norm over the last dimension, scaled by `w`.
+/// Root-mean-square norm over the last dimension, scaled by `w`; worked
+/// in full precision, given back in `x`'s.
 pub fn rms(x: Tensor<3>, w: &Tensor<1>, eps: f32) -> Tensor<3> {
+    let dt = x.dtype();
+    let x = x.cast(DType::F32);
     let ms = x.clone().powi_scalar(2).mean_dim(2);
-    x * (ms + eps).sqrt().recip() * w.clone().unsqueeze::<3>()
+    (x * (ms + eps).sqrt().recip() * w.clone().unsqueeze::<3>()).cast(dt)
 }
 
 /// Depthwise convolution along T of (items, T, C): kernel (C, 1, taps).
+/// As a sum of the input's shifted copies, each scaled per channel: the
+/// card's own convolution is many times slower at this.
 pub fn depthwise_time(x: Tensor<3>, w: &Tensor<3>, b: &Tensor<1>, taps: usize) -> Tensor<3> {
-    let c = x.dims()[2];
-    let y = conv1d(
-        x.swap_dims(1, 2),
-        w.clone(),
-        Some(b.clone()),
-        ConvOptions::new([1], [taps / 2], [1], c),
-    );
-    y.swap_dims(1, 2)
+    let [n, t, c] = x.dims();
+    let dt = x.dtype();
+    let p = taps / 2;
+    let w = w.clone().reshape([c, taps]).cast(dt);
+    let zeros = Tensor::<3>::zeros([n, p, c], &x.device()).cast(dt);
+    let xp = Tensor::cat(vec![zeros.clone(), x, zeros], 1);
+    let mut y = b.clone().cast(dt).reshape([1, 1, c]).repeat_dim(0, 1);
+    let mut acc: Option<Tensor<3>> = None;
+    for k in 0..taps {
+        let term = xp.clone().narrow(1, k, t) * w.clone().narrow(1, k, 1).reshape([1, 1, c]);
+        acc = Some(match acc {
+            Some(a) => a + term,
+            None => term,
+        });
+    }
+    y = y + acc.expect("at least one tap");
+    y
 }
 
 pub use burn::tensor::activation::sigmoid;
@@ -189,15 +223,30 @@ pub mod apollo {
             let y = self.band.forward(x.swap_dims(0, 1)).swap_dims(0, 1);
             self.seq.iter().fold(y, |y, b| b.forward(y))
         }
+
+        /// The six layers, in full precision (Apollo's features grow past
+        /// what half precision holds).
+        pub fn run_all(layers: &[Layer], x: Tensor<3>) -> Tensor<3> {
+            let y = layers.iter().fold(x, |x, l| {
+                let y = l.forward(x);
+                // Each layer worked out before the next is queued.
+                let _ = y.device().sync();
+                y
+            });
+            y.cast(DType::F32)
+        }
     }
 }
 
-/// Layer norm over the last dimension, with weight and bias.
+/// Layer norm over the last dimension, with weight and bias; worked in
+/// full precision, given back in `x`'s.
 pub fn layer_norm(x: Tensor<3>, w: &Tensor<1>, b: &Tensor<1>, eps: f32) -> Tensor<3> {
+    let dt = x.dtype();
+    let x = x.cast(DType::F32);
     let mean = x.clone().mean_dim(2);
     let c = x - mean;
     let var = c.clone().powi_scalar(2).mean_dim(2);
-    c * (var + eps).sqrt().recip() * w.clone().unsqueeze::<3>() + b.clone().unsqueeze::<3>()
+    (c * (var + eps).sqrt().recip() * w.clone().unsqueeze::<3>() + b.clone().unsqueeze::<3>()).cast(dt)
 }
 
 /// AP-BWE's network on the card.
@@ -232,7 +281,8 @@ pub mod apbwe {
         fn forward(&self, x: Tensor<3>) -> Tensor<3> {
             let y = self.norm.run(depthwise_time(x.clone(), &self.dw, &self.dw_b, 7));
             let y = self.pw2.run(gelu(self.pw1.run(y)));
-            x + y * self.gamma.clone().unsqueeze::<3>()
+            let dt = y.dtype();
+            x + y * self.gamma.clone().cast(dt).unsqueeze::<3>()
         }
     }
 
@@ -255,8 +305,25 @@ pub mod apbwe {
         /// log-amplitude and the phase's (real, imaginary) pair out, each
         /// (1, T, bins).
         pub fn forward(&self, mag: Tensor<3>, pha: Tensor<3>) -> (Tensor<3>, Tensor<3>, Tensor<3>) {
-            let pre = |x: Tensor<3>, (w, b): &(Tensor<3>, Tensor<1>)| {
-                conv1d(x, w.clone(), Some(b.clone()), ConvOptions::new([1], [3], [1], 1)).swap_dims(1, 2)
+            // The first convolution (7 taps, every bin to every channel) as
+            // one matrix product over the input's shifted copies.
+            let pre = |x: Tensor<3>, (w, b): &(Tensor<3>, Tensor<1>)| -> Tensor<3> {
+                let [_, bins, t] = x.dims();
+                let [o, _, k] = w.dims();
+                let p = k / 2;
+                let d = x.device();
+                let z = Tensor::<3>::zeros([1, bins, p], &d);
+                let xp = Tensor::cat(vec![z.clone(), x, z], 2);
+                let cols: Vec<Tensor<3>> = (0..k).map(|j| xp.clone().narrow(2, j, t)).collect();
+                let cols = Tensor::cat(cols, 1).reshape([k * bins, t]); // tap-major
+                let wm = w.clone().swap_dims(1, 2).reshape([o, k * bins]);
+                let (cols, wm, dt) = if half() {
+                    (cols.cast(DType::F16), wm.cast(DType::F16), DType::F16)
+                } else {
+                    (cols, wm, DType::F32)
+                };
+                let y = wm.matmul(cols) + b.clone().cast(dt).reshape([o, 1]);
+                y.unsqueeze_dim::<3>(0).swap_dims(1, 2)
             };
             let mut xm = self.norm_pre_mag.run(pre(mag.clone(), &self.pre_mag));
             let mut xp = self.norm_pre_pha.run(pre(pha, &self.pre_pha));
@@ -266,9 +333,13 @@ pub mod apbwe {
                 xm = bm.forward(xm);
                 xp = bp.forward(xp);
             }
-            let m = mag.swap_dims(1, 2) + self.post_mag.run(self.norm_post_mag.run(xm));
+            let m = mag.swap_dims(1, 2) + self.post_mag.run(self.norm_post_mag.run(xm)).cast(DType::F32);
             let xp = self.norm_post_pha.run(xp);
-            (m, self.post_pha_r.run(xp.clone()), self.post_pha_i.run(xp))
+            (
+                m,
+                self.post_pha_r.run(xp.clone()).cast(DType::F32),
+                self.post_pha_i.run(xp).cast(DType::F32),
+            )
         }
     }
 }

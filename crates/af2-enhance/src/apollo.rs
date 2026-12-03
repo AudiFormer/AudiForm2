@@ -283,7 +283,8 @@ impl Apollo {
     fn to_gpu(&self) -> (burn::tensor::Device, Vec<crate::gpu::apollo::Layer>) {
         use crate::gpu::{self, apollo as g, GLin};
         let d = gpu::device();
-        let lin = |l: &Lin| GLin::new(&l.w, l.b.as_deref(), l.k, l.n, &d);
+        // Full precision: its features grow past what half holds.
+        let lin = |l: &Lin| GLin::new_in(&l.w, l.b.as_deref(), l.k, l.n, &d, false);
         let layers = self
             .layers
             .iter()
@@ -363,8 +364,11 @@ impl Apollo {
         let mut f = self.features(spec, a, b);
         match &self.gpu {
             Some((d, layers)) => {
+                // Start each chunk from the card's memory tidied: the pool's
+                // leftovers otherwise slow later chunks several times.
+                d.memory_cleanup();
                 let x = crate::gpu::t3(f, [BANDS, t, DIM], d);
-                f = crate::gpu::read3(layers.iter().fold(x, |x, l| l.forward(x)));
+                f = crate::gpu::read3(crate::gpu::apollo::Layer::run_all(layers, x));
             }
             None => {
                 for l in &self.layers {
