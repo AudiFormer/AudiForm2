@@ -3188,6 +3188,7 @@ impl App {
     /// One frame of the whole window (everything `update` does but note
     /// the native window for plug-ins): headless tests run this too.
     pub(crate) fn update_ui(&mut self, ctx: &egui::Context) {
+        ui_scale(ctx, &mut self.st.prefs);
         // Without vsync, frames are capped at 240 a second so steady
         // animation does not run the graphics card flat out.
         if self.st.prefs.low_latency {
@@ -4330,4 +4331,22 @@ mod panel_edge_tests {
         }
         assert!(failed.is_empty(), "panicked: {failed:?}");
     }
+}
+
+/// Interface Size: the window drawn at the setting's scale. egui's own
+/// Ctrl+Plus, Ctrl+Minus and Ctrl+0 change the scale too; a change made
+/// that way is kept in the setting, so it lasts.
+fn ui_scale(ctx: &egui::Context, prefs: &mut crate::settings::Prefs) {
+    let id = egui::Id::new("af2-ui-scale");
+    let now = ctx.zoom_factor();
+    let last = ctx.data(|d| d.get_temp::<f32>(id));
+    if last.is_some_and(|l| (now - l).abs() > 1e-4) {
+        prefs.ui_scale = now;
+        prefs.save();
+    }
+    let want = if prefs.ui_scale.is_finite() { prefs.ui_scale.clamp(0.5, 3.0) } else { 1.0 };
+    if (now - want).abs() > 1e-4 {
+        ctx.set_zoom_factor(want);
+    }
+    ctx.data_mut(|d| d.insert_temp(id, want));
 }

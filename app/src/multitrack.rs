@@ -355,6 +355,87 @@ mod vzoom_tests {
     }
 
     #[test]
+    fn double_click_reset_takes_a_fade_away_and_gain_to_zero() {
+        let mut st = State::new();
+        st.mode = crate::state::Mode::Multitrack;
+        let doc = st.add_doc(
+            "t.wav".into(),
+            None,
+            af2_core::AudioBuffer::new(48_000, 1, 48_000 * 20),
+        );
+        let m = st.media_for_doc(doc).unwrap();
+        let tid = st.session.tracks[0].id;
+        let id = st.session.add_clip(tid, m, 2.0).unwrap();
+        let (ti, ci) = st.session.find_clip(id).unwrap();
+        {
+            let c = &mut st.session.tracks[ti].clips[ci];
+            c.length = 4.0;
+            c.fade_in = 1.0;
+            c.fade_out = 0.5;
+            c.props.fade_in_skew = 40.0;
+            c.props.fade_in_bell = true;
+            c.gain_db = -6.0;
+        }
+        super::reset_handle(&mut st, id, Handle::Fade(true));
+        let c = &st.session.tracks[ti].clips[ci];
+        assert_eq!((c.fade_in, c.props.fade_in_skew, c.props.fade_in_bell), (0.0, 0.0, false));
+        assert_eq!(c.fade_out, 0.5, "the other fade stays");
+        super::reset_handle(&mut st, id, Handle::Gain);
+        assert_eq!(st.session.tracks[ti].clips[ci].gain_db, 0.0);
+        // Each was one step: undo brings the gain, then the fade, back.
+        st.undo();
+        assert_eq!(st.session.tracks[ti].clips[ci].gain_db, -6.0);
+        st.undo();
+        assert_eq!(st.session.tracks[ti].clips[ci].fade_in, 1.0);
+    }
+
+    /// Where a 1 s clip at 2 s lands when dragged to start `to` beside a
+    /// clip ending at 6 s, with these snapping choices.
+    fn dragged_beside(to: f64, objects: bool, strength: crate::settings::SnapStrength) -> f64 {
+        let mut st = State::new();
+        st.mode = crate::state::Mode::Multitrack;
+        st.prefs.snap_ruler = false;
+        st.prefs.snap_objects = objects;
+        st.prefs.snap_strength = strength;
+        let doc = st.add_doc(
+            "t.wav".into(),
+            None,
+            af2_core::AudioBuffer::new(48_000, 1, 48_000 * 20),
+        );
+        let m = st.media_for_doc(doc).unwrap();
+        let tid = st.session.tracks[0].id;
+        let a = st.session.add_clip(tid, m, 2.0).unwrap();
+        let b = st.session.add_clip(tid, m, 5.0).unwrap();
+        for id in [a, b] {
+            let (ti, ci) = st.session.find_clip(id).unwrap();
+            st.session.tracks[ti].clips[ci].length = 1.0;
+        }
+        st.session_cursor = 9.5;
+        st.session_view = View { start: 0.0, len: 10.0 };
+        let ctx = egui::Context::default();
+        let mut caches = Caches::default();
+        frame(&ctx, &mut st, &mut caches, vec![]);
+        frame(&ctx, &mut st, &mut caches, vec![]);
+        let (left, width, top) = lanes_geom(&st);
+        let x_of = |t: f64| left + width * (t / 10.0) as f32;
+        let y = top + st.session.tracks[0].height * 0.5;
+        drag(&ctx, &mut st, &mut caches, pos2(x_of(2.5), y), pos2(x_of(to + 0.5), y));
+        let (ti, ci) = st.session.find_clip(a).unwrap();
+        st.session.tracks[ti].clips[ci].start
+    }
+
+    #[test]
+    fn snapping_choices_change_what_and_how_far_edges_snap() {
+        use crate::settings::SnapStrength::*;
+        // About 1400 px for 10 s: 8 px is about 0.057 s, 0.1 s is 14 px.
+        assert!((dragged_beside(6.03, true, Normal) - 6.0).abs() < 1e-9, "snaps to the edge");
+        assert!((dragged_beside(6.1, true, Normal) - 6.0).abs() > 0.05, "too far for Normal");
+        assert!((dragged_beside(6.1, true, Strong) - 6.0).abs() < 1e-9, "Strong reaches it");
+        assert!((dragged_beside(6.03, true, Weak) - 6.0).abs() > 0.01, "Weak does not");
+        assert!((dragged_beside(6.03, false, Normal) - 6.0).abs() > 0.01, "clips off: free");
+    }
+
+    #[test]
     fn the_move_tool_boxes_clips_and_leaves_time_alone() {
         let mut st = State::new();
         st.mode = crate::state::Mode::Multitrack;
@@ -1129,7 +1210,9 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
     };
     if resp.double_clicked() {
         if let Some(pp) = resp.interact_pointer_pos() {
-            if let Some((_, id)) = hit_midi(st, pp) {
+            if let Some((_, id, h @ (Handle::Fade(_) | Handle::Gain))) = handle_at(st, pp) {
+                reset_handle(st, id, h);
+            } else if let Some((_, id)) = hit_midi(st, pp) {
                 st.piano_clip = Some(id);
                 st.want_piano = true;
             } else if let Some((_, id, false, false)) = (st.tool != Tool::Razor
@@ -1367,7 +1450,7 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                         // The nearer of its start or end snaps, within 8 px.
                         let len = st.session.tracks[ti].clips[ci].length;
                         let edges = snap_edges(st, clip, &marker_times);
-                        let tol = 8.0 * v.len / lanes.width() as f64;
+                        let tol = crate::ruler::reach(st, 8.0) as f64 * v.len / lanes.width() as f64;
                         let a = snap_time(st, new_start, &edges, tol, &v, lanes);
                         let b = snap_time(st, new_start + len, &edges, tol, &v, lanes);
                         match (a, b) {
@@ -1421,7 +1504,7 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                 Some(DragKind::TrimLeft { clip }) | Some(DragKind::TrimRight { clip }) => {
                     let left = matches!(drag.kind, Some(DragKind::TrimLeft { .. }));
                     let edges = snap_edges(st, clip, &marker_times);
-                    let tol = 8.0 * v.len / lanes.width() as f64;
+                    let tol = crate::ruler::reach(st, 8.0) as f64 * v.len / lanes.width() as f64;
                     let t = match snap_time(st, t, &edges, tol, &v, lanes) {
                         Some(x) => {
                             drag.snap_line = Some(x);
@@ -1604,7 +1687,7 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                                     edges.push(c.end());
                                 }
                             }
-                            let tol = 8.0 * v.len / lanes.width() as f64;
+                            let tol = crate::ruler::reach(st, 8.0) as f64 * v.len / lanes.width() as f64;
                             let a = snap_time(st, new_start, &edges, tol, &v, lanes);
                             let b = snap_time(st, new_start + len, &edges, tol, &v, lanes);
                             match (a, b) {
@@ -4128,6 +4211,48 @@ mod mixer_tests {
     }
 }
 
+/// A double-clicked handle back to how a new clip has it: a fade handle
+/// takes its fade (and curve) away, the gain handle goes back to 0 dB.
+/// One undoable step, and none when there is nothing to reset.
+fn reset_handle(st: &mut State, clip: ClipId, h: Handle) {
+    let Some((ti, ci)) = st.session.find_clip(clip) else {
+        return;
+    };
+    let c = &st.session.tracks[ti].clips[ci];
+    let (label, changed) = match h {
+        Handle::Fade(true) => (
+            "Fade",
+            c.fade_in > 0.0 || c.props.fade_in_skew != 0.0 || c.props.fade_in_bell,
+        ),
+        Handle::Fade(false) => (
+            "Fade",
+            c.fade_out > 0.0 || c.props.fade_out_skew != 0.0 || c.props.fade_out_bell,
+        ),
+        Handle::Gain => ("Clip gain", c.gain_db != 0.0),
+        Handle::Stretch(_) => return,
+    };
+    if !changed {
+        return;
+    }
+    crate::lane_menu::edit(st, label, |s| {
+        let c = &mut s.tracks[ti].clips[ci];
+        match h {
+            Handle::Fade(true) => {
+                c.fade_in = 0.0;
+                c.props.fade_in_skew = 0.0;
+                c.props.fade_in_bell = false;
+            }
+            Handle::Fade(false) => {
+                c.fade_out = 0.0;
+                c.props.fade_out_skew = 0.0;
+                c.props.fade_out_bell = false;
+            }
+            _ => c.gain_db = 0.0,
+        }
+        true
+    });
+}
+
 /// Where a dragged clip's edges can snap: every other clip's edges, the
 /// playhead, the markers and the session start.
 fn snap_edges(st: &State, moving: ClipId, markers: &[f64]) -> Vec<f64> {
@@ -4145,6 +4270,7 @@ fn snap_edges(st: &State, moving: ClipId, markers: &[f64]) -> Vec<f64> {
 /// `t` snapped to the nearest of `edges` within `tol` seconds, else to a
 /// ruler mark when Snap to Ruler is on; None when nothing is near.
 fn snap_time(st: &State, t: f64, edges: &[f64], tol: f64, v: &View, lanes: Rect) -> Option<f64> {
+    let edges = if st.prefs.snap_objects { edges } else { &[] };
     let near = edges
         .iter()
         .copied()

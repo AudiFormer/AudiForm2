@@ -80,6 +80,10 @@ pub struct Prefs {
     pub time_format: crate::transport::TimeFormat,
     /// Clicks and selection edges near a ruler mark land on it.
     pub snap_ruler: bool,
+    /// Dragged edges also snap to clip edges, markers and the playhead.
+    pub snap_objects: bool,
+    /// How far snapping reaches.
+    pub snap_strength: SnapStrength,
     /// Scroll the view along with the playhead while playing.
     pub follow_playhead: bool,
     /// The Waveform editor shows the time under the mouse beside it, in
@@ -188,6 +192,9 @@ pub struct Prefs {
     /// Draw without waiting for the screen's refresh (less lag between the
     /// pointer and what follows it; frames capped at 240 a second).
     pub low_latency: bool,
+    /// Interface Size: everything drawn this many times its usual size
+    /// (Ctrl+Plus, Ctrl+Minus and Ctrl+0 change it too).
+    pub ui_scale: f32,
     /// Normal playback started inside the time selection stops at its
     /// end (Transport > Stop at End of Selection, Shift+V).
     pub stop_at_sel_end: bool,
@@ -341,6 +348,40 @@ enum PageAct {
     TryJingle,
 }
 
+/// The Interface Size choices.
+pub const UI_SCALES: [f32; 9] = [0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5];
+
+/// How far snapping reaches: how near (on screen) an edge has to come to
+/// a mark before it jumps there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum SnapStrength {
+    Weak,
+    #[default]
+    Normal,
+    Strong,
+}
+
+impl SnapStrength {
+    pub const ALL: [SnapStrength; 3] = [SnapStrength::Weak, SnapStrength::Normal, SnapStrength::Strong];
+
+    /// Times the usual reach (Normal is how it always was).
+    pub fn scale(self) -> f32 {
+        match self {
+            SnapStrength::Weak => 0.5,
+            SnapStrength::Normal => 1.0,
+            SnapStrength::Strong => 2.0,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SnapStrength::Weak => crate::i18n::mark("Weak"),
+            SnapStrength::Normal => crate::i18n::mark("Normal"),
+            SnapStrength::Strong => crate::i18n::mark("Strong"),
+        }
+    }
+}
+
 /// How a file of more than two channels plays in the Waveform editor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum SurroundMode {
@@ -406,6 +447,8 @@ impl Default for Prefs {
             play_mode: crate::transport::PlayMode::Normal,
             time_format: crate::transport::TimeFormat::MinSec,
             snap_ruler: true,
+            snap_objects: true,
+            snap_strength: SnapStrength::Normal,
             follow_playhead: true,
             hover_time: true,
             hover_freq: true,
@@ -449,6 +492,7 @@ impl Default for Prefs {
             start_view: StartView::Waveform,
             favorites: Vec::new(),
             low_latency: true,
+            ui_scale: 1.0,
             stop_at_sel_end: true,
             ask_before_save: false,
             session_folder: None,
@@ -661,6 +705,7 @@ impl Draft {
                 self.prefs.mall_phase = d.mall_phase.clone();
                 self.prefs.renderer = d.renderer;
                 self.prefs.low_latency = d.low_latency;
+                self.prefs.ui_scale = d.ui_scale;
             }
             "Autosave" => {
                 self.prefs.autosave = d.autosave;
@@ -742,6 +787,8 @@ impl Draft {
         prefs.play_mode = st.prefs.play_mode;
         prefs.time_format = st.prefs.time_format;
         prefs.snap_ruler = st.prefs.snap_ruler;
+        prefs.snap_objects = st.prefs.snap_objects;
+        prefs.snap_strength = st.prefs.snap_strength;
         prefs.header_view = st.prefs.header_view;
         prefs.header_w = st.prefs.header_w;
         prefs.guide_seen = st.prefs.guide_seen;
@@ -1870,6 +1917,18 @@ fn channel_routing(ui: &mut egui::Ui, d: &mut Draft, st: &State, th: &Theme) {
 
 fn appearance(ui: &mut egui::Ui, d: &mut Draft, st: &State, th: &Theme) {
     language_group(ui, d, th);
+    group(ui, th, "Interface Size", |ui| {
+        let pct = |z: f32| format!("{:.0}%", z * 100.0);
+        egui::ComboBox::from_id_salt("settings-ui-scale")
+            .selected_text(pct(d.prefs.ui_scale))
+            .width(90.0)
+            .show_ui(ui, |ui| {
+                for z in UI_SCALES {
+                    ui.selectable_value(&mut d.prefs.ui_scale, z, pct(z));
+                }
+            });
+        note(ui, th, "Makes everything in the window bigger or smaller. Ctrl+Plus, Ctrl+Minus and Ctrl+0 change it too.");
+    });
     group(ui, th, "Theme", |ui| {
         let shown = st
             .themes

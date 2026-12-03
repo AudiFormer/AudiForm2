@@ -11,7 +11,7 @@
 //! - The middle button drags the view anywhere over the time area; it
 //!   never selects.
 
-use egui::{pos2, Align2, FontId, PointerButton, Rect, Response, Rounding, Shape, Stroke};
+use egui::{pos2, Align2, FontId, PointerButton, Rect, Response, RichText, Rounding, Shape, Stroke};
 
 use crate::i18n::tr;
 use crate::state::{State, View};
@@ -78,11 +78,19 @@ pub fn draw_ruler(
     }
 }
 
+/// How many pixels snapping reaches, from its usual `px`: scaled by the
+/// Snap Strength setting.
+pub fn reach(st: &State, px: f32) -> f32 {
+    px * st.prefs.snap_strength.scale()
+}
+
 /// `t` snapped to a ruler mark (with Snap to Ruler Marks on) or to one of
-/// `extra` (markers, clip edges...) within [`EDGE_PX`].
+/// `extra` (markers, clip edges...; with Snap to Clips and Markers on)
+/// within [`EDGE_PX`] (times the Snap Strength).
 pub fn snap(st: &State, t: f64, v: &View, rect: Rect, extra: &[f64]) -> f64 {
-    let tol = EDGE_PX as f64 * v.len / rect.width().max(1.0) as f64;
+    let tol = reach(st, EDGE_PX) as f64 * v.len / rect.width().max(1.0) as f64;
     let mut best = (tol, t);
+    let extra = if st.prefs.snap_objects { extra } else { &[] };
     for &e in extra {
         if (e - t).abs() < best.0 {
             best = ((e - t).abs(), e);
@@ -175,12 +183,7 @@ pub fn input(
     }
     r.context_menu(|ui| {
         ui.menu_button(tr("Time Display"), |ui| crate::ui::time_display_items(ui, st));
-        let mut snap_on = st.prefs.snap_ruler;
-        if ui.checkbox(&mut snap_on, tr("Snap to Ruler Marks")).changed() {
-            st.prefs.snap_ruler = snap_on;
-            st.prefs.save();
-            ui.close_menu();
-        }
+        ui.menu_button(tr("Snapping"), |ui| snap_items(ui, st));
         ui.separator();
         if ui.button(tr("Add Marker")).clicked() {
             let t = ui
@@ -259,4 +262,27 @@ pub fn ghost(p: &egui::Painter, x: f32, top: f32, bottom: f32, th: &Theme) {
 pub fn pixel_x(p: &egui::Painter, x: f32) -> f32 {
     let ppp = p.ctx().pixels_per_point();
     ((x * ppp).floor() + 0.5) / ppp
+}
+
+/// The snapping choices (the ruler's and the Snapping button's menus):
+/// what dragged edges snap to, and how far snapping reaches.
+pub fn snap_items(ui: &mut egui::Ui, st: &mut State) {
+    let mut changed = false;
+    changed |= ui
+        .checkbox(&mut st.prefs.snap_ruler, tr("Snap to Ruler Marks"))
+        .changed();
+    changed |= ui
+        .checkbox(&mut st.prefs.snap_objects, tr("Snap to Clips, Markers and Playhead"))
+        .changed();
+    ui.separator();
+    ui.label(RichText::new(tr("Snap Strength")).small());
+    for s in crate::settings::SnapStrength::ALL {
+        changed |= ui
+            .radio_value(&mut st.prefs.snap_strength, s, tr(s.label()))
+            .on_hover_text(tr("How near an edge has to come before it jumps to a mark"))
+            .changed();
+    }
+    if changed {
+        st.prefs.save();
+    }
 }

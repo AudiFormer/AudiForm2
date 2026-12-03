@@ -941,10 +941,13 @@ pub fn strip(ui: &mut egui::Ui, st: &mut State, rect: Rect) {
                         st.commit_session(if shown { "Hide Video Track" } else { "Show Video Track" }, before);
                     }
                 }
-                if strip_button(ui, Glyph::Snap, st.prefs.snap_ruler, mark("Snapping"), &th).clicked() {
+                // Right-click: what it snaps to, and how strongly.
+                let snap = strip_button(ui, Glyph::Snap, st.prefs.snap_ruler, mark("Snapping"), &th);
+                if snap.clicked() {
                     st.prefs.snap_ruler = !st.prefs.snap_ruler;
                     st.prefs.save();
                 }
+                snap.context_menu(|ui| crate::ruler::snap_items(ui, st));
                 if strip_button(
                     ui,
                     Glyph::Stretch,
