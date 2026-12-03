@@ -1213,6 +1213,9 @@ fn export_midi_file(st: &mut State) {
     }
 }
 
+/// AudiForm's Discord server (Help > Join the Discord, and the top row).
+pub const DISCORD_URL: &str = "https://discord.gg/HKqn2yk3AY";
+
 fn menus(app: &mut App, ui: &mut egui::Ui) {
     let st = &mut app.st;
     let km = &app.keymap;
@@ -1846,9 +1849,25 @@ fn menus(app: &mut App, ui: &mut egui::Ui) {
                 true,
                 &mut cmd,
             );
+            if ui
+                .button(tr("Join the Discord..."))
+                .on_hover_text(tr("AudiForm's Discord server: help, ideas and news"))
+                .clicked()
+            {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(DISCORD_URL));
+                ui.close_menu();
+            }
             crate::desktop_entry::menu_item(ui, st);
             cmd_item(ui, km, Cmd::About, "About AudiForm 2", true, &mut cmd);
         });
+        // The community, a click away on the top row.
+        if ui
+            .button(tr("Discord"))
+            .on_hover_text(tr("AudiForm's Discord server: help, ideas and news"))
+            .clicked()
+        {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(DISCORD_URL));
+        }
     });
     if let Some(t) = open_tab {
         app.show_tab(t);
