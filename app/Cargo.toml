@@ -33,7 +33,10 @@ egui.workspace = true
 rfd.workspace = true
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 # Session archives (.audarc) are zips (MIT; already in the tree).
-zip = { version = "2", default-features = false, features = ["deflate"] }
+# Deflate through flate2 (pure Rust). zip's "deflate" would also pull in
+# zopfli, which it only uses at levels above 9; we never ask for those.
+zip = { version = "2", default-features = false, features = ["deflate-flate2", "flate2"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 sha2 = "0.10"
 raw-window-handle = "0.6"
 egui_dock = { version = "0.14", features = ["serde"] }

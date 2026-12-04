@@ -15,7 +15,10 @@ description = "Downloads, checks, starts and drives the Audiform separation engi
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
-zip = { version = "2", default-features = false, features = ["deflate"] }
+# Deflate through flate2 (pure Rust). zip's "deflate" would also pull in
+# zopfli, which it only uses at levels above 9; we never ask for those.
+zip = { version = "2", default-features = false, features = ["deflate-flate2", "flate2"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 thiserror = "2"
 
 [dev-dependencies]
