@@ -355,6 +355,102 @@ mod vzoom_tests {
     }
 
     #[test]
+    fn the_metronome_row_zooms_and_scrolls_like_the_ruler() {
+        let wheel_at = |y_of: &dyn Fn(&State) -> f32| {
+            let mut st = State::new();
+            st.mode = crate::state::Mode::Multitrack;
+            st.session.tempo.metronome = true;
+            let doc = st.add_doc(
+                "t.wav".into(),
+                None,
+                af2_core::AudioBuffer::new(8_000, 1, 8_000 * 60),
+            );
+            let m = st.media_for_doc(doc).unwrap();
+            let tid = st.session.tracks[0].id;
+            st.session.add_clip(tid, m, 0.0).unwrap();
+            st.session_view = View { start: 10.0, len: 20.0 };
+            let ctx = egui::Context::default();
+            let mut caches = Caches::default();
+            frame(&ctx, &mut st, &mut caches, vec![]);
+            let p = pos2(800.0, y_of(&st));
+            frame(&ctx, &mut st, &mut caches, vec![egui::Event::PointerMoved(p)]);
+            frame(&ctx, &mut st, &mut caches, vec![egui::Event::PointerMoved(p)]);
+            frame(
+                &ctx,
+                &mut st,
+                &mut caches,
+                vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, 40.0),
+                    modifiers: Default::default(),
+                }],
+            );
+            for _ in 0..30 {
+                frame(&ctx, &mut st, &mut caches, vec![]);
+            }
+            st.session_view
+        };
+        let ruler_y = |_: &State| crate::overview::STRIP_H + 11.0;
+        let metro_y = |_: &State| crate::overview::STRIP_H + 22.0 + crate::track_views::METRO_H / 2.0;
+        {
+            let (r, m) = (wheel_at(&ruler_y), wheel_at(&metro_y));
+            assert!(r.len != 20.0 || r.start != 10.0, "the ruler did something: {r:?}");
+            assert!((r.len - m.len).abs() < 1e-9 && (r.start - m.start).abs() < 1e-9, "{r:?} {m:?}");
+        }
+    }
+
+    #[test]
+    fn a_clip_being_dragged_plays_where_it_was_until_dropped() {
+        let mut st = State::new();
+        st.mode = crate::state::Mode::Multitrack;
+        st.prefs.snap_ruler = false;
+        let doc = st.add_doc(
+            "t.wav".into(),
+            None,
+            af2_core::AudioBuffer::new(48_000, 1, 48_000 * 20),
+        );
+        let m = st.media_for_doc(doc).unwrap();
+        let tid = st.session.tracks[0].id;
+        let id = st.session.add_clip(tid, m, 2.0).unwrap();
+        {
+            let (ti, ci) = st.session.find_clip(id).unwrap();
+            st.session.tracks[ti].clips[ci].length = 1.0;
+        }
+        st.session_view = View { start: 0.0, len: 10.0 };
+        let ctx = egui::Context::default();
+        let mut caches = Caches::default();
+        frame(&ctx, &mut st, &mut caches, vec![]);
+        frame(&ctx, &mut st, &mut caches, vec![]);
+        st.sync_program();
+        let key0 = st.program_key;
+        let (left, width, top) = lanes_geom(&st);
+        let x_of = |t: f64| left + width * (t / 10.0) as f32;
+        let y = top + st.session.tracks[0].height * 0.5;
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(&ctx, &mut st, &mut caches, vec![egui::Event::PointerMoved(pos2(x_of(2.5), y))]);
+        frame(&ctx, &mut st, &mut caches, vec![press(pos2(x_of(2.5), y), true)]);
+        for k in 1..=10 {
+            let x = x_of(2.5 + 3.0 * k as f64 / 10.0);
+            frame(&ctx, &mut st, &mut caches, vec![egui::Event::PointerMoved(pos2(x, y))]);
+        }
+        let (ti, ci) = st.session.find_clip(id).unwrap();
+        assert!(st.session.tracks[ti].clips[ci].start > 4.0, "it moves on screen");
+        assert!(st.clip_drag_held);
+        st.sync_program();
+        assert_eq!(st.program_key, key0, "but plays where it was");
+        frame(&ctx, &mut st, &mut caches, vec![press(pos2(x_of(5.5), y), false)]);
+        frame(&ctx, &mut st, &mut caches, vec![]);
+        assert!(!st.clip_drag_held);
+        st.sync_program();
+        assert_ne!(st.program_key, key0, "dropped: heard in its new place");
+    }
+
+    #[test]
     fn double_click_reset_takes_a_fade_away_and_gain_to_zero() {
         let mut st = State::new();
         st.mode = crate::state::Mode::Multitrack;
@@ -950,9 +1046,15 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
             )
         });
         if let Some(input) = input {
+            // The metronome row's lane reads the wheel as the ruler does
+            // (it shows the same time, in beats).
+            let metro_lane = Rect::from_min_max(
+                pos2(ruler.left(), metro.top()),
+                pos2(ruler.right(), metro.bottom()),
+            );
             let areas = Areas {
                 overview,
-                ruler,
+                ruler: if metro_h > 0.0 { ruler.union(metro_lane) } else { ruler },
                 lanes,
                 headers,
                 vbar,
@@ -1730,6 +1832,9 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
             }
         }
     }
+    st.clip_drag_held = matches!(drag.kind, Some(DragKind::Move { .. } | DragKind::MoveGroup { .. }))
+        && !resp.drag_stopped()
+        && ui.input(|i| i.pointer.primary_down());
     if resp.drag_stopped() {
         drag.snap_line = None;
         drag.marquee = None;
@@ -1922,7 +2027,12 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
             Stroke::new(1.0_f32, c(th.border)),
         );
         crate::track_views::metronome_header(ui, st, mhead.shrink2(vec2(8.0, 4.0)));
-        let mr = ui.interact(mlane, ui.id().with("af2-metro-lane"), Sense::click());
+        let mr = ui.interact(mlane, ui.id().with("af2-metro-lane"), Sense::click_and_drag());
+        // A middle-button drag scrolls through time, as on the ruler.
+        if let Some(dv) = crate::ruler::pan_delta(ui, &mr) {
+            let lim = st.session_limits();
+            st.session_view.pan_px(-dv.x as f64, lanes.width() as f64, &lim);
+        }
         mr.context_menu(|ui| {
             let mut m = st.prefs.metronome;
             let mut ch = false;

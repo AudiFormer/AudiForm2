@@ -159,6 +159,9 @@ pub struct FilesUi {
     /// Files whose channels are listed under them.
     pub expanded: HashSet<DocId>,
     band: Option<Band>,
+    /// Ctrl+A after a click in the panel: pick everything listed (done
+    /// where the list's order is known).
+    pub select_all: bool,
     /// Bit depths read from the files' headers, once each.
     bits: HashMap<PathBuf, Option<String>>,
 }
@@ -333,6 +336,8 @@ fn channels_label(n: usize) -> String {
 const ROW_H: f32 = 20.0;
 /// Space between rows (where a rubber band can start).
 const GAP: f32 = 2.0;
+/// How much of a row's top and bottom starts a rubber band, not the row.
+const BAND_EDGE: f32 = 4.0;
 /// The narrowest the Name column gets.
 const NAME_MIN: f32 = 96.0;
 /// Room at the left of a name for the ▸ expander.
@@ -877,24 +882,41 @@ pub fn files(ui: &mut egui::Ui, st: &mut State) {
                         let total = (rows.len() + chan_rows) as f32 * (ROW_H + GAP) + 8.0;
                         let bg_rect = Rect::from_min_size(origin, vec2(cw, total.max(list_h)));
                         let bg = ui.interact(bg_rect, ui.id().with("af2-files-band"), Sense::click_and_drag());
-                        if bg.drag_started() {
-                            let start = ui.input(|i| i.pointer.press_origin());
-                            if let Some(p) = start.or(bg.interact_pointer_pos()) {
-                                let base = if m.command || m.shift {
-                                    st.files_ui.picked_items()
-                                } else {
-                                    Vec::new()
-                                };
-                                st.files_ui.band = Some(Band { from: p - origin, base });
+                        let band_from = |ui: &egui::Ui, st: &mut State, r: &egui::Response| {
+                            if r.drag_started() {
+                                let start = ui.input(|i| i.pointer.press_origin());
+                                if let Some(p) = start.or(r.interact_pointer_pos()) {
+                                    let base = if m.command || m.shift {
+                                        st.files_ui.picked_items()
+                                    } else {
+                                        Vec::new()
+                                    };
+                                    st.files_ui.band = Some(Band { from: p - origin, base });
+                                }
                             }
-                        }
-                        if bg.clicked() && !m.command && !m.shift {
-                            st.files_ui.set_picked([]);
-                        }
+                            if r.clicked() && !m.command && !m.shift {
+                                st.files_ui.set_picked([]);
+                            }
+                        };
+                        band_from(ui, st, &bg);
                         let mut rects: Vec<(Item, Rect)> = Vec::with_capacity(rows.len());
                         for row in &rows {
                             let rect = draw_row(ui, st, row, &spans, cw, active, &order, &doc_order, m, &mut act);
                             rects.push((row.item, rect));
+                        }
+                        // The top and bottom few pixels of every row start
+                        // a rubber band too (they lie over the rows), so
+                        // one is easy to begin between rows.
+                        for (k, (_, rr)) in rects.iter().enumerate() {
+                            let strips = [
+                                Rect::from_min_max(rr.min, pos2(rr.right(), rr.top() + BAND_EDGE)),
+                                Rect::from_min_max(pos2(rr.left(), rr.bottom() - BAND_EDGE), rr.max),
+                            ];
+                            for (j, strip) in strips.into_iter().enumerate() {
+                                let id = ui.id().with(("af2-files-band-edge", k, j));
+                                let r = ui.interact(strip, id, Sense::click_and_drag());
+                                band_from(ui, st, &r);
+                            }
                         }
                         // The rubber band.
                         if let Some(band) = st.files_ui.band.clone() {
@@ -960,6 +982,9 @@ pub fn files(ui: &mut egui::Ui, st: &mut State) {
     }
     if save_cols {
         st.prefs.save();
+    }
+    if std::mem::take(&mut st.files_ui.select_all) {
+        act = Some(Action::SelectAll);
     }
     match act {
         Some(Action::OpenDoc(id)) => {
@@ -1797,6 +1822,24 @@ mod panel_tests {
         // A click in blank space lets them go.
         click(&mut ui, &mut st, from);
         assert!(!st.files_ui.any_picked());
+        // A band starts from a row's top edge too, not only the 2 px gap.
+        let from = egui::pos2(200.0, pa.y - 8.0);
+        let to = egui::pos2(220.0, pc.y);
+        draw(&mut ui, &mut st, vec![egui::Event::PointerMoved(from)]);
+        draw(&mut ui, &mut st, vec![Ui::press(from, true)]);
+        for k in 1..=8 {
+            let p = from + (to - from) * (k as f32 / 8.0);
+            draw(&mut ui, &mut st, vec![egui::Event::PointerMoved(p)]);
+        }
+        draw(&mut ui, &mut st, vec![Ui::press(to, false)]);
+        draw(&mut ui, &mut st, vec![]);
+        assert_eq!(st.files_ui.picked_in(&[a, b, c]), [a, b, c], "from a row's edge");
+        // Ctrl+A in the panel picks everything listed.
+        click(&mut ui, &mut st, egui::pos2(200.0, pc.y + 80.0));
+        assert!(!st.files_ui.any_picked());
+        st.files_ui.select_all = true;
+        draw(&mut ui, &mut st, vec![]);
+        assert_eq!(st.files_ui.picked_in(&[a, b, c]), [a, b, c], "Ctrl+A");
     }
 }
 

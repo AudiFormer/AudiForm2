@@ -665,6 +665,8 @@ impl App {
             Cmd::Delete if st.files_focus && st.files_ui.any_picked() => {
                 crate::files_panel::close_picked(st);
             }
+            // ...and Ctrl+A picks everything it lists.
+            Cmd::SelectAll if st.files_focus => st.files_ui.select_all = true,
             Cmd::Cut => st.edit_cut(),
             Cmd::Copy => st.edit_copy(),
             Cmd::Paste => st.edit_paste(),

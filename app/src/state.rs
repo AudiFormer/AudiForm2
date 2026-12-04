@@ -368,7 +368,7 @@ pub struct State {
     /// Waits between attempts to open the audio device again after it
     /// went away or would not open.
     pub audio_retry: af2_engine::health::Backoff,
-    program_key: (Mode, DocId, u64, u64, u64),
+    pub(crate) program_key: (Mode, DocId, u64, u64, u64),
     /// The session the playing mix was built from, less what does not
     /// change the sound (see `audio_view`).
     program_session: Option<Session>,
@@ -485,11 +485,12 @@ pub struct State {
     pub last_autosave: Instant,
     pub recording_target: Option<RecordTarget>,
     /// Takes being written to disk in the background: (file, its path,
-    /// the result when done).
+    /// the result when done: the take at the session's rate, if it had to
+    /// be converted).
     pub take_saves: Vec<(
         DocId,
         PathBuf,
-        std::sync::mpsc::Receiver<Result<(), String>>,
+        std::sync::mpsc::Receiver<Result<Option<AudioBuffer>, String>>,
     )>,
     /// Where recordings come from, per track.
     pub rec_inputs: crate::record_input::RecordInputs,
@@ -551,6 +552,9 @@ pub struct State {
     pub clip_lanes: crate::clip_lanes::ClipLanesUi,
     /// A live-edit drag is under way (one undo step per drag).
     pub gesture: bool,
+    /// Clips are being dragged to a new place in the Multitrack: playback
+    /// keeps them where they were until they are dropped.
+    pub clip_drag_held: bool,
     /// Notes are being dragged in the Piano Roll (set each frame by it):
     /// the playing mix is rebuilt at most every [`DRAG_REBUILD`] then, not
     /// on every frame, so a heavy instrument is not kept busy by the drag.
@@ -911,6 +915,7 @@ impl State {
             want_properties: false,
             clip_lanes: Default::default(),
             gesture: false,
+            clip_drag_held: false,
             note_dragging: false,
             program_sent_at: None,
             plug_late_seen: 0,
@@ -1699,6 +1704,11 @@ impl State {
                 ^ ((self.surround_play() as u64) << 60),
         );
         if key == self.program_key {
+            return;
+        }
+        // Clips on the move are heard where they were until dropped:
+        // no new mix every frame of the drag.
+        if self.clip_drag_held && self.mode == Mode::Multitrack {
             return;
         }
         // Third-party plug-ins with a native stand-in take it (and

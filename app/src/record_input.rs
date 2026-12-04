@@ -383,14 +383,20 @@ fn save_in_background(
     doc: crate::state::DocId,
     path: std::path::PathBuf,
     bits: u16,
+    rate: Option<u32>,
 ) {
     let Some(buf) = st.docs.iter().find(|d| d.id == doc).map(|d| d.buf.clone()) else {
         return;
     };
     let (tx, rx) = std::sync::mpsc::channel();
     let p = path.clone();
+    // A take at another rate than the session's is converted here too:
+    // seconds for a long take, which froze the window when Stop did it.
+    // Until then the clip plays at the take's own rate.
     std::thread::spawn(move || {
-        let _ = tx.send(crate::new_dialogs::write_lossless(&p, &buf, bits));
+        let conv = rate.map(|r| af2_dsp::resample::resample(&buf, r));
+        let res = crate::new_dialogs::write_lossless(&p, conv.as_ref().unwrap_or(&buf), bits);
+        let _ = tx.send(res.map(|()| conv));
     });
     st.take_saves.push((doc, path, rx));
 }
@@ -403,11 +409,14 @@ pub fn poll_saves(st: &mut State) {
     let mut left = Vec::new();
     for (doc, path, rx) in std::mem::take(&mut st.take_saves) {
         match rx.try_recv() {
-            Ok(Ok(())) => {
+            Ok(Ok(conv)) => {
                 if let Some(d) = st.docs.iter_mut().find(|d| d.id == doc) {
                     if d.path.is_none() {
                         d.path = Some(path);
                     }
+                }
+                if let Some(b) = conv {
+                    take_converted(st, doc, b);
                 }
             }
             Ok(Err(e)) => st.error(format!("The recording could not be saved: {e}")),
@@ -418,6 +427,24 @@ pub fn poll_saves(st: &mut State) {
         }
     }
     st.take_saves = left;
+}
+
+/// A take's buffer swapped for its copy at the session's rate (the same
+/// sound and length; not an undo step).
+fn take_converted(st: &mut State, doc: crate::state::DocId, b: af2_core::AudioBuffer) {
+    let rate = b.rate;
+    if let Some(d) = st.docs.iter_mut().find(|d| d.id == doc) {
+        d.buf = std::sync::Arc::new(b);
+        d.peaks = std::sync::Arc::new(af2_dsp::Peaks::build(&d.buf));
+        d.version += 1;
+    }
+    if let Some((&m, _)) = st.media_docs.iter().find(|(_, &d)| d == doc) {
+        if let Some(item) = st.session.media.iter_mut().find(|i| i.id == m) {
+            item.rate = rate;
+        }
+    }
+    st.session_version += 1;
+    st.rebuild_program();
 }
 
 /// Saves each take, opens it, and places it on its tracks.
@@ -461,9 +488,8 @@ pub fn finish(st: &mut State, takes: Vec<Take>, target: Option<RecordTarget>) {
                 buf = m;
             }
         }
-        if to_track && buf.rate != st.session.rate && st.session.rate > 0 && buf.frames() > 0 {
-            buf = af2_dsp::resample::resample(&buf, st.session.rate);
-        }
+        let convert = (to_track && buf.rate != st.session.rate && st.session.rate > 0 && buf.frames() > 0)
+            .then_some(st.session.rate);
         let n = st.docs.len() + 1;
         let suffix = if i == 0 {
             String::new()
@@ -475,7 +501,7 @@ pub fn finish(st: &mut State, takes: Vec<Take>, target: Option<RecordTarget>) {
         let bits = if to_track { st.session.bit_depth } else { 24 };
         let chans = buf.channels.len();
         let id = st.add_doc(take_name(n, &take.source), None, buf);
-        save_in_background(st, id, path, bits);
+        save_in_background(st, id, path, bits, convert);
         first_doc.get_or_insert(id);
         if let Some(RecordTarget::Track(_, at)) = target {
             for &t in plan.get(i).map(Vec::as_slice).unwrap_or(&[]) {
@@ -997,6 +1023,68 @@ pub fn settings_default_input(ui: &mut Ui, inputs: &mut RecordInputs) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_take_at_another_rate_is_placed_at_once_and_converted_behind() {
+        let mut st = State::new();
+        st.mode = crate::state::Mode::Multitrack;
+        st.session.rate = 44_100;
+        let tid = st.session.tracks[0].id;
+        st.rec_inputs.plan = vec![vec![tid]];
+        let mut buf = af2_core::AudioBuffer::new(48_000, 1, 48_000 * 3);
+        for (i, v) in buf.channels[0].iter_mut().enumerate() {
+            *v = ((i as f32) * 0.01).sin() * 0.3;
+        }
+        let take = af2_engine::Take { source: af2_engine::RecordSource::Input, buf, note: None };
+        finish(&mut st, vec![take], Some(RecordTarget::Track(tid, 1.0)));
+        // On the track straight away, at the take's own rate.
+        let clip = &st.session.tracks[0].clips[0];
+        assert!((clip.start - 1.0).abs() < 1e-9 && (clip.length - 3.0).abs() < 1e-3);
+        let doc = st.docs.last().unwrap().id;
+        let wait = std::time::Instant::now();
+        while !st.take_saves.is_empty() && wait.elapsed().as_secs() < 30 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            poll_saves(&mut st);
+        }
+        let d = st.docs.iter().find(|d| d.id == doc).unwrap();
+        assert_eq!(d.buf.rate, 44_100, "converted to the session's rate");
+        assert!((d.duration() - 3.0).abs() < 1e-3);
+        assert!(d.path.as_ref().is_some_and(|p| p.exists()), "and saved");
+        let m = st.session.tracks[0].clips[0].media;
+        assert_eq!(st.session.media(m).unwrap().rate, 44_100);
+    }
+
+    /// Where the time goes when a recording stops (AF2 issue: a freeze of
+    /// seconds). `cargo test --release time_finishing -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn time_finishing_a_long_take() {
+        for session_rate in [48_000u32, 44_100] {
+            let mut st = State::new();
+            st.mode = crate::state::Mode::Multitrack;
+            st.session.rate = session_rate;
+            let frames = 48_000 * 120;
+            let mut buf = af2_core::AudioBuffer::new(48_000, 2, frames);
+            for ch in buf.channels.iter_mut() {
+                for (i, v) in ch.iter_mut().enumerate() {
+                    *v = ((i as f32) * 0.01).sin() * 0.3;
+                }
+            }
+            let tid = st.session.tracks[0].id;
+            st.rec_inputs.plan = vec![vec![tid]];
+            let take = af2_engine::Take {
+                source: af2_engine::RecordSource::Input,
+                buf,
+                note: None,
+            };
+            let t = std::time::Instant::now();
+            finish(&mut st, vec![take], Some(RecordTarget::Track(tid, 0.0)));
+            eprintln!("session {session_rate}: finish {:.0} ms", t.elapsed().as_secs_f64() * 1e3);
+            let t = std::time::Instant::now();
+            st.rebuild_program();
+            eprintln!("  rebuild_program {:.0} ms", t.elapsed().as_secs_f64() * 1e3);
+        }
+    }
+
     fn rec_from(st: &State, id: TrackId) -> Option<String> {
         st.session
             .tracks
@@ -1490,7 +1578,7 @@ mod into_file_tests {
         let dir = std::env::temp_dir().join(format!("af2-takesave-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join("take.flac");
-        save_in_background(&mut st, id, path.clone(), 24);
+        save_in_background(&mut st, id, path.clone(), 24, None);
         assert_eq!(
             st.docs.iter().find(|d| d.id == id).unwrap().path,
             None,
