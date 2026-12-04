@@ -5,7 +5,7 @@ members = ["crates/*", "app"]
 exclude = ["vendor", "plugins"]
 
 [workspace.package]
-version = "2.5.1"
+version = "2.5.2"
 edition = "2021"
 authors = ["The Audiform2 contributors"]
 repository = "https://github.com/AudiFormer/AudiForm2"

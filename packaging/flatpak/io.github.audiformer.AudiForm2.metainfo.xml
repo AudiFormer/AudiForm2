@@ -20,6 +20,7 @@
   <url type="bugtracker">https://github.com/AudiFormer/AudiForm2/issues</url>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="2.5.2" date="2026-12-04"/>
     <release version="2.5.1" date="2026-12-03"/>
     <release version="2.5.0" date="2026-12-03"/>
     <release version="2.4.0" date="2026-12-02"/>

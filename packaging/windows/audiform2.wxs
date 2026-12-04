@@ -7,7 +7,7 @@
 
     wix build packaging/windows/audiform2.wxs -arch x64 ^
       -d Version=2.4.0 -d Exe=path\to\AudiForm2-2.4.0-windows-x64.exe ^
-      -o AudiForm2-2.5.1-windows-x64.msi
+      -o AudiForm2-2.5.2-windows-x64.msi
 
   It installs for the current user only (no admin prompt) into
   %LOCALAPPDATA%\Programs\AudiForm 2, adds a Start menu entry and the
