@@ -197,7 +197,7 @@ fn model_group(m: SynthModel) -> &'static str {
     use SynthModel::*;
     match m {
         Default | PolyChorus | BrassPoly | StringMachine => "Poly & Pads",
-        DuskPad | GritDrone => "Poly & Pads",
+        DuskPad | GritDrone | WobblePoly => "Poly & Pads",
         MonoLadder | AcidLine | SyncLead => "Mono & Bass",
         GlassVerseLead | PrairieLead => "Leads",
         FmKeys | FrostBell | PulsePluck => "Keys, Bells & Plucks",

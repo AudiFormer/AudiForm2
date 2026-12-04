@@ -84,13 +84,25 @@ fn main() {
             (a, a + 0.094, p, 100)
         })
         .collect();
-    let jobs: [(SynthModel, &Ph); 6] = [
+    // Held chords, two bars each at about 117 BPM, for the pulse.
+    let mut wobble: Ph = Vec::new();
+    for (a, b, chord) in [
+        (0.0, 2.0, [60u8, 64, 67, 72]),
+        (2.05, 4.1, [57, 64, 69, 72]),
+        (4.15, 5.6, [53, 60, 65, 69]),
+    ] {
+        for p in chord {
+            wobble.push((a, b, p, 95));
+        }
+    }
+    let jobs: [(SynthModel, &Ph); 7] = [
         (SynthModel::GlassVerseLead, &lead),
         (SynthModel::DuskPad, &pad),
         (SynthModel::PrairieLead, &high),
         (SynthModel::GritDrone, &drone),
         (SynthModel::FrostBell, &ice),
         (SynthModel::PulsePluck, &plucks),
+        (SynthModel::WobblePoly, &wobble),
     ];
     let mut reference = None;
     for (m, ph) in jobs {

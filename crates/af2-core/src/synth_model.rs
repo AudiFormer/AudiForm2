@@ -54,6 +54,9 @@ pub enum SynthModel {
     /// A short, hollow pulse-wave pluck: a filter
     /// that snaps shut on every note.
     PulsePluck,
+    /// A five-voice analog poly whose filter pulses in time: a falling
+    /// ramp LFO opens it again about four times a second.
+    WobblePoly,
 }
 
 /// Read by name. A name this build doesn't know (a model from a newer
@@ -70,7 +73,7 @@ impl<'de> Deserialize<'de> for SynthModel {
 }
 
 impl SynthModel {
-    pub const ALL: [SynthModel; 14] = [
+    pub const ALL: [SynthModel; 15] = [
         SynthModel::Default,
         SynthModel::MonoLadder,
         SynthModel::PolyChorus,
@@ -85,6 +88,7 @@ impl SynthModel {
         SynthModel::GritDrone,
         SynthModel::FrostBell,
         SynthModel::PulsePluck,
+        SynthModel::WobblePoly,
     ];
 
     pub fn name(self) -> &'static str {
@@ -103,6 +107,7 @@ impl SynthModel {
             SynthModel::GritDrone => "Grit Drone",
             SynthModel::FrostBell => "Frost Bell",
             SynthModel::PulsePluck => "Pulse Pluck",
+            SynthModel::WobblePoly => "Wobble Poly",
         }
     }
 
@@ -133,6 +138,9 @@ impl SynthModel {
             SynthModel::FrostBell => "Crystal bell lead: bright FM strike over a glassy partial",
             SynthModel::PulsePluck => {
                 "Hollow pulse pluck: a bright snap whose filter closes within each note"
+            }
+            SynthModel::WobblePoly => {
+                "Five-voice analog poly whose filter pulses in time; set the LFO rate to the tempo"
             }
         }
     }
@@ -493,6 +501,45 @@ impl SynthModel {
                 x.f_release = 0.03;
                 x.voices = 8;
                 x.velocity = 0.5;
+            }
+            SynthModel::WobblePoly => {
+                // A classic five-voice analog poly: a saw and a narrow
+                // pulse a few cents apart through a 4-pole low-pass that
+                // sits fairly closed. One shared, free-running LFO (a
+                // falling ramp) throws the filter open and lets it close
+                // again on every cycle, so held chords pulse in time
+                // rather than each note on its own. 3.9 Hz is eighth
+                // notes at about 117 BPM; set the rate to the song's
+                // tempo (BPM / 30 for eighths). No vibrato. Keys tracked
+                // halfway so high chords stay as bright as low ones.
+                i.wave = Wave::Saw;
+                i.detune = 7.0;
+                i.attack = 0.004;
+                i.decay = 0.4;
+                i.sustain = 1.0;
+                i.release = 0.18;
+                i.cutoff = 600.0;
+                i.resonance = 0.4;
+                i.gain_db = -12.0;
+                x.osc2_wave = Some(Wave::Pulse);
+                x.osc2_level = 0.75;
+                x.pw = 0.3;
+                x.filter_kind = FilterKind::Ladder;
+                x.drive = 0.2;
+                x.key_track = 0.5;
+                x.filter_env = 0.8;
+                x.f_attack = 0.002;
+                x.f_decay = 0.25;
+                x.f_sustain = 0.0;
+                x.f_release = 0.2;
+                x.lfo_shape = LfoShape::Saw;
+                x.lfo_rate = 3.9;
+                x.lfo_depth = 1.0;
+                x.lfo_pitch = 0.0;
+                x.lfo_filter = 1.6;
+                x.voices = 5;
+                x.velocity = 0.4;
+                x.analog = 0.4;
             }
         }
         i
