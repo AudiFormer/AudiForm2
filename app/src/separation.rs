@@ -511,6 +511,18 @@ fn start(st: &mut State, step: Step) {
             background(&shared, move || sep::import::import(&dirs, &ckpt, m).map(|_| ()));
             shared
         }
+        Step::Separate(req) if req.model.plugin().is_some() => {
+            ui.job_title = tr!("Separating {0} with {1}", req.source.label, req.model.name);
+            sep::spawn_in_process(
+                req.model.clone(),
+                req.source.buf.clone(),
+                req.source.name.clone(),
+                req.source.out_dir.clone(),
+                cancel,
+                req.source.channels.clone(),
+                crate::voice_denoise::pass(),
+            )
+        }
         Step::Separate(req) => {
             ui.job_title = if req.gpu {
                 tr!("Separating {0} with {1}", req.source.label, req.model.name)
@@ -705,6 +717,15 @@ fn separate(st: &mut State, model: Model) {
         source,
         gpu: st.separation.gpu,
     };
+    if model.plugin().is_some() {
+        // Runs on the Voice Denoise plug-in: installing it is the download.
+        if crate::voice_denoise::installed().is_some() {
+            start(st, Step::Separate(req));
+        } else {
+            crate::voice_denoise::ask();
+        }
+        return;
+    }
     let engine = !model.native() && st.sep_dirs.engine().is_none();
     let missing_model = st.sep_dirs.model(&model).is_none();
     if engine && sep::engine_asset().is_none() {
@@ -797,6 +818,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
             } else {
                 let src = describe(st);
                 let native = model.as_ref().is_some_and(|m| m.native());
+                let in_plugin = model.as_ref().is_some_and(|m| m.plugin().is_some());
                 ui.label(match &src {
                     Some(s) if native => tr!("Enhances {0}.", s.label),
                     Some(s) => tr!("Separates {0}.", s.label),
@@ -818,7 +840,9 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                             action = Some(Box::new(move |st| separate(st, m)));
                         }
                     }
-                    ui.label(dim(if native && st.separation.gpu {
+                    ui.label(dim(if in_plugin {
+                        tr("Inside AudiForm 2, on the processor. A song takes a few seconds.")
+                    } else if native && st.separation.gpu {
                         tr("Inside AudiForm 2, on the graphics card when it can be used (else the processor). A song takes from under a minute to a few minutes, by your computer.")
                     } else if native {
                         tr("Inside AudiForm 2, on the processor. Speed depends on your computer; a song can take a few minutes.")
@@ -941,7 +965,19 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                                         .color(c(th.accent)),
                                 );
                                 ui.label(dim(&sep::size_text(m.bytes)));
-                                if copies.is_empty() && m.custom {
+                                if m.plugin().is_some() {
+                                    // The Voice Denoise plug-in; no file of its own.
+                                    if crate::voice_denoise::installed().is_some() {
+                                        ui.label(RichText::new(tr("Downloaded")).size(11.0).color(c(th.accent)));
+                                        ui.label(dim(tr("also in Effects, to run live")));
+                                    } else if crate::voice_denoise::asset().is_some()
+                                        && ui
+                                            .add_enabled(!busy, egui::Button::new(tr("Download")).small())
+                                            .clicked()
+                                    {
+                                        action = Some(Box::new(|_| crate::voice_denoise::ask()));
+                                    }
+                                } else if copies.is_empty() && m.custom {
                                     ui.label(RichText::new(tr("File missing")).size(11.0).color(c(th.accent_alt)));
                                     if ui
                                         .add_enabled(!busy, egui::Button::new(tr("Remove")).small())
@@ -1320,7 +1356,7 @@ fn hover(m: &Model) -> String {
         sep::size_text(m.bytes),
         if m.custom { tr("Imported by you.").to_string() } else { tr!("By {0}.", m.author) },
         m.licence,
-        if m.sdr_note.is_empty() || m.native() {
+        if m.sdr_note.is_empty() || m.native() || m.plugin().is_some() {
             String::new()
         } else {
             tr!("Score: {0}. Higher is better.", m.sdr_note)

@@ -1232,6 +1232,25 @@
   }
  },
  {
+  "id": "voice-denoise",
+  "name": "Voice Denoise (DeepFilterNet3, speech)",
+  "category": "Denoise",
+  "sdr": null,
+  "sdr_note": "Made for speech, not singing; fast on the processor",
+  "target_name": "Clean",
+  "rest_name": "Removed noise",
+  "stems": [],
+  "author": "Hendrik Schröter (DeepFilterNet)",
+  "page": "https://github.com/Rikorose/DeepFilterNet",
+  "bytes": 9903616,
+  "licence": "MIT or Apache-2.0 (code and model weights)",
+  "runner": "plugin",
+  "spec": {
+   "plugin": "org.audiform.voice-denoise",
+   "sample_rate": 48000
+  }
+ },
+ {
   "id": "dereverb-bs-anvuew",
   "name": "BS-Roformer Dereverb (vocals)",
   "category": "Denoise",

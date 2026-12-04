@@ -293,26 +293,14 @@ pub fn effect_list(ui: &mut egui::Ui, live: bool) -> Option<Item> {
                 }
             }
             if cat == crate::voice_denoise::CATEGORY {
-                // Voice Denoise: a plug-in once downloaded, an offer until then.
+                // Voice Denoise, once downloaded (the Demix panel's Denoise
+                // tab offers the download).
                 use crate::voice_denoise as vd;
-                match vd::installed() {
-                    Some(id) => {
-                        if ui.button(tr(vd::NAME)).clicked() {
-                            picked = Some(Item::Plugin(id, vd::NAME.to_string()));
-                            ui.close_menu();
-                        }
+                if let Some(id) = vd::installed() {
+                    if ui.button(tr(vd::NAME)).clicked() {
+                        picked = Some(Item::Plugin(id, vd::NAME.to_string()));
+                        ui.close_menu();
                     }
-                    None if vd::asset().is_some() => {
-                        if ui
-                            .button(tr("Voice Denoise (download)..."))
-                            .on_hover_text(tr("A neural network that takes noise out from under a voice, live. An optional download of about 10 MB."))
-                            .clicked()
-                        {
-                            vd::ask();
-                            ui.close_menu();
-                        }
-                    }
-                    None => {}
                 }
             }
         });

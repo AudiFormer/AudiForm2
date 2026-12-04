@@ -146,6 +146,13 @@ impl Model {
         self.runner == "native"
     }
 
+    /// The native plug-in that runs it (runner "plugin", `spec.plugin`):
+    /// such a model has no file of its own; installing the plug-in is its
+    /// download.
+    pub fn plugin(&self) -> Option<&str> {
+        (self.runner == "plugin").then(|| self.spec["plugin"].as_str()).flatten()
+    }
+
     /// Names of the results, in output order.
     pub fn output_names(&self) -> Vec<String> {
         if self.stems.is_empty() {
@@ -541,6 +548,78 @@ pub fn spawn_channels(
     progress
 }
 
+/// One pass of a model AudiForm 2 runs in its own process: the stereo
+/// (or single-channel) `input` of a channel group, at the source's rate,
+/// into the model's stems. `cancel` stops it; `progress` takes how far
+/// along the pass is, 0 to 1.
+pub type InProcess = Box<
+    dyn FnMut(&AudioBuffer, &AtomicBool, &mut dyn FnMut(f32)) -> Result<Vec<AudioBuffer>, String>
+        + Send,
+>;
+
+/// [`spawn_channels`] for a model run by `pass` in this process (the Voice
+/// Denoise plug-in, say): no engine and no model file; the results are
+/// written and reported the same way.
+pub fn spawn_in_process(
+    model: Model,
+    source: Arc<AudioBuffer>,
+    source_name: String,
+    out_dir: PathBuf,
+    cancel: Arc<AtomicBool>,
+    channels: Channels,
+    mut pass: InProcess,
+) -> Shared {
+    let progress: Shared = Arc::new(Mutex::new(Progress {
+        status: "Preparing".into(),
+        ..Default::default()
+    }));
+    let p = progress.clone();
+    std::thread::spawn(move || {
+        let r = (|| {
+            let groups = multichannel::channel_groups(
+                source.num_channels(),
+                channels.mask,
+                &channels.enabled,
+            );
+            if groups.is_empty() {
+                return Err("No channels are switched on to separate.".to_string());
+            }
+            let names = model.output_names();
+            let total = groups.len();
+            let grouped = multichannel::separate_grouped(&source, &groups, names.len(), |k, input| {
+                let line = format!("Pass {} of {total}: {}", k + 1, groups[k].label);
+                set(&p, |g| {
+                    g.status = "Processing".into();
+                    g.indeterminate = false;
+                    g.notes = if total > 1 { vec![line] } else { Vec::new() };
+                });
+                let mut tick = |f: f32| {
+                    set(&p, |g| g.fraction = (k as f32 + f.clamp(0.0, 1.0)) / total as f32)
+                };
+                let r = pass(input, &cancel, &mut tick);
+                if cancel.load(Ordering::Relaxed) {
+                    return Err("Separation cancelled.".to_string());
+                }
+                r
+            })?;
+            write_stems(&names, &grouped, &source_name, &out_dir, &channels, &p)
+        })();
+        set(&p, |g| match r {
+            Ok(outs) => {
+                g.outputs = outs;
+                g.fraction = 1.0;
+                g.status = "Finished".into();
+                g.done = true;
+            }
+            Err(e) => {
+                g.error = Some(e);
+                g.done = true;
+            }
+        });
+    });
+    progress
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run(
     dirs: &Dirs,
@@ -599,6 +678,19 @@ fn run(
     });
     let _ = std::fs::remove_dir_all(&work);
     let grouped = result?;
+    write_stems(&names, &grouped, name, out_dir, channels, p)
+}
+
+/// Writes the stems of a finished separation beside each other in
+/// `out_dir`, as "<name> (<stem>)".
+fn write_stems(
+    names: &[String],
+    grouped: &multichannel::Grouped,
+    name: &str,
+    out_dir: &Path,
+    channels: &Channels,
+    p: &Shared,
+) -> Result<Vec<(String, PathBuf)>, String> {
     set(p, |g| {
         g.status = "Writing results".into();
         g.notes = grouped
@@ -1091,7 +1183,7 @@ pub fn sdr_text(m: &Model) -> String {
     if m.custom {
         return "Imported".into();
     }
-    if m.native() {
+    if m.native() || m.plugin().is_some() {
         // No separation score: what it is for (its note), or where it runs.
         if !m.sdr_note.is_empty() {
             return m.sdr_note.clone();
@@ -1232,6 +1324,59 @@ pub fn install_engine(dirs: &Dirs, cancel: &AtomicBool, p: &Shared) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_model_run_in_process_writes_its_results_per_channel_pair() {
+        let m = catalog(&Dirs { own: std::env::temp_dir(), legacy: None })
+            .into_iter()
+            .find(|m| m.id == "voice-denoise")
+            .unwrap();
+        assert_eq!(m.plugin(), Some("org.audiform.voice-denoise"));
+        assert!(!m.native());
+        let out = std::env::temp_dir().join(format!("af2-inproc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out);
+        // Four channels: two stereo pairs go through the pass apiece.
+        let mut src = AudioBuffer::new(48_000, 4, 1000);
+        for (c, ch) in src.channels.iter_mut().enumerate() {
+            ch.fill(0.1 * (c + 1) as f32);
+        }
+        let calls = Arc::new(Mutex::new(0));
+        let n = calls.clone();
+        let pass: InProcess = Box::new(move |input, _cancel, progress| {
+            *n.lock().unwrap() += 1;
+            progress(1.0);
+            let mut half = input.clone();
+            for ch in &mut half.channels {
+                ch.iter_mut().for_each(|x| *x *= 0.5);
+            }
+            Ok(vec![half.clone(), half])
+        });
+        let channels = Channels { mask: None, enabled: vec![true; 4] };
+        let p = spawn_in_process(
+            m,
+            Arc::new(src),
+            "take".into(),
+            out.clone(),
+            Arc::new(AtomicBool::new(false)),
+            channels,
+            pass,
+        );
+        let outs = loop {
+            let g = p.lock().unwrap();
+            if g.done {
+                assert!(g.error.is_none(), "{:?}", g.error);
+                break g.outputs.clone();
+            }
+            drop(g);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert_eq!(*calls.lock().unwrap(), 2);
+        let names: Vec<&str> = outs.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["Clean", "Removed noise"]);
+        assert!(outs[0].1.ends_with("take (Clean).wav"));
+        assert!(outs.iter().all(|(_, f)| f.is_file()));
+        let _ = std::fs::remove_dir_all(&out);
+    }
 
     #[test]
     fn the_old_data_folder_moves_to_the_new_name() {
@@ -1474,6 +1619,12 @@ mod tests {
     #[test]
     fn every_model_has_a_pinned_download_on_an_allowed_host() {
         for m in test_catalog() {
+            assert!(TABS.contains(&m.category.as_str()), "{}", m.id);
+            if m.plugin().is_some() {
+                // Its download is the plug-in's, pinned by its own .sha256.
+                assert!(m.url.is_empty() && m.bytes > 0, "{}", m.id);
+                continue;
+            }
             assert!(allowed(&m.url), "{}", m.id);
             assert!(parse_sha256(&m.sha256).is_some(), "{}", m.id);
             assert!(m.bytes > 0 && m.spec["arch"].is_string(), "{}", m.id);
