@@ -42,6 +42,7 @@ pub const HOST_VERSION: &str = env!("CARGO_PKG_VERSION");
 use audiform_separate_client as client;
 
 pub mod enhance_engine;
+pub mod import;
 pub mod multichannel;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -98,6 +99,10 @@ pub struct Model {
     /// little finer); the middle one is the usual. Sent as `spec.steps`.
     #[serde(default)]
     pub steps: Vec<u32>,
+    /// Imported by the user (see [`import`]): listed under its own heading,
+    /// and Remove also takes it off the list.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub custom: bool,
     pub spec: Value,
 }
 
@@ -1039,6 +1044,9 @@ pub const TABS: [&str; 4] = ["Vocals", "Instruments", "Denoise", "Enhance"];
 
 /// What a model gives, for the headings in the list.
 pub fn mode_label(m: &Model) -> &'static str {
+    if m.custom {
+        return "Your imported models";
+    }
     match m.category.as_str() {
         "Denoise" => "Clean and removed noise",
         "Enhance" if m.cutoff.is_some() => "Rebuild the missing top end (super-resolution)",
@@ -1080,6 +1088,9 @@ pub fn by_mode<'a>(
 /// "SDR 11.00 dB", or "SDR not published". A several-stem model lists
 /// each stem's score.
 pub fn sdr_text(m: &Model) -> String {
+    if m.custom {
+        return "Imported".into();
+    }
     if m.native() {
         // No separation score: what it is for (its note), or where it runs.
         if !m.sdr_note.is_empty() {

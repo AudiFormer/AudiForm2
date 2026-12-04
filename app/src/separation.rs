@@ -78,6 +78,8 @@ enum Step {
     DownloadModel(Model),
     CheckModel(Model),
     Separate(Request),
+    /// Copies a model the user picked into the models folder and lists it.
+    Import(Model, PathBuf),
 }
 
 /// A question waiting for the user.
@@ -163,6 +165,19 @@ pub struct SeparationUi {
     catalog: Option<Vec<Model>>,
     /// Model id to its downloaded copies, refreshed after every job.
     installed: Option<HashMap<String, Vec<PathBuf>>>,
+    /// The Import Model form, while open.
+    importing: Option<ImportForm>,
+}
+
+/// A model the user is importing: its files, what its settings say, and
+/// the names they give it.
+struct ImportForm {
+    ckpt: PathBuf,
+    yaml: PathBuf,
+    draft: sep::import::Draft,
+    name: String,
+    category: String,
+    outputs: Vec<String>,
 }
 
 fn prefs_path() -> PathBuf {
@@ -198,6 +213,7 @@ impl SeparationUi {
             ask: None,
             catalog: None,
             installed: None,
+            importing: None,
         }
     }
 
@@ -489,6 +505,12 @@ fn start(st: &mut State, step: Step) {
             background(&shared, move || sep::check_model(&dirs, &m, &p).map(|_| ()));
             shared
         }
+        Step::Import(m, ckpt) => {
+            ui.job_title = tr!("Importing {0}", m.name);
+            let (m, ckpt) = (m.clone(), ckpt.clone());
+            background(&shared, move || sep::import::import(&dirs, &ckpt, m).map(|_| ()));
+            shared
+        }
         Step::Separate(req) => {
             ui.job_title = if req.gpu {
                 tr!("Separating {0} with {1}", req.source.label, req.model.name)
@@ -597,6 +619,13 @@ pub fn poll(st: &mut State) {
             }
         }
         (Some(Step::Separate(req)), None) => finished(st, req, outputs, &notes),
+        (Some(Step::Import(m, _)), None) => {
+            st.separation.catalog = None;
+            st.separation.tab = m.category.clone();
+            st.separation.model = Some(m.id.clone());
+            st.separation.save();
+            st.toast(tr!("{0} is imported.", m.name));
+        }
         (None, None) => {}
     }
     next(st);
@@ -912,7 +941,18 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                                         .color(c(th.accent)),
                                 );
                                 ui.label(dim(&sep::size_text(m.bytes)));
-                                if copies.is_empty() {
+                                if copies.is_empty() && m.custom {
+                                    ui.label(RichText::new(tr("File missing")).size(11.0).color(c(th.accent_alt)));
+                                    if ui
+                                        .add_enabled(!busy, egui::Button::new(tr("Remove")).small())
+                                        .clicked()
+                                    {
+                                        let m = m.clone();
+                                        action = Some(Box::new(move |st| {
+                                            st.separation.ask = Some(Ask::RemoveModel(m))
+                                        }));
+                                    }
+                                } else if copies.is_empty() {
                                     let can = !busy && (m.native() || sep::engine_asset().is_some());
                                     if ui
                                         .add_enabled(can, egui::Button::new(tr("Download")).small())
@@ -963,6 +1003,15 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                     }
                     ui.add_space(4.0);
                 }
+                if tab != "Enhance"
+                    && ui
+                        .add_enabled(!busy, egui::Button::new(tr("Import Model…")))
+                        .on_hover_text(tr("Add a Mel-Band or BS-Roformer model you have: its .ckpt file and the .yaml settings file published with it"))
+                        .clicked()
+                {
+                    let tab = tab.clone();
+                    action = Some(Box::new(move |st| pick_import(st, &tab)));
+                }
                 if sep::engine_asset().is_none() {
                     ui.label(dim(tr("Audio Separation is not available for this computer yet.")));
                 }
@@ -1002,6 +1051,146 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
         f(st);
     }
     dialogs(ui.ctx(), st);
+    import_form(ui.ctx(), st);
+}
+
+/// The settings file for `ckpt`: one beside it with the same name, else
+/// the only .yaml in its folder.
+fn yaml_beside(ckpt: &std::path::Path) -> Option<PathBuf> {
+    for ext in ["yaml", "yml"] {
+        let p = ckpt.with_extension(ext);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let dir = ckpt.parent()?;
+    let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("yaml") || e.eq_ignore_ascii_case("yml")))
+        .collect();
+    (found.len() == 1).then(|| found.remove(0))
+}
+
+/// Import Model: picks the checkpoint and its settings file, reads them
+/// and opens the form (or says why the model can't be used).
+fn pick_import(st: &mut State, tab: &str) {
+    let Some(ckpt) = crate::file_dialog::FileDialog::new()
+        .set_title(tr("Pick the model file"))
+        .add_filter(tr("Model"), &["ckpt", "pth", "pt"])
+        .pick_file()
+    else {
+        return;
+    };
+    let yaml = match yaml_beside(&ckpt) {
+        Some(y) => y,
+        None => {
+            let mut d = crate::file_dialog::FileDialog::new()
+                .set_title(tr("Pick the model's settings file (.yaml)"))
+                .add_filter(tr("Settings"), &["yaml", "yml"]);
+            if let Some(dir) = ckpt.parent() {
+                d = d.set_directory(dir);
+            }
+            match d.pick_file() {
+                Some(y) => y,
+                None => return,
+            }
+        }
+    };
+    let text = match std::fs::read_to_string(&yaml) {
+        Ok(t) => t,
+        Err(e) => return st.error(format!("{}: {e}", yaml.display())),
+    };
+    match sep::import::read_config(&text) {
+        Ok(draft) => {
+            let name = ckpt.file_stem().map(|s| s.to_string_lossy().replace('_', " ")).unwrap_or_default();
+            st.separation.importing = Some(ImportForm {
+                outputs: draft.outputs(),
+                ckpt,
+                yaml,
+                draft,
+                name,
+                category: if tab == "Enhance" { "Vocals".into() } else { tab.into() },
+            });
+        }
+        Err(e) => st.error(e),
+    }
+}
+
+/// The Import Model form: what the settings say, the name, the tab and
+/// the results' names; Import copies the file in the background.
+fn import_form(ctx: &egui::Context, st: &mut State) {
+    let Some(mut f) = st.separation.importing.take() else {
+        return;
+    };
+    let th = st.theme.clone();
+    let dim = |t: &str| RichText::new(t).size(11.0).color(c(th.text_dim));
+    let mut answer = None;
+    crate::ui::popup(ctx, egui::Id::new(("af2-popup", "separation.rs", 1)), tr("Import Model"))
+        .id(egui::Id::new("separation_import"))
+        .collapsible(false)
+        .resizable(false)
+        .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            ui.set_max_width(400.0);
+            let file = |p: &PathBuf| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            ui.label(dim(&format!("{}  +  {}", file(&f.ckpt), file(&f.yaml))));
+            ui.label(tr!(
+                "{0}, {1} Hz, {2} results",
+                f.draft.kind(),
+                f.draft.spec["sample_rate"].as_u64().unwrap_or(44_100),
+                f.outputs.len()
+            ));
+            ui.add_space(4.0);
+            egui::Grid::new("separation_import_grid").num_columns(2).show(ui, |ui| {
+                ui.label(tr("Name"));
+                ui.text_edit_singleline(&mut f.name);
+                ui.end_row();
+                ui.label(tr("Tab"));
+                egui::ComboBox::from_id_salt("separation_import_tab")
+                    .selected_text(tr(&f.category))
+                    .show_ui(ui, |ui| {
+                        for t in sep::TABS.iter().filter(|t| **t != "Enhance") {
+                            ui.selectable_value(&mut f.category, t.to_string(), tr(t));
+                        }
+                    });
+                ui.end_row();
+                let rest = f.draft.target.is_some();
+                for (k, o) in f.outputs.iter_mut().enumerate() {
+                    ui.label(if rest && k == 1 { tr("The rest").to_string() } else { tr!("Result {0}", k + 1) });
+                    ui.text_edit_singleline(o);
+                    ui.end_row();
+                }
+            });
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(tr("Only import models from people you trust: a model file can run code on this computer when it loads."))
+                    .size(11.0)
+                    .color(c(th.accent_alt)),
+            );
+            ui.label(dim(tr("The file is copied into AudiForm 2's models folder; Remove deletes the copy.")));
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let ok = !f.name.trim().is_empty() && st.separation.job.is_none();
+                if ui.add_enabled(ok, egui::Button::new(RichText::new(tr("Import")).strong())).clicked() {
+                    answer = Some(true);
+                }
+                if ui.button(tr("Cancel")).clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+    match answer {
+        None => st.separation.importing = Some(f),
+        Some(false) => {}
+        Some(true) => {
+            let catalog = st.separation.catalog.clone().unwrap_or_else(|| sep::catalog(&st.sep_dirs));
+            let id = sep::import::new_id(&f.name, &catalog);
+            let m = sep::import::entry(&f.draft, &id, &f.name, &f.category, &f.outputs, "", 0);
+            start(st, Step::Import(m, f.ckpt));
+        }
+    }
 }
 
 /// How many diffusion steps, shown while a model offering a choice is
@@ -1129,7 +1318,7 @@ fn hover(m: &Model) -> String {
             m.output_names().join(", ")
         },
         sep::size_text(m.bytes),
-        tr!("By {0}.", m.author),
+        if m.custom { tr("Imported by you.").to_string() } else { tr!("By {0}.", m.author) },
         m.licence,
         if m.sdr_note.is_empty() || m.native() {
             String::new()
@@ -1229,7 +1418,11 @@ fn dialogs(ctx: &egui::Context, st: &mut State) {
                 tr!("Remove {0}?", m.name),
                 format!(
                     "{}{}",
-                    tr!("This deletes the downloaded model ({0}). You can download it again any time.", size(m.bytes)),
+                    if m.custom {
+                        tr!("This deletes AudiForm 2's copy of the imported model ({0}) and takes it off the list. Your own file stays where it was.", size(m.bytes))
+                    } else {
+                        tr!("This deletes the downloaded model ({0}). You can download it again any time.", size(m.bytes))
+                    },
                     if shared {
                         format!(" {}", tr("It is in Audiform's folder, so Audiform loses it too."))
                     } else {
@@ -1304,7 +1497,13 @@ fn dialogs(ctx: &egui::Context, st: &mut State) {
                 outputs,
             } => add_tracks(st, &clips, media, &outputs),
             Ask::RemoveModel(m) => {
-                match sep::remove_model(&st.sep_dirs, &m) {
+                let done = if m.custom {
+                    st.separation.catalog = None;
+                    sep::import::forget(&st.sep_dirs, &m)
+                } else {
+                    sep::remove_model(&st.sep_dirs, &m)
+                };
+                match done {
                     Ok(()) => st.toast(tr!("Removed {0}.", m.name)),
                     Err(e) => st.error(e),
                 }
@@ -1325,6 +1524,60 @@ fn dialogs(ctx: &egui::Context, st: &mut State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_imported_model_is_found_with_its_settings_listed_picked_and_removed() {
+        let root = std::env::temp_dir().join(format!("af2-sep-import-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mine = root.join("mine");
+        std::fs::create_dir_all(&mine).unwrap();
+        let ckpt = mine.join("choir_satb.ckpt");
+        std::fs::write(&ckpt, b"weights").unwrap();
+        std::fs::write(
+            mine.join("config_choir.yaml"),
+            "audio:
+  chunk_size: 352800
+model:
+  num_bands: 60
+training:
+  instruments: [soprano, alto, tenor, bass]
+  target_instrument: null
+",
+        )
+        .unwrap();
+        // The only .yaml in the folder is taken; a same-named one wins.
+        assert_eq!(yaml_beside(&ckpt), Some(mine.join("config_choir.yaml")));
+        std::fs::write(mine.join("choir_satb.yaml"), "x").unwrap();
+        assert_eq!(yaml_beside(&ckpt), Some(mine.join("choir_satb.yaml")));
+
+        let mut st = State::new();
+        st.sep_dirs = sep::Dirs { own: root.join("separation"), legacy: None };
+        st.separation.tab = "Vocals".into();
+        let draft = sep::import::read_config(&std::fs::read_to_string(mine.join("config_choir.yaml")).unwrap()).unwrap();
+        let mut outputs = draft.outputs();
+        outputs[0] = "Sopranos".into();
+        let m = sep::import::entry(&draft, "custom-choir", "Choir", "Instruments", &outputs, "", 0);
+        start(&mut st, Step::Import(m, ckpt.clone()));
+        let t = std::time::Instant::now();
+        while st.separation.job.is_some() && t.elapsed().as_secs() < 10 {
+            poll(&mut st);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(st.separation.job.is_none());
+        assert_eq!(st.separation.tab, "Instruments");
+        assert_eq!(st.separation.model.as_deref(), Some("custom-choir"));
+        let catalog = sep::catalog(&st.sep_dirs);
+        let got = catalog.iter().find(|m| m.id == "custom-choir").unwrap().clone();
+        assert_eq!(got.output_names(), vec!["Sopranos", "Alto", "Tenor", "Bass"]);
+        assert_eq!(got.bytes, 7);
+        let groups = sep::by_mode(catalog.iter().filter(|m| m.category == "Instruments"));
+        assert!(groups.iter().any(|(l, ms)| *l == "Your imported models" && ms.iter().any(|m| m.id == "custom-choir")));
+        assert!(ckpt.is_file(), "the user's own file stays");
+        sep::import::forget(&st.sep_dirs, &got).unwrap();
+        assert!(!sep::catalog(&st.sep_dirs).iter().any(|m| m.id == "custom-choir"));
+        assert!(ckpt.is_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn separated_tracks_copy_the_track_under_it() {

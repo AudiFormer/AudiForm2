@@ -597,7 +597,7 @@ pub fn finish(st: &mut State, takes: Vec<Take>, target: Option<RecordTarget>) {
             format!("-{}", i + 1)
         };
         let ext = crate::new_dialogs::lossless_ext(&buf);
-        let path = dir.join(format!("Recording {stamp}{suffix}.{ext}"));
+        let path = reserve(&dir, &format!("Recording {stamp}{suffix}"), ext);
         let bits = if to_track { st.session.bit_depth } else { 24 };
         let chans = buf.channels.len();
         let id = st.add_doc(take_name(n, &take.source), None, buf);
@@ -633,6 +633,20 @@ pub fn finish(st: &mut State, takes: Vec<Take>, target: Option<RecordTarget>) {
             st.mode = Mode::Waveform;
         }
     }
+}
+
+/// A new file `<dir>/<stem>.<ext>`, or `<stem> (2).<ext>`... when that is
+/// taken: created empty here so two takes saved in the same second (or
+/// at once) never write over each other.
+fn reserve(dir: &std::path::Path, stem: &str, ext: &str) -> std::path::PathBuf {
+    for n in 1..1000 {
+        let name = if n == 1 { format!("{stem}.{ext}") } else { format!("{stem} ({n}).{ext}") };
+        let p = dir.join(name);
+        if std::fs::OpenOptions::new().write(true).create_new(true).open(&p).is_ok() {
+            return p;
+        }
+    }
+    dir.join(format!("{stem}.{ext}"))
 }
 
 /// Source Channels for a take of `n` plain inputs: input 1 on the left,
