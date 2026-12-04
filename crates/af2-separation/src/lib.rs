@@ -1048,6 +1048,7 @@ pub fn mode_label(m: &Model) -> &'static str {
         // Trained for a full instrumental and scored on it: a group of
         // their own, so instrumental scores aren't ranked against vocal ones.
         "Vocals" if m.target_name == "Instrumental" => "Fuller instrumentals (scored on the instrumental)",
+        "Vocals" if m.target_name == "Lead vocals" => "Lead vocals and backing vocals (karaoke)",
         _ => "Vocals and instrumental",
     }
 }
@@ -1477,7 +1478,9 @@ mod tests {
         let c = test_catalog();
         let tab = |t: &str| by_mode(c.iter().filter(|m| m.category == t));
         let vocals = tab("Vocals");
-        assert_eq!(vocals.len(), 2);
+        assert_eq!(vocals.len(), 3);
+        assert!(vocals[2].0.starts_with("Lead vocals"));
+        assert_eq!(vocals[2].1.len(), 2);
         assert_eq!(vocals[0].0, "Vocals and instrumental");
         // Best score first.
         assert_eq!(vocals[0].1[0].id, "mel-roformer-deux");
