@@ -16,6 +16,10 @@ name: Release builds (Linux, macOS, Windows)
 # (audiform2-enhance-<system>-engine, plus a .sha256), which AudiForm 2
 # downloads from its own version's release the first time an Enhance model
 # runs (crates/af2-separation/src/enhance_engine.rs).
+#
+# And the optional Voice Denoise plug-in (plugins/voice-denoise), as
+# af2-voice-denoise-<system>.<dll|so|dylib> plus a .sha256, which AudiForm
+# 2 downloads when someone first picks it (app/src/voice_denoise.rs).
 
 on:
   release:
@@ -108,6 +112,15 @@ jobs:
           E=audiform2-enhance-linux-x64-engine
           cp target/dist/audiform2-enhance "$E"
           chmod +x "$E"
+          sha256sum "$E" > "$E.sha256"
+          gh release upload "$TAG" "$E" "$E.sha256" --clobber --repo "$GITHUB_REPOSITORY"
+      - name: The Voice Denoise plug-in
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cargo build --release --manifest-path plugins/Cargo.toml -p af2-voice-denoise
+          E=af2-voice-denoise-linux-x64.so
+          cp plugins/target/release/libaf2_voice_denoise.so "$E"
           sha256sum "$E" > "$E.sha256"
           gh release upload "$TAG" "$E" "$E.sha256" --clobber --repo "$GITHUB_REPOSITORY"
 
@@ -251,6 +264,19 @@ jobs:
             shasum -a 256 "$E" > "$E.sha256"
             gh release upload "$TAG" "$E" "$E.sha256" --clobber --repo "$GITHUB_REPOSITORY"
           done
+      - name: The Voice Denoise plug-in
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: |
+          for T in aarch64 x86_64; do
+            cargo build --release --manifest-path plugins/Cargo.toml -p af2-voice-denoise --target "$T-apple-darwin"
+          done
+          E=af2-voice-denoise-macos-universal.dylib
+          lipo -create -output "$E"             plugins/target/aarch64-apple-darwin/release/libaf2_voice_denoise.dylib             plugins/target/x86_64-apple-darwin/release/libaf2_voice_denoise.dylib
+          codesign --force --sign - "$E"
+          shasum -a 256 "$E" > "$E.sha256"
+          gh release upload "$TAG" "$E" "$E.sha256" --clobber --repo "$GITHUB_REPOSITORY"
 
   windows:
     if: ${{ !inputs.skip_windows }}
@@ -298,6 +324,15 @@ jobs:
           cargo build --profile dist -p af2-enhance --bin audiform2-enhance
           $E = "audiform2-enhance-windows-x64-engine.exe"
           Copy-Item target/dist/audiform2-enhance.exe $E
+          "$((Get-FileHash $E -Algorithm SHA256).Hash.ToLower())  $E" | Set-Content -Encoding ascii -NoNewline "$E.sha256"
+          gh release upload "$env:TAG" $E "$E.sha256" --clobber --repo "$env:GITHUB_REPOSITORY"
+      - name: The Voice Denoise plug-in
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cargo build --release --manifest-path plugins/Cargo.toml -p af2-voice-denoise
+          $E = "af2-voice-denoise-windows-x64.dll"
+          Copy-Item plugins/target/release/af2_voice_denoise.dll $E
           "$((Get-FileHash $E -Algorithm SHA256).Hash.ToLower())  $E" | Set-Content -Encoding ascii -NoNewline "$E.sha256"
           gh release upload "$env:TAG" $E "$E.sha256" --clobber --repo "$env:GITHUB_REPOSITORY"
 

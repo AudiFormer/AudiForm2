@@ -1,0 +1,21 @@
+[package]
+name = "af2-voice-denoise"
+description = "Voice Denoise for AudiForm 2: DeepFilterNet3 speech noise removal, as an optional native plug-in"
+version = "1.0.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+# A library AudiForm 2 can load.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+af2-plugin = { path = "../../crates/af2-plugin" }
+# The FFT for the spectrum (MIT OR Apache-2.0).
+realfft = "3.4"
+
+[dev-dependencies]
+# The reference the networks are checked against in the tests (not in the plug-in).
+deep-filter-rt = "0.2"
+ndarray = "0.17"

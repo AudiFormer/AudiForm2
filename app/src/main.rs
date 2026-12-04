@@ -8,6 +8,7 @@ mod i18n;
 mod af1_import;
 mod app_icon;
 mod archive;
+mod voice_denoise;
 mod backlit;
 mod caustics;
 mod chapters;

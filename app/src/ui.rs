@@ -4073,6 +4073,7 @@ impl App {
         crate::rack::windows(ctx, &mut self.st);
         crate::new_dialogs::show(ctx, &mut self.st);
         crate::podcast_tools::show(ctx, &mut self.st);
+        crate::voice_denoise::show(ctx, &mut self.st);
         crate::noise_print::show(ctx, &mut self.st);
         crate::spatialize_ui::show(ctx, &mut self.st);
         crate::af1_import::window(ctx, &mut self.st);

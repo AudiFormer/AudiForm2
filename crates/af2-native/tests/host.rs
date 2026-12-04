@@ -499,7 +499,7 @@ fn built_drive() -> PathBuf {
     B.get_or_init(|| {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let target = std::env::var_os("CARGO_TARGET_DIR")
-            .map(PathBuf::from)
+            .map(|t| root.join(t))
             .unwrap_or_else(|| root.join("target"))
             .join("native-examples");
         let cargo = option_env!("CARGO").unwrap_or("cargo");
@@ -568,6 +568,75 @@ fn the_drive_example_loads_from_a_folder_unlocked_and_reloads_when_rebuilt() {
     std::fs::remove_file(&file).expect("not locked");
     reg.refresh();
     assert!(reg.find("org.audiform.examples.drive").is_none());
+}
+
+/// The Voice Denoise plug-in (plugins/voice-denoise), built in release
+/// (its networks run about ten times slower in a debug build).
+fn built_voice_denoise() -> PathBuf {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    // A relative target folder is the workspace's (the build below runs
+    // from plugins/, this test from its crate).
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map(|t| root.join(t))
+        .unwrap_or_else(|| root.join("target"))
+        .join("native-examples");
+    let cargo = option_env!("CARGO").unwrap_or("cargo");
+    let st = std::process::Command::new(cargo)
+        .args(["build", "--release", "--offline", "-q", "-p", "af2-voice-denoise"])
+        .current_dir(root.join("plugins"))
+        .env("CARGO_TARGET_DIR", &target)
+        .status()
+        .expect("cargo runs");
+    assert!(st.success());
+    let name = if cfg!(windows) {
+        "af2_voice_denoise.dll"
+    } else if cfg!(target_os = "macos") {
+        "libaf2_voice_denoise.dylib"
+    } else {
+        "libaf2_voice_denoise.so"
+    };
+    target.join("release").join(name)
+}
+
+#[test]
+fn the_voice_denoise_plugin_loads_from_its_folder_and_quiets_noise() {
+    let built = built_voice_denoise();
+    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR")).join("native-voice-denoise");
+    let _ = std::fs::remove_dir_all(&tmp);
+    // Where AudiForm 2 downloads it: a folder of its own in the plug-ins folder.
+    let folder = tmp.join("plugins");
+    std::fs::create_dir_all(folder.join("voice-denoise")).unwrap();
+    std::fs::copy(&built, folder.join("voice-denoise").join(built.file_name().unwrap())).unwrap();
+    let mut reg = af2_native::Registry::new(folder, tmp.join("copies"));
+    assert_eq!(reg.refresh(), vec!["org.audiform.voice-denoise".to_string()]);
+    let lib = reg.find("org.audiform.voice-denoise").unwrap();
+    assert_eq!(lib.info().name, "Voice Denoise");
+    assert_eq!(lib.info().category, "Restoration");
+    let mut i = lib.loaded.create().unwrap();
+    assert!(i.prepare(44_100.0, 512));
+    // Its delay is reported, so the track is lined up.
+    assert!(i.latency() > 1_700, "{}", i.latency());
+    let mut s = 0x9e37_79b9u32;
+    let mut noise = || {
+        s ^= s << 13;
+        s ^= s >> 17;
+        s ^= s << 5;
+        (s as f32 / u32::MAX as f32 - 0.5) * 0.2
+    };
+    let mut out = 0.0f64;
+    let mut inp = 0.0f64;
+    for block in 0..200 {
+        let mut l: Vec<f32> = (0..512).map(|_| noise()).collect();
+        let mut r = l.clone();
+        if block >= 100 {
+            inp += l.iter().map(|v| (v * v) as f64).sum::<f64>();
+        }
+        assert!(i.process(&mut [&mut l, &mut r], &[], &abi::Transport::default()));
+        if block >= 100 {
+            out += l.iter().map(|v| (v * v) as f64).sum::<f64>();
+        }
+    }
+    assert!(out < inp / 100.0, "noise only down from {inp} to {out}");
 }
 
 #[test]

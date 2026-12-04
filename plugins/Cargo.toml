@@ -10,7 +10,7 @@
 
 [workspace]
 resolver = "2"
-members = ["drive", "poly-synth"]
+members = ["drive", "poly-synth", "voice-denoise"]
 
 [profile.release]
 lto = "thin"
