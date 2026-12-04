@@ -1364,7 +1364,7 @@ fn wheel(st: &mut State, a: &Areas, hp: Pos2, w: crate::zoom::WheelInput) {
     // With the brush (or Spot Repair) over the spectrum, the plain wheel
     // sizes the brush: away from you is bigger.
     if region == Region::Spectrum
-        && matches!(st.tool, crate::state::Tool::BrushSelect | crate::state::Tool::SpotRepair)
+        && matches!(st.spec_tool(), Some(crate::state::Tool::BrushSelect | crate::state::Tool::SpotRepair))
         && !w.mods.ctrl
         && !w.mods.shift
         && !w.mods.alt

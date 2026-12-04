@@ -57,6 +57,15 @@ impl RecordInputs {
     pub fn tracks_of_take(&self, i: usize) -> &[TrackId] {
         self.plan.get(i).map_or(&[], Vec::as_slice)
     }
+
+    /// While recording: each track take `i` goes to, with the stretch of
+    /// it that is that track's (seconds into the take; None: on to the
+    /// end). Tracks punched in or out with R have more than one, or part.
+    pub fn spans_of_take(&self, i: usize) -> Vec<(TrackId, f64, Option<f64>)> {
+        let whole = self.tracks_of_take(i).iter().map(|&t| (t, 0.0, None));
+        let parts = self.punches.iter().filter(|p| p.take == i).map(|p| (p.track, p.from, p.to));
+        whole.chain(parts).collect()
+    }
 }
 
 impl Default for RecordInputs {
@@ -1118,6 +1127,11 @@ mod tests {
         assert!(st.rec_inputs.punch_at(t1, false, 5.0));
         assert!(st.rec_inputs.punch_at(t2, false, 6.0));
         assert!(st.rec_inputs.punch_at(t2, true, 7.0));
+        // What draws live while recording: track 2's stretches, track 1
+        // up to where it was punched out.
+        let mut spans = st.rec_inputs.spans_of_take(0);
+        spans.sort_by(|a, b| a.1.total_cmp(&b.1));
+        assert_eq!(spans, vec![(t1, 0.0, Some(5.0)), (t2, 2.0, Some(6.0)), (t2, 7.0, None)]);
         let take = af2_engine::Take {
             source: af2_engine::RecordSource::Input,
             buf: af2_core::AudioBuffer::new(48_000, 1, 48_000 * 8),

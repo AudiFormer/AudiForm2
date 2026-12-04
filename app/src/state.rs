@@ -556,6 +556,10 @@ pub struct State {
     /// the current one belongs to (see [`State::tool_for_mode`]).
     pub tool_other: Tool,
     pub tool_mode: Mode,
+    /// The spectrum's own tool in the Waveform editor, on beside the
+    /// waveform's (Box Select to begin with); None: the spectrum selects
+    /// time as the waveform does. See [`State::spec_tool`].
+    pub spec_tool: Option<Tool>,
     /// Clips are being dragged to a new place in the Multitrack: playback
     /// keeps them where they were until they are dropped.
     pub clip_drag_held: bool,
@@ -922,6 +926,7 @@ impl State {
             clip_drag_held: false,
             tool_other: Tool::Move,
             tool_mode: Mode::Waveform,
+            spec_tool: Some(Tool::BoxSelect),
             note_dragging: false,
             program_sent_at: None,
             plug_late_seen: 0,
@@ -978,14 +983,38 @@ impl State {
         }
     }
 
-    /// Picks a tool; a spectral tool turns the spectrum on.
+    /// The tool the spectrum works with: a spectral tool picked as the
+    /// main tool, else the spectrum's own (Box Select unless turned off).
+    pub fn spec_tool(&self) -> Option<Tool> {
+        if self.tool.is_spectral() {
+            Some(self.tool)
+        } else {
+            self.spec_tool
+        }
+    }
+
+    /// The spectrum's tool turned off: it selects time like the waveform.
+    pub fn spectral_tool_off(&mut self) {
+        self.spec_tool = None;
+        if self.tool.is_spectral() {
+            self.tool = Tool::Move;
+        }
+    }
+
+    /// Picks a tool. A spectral tool becomes the spectrum's (the waveform
+    /// keeps its own) and turns the spectrum on.
     pub fn choose_tool(&mut self, tool: Tool) {
         if tool.is_spectral() {
             // To the Waveform editor first, so it is that editor's tool.
             self.mode = Mode::Waveform;
             self.tool_for_mode();
+            self.spec_tool = Some(tool);
+            if self.tool.is_spectral() {
+                self.tool = Tool::Move;
+            }
+        } else {
+            self.tool = tool;
         }
-        self.tool = tool;
         if tool.is_spectral() {
             if let Some(d) = self.doc_mut() {
                 d.spectral = true;

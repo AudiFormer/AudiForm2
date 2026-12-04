@@ -422,6 +422,10 @@ fn tour(ui: &mut egui::Ui, st: &mut State, th: &Theme, t: f64) {
     );
     ui.add_space(8.0);
     topic_text(ui, page, th);
+    if k == 0 {
+        ui.add_space(6.0);
+        theme_pick(ui, st, th);
+    }
     // The page dots, Skip and Back / Next at the bottom.
     ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
         ui.horizontal(|ui| {
@@ -469,6 +473,48 @@ fn tour(ui: &mut egui::Ui, st: &mut State, th: &Theme, t: f64) {
             });
         });
     });
+}
+
+/// The tour's first page: pick a look now, from the themes Settings >
+/// Appearance lists (not the secret ones). It takes effect at once.
+fn theme_pick(ui: &mut egui::Ui, st: &mut State, th: &Theme) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(tr("Pick a theme:")).strong());
+        let now = st.theme_base.name.clone();
+        let mut chosen = None;
+        egui::ComboBox::from_id_salt("af2-tour-theme")
+            .selected_text(&now)
+            .width(220.0)
+            .show_ui(ui, |ui| {
+                for (head, idx) in crate::theme::grouped(&st.themes) {
+                    let shown: Vec<&Theme> =
+                        idx.into_iter().map(|i| &st.themes[i]).filter(|t| !t.hidden).collect();
+                    if shown.is_empty() {
+                        continue;
+                    }
+                    if let Some(h) = head {
+                        ui.separator();
+                        ui.label(RichText::new(h).small().color(c(th.text_dim)));
+                    }
+                    for t in shown {
+                        if ui.selectable_label(t.name == now, &t.name).clicked() {
+                            chosen = Some(t.clone());
+                        }
+                    }
+                }
+            });
+        if let Some(t) = chosen {
+            let dir = crate::state::data_dir();
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::write(dir.join("theme.txt"), &t.name);
+            st.set_theme(t);
+        }
+    });
+    ui.label(
+        RichText::new(tr("You can change it any time in Settings > Appearance."))
+            .small()
+            .color(c(th.text_dim)),
+    );
 }
 
 fn guide(ui: &mut egui::Ui, st: &mut State, th: &Theme, t: f64) {
@@ -1898,6 +1944,43 @@ fn stem_tracks(p: &egui::Painter, r: Rect, th: &Theme, t: f64) {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_first_page_of_the_tour_offers_the_themes() {
+        use crate::feature_tests::Ui;
+        let mut st = State::new();
+        st.guide.start_tour();
+        let mut ui = Ui::new(1280.0, 800.0);
+        for _ in 0..3 {
+            ui.frame(vec![], |ctx| window(ctx, &mut st));
+        }
+        let pick = ui.find("Pick a theme:").expect("the theme picker is on page one");
+        let next = ui.find("Next").unwrap();
+        assert!(pick.y + 30.0 < next.y, "clear of the buttons: {pick:?} {next:?}");
+        // Opening the list and choosing a visible theme shows it at once.
+        let other = st
+            .themes
+            .iter()
+            .find(|t| !t.hidden && t.name != st.theme_base.name)
+            .map(|t| t.name.clone())
+            .unwrap();
+        let combo = ui.find(&st.theme_base.name.clone()).unwrap();
+        for ev in [egui::Event::PointerMoved(combo), Ui::press(combo, true), Ui::press(combo, false)] {
+            ui.frame(vec![ev], |ctx| window(ctx, &mut st));
+        }
+        ui.frame(vec![], |ctx| window(ctx, &mut st));
+        assert!(!ui.texts().iter().any(|t| st.themes.iter().any(|th| th.hidden && *t == th.name)), "no secret themes");
+        let at = ui.find(&other).expect("the list shows the themes");
+        for ev in [egui::Event::PointerMoved(at), Ui::press(at, true), Ui::press(at, false)] {
+            ui.frame(vec![ev], |ctx| window(ctx, &mut st));
+        }
+        assert_eq!(st.theme_base.name, other);
+        // Page two has no picker.
+        st.guide.page = 1;
+        ui.frame(vec![], |ctx| window(ctx, &mut st));
+        ui.frame(vec![], |ctx| window(ctx, &mut st));
+        assert!(ui.find("Pick a theme:").is_none());
+    }
     use super::*;
 
     #[test]

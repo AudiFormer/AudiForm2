@@ -546,7 +546,7 @@ pub fn hz_at(st: &State, sa: Rect, pos: Pos2) -> Option<f64> {
 /// pointer at `pos`: always when the scale is not zoomed in (then it does
 /// nothing), else over the selection or one of its edges.
 pub fn takes_pointer(st: &State, sa: Rect, pos: Pos2) -> bool {
-    if !st.tool.is_spectral() {
+    if st.spec_tool().is_none() {
         return false;
     }
     if !st.spec.zoomed() {
@@ -861,13 +861,15 @@ const SCALE_W: f32 = 46.0;
 /// while a spectral tool is chosen; the response it returns covers the
 /// spectrum, so the editor's time selection does not see those drags.
 pub fn overlay(ui: &mut egui::Ui, st: &mut State, sa: Rect) -> Option<egui::Response> {
-    if !st.tool.is_spectral() || st.doc().is_none() {
+    let Some(tool) = st.spec_tool() else {
+        return None;
+    };
+    if st.doc().is_none() {
         return None;
     }
     let resp = ui.interact(sa, egui::Id::new("af2-spec-sel"), Sense::click_and_drag());
     let m = mapper(st, sa)?;
     let shift = ui.input(|i| i.modifiers.shift);
-    let tool = st.tool;
     // Alt with the brush paints the selection away.
     let erase = tool == Tool::BrushSelect && ui.input(|i| i.modifiers.alt);
     let brush_r = st.brush_px / 2.0;
@@ -1131,7 +1133,7 @@ pub fn draw(ui: &egui::Ui, st: &State, sa: Rect, p: &egui::Painter) {
     // (Band names are the frequency scale's headings, drawn with it.)
     if !d.spec_sel.is_empty() {
         let tex = selection_texture(ui, st, &m);
-        let stretchable = st.tool.is_spectral() && st.tool != Tool::SpotRepair;
+        let stretchable = st.spec_tool().is_some_and(|t| t != Tool::SpotRepair);
         let bounds = d.spec_sel.bounds();
         for k in 0..m.bands {
             // Only the channels switched on (soloed) are edited, so only
@@ -1182,12 +1184,12 @@ pub fn draw(ui: &egui::Ui, st: &State, sa: Rect, p: &egui::Painter) {
             }
         }
     }
-    if matches!(st.tool, Tool::BrushSelect | Tool::SpotRepair) {
+    if matches!(st.spec_tool(), Some(Tool::BrushSelect | Tool::SpotRepair)) {
         if let Some(hp) = ui.ctx().pointer_hover_pos() {
             if sa.contains(hp) && (hp.x < sa.right() - SCALE_W || !st.spec.zoomed()) {
                 // Alt (erase): the outline in the second accent, with a
                 // minus sign in it.
-                let erasing = st.tool == Tool::BrushSelect && ui.input(|i| i.modifiers.alt);
+                let erasing = st.spec_tool() == Some(Tool::BrushSelect) && ui.input(|i| i.modifiers.alt);
                 let col = if erasing { th.accent_alt } else { th.selection };
                 p.circle_stroke(hp, st.brush_px / 2.0, Stroke::new(1.0_f32, ca(col, 220)));
                 if erasing {
@@ -1339,7 +1341,7 @@ pub fn action_bar(ui: &egui::Ui, st: &mut State, sa: Rect) {
     let Some((_, t1, _, u1)) = st.doc().and_then(|d| d.spec_sel.bounds()) else {
         return;
     };
-    if dragging || st.tool == Tool::SpotRepair {
+    if dragging || st.spec_tool() == Some(Tool::SpotRepair) {
         return;
     }
     let busy = st.spectral_job.is_some();

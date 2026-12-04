@@ -455,24 +455,33 @@ mod vzoom_tests {
         let mut st = State::new();
         st.mode = crate::state::Mode::Waveform;
         st.tool_for_mode();
-        st.choose_tool(Tool::BoxSelect);
+        // The Waveform editor: Move for the waveform and Box Select for
+        // the spectrum, both on from the start.
+        assert_eq!((st.tool, st.spec_tool()), (Tool::Move, Some(Tool::BoxSelect)));
+        st.tool = Tool::TimeSelect;
+        st.choose_tool(Tool::LassoSelect);
+        assert_eq!((st.tool, st.spec_tool()), (Tool::TimeSelect, Some(Tool::LassoSelect)));
         st.mode = crate::state::Mode::Multitrack;
         st.tool_for_mode();
         assert_eq!(st.tool, Tool::Move, "a session starts on Move");
         st.tool = Tool::Razor;
         st.mode = crate::state::Mode::Waveform;
         st.tool_for_mode();
-        assert_eq!(st.tool, Tool::BoxSelect, "the Waveform editor gets its tool back");
+        assert_eq!(st.tool, Tool::TimeSelect, "the Waveform editor gets its tool back");
+        assert_eq!(st.spec_tool(), Some(Tool::LassoSelect));
         st.mode = crate::state::Mode::Multitrack;
         st.tool_for_mode();
         assert_eq!(st.tool, Tool::Razor);
         // A spectral tool picked from the Multitrack goes to the Waveform
         // editor with it, and the Multitrack keeps its own.
-        st.choose_tool(Tool::LassoSelect);
-        assert_eq!((st.mode, st.tool), (crate::state::Mode::Waveform, Tool::LassoSelect));
+        st.choose_tool(Tool::BrushSelect);
+        assert_eq!((st.mode, st.spec_tool()), (crate::state::Mode::Waveform, Some(Tool::BrushSelect)));
         st.mode = crate::state::Mode::Multitrack;
         st.tool_for_mode();
         assert_eq!(st.tool, Tool::Razor);
+        // Turned off, the spectrum selects time like the waveform.
+        st.spectral_tool_off();
+        assert_eq!(st.spec_tool(), None);
     }
 
     #[test]
@@ -3230,13 +3239,20 @@ fn live_takes(p: &egui::Painter, st: &State, lanes: Rect, scroll: f32, x_of: &dy
         }
         let bin = af2_engine::RECORD_LIVE_BIN as f64 / rate as f64;
         let len = peaks.len() as f64 * bin;
+        // The take's start and end on screen; each track draws its stretch
+        // of it (all of it, or from and to where R punched it in and out).
         let x0 = x_of(at);
         let x1 = x_of(at + len);
-        for tid in st.rec_inputs.tracks_of_take(i) {
-            let Some(&(top, h)) = tops.get(tid) else {
+        for (tid, from, to) in st.rec_inputs.spans_of_take(i) {
+            let Some(&(top, h)) = tops.get(&tid) else {
                 continue;
             };
-            let r = clip_rect(top, h, x0, x1.max(x0 + 1.0));
+            let end = to.unwrap_or(len).min(len);
+            if end <= from {
+                continue;
+            }
+            let (s0, s1) = (x_of(at + from), x_of(at + end));
+            let r = clip_rect(top, h, s0, s1.max(s0 + 1.0));
             if !r.intersects(lanes) {
                 continue;
             }

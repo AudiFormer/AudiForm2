@@ -2360,7 +2360,9 @@ fn spectral_tools(ui: &mut egui::Ui, st: &mut State) {
             "Spot Repair: paint over a sound; it is repaired when you let go",
         ),
     ] {
-        let on = st.tool == tool;
+        // The spectrum's tool, lit beside the waveform's own; a click on
+        // the lit one turns it off (the spectrum then selects time).
+        let on = wave && st.spec_tool() == Some(tool);
         if ui
             .add_enabled_ui(wave, |ui| tool_button(ui, tool, on, &th))
             .inner
@@ -2368,7 +2370,11 @@ fn spectral_tools(ui: &mut egui::Ui, st: &mut State) {
             .on_disabled_hover_text(tr("Spectral tools work in the Waveform editor"))
             .clicked()
         {
-            st.choose_tool(tool);
+            if on {
+                st.spectral_tool_off();
+            } else {
+                st.choose_tool(tool);
+            }
         }
     }
     // Harmonic selection: each shape also copied to whole multiples of its
@@ -2428,7 +2434,7 @@ fn spectral_tools(ui: &mut egui::Ui, st: &mut State) {
             )
         });
     }
-    if wave && matches!(st.tool, Tool::BrushSelect | Tool::SpotRepair) {
+    if wave && matches!(st.spec_tool(), Some(Tool::BrushSelect | Tool::SpotRepair)) {
         ui.add(
             crate::widgets::Slider::new(&mut st.brush_px, 4.0..=120.0)
                 .integer()
