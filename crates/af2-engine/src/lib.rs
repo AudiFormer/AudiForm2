@@ -1797,6 +1797,40 @@ impl Engine {
         !self.recorders.is_empty()
     }
 
+    /// Adds `source` to the running recording and returns its index (the
+    /// next after those given to [`Engine::start_recording_from`]); its
+    /// take comes back in that place, as long as the others. A source on
+    /// a device already being recorded is taken from that stream, from
+    /// the start of the take; any other opens now, silent before.
+    pub fn add_recording_source(&mut self, source: &RecordSource) -> Result<usize, String> {
+        if self.recorders.is_empty() {
+            return Err("Nothing is recording.".into());
+        }
+        let index = self.recorders.iter().flat_map(|r| r.indices()).max().map_or(0, |i| i + 1);
+        let elapsed = self.recording_len_secs();
+        // A device opened now may be one monitoring holds on its own; one
+        // already being recorded is left alone (nothing is heard to drop).
+        let shared = !source.is_system()
+            && record::resolve(source, self.host, self.asio_device.as_ref())
+                .is_ok_and(|r| self.recorders.iter().any(|x| x.device() == Some(r.name.as_str())));
+        let monitoring = !shared && !self.monitor.streams.is_empty();
+        if monitoring {
+            self.monitor.streams.clear();
+        }
+        let added = record::add_to(
+            &mut self.recorders,
+            index,
+            source,
+            elapsed,
+            self.host,
+            self.asio_device.as_ref(),
+        );
+        if monitoring || (!shared && !self.monitor.want.is_empty()) {
+            self.rebuild_monitor();
+        }
+        added.map(|()| index)
+    }
+
     pub fn recording_len_secs(&self) -> f64 {
         self.recorders
             .iter()

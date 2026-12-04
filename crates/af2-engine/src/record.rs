@@ -402,24 +402,47 @@ impl Recorder {
         while self.scanned + LIVE_BIN <= frames {
             let block = &self.data[self.scanned * ch..(self.scanned + LIVE_BIN) * ch];
             for (t, out) in self.targets.iter().zip(self.live.iter_mut()) {
-                let (mut lo, mut hi) = (0.0f32, 0.0f32);
-                let mut each = |c: usize| {
-                    if c < ch {
-                        for f in 0..LIVE_BIN {
-                            let s = block[f * ch + c];
-                            lo = lo.min(s);
-                            hi = hi.max(s);
-                        }
-                    }
-                };
-                match &t.channels {
-                    None => (0..ch).for_each(&mut each),
-                    Some(cs) => cs.iter().for_each(|&c| each(usize::from(c))),
-                }
-                out.push([lo, hi]);
+                out.push(bin(block, ch, t.channels.as_deref()));
             }
             self.scanned += LIVE_BIN;
         }
+    }
+
+    /// The device this input recorder records from (None: system audio).
+    pub(crate) fn device(&self) -> Option<&str> {
+        self.reopen.as_ref().map(|r| r.name.as_str())
+    }
+
+    /// Takes one more source from this input's stream, from the start of
+    /// the take (the stream already holds every channel of the device).
+    pub(crate) fn add_target(&mut self, index: usize, source: RecordSource, channels: Option<Vec<u16>>) {
+        let ch = self.channels.max(1);
+        let live = (0..self.scanned / LIVE_BIN)
+            .map(|b| {
+                let block = &self.data[b * LIVE_BIN * ch..(b + 1) * LIVE_BIN * ch];
+                bin(block, ch, channels.as_deref())
+            })
+            .collect();
+        self.scan();
+        self.targets.push(Target { index, source, channels });
+        self.live.push(live);
+    }
+
+    /// Silence for the first `secs` of the take: a source opened after
+    /// recording began lines up with the others.
+    pub(crate) fn lead_in(&mut self, secs: f64) {
+        let frames = (secs.max(0.0) * self.rate as f64).round() as usize;
+        let mut data = vec![0.0; frames * self.channels.max(1)];
+        data.append(&mut self.data);
+        self.data = data;
+        self.live.clear();
+        self.scanned = 0;
+        self.scan();
+    }
+
+    /// The sources this recorder records, by index.
+    pub(crate) fn indices(&self) -> impl Iterator<Item = usize> + '_ {
+        self.targets.iter().map(|t| t.index)
     }
 
     /// The take so far for each target: (source index, min/max per
@@ -574,6 +597,55 @@ pub(crate) fn monitor_stream(
     })
 }
 
+/// Min/max of `channels` (None: all) over one block of `ch`-channel frames.
+fn bin(block: &[f32], ch: usize, channels: Option<&[u16]>) -> [f32; 2] {
+    let (mut lo, mut hi) = (0.0f32, 0.0f32);
+    let mut each = |c: usize| {
+        if c < ch {
+            for f in 0..block.len() / ch {
+                let s = block[f * ch + c];
+                lo = lo.min(s);
+                hi = hi.max(s);
+            }
+        }
+    };
+    match channels {
+        None => (0..ch).for_each(&mut each),
+        Some(cs) => cs.iter().for_each(|&c| each(usize::from(c))),
+    }
+    [lo, hi]
+}
+
+/// Adds `source` (index `index`) to a running recording: a source on a
+/// device already being recorded picks its channels from that stream,
+/// from the start of the take; any other opens now, with silence for the
+/// `elapsed` seconds before it so it stays in time.
+pub(crate) fn add_to(
+    recs: &mut Vec<Recorder>,
+    index: usize,
+    source: &RecordSource,
+    elapsed: f64,
+    host: HostKind,
+    asio: Option<&cpal::Device>,
+) -> Result<(), String> {
+    if !source.is_system() {
+        let r = resolve(source, host, asio)?;
+        if let Some(rec) = recs.iter_mut().find(|x| x.device() == Some(r.name.as_str())) {
+            rec.add_target(index, source.clone(), r.channels);
+            return Ok(());
+        }
+    }
+    let mut opened = open_all(std::slice::from_ref(source), host, asio)?;
+    for rec in &mut opened {
+        for t in &mut rec.targets {
+            t.index = index;
+        }
+        rec.lead_in(elapsed);
+    }
+    recs.append(&mut opened);
+    Ok(())
+}
+
 /// Opens every source: input sources grouped by device (one stream each),
 /// system sources one capture each. All or nothing.
 pub(crate) fn open_all(
@@ -642,6 +714,47 @@ mod tests {
         assert_eq!(live[0].1, vec![[0.0, 0.5], [0.0, 0.0]]);
         assert_eq!(live[1].1, vec![[-0.25, 0.0], [-0.25, 0.0]]);
         assert_eq!(r.scanned, LIVE_BIN * 2);
+    }
+
+    #[test]
+    fn a_source_added_mid_take_gets_its_channel_from_the_start_and_one_opened_late_is_padded() {
+        use crate::routing::InputPick;
+        let mono = |c: u16| {
+            RecordSource::Channels(InputPick {
+                device: Some("SSL 2+ MKII".into()),
+                channels: vec![c],
+            })
+        };
+        // Input 1 records; input 2 of the same device is punched in after
+        // two bins: it gets input 2 from the very start, live and taken.
+        let frames = LIVE_BIN * 2;
+        let data: Vec<f32> = (0..frames).flat_map(|_| [0.5, -0.25]).collect();
+        let mut a = fake(
+            vec![Target { index: 0, source: mono(0), channels: Some(vec![0]) }],
+            2,
+            data,
+        );
+        a.scan();
+        a.add_target(1, mono(1), Some(vec![1]));
+        a.data.extend((0..LIVE_BIN).flat_map(|_| [0.0, 0.75]));
+        a.scan();
+        let live: Vec<_> = a.live().map(|(i, l)| (i, l.to_vec())).collect();
+        assert_eq!(live[1], (1, vec![[-0.25, 0.0], [-0.25, 0.0], [0.0, 0.75]]));
+        assert_eq!(live[0].1.len(), 3);
+        // Another device opened one bin in: silent before, then its sound.
+        let mut b = fake(
+            vec![Target { index: 2, source: RecordSource::Input, channels: None }],
+            1,
+            vec![0.5; LIVE_BIN],
+        );
+        b.lead_in(LIVE_BIN as f64 / 48_000.0);
+        assert_eq!(b.live().next().unwrap().1, &[[0.0, 0.0], [0.0, 0.5]]);
+        let takes = finish_all(vec![b, a]);
+        assert_eq!(takes.len(), 3);
+        assert_eq!(takes[1].buf.frames(), frames + LIVE_BIN);
+        assert_eq!(takes[1].buf.channels[0][0], -0.25);
+        assert_eq!(takes[2].buf.channels[0][..LIVE_BIN], vec![0.0; LIVE_BIN][..]);
+        assert_eq!(takes[2].buf.channels[0][LIVE_BIN], 0.5);
     }
 
     #[test]

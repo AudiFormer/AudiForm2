@@ -309,7 +309,9 @@ struct Punch {
 /// R on a track while recording onto tracks: armed, it records from now
 /// on (punch in); disarmed, its recording ends here (punch out). The take
 /// keeps running for the other tracks; each gets its stretch when
-/// recording stops. A track whose input is not being recorded says so.
+/// recording stops. A track on an input not yet recorded adds that input
+/// to the running take (another channel of a device already recording
+/// comes from the same stream, so it lines up exactly).
 pub fn punch(st: &mut State, track: TrackId, on: bool) {
     if !matches!(st.recording_target, Some(RecordTarget::Track(..))) {
         return;
@@ -317,12 +319,33 @@ pub fn punch(st: &mut State, track: TrackId, on: bool) {
     let Some(now) = st.engine.as_ref().filter(|e| e.is_recording()).map(|e| e.recording_len_secs()) else {
         return;
     };
+    if on {
+        let src = st.rec_inputs.source_for(track).clone();
+        if !st.rec_inputs.plan_sources.iter().any(|s| same_source(s, &src)) {
+            let Some(e) = st.engine.as_mut() else { return };
+            match e.add_recording_source(&src) {
+                Ok(i) => st.rec_inputs.add_take(i, src),
+                Err(err) => {
+                    st.error(format!("{}: {err}", src.label()));
+                    return;
+                }
+            }
+        }
+    }
     if !st.rec_inputs.punch_at(track, on, now) {
         st.toast(tr("That track's input isn't being recorded: it records from the next take."));
     }
 }
 
 impl RecordInputs {
+    /// A source added to the running recording as take `i` (the engine
+    /// numbers takes in the order sources were given, these last).
+    fn add_take(&mut self, i: usize, source: RecordSource) {
+        debug_assert_eq!(i, self.plan_sources.len());
+        self.plan_sources.push(source);
+        self.plan.push(Vec::new());
+    }
+
     /// [`punch`] at `now` seconds into the take; false when arming a track
     /// whose input is not being recorded.
     fn punch_at(&mut self, track: TrackId, on: bool, now: f64) -> bool {
@@ -1163,14 +1186,36 @@ mod tests {
     }
 
     #[test]
-    fn arming_a_track_whose_input_is_not_recorded_says_so() {
+    fn arming_a_track_on_another_input_adds_it_to_the_take() {
+        use af2_engine::{InputPick, RecordSource};
+        let mono = |c: u16| RecordSource::Channels(InputPick { device: Some("SSL".into()), channels: vec![c] });
         let mut st = State::new();
+        st.session.rate = 48_000;
         let t1 = st.session.tracks[0].id;
         let t2 = st.add_track_kind(af2_core::TrackKind::Audio);
         st.session.track_mut(t1).unwrap().armed = true;
-        begin(&mut st, RecordTarget::Track(t1, 0.0));
-        st.rec_inputs.per_track.insert(t2, af2_engine::RecordSource::SystemExceptSelf);
-        assert!(!st.rec_inputs.punch_at(t2, true, 1.0));
+        let srcs = begin(&mut st, RecordTarget::Track(t1, 10.0));
+        assert_eq!(srcs, vec![RecordSource::Input]);
+        st.rec_inputs.per_track.insert(t2, mono(1));
+        // Without the engine adding it, input 2 isn't in the take.
+        assert!(!st.rec_inputs.punch_at(t2, true, 3.0));
+        // The engine took input 2 on as take 1: track 2 gets it from 3 s.
+        st.rec_inputs.add_take(1, mono(1));
+        assert!(st.rec_inputs.punch_at(t2, true, 3.0));
+        assert_eq!(st.rec_inputs.spans_of_take(1), vec![(t2, 3.0, None)]);
+        assert_eq!(st.rec_inputs.spans_of_take(0), vec![(t1, 0.0, None)]);
+        let take = |s| af2_engine::Take { source: s, buf: af2_core::AudioBuffer::new(48_000, 1, 48_000 * 8), note: None };
+        finish(&mut st, vec![take(RecordSource::Input), take(mono(1))], Some(RecordTarget::Track(t1, 10.0)));
+        let clips = |id| -> Vec<(f64, f64, f64)> {
+            st.session.tracks.iter().find(|t| t.id == id).unwrap().clips.iter().map(|c| (c.start, c.offset, c.length)).collect()
+        };
+        let c1 = clips(t1);
+        let c2 = clips(t2);
+        assert_eq!(c1.len(), 1);
+        assert!((c1[0].0 - 10.0).abs() < 1e-6 && (c1[0].2 - 8.0).abs() < 1e-3, "{c1:?}");
+        assert_eq!(c2.len(), 1);
+        assert!((c2[0].0 - 13.0).abs() < 1e-6 && (c2[0].1 - 3.0).abs() < 1e-6 && (c2[0].2 - 5.0).abs() < 1e-3, "{c2:?}");
+        assert_ne!(st.session.tracks[0].clips[0].media, st.session.tracks.iter().find(|t| t.id == t2).unwrap().clips[0].media);
     }
 
     #[test]
