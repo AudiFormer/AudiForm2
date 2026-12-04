@@ -552,6 +552,10 @@ pub struct State {
     pub clip_lanes: crate::clip_lanes::ClipLanesUi,
     /// A live-edit drag is under way (one undo step per drag).
     pub gesture: bool,
+    /// Each editor keeps its own tool: the other editor's, and the editor
+    /// the current one belongs to (see [`State::tool_for_mode`]).
+    pub tool_other: Tool,
+    pub tool_mode: Mode,
     /// Clips are being dragged to a new place in the Multitrack: playback
     /// keeps them where they were until they are dropped.
     pub clip_drag_held: bool,
@@ -916,6 +920,8 @@ impl State {
             clip_lanes: Default::default(),
             gesture: false,
             clip_drag_held: false,
+            tool_other: Tool::Move,
+            tool_mode: Mode::Waveform,
             note_dragging: false,
             program_sent_at: None,
             plug_late_seen: 0,
@@ -959,11 +965,28 @@ impl State {
         }
     }
 
+    /// On a switch between the editors, each gets back the tool it last
+    /// had (a session starts with Move, whatever the Waveform editor
+    /// uses); the Multitrack never keeps a spectral tool.
+    pub fn tool_for_mode(&mut self) {
+        if self.mode != self.tool_mode {
+            std::mem::swap(&mut self.tool, &mut self.tool_other);
+            self.tool_mode = self.mode;
+        }
+        if self.mode == Mode::Multitrack && self.tool.is_spectral() {
+            self.tool = Tool::Move;
+        }
+    }
+
     /// Picks a tool; a spectral tool turns the spectrum on.
     pub fn choose_tool(&mut self, tool: Tool) {
+        if tool.is_spectral() {
+            // To the Waveform editor first, so it is that editor's tool.
+            self.mode = Mode::Waveform;
+            self.tool_for_mode();
+        }
         self.tool = tool;
         if tool.is_spectral() {
-            self.mode = Mode::Waveform;
             if let Some(d) = self.doc_mut() {
                 d.spectral = true;
             }

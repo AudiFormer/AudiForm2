@@ -904,18 +904,27 @@ pub fn files(ui: &mut egui::Ui, st: &mut State) {
                             let rect = draw_row(ui, st, row, &spans, cw, active, &order, &doc_order, m, &mut act);
                             rects.push((row.item, rect));
                         }
-                        // The top and bottom few pixels of every row start
-                        // a rubber band too (they lie over the rows), so
-                        // one is easy to begin between rows.
-                        for (k, (_, rr)) in rects.iter().enumerate() {
-                            let strips = [
-                                Rect::from_min_max(rr.min, pos2(rr.right(), rr.top() + BAND_EDGE)),
-                                Rect::from_min_max(pos2(rr.left(), rr.bottom() - BAND_EDGE), rr.max),
-                            ];
-                            for (j, strip) in strips.into_iter().enumerate() {
-                                let id = ui.id().with(("af2-files-band-edge", k, j));
-                                let r = ui.interact(strip, id, Sense::click_and_drag());
-                                band_from(ui, st, &r);
+                        // A drag that starts in the top or bottom few
+                        // pixels of a row draws a rubber band instead of
+                        // carrying the row, so one is easy to begin between
+                        // rows. Clicks there still pick the row.
+                        if st.files_ui.band.is_none() && ui.ctx().dragged_id().is_some() {
+                            let at = ui.input(|i| i.pointer.press_origin());
+                            let on_edge = at.is_some_and(|p| {
+                                rects.iter().any(|(_, rr)| {
+                                    rr.contains(p)
+                                        && (p.y < rr.top() + BAND_EDGE || p.y > rr.bottom() - BAND_EDGE)
+                                })
+                            });
+                            if let (true, Some(p)) = (on_edge, at) {
+                                ui.ctx().stop_dragging();
+                                egui::DragAndDrop::clear_payload(ui.ctx());
+                                let base = if m.command || m.shift {
+                                    st.files_ui.picked_items()
+                                } else {
+                                    Vec::new()
+                                };
+                                st.files_ui.band = Some(Band { from: p - origin, base });
                             }
                         }
                         // The rubber band.
@@ -1834,6 +1843,12 @@ mod panel_tests {
         draw(&mut ui, &mut st, vec![Ui::press(to, false)]);
         draw(&mut ui, &mut st, vec![]);
         assert_eq!(st.files_ui.picked_in(&[a, b, c]), [a, b, c], "from a row's edge");
+        // ...yet a click on that edge still picks the row alone.
+        click(&mut ui, &mut st, egui::pos2(200.0, pc.y + 80.0));
+        assert!(!st.files_ui.any_picked());
+        click(&mut ui, &mut st, egui::pos2(200.0, pa.y - 8.0));
+        draw(&mut ui, &mut st, vec![]);
+        assert_eq!(st.files_ui.picked_in(&[a, b, c]), [a], "a click on a row's edge");
         // Ctrl+A in the panel picks everything listed.
         click(&mut ui, &mut st, egui::pos2(200.0, pc.y + 80.0));
         assert!(!st.files_ui.any_picked());

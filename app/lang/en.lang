@@ -1900,6 +1900,7 @@ Tempo where the playhead is: drag, or double-click to type =
 Text size =
 That file is used in an open session. Remove its clips first. =
 That preset is for another plug-in. =
+That track's input isn't being recorded: it records from the next take. =
 That's the tour. Everything in it, and a little more, is in Help > Getting Started whenever you want it. =
 The Backups folder beside the session in front =
 The Effects panel shows the rack of the selected track (Track Effects), the selected clip (Clip Effects) or the Master. A rack holds up to 16 effects. =

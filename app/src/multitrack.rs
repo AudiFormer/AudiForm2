@@ -451,6 +451,31 @@ mod vzoom_tests {
     }
 
     #[test]
+    fn each_editor_keeps_its_own_tool_and_sessions_start_on_move() {
+        let mut st = State::new();
+        st.mode = crate::state::Mode::Waveform;
+        st.tool_for_mode();
+        st.choose_tool(Tool::BoxSelect);
+        st.mode = crate::state::Mode::Multitrack;
+        st.tool_for_mode();
+        assert_eq!(st.tool, Tool::Move, "a session starts on Move");
+        st.tool = Tool::Razor;
+        st.mode = crate::state::Mode::Waveform;
+        st.tool_for_mode();
+        assert_eq!(st.tool, Tool::BoxSelect, "the Waveform editor gets its tool back");
+        st.mode = crate::state::Mode::Multitrack;
+        st.tool_for_mode();
+        assert_eq!(st.tool, Tool::Razor);
+        // A spectral tool picked from the Multitrack goes to the Waveform
+        // editor with it, and the Multitrack keeps its own.
+        st.choose_tool(Tool::LassoSelect);
+        assert_eq!((st.mode, st.tool), (crate::state::Mode::Waveform, Tool::LassoSelect));
+        st.mode = crate::state::Mode::Multitrack;
+        st.tool_for_mode();
+        assert_eq!(st.tool, Tool::Razor);
+    }
+
+    #[test]
     fn double_click_reset_takes_a_fade_away_and_gain_to_zero() {
         let mut st = State::new();
         st.mode = crate::state::Mode::Multitrack;

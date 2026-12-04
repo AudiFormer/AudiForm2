@@ -378,6 +378,18 @@ impl State {
         } else {
             self.session.tracks[ti].armed = on;
         }
+        // While recording onto tracks, R punches that track in or out.
+        let changed: Vec<_> = self
+            .session
+            .tracks
+            .iter()
+            .zip(&before.tracks)
+            .filter(|(t, b)| t.id == b.id && t.armed != b.armed && t.kind != TrackKind::Midi)
+            .map(|(t, _)| (t.id, t.armed))
+            .collect();
+        for (id, on) in changed {
+            crate::record_input::punch(self, id, on);
+        }
         self.commit_live("Arm", before);
     }
 

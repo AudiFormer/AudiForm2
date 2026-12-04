@@ -2945,41 +2945,126 @@ fn transport(ui: &mut egui::Ui, st: &mut State) {
             );
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            // Right to left: Zoom Out Full, Zoom to Selection, Zoom Out,
-            // Zoom In, then the amplitude and (Multitrack) track heights.
+            // Drawn right to left, so they read left to right: taller and
+            // shorter tracks (Multitrack), amplitude in and out, time in
+            // and out, Zoom Out Full, Zoom to Selection.
             let multitrack = st.mode == Mode::Multitrack;
-            for (s, tip, which) in [
-                ("⛶", mark("Zoom Out Full (|)"), 0u8),
-                ("[ ]", mark("Zoom to Selection"), 1),
-                ("−", mark("Zoom Out (-)"), 2),
-                ("+", mark("Zoom In (=)"), 3),
-                ("A−", mark("Amplitude Out (display only)"), 4),
-                ("A+", mark("Amplitude In (display only)"), 5),
-                ("H−", mark("Shorter Tracks (Alt+-)"), 6),
-                ("H+", mark("Taller Tracks (Alt+=)"), 7),
+            for (z, tip) in [
+                (ZoomGlyph::Selection, mark("Zoom to Selection")),
+                (ZoomGlyph::Full, mark("Zoom Out Full (|)")),
+                (ZoomGlyph::TimeOut, mark("Zoom Out (-)")),
+                (ZoomGlyph::TimeIn, mark("Zoom In (=)")),
+                (ZoomGlyph::AmpOut, mark("Amplitude Out (display only)")),
+                (ZoomGlyph::AmpIn, mark("Amplitude In (display only)")),
+                (ZoomGlyph::TracksOut, mark("Shorter Tracks (Alt+-)")),
+                (ZoomGlyph::TracksIn, mark("Taller Tracks (Alt+=)")),
             ] {
-                if which >= 6 && !multitrack {
+                if matches!(z, ZoomGlyph::TracksIn | ZoomGlyph::TracksOut) && !multitrack {
                     continue;
                 }
-                if ui
-                    .button(RichText::new(s).size(if which >= 4 { 12.0 } else { 16.0 }))
-                    .on_hover_text(tr(tip))
-                    .clicked()
-                {
-                    match which {
-                        0 => zoom_out_full(st),
-                        1 => zoom_selection(st),
-                        2 => zoom(st, 2.0),
-                        3 => zoom(st, 0.5),
-                        4 => zoom_amp(st, -1.0),
-                        5 => zoom_amp(st, 1.0),
-                        6 => zoom_tracks(st, 1.0 / crate::zoom::TRACK_KEY_STEP),
-                        _ => zoom_tracks(st, crate::zoom::TRACK_KEY_STEP),
+                let r = ui
+                    .add(egui::Button::new("").min_size(egui::vec2(28.0, 22.0)))
+                    .on_hover_text(tr(tip));
+                let col = ui.style().interact(&r).fg_stroke.color;
+                zoom_glyph(ui.painter(), r.rect.center(), z, col);
+                if r.clicked() {
+                    match z {
+                        ZoomGlyph::Full => zoom_out_full(st),
+                        ZoomGlyph::Selection => zoom_selection(st),
+                        ZoomGlyph::TimeOut => zoom(st, 2.0),
+                        ZoomGlyph::TimeIn => zoom(st, 0.5),
+                        ZoomGlyph::AmpOut => zoom_amp(st, -1.0),
+                        ZoomGlyph::AmpIn => zoom_amp(st, 1.0),
+                        ZoomGlyph::TracksOut => zoom_tracks(st, 1.0 / crate::zoom::TRACK_KEY_STEP),
+                        ZoomGlyph::TracksIn => zoom_tracks(st, crate::zoom::TRACK_KEY_STEP),
                     }
                 }
             }
         });
     });
+}
+
+/// The transport's zoom buttons.
+#[derive(Clone, Copy, PartialEq)]
+enum ZoomGlyph {
+    AmpIn,
+    AmpOut,
+    TimeIn,
+    TimeOut,
+    Full,
+    Selection,
+    TracksIn,
+    TracksOut,
+}
+
+/// A zoom button's picture, about 22 x 16 around `c`: a magnifier (with +
+/// or − in it), and beside or over it what it zooms: an up-down arrow for
+/// the amplitude, a left-right one for time, corners for the whole, braces
+/// for the selection, lanes for the track heights.
+fn zoom_glyph(p: &egui::Painter, c: egui::Pos2, z: ZoomGlyph, col: egui::Color32) {
+    use egui::{pos2, vec2, Stroke};
+    let thin = Stroke::new(1.3_f32, col);
+    let arrow = |a: egui::Pos2, b: egui::Pos2| {
+        p.line_segment([a, b], thin);
+        let d = (b - a).normalized() * 3.0;
+        let n = vec2(-d.y, d.x);
+        for (tip, back) in [(b, -d), (a, d)] {
+            p.line_segment([tip, tip + back + n], thin);
+            p.line_segment([tip, tip + back - n], thin);
+        }
+    };
+    // Where the lens sits, and what is in it.
+    let (lens, sign) = match z {
+        ZoomGlyph::AmpIn | ZoomGlyph::TracksIn => (c + vec2(3.0, 0.0), Some(true)),
+        ZoomGlyph::AmpOut | ZoomGlyph::TracksOut => (c + vec2(3.0, 0.0), Some(false)),
+        ZoomGlyph::TimeIn => (c + vec2(0.0, 3.0), Some(true)),
+        ZoomGlyph::TimeOut => (c + vec2(0.0, 3.0), Some(false)),
+        ZoomGlyph::Full | ZoomGlyph::Selection => (c + vec2(0.0, 0.0), None),
+    };
+    let r = 4.2;
+    p.circle_stroke(lens, r, thin);
+    let h0 = lens + vec2(r, r) * std::f32::consts::FRAC_1_SQRT_2;
+    p.line_segment([h0, h0 + vec2(3.2, 3.2)], Stroke::new(2.0_f32, col));
+    if let Some(plus) = sign {
+        p.line_segment([lens - vec2(2.2, 0.0), lens + vec2(2.2, 0.0)], thin);
+        if plus {
+            p.line_segment([lens - vec2(0.0, 2.2), lens + vec2(0.0, 2.2)], thin);
+        }
+    }
+    match z {
+        ZoomGlyph::AmpIn | ZoomGlyph::AmpOut => arrow(c + vec2(-7.0, -7.0), c + vec2(-7.0, 7.0)),
+        ZoomGlyph::TimeIn | ZoomGlyph::TimeOut => arrow(c + vec2(-8.0, -6.5), c + vec2(8.0, -6.5)),
+        ZoomGlyph::TracksIn | ZoomGlyph::TracksOut => {
+            for y in [-5.0, 0.0, 5.0] {
+                p.line_segment([c + vec2(-10.0, y), c + vec2(-4.0, y)], thin);
+            }
+        }
+        ZoomGlyph::Full => {
+            // Four corners pointing out.
+            for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                let k = c + vec2(10.0 * sx, 7.0 * sy);
+                p.line_segment([k, k - vec2(3.5 * sx, 0.0)], thin);
+                p.line_segment([k, k - vec2(0.0, 3.5 * sy)], thin);
+            }
+        }
+        ZoomGlyph::Selection => {
+            // Braces either side: tips toward the lens, points away.
+            for sx in [-1.0f32, 1.0] {
+                let x = c.x + 10.0 * sx;
+                let (tip, point) = (x - 2.0 * sx, x + 1.5 * sx);
+                let pts = vec![
+                    pos2(tip, c.y - 7.0),
+                    pos2(x, c.y - 5.0),
+                    pos2(x, c.y - 1.5),
+                    pos2(point, c.y),
+                    pos2(x, c.y + 1.5),
+                    pos2(x, c.y + 5.0),
+                    pos2(tip, c.y + 7.0),
+                ];
+                p.add(egui::Shape::line(pts, thin));
+            }
+        }
+    }
 }
 
 /// The playback mode of a file of more than two channels, on the
@@ -3191,6 +3276,7 @@ impl App {
     /// the native window for plug-ins): headless tests run this too.
     pub(crate) fn update_ui(&mut self, ctx: &egui::Context) {
         ui_scale(ctx, &mut self.st.prefs);
+        self.st.tool_for_mode();
         // Without vsync, frames are capped at 240 a second so steady
         // animation does not run the graphics card flat out.
         if self.st.prefs.low_latency {
