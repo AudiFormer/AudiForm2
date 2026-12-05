@@ -95,7 +95,14 @@ fn main() {
             wobble.push((a, b, p, 95));
         }
     }
-    let jobs: [(SynthModel, &Ph); 7] = [
+    // Low chords, held, for the width.
+    let mut wide: Ph = Vec::new();
+    for (a, b, chord) in [(0.0, 2.4, [47u8, 54, 59, 63]), (2.5, 4.8, [45, 52, 57, 61])] {
+        for p in chord {
+            wide.push((a, b, p, 90));
+        }
+    }
+    let jobs: [(SynthModel, &Ph); 8] = [
         (SynthModel::GlassVerseLead, &lead),
         (SynthModel::DuskPad, &pad),
         (SynthModel::PrairieLead, &high),
@@ -103,6 +110,7 @@ fn main() {
         (SynthModel::FrostBell, &ice),
         (SynthModel::PulsePluck, &plucks),
         (SynthModel::WobblePoly, &wobble),
+        (SynthModel::WidePad, &wide),
     ];
     let mut reference = None;
     for (m, ph) in jobs {

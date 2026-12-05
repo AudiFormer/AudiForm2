@@ -54,9 +54,12 @@ pub enum SynthModel {
     /// A short, hollow pulse-wave pluck: a filter
     /// that snaps shut on every note.
     PulsePluck,
-    /// A five-voice analog poly whose filter pulses in time: a falling
-    /// ramp LFO opens it again about four times a second.
+    /// A five-voice analog poly that pulses in time: one falling-ramp
+    /// LFO on the filter, the level and a little on the pitch.
     WobblePoly,
+    /// A dark, wide saw pad: stereo chorus over two lightly spread
+    /// unison voices.
+    WidePad,
 }
 
 /// Read by name. A name this build doesn't know (a model from a newer
@@ -73,7 +76,7 @@ impl<'de> Deserialize<'de> for SynthModel {
 }
 
 impl SynthModel {
-    pub const ALL: [SynthModel; 15] = [
+    pub const ALL: [SynthModel; 16] = [
         SynthModel::Default,
         SynthModel::MonoLadder,
         SynthModel::PolyChorus,
@@ -89,6 +92,7 @@ impl SynthModel {
         SynthModel::FrostBell,
         SynthModel::PulsePluck,
         SynthModel::WobblePoly,
+        SynthModel::WidePad,
     ];
 
     pub fn name(self) -> &'static str {
@@ -108,6 +112,7 @@ impl SynthModel {
             SynthModel::FrostBell => "Frost Bell",
             SynthModel::PulsePluck => "Pulse Pluck",
             SynthModel::WobblePoly => "Wobble Poly",
+            SynthModel::WidePad => "Wide Pad",
         }
     }
 
@@ -140,8 +145,9 @@ impl SynthModel {
                 "Hollow pulse pluck: a bright snap whose filter closes within each note"
             }
             SynthModel::WobblePoly => {
-                "Five-voice analog poly whose filter pulses in time; set the LFO rate to the tempo"
+                "Five-voice analog poly that pulses in eighths; set the LFO rate to BPM / 30"
             }
+            SynthModel::WidePad => "Dark, wide saw pad: stereo chorus over spread unison voices",
         }
     }
 
@@ -503,43 +509,74 @@ impl SynthModel {
                 x.velocity = 0.5;
             }
             SynthModel::WobblePoly => {
-                // A classic five-voice analog poly: a saw and a narrow
-                // pulse a few cents apart through a 4-pole low-pass that
-                // sits fairly closed. One shared, free-running LFO (a
-                // falling ramp) throws the filter open and lets it close
-                // again on every cycle, so held chords pulse in time
-                // rather than each note on its own. 3.9 Hz is eighth
-                // notes at about 117 BPM; set the rate to the song's
-                // tempo (BPM / 30 for eighths). No vibrato. Keys tracked
-                // halfway so high chords stay as bright as low ones.
+                // Matched to a recorded intro (held low notes, about 94
+                // BPM). A saw and a narrow pulse a few cents apart through
+                // the 2-pole filter, fairly open: the long-term spectrum
+                // is level to about 1 kHz and falls gently above. One
+                // shared, free-running falling-ramp LFO at eighth notes
+                // (3.125 Hz; BPM / 30 for other tempos) works three ways
+                // at once, as measured cycle by cycle: each pulse starts
+                // brightest and loudest, the filter closing about an
+                // octave and the level dipping some 9 dB by the end, and
+                // the pitch sags about 0.4 semitone before it snaps back.
+                // Five voices, a touch of analog drift.
                 i.wave = Wave::Saw;
                 i.detune = 7.0;
                 i.attack = 0.004;
                 i.decay = 0.4;
                 i.sustain = 1.0;
                 i.release = 0.18;
-                i.cutoff = 600.0;
-                i.resonance = 0.4;
+                i.cutoff = 3000.0;
+                i.resonance = 0.2;
                 i.gain_db = -12.0;
                 x.osc2_wave = Some(Wave::Pulse);
                 x.osc2_level = 0.75;
                 x.pw = 0.3;
-                x.filter_kind = FilterKind::Ladder;
-                x.drive = 0.2;
-                x.key_track = 0.5;
-                x.filter_env = 0.8;
-                x.f_attack = 0.002;
-                x.f_decay = 0.25;
-                x.f_sustain = 0.0;
-                x.f_release = 0.2;
+                x.key_track = 0.3;
                 x.lfo_shape = LfoShape::Saw;
-                x.lfo_rate = 3.9;
+                x.lfo_rate = 3.125;
                 x.lfo_depth = 1.0;
-                x.lfo_pitch = 0.0;
-                x.lfo_filter = 1.6;
+                x.lfo_pitch = 0.2;
+                x.lfo_filter = 1.0;
+                x.lfo_amp = 0.65;
                 x.voices = 5;
                 x.velocity = 0.4;
                 x.analog = 0.4;
+            }
+            SynthModel::WidePad => {
+                // Matched to a recorded intro (low chords). Dark: against
+                // the 125-250 Hz octave, 250-500 Hz is level, 500 Hz-1 kHz
+                // about 6 dB down, 1-2 kHz some 22 dB and 2-4 kHz near
+                // 38 dB down, so a saw through a 4-pole low-pass near
+                // 1.1 kHz. Wide but not split: the two sides only partly
+                // agree (coherence about 0.25-0.45 across the range, the
+                // side about 3-4 dB under the middle), and each harmonic's
+                // left/right phase wanders slowly rather than spinning, as
+                // a stereo chorus makes. Two unison voices a few cents
+                // apart, spread a little, add the rest. Holds while held,
+                // about 40 ms to speak. The bends heard were played, not
+                // part of the patch.
+                i.wave = Wave::Saw;
+                i.detune = 0.0;
+                i.attack = 0.04;
+                i.decay = 0.5;
+                i.sustain = 1.0;
+                i.release = 0.3;
+                i.cutoff = 1100.0;
+                i.resonance = 0.1;
+                i.gain_db = -14.0;
+                x.osc2_level = 0.0;
+                x.filter_kind = FilterKind::Ladder;
+                x.key_track = 0.5;
+                x.unison = 2;
+                x.spread = 6.0;
+                x.width = 0.4;
+                x.voices = 8;
+                x.velocity = 0.5;
+                x.lfo_pitch = 0.0;
+                x.chorus = 0.8;
+                x.chorus_rate = 0.4;
+                x.chorus_depth = 0.6;
             }
         }
         i
