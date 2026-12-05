@@ -219,6 +219,10 @@ Audio stays bit for bit as FLAC when it came from 16- or 24-bit files. Float aud
 Audition Session (*.sesx), a copy = Сеанс Audition (*.sesx), копия
 Aurora = Полярное сияние
 Auto = Авто
+Auto gives every part the model hears. Fewer adds together the parts closest in pitch. = Авто выдаёт каждую партию, которую слышит модель. Меньше — складывает партии, ближайшие по высоте.
+Parts = Партии
+Its results are vocal parts by pitch, highest first = Результаты — вокальные партии по высоте, самая высокая первой
+Then a Parts setting picks how many come back: silent ones are left out and the closest in pitch added together. = Тогда настройка «Партии» выбирает, сколько их выдать: тихие пропускаются, ближайшие по высоте складываются.
 Auto Duck = Автоприглушение
 Auto Duck... = Автоприглушение...
 Auto Heal Selection = Автовосстановление выделения

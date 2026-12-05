@@ -44,6 +44,7 @@ use audiform_separate_client as client;
 pub mod enhance_engine;
 pub mod import;
 pub mod multichannel;
+pub mod parts;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Stem {
@@ -103,6 +104,15 @@ pub struct Model {
     /// and Remove also takes it off the list.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub custom: bool,
+    /// A vocal-parts splitter: its outputs are the parts it hears in pitch
+    /// order, highest first, the unused ones near-silent. The user picks
+    /// how many parts come back (see [`parts`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub parts_splitter: bool,
+    /// For a parts splitter, the parts the user asked for this run (None
+    /// is Auto: every part heard). Not part of the catalog.
+    #[serde(skip)]
+    pub parts: Option<usize>,
     pub spec: Value,
 }
 
@@ -179,6 +189,16 @@ impl Model {
         let mut m = self.clone();
         if let Some(n) = steps.filter(|n| self.steps.contains(n)) {
             m.spec["steps"] = json!(n);
+        }
+        m
+    }
+
+    /// This model asking for `n` parts (parts splitters only; None is
+    /// Auto).
+    pub fn with_parts(&self, n: Option<usize>) -> Model {
+        let mut m = self.clone();
+        if self.parts_splitter {
+            m.parts = n.filter(|n| (1..=self.output_names().len()).contains(n));
         }
         m
     }
@@ -602,7 +622,8 @@ pub fn spawn_in_process(
                 }
                 r
             })?;
-            write_stems(&names, &grouped, &source_name, &out_dir, &channels, &p)
+            let (names, grouped, notes) = arrange_parts(&model, names, grouped);
+            write_stems(&names, &grouped, &source_name, &out_dir, &channels, &p, notes)
         })();
         set(&p, |g| match r {
             Ok(outs) => {
@@ -678,11 +699,26 @@ fn run(
     });
     let _ = std::fs::remove_dir_all(&work);
     let grouped = result?;
-    write_stems(&names, &grouped, name, out_dir, channels, p)
+    let (names, grouped, notes) = arrange_parts(m, names, grouped);
+    write_stems(&names, &grouped, name, out_dir, channels, p, notes)
+}
+
+/// For a parts splitter, the parts the user asked for (see [`parts`]);
+/// other models' results as they are.
+fn arrange_parts(
+    m: &Model,
+    names: Vec<String>,
+    grouped: multichannel::Grouped,
+) -> (Vec<String>, multichannel::Grouped, Vec<String>) {
+    if !m.parts_splitter {
+        return (names, grouped, Vec::new());
+    }
+    let (names, stems, notes) = parts::arrange(grouped.stems, m.parts);
+    (names, multichannel::Grouped { stems, skipped: grouped.skipped }, notes)
 }
 
 /// Writes the stems of a finished separation beside each other in
-/// `out_dir`, as "<name> (<stem>)".
+/// `out_dir`, as "<name> (<stem>)". `notes` are shown with the results.
 fn write_stems(
     names: &[String],
     grouped: &multichannel::Grouped,
@@ -690,6 +726,7 @@ fn write_stems(
     out_dir: &Path,
     channels: &Channels,
     p: &Shared,
+    notes: Vec<String>,
 ) -> Result<Vec<(String, PathBuf)>, String> {
     set(p, |g| {
         g.status = "Writing results".into();
@@ -697,6 +734,7 @@ fn write_stems(
             .skipped
             .iter()
             .map(|l| format!("{l} was silent, so it was not separated (silent in every stem)."))
+            .chain(notes)
             .collect();
     });
     std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;

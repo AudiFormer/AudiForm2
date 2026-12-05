@@ -123,6 +123,9 @@ struct Prefs {
     /// Diffusion models' steps; None is the model's usual.
     #[serde(default)]
     steps: Option<u32>,
+    /// Parts splitters' part count; None is Auto.
+    #[serde(default)]
+    parts: Option<usize>,
 }
 
 impl Default for Prefs {
@@ -134,6 +137,7 @@ impl Default for Prefs {
             overlap: 2,
             cutoff: None,
             steps: None,
+            parts: None,
         }
     }
 }
@@ -147,6 +151,8 @@ pub struct SeparationUi {
     cutoff: Option<f32>,
     /// Diffusion models' steps; None is the model's usual.
     steps: Option<u32>,
+    /// Parts splitters' part count; None is Auto.
+    parts: Option<usize>,
     /// The current file's measured cutoff, by its id and version.
     measured: Option<((crate::state::DocId, u64), Option<f32>)>,
     /// The running download, check or separation (the window keeps
@@ -178,6 +184,8 @@ struct ImportForm {
     name: String,
     category: String,
     outputs: Vec<String>,
+    /// Its results are vocal parts in pitch order (see `sep::parts`).
+    parts_splitter: bool,
 }
 
 fn prefs_path() -> PathBuf {
@@ -201,6 +209,7 @@ impl SeparationUi {
             overlap: p.overlap.clamp(1, 8),
             cutoff: p.cutoff,
             steps: p.steps,
+            parts: p.parts,
             measured: None,
             job: None,
             job_title: String::new(),
@@ -225,6 +234,7 @@ impl SeparationUi {
             overlap: self.overlap,
             cutoff: self.cutoff,
             steps: self.steps,
+            parts: self.parts,
         };
         let _ = std::fs::create_dir_all(data_dir());
         if let Ok(t) = serde_json::to_string_pretty(&p) {
@@ -540,7 +550,7 @@ fn start(st: &mut State, step: Step) {
             } else {
                 req.model.clone()
             };
-            let model = model.with_steps(ui.steps);
+            let model = model.with_steps(ui.steps).with_parts(ui.parts);
             sep::spawn_channels(
                 dirs,
                 model,
@@ -1077,6 +1087,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                         ui.label(dim(tr("A graphics card is usually many times faster. If it cannot be used, AudiForm 2 offers the processor instead.")));
                         cutoff_setting(ui, st);
                         steps_setting(ui, st);
+                        parts_setting(ui, st);
                     });
                 ui.add_space(4.0);
                 ui.label(dim(tr(CONSENT)));
@@ -1148,6 +1159,7 @@ fn pick_import(st: &mut State, tab: &str) {
                 draft,
                 name,
                 category: if tab == "Enhance" { "Vocals".into() } else { tab.into() },
+                parts_splitter: false,
             });
         }
         Err(e) => st.error(e),
@@ -1199,6 +1211,10 @@ fn import_form(ctx: &egui::Context, st: &mut State) {
                     ui.end_row();
                 }
             });
+            if f.draft.target.is_none() && f.outputs.len() >= 3 {
+                ui.checkbox(&mut f.parts_splitter, tr("Its results are vocal parts by pitch, highest first"));
+                ui.label(dim(tr("Then a Parts setting picks how many come back: silent ones are left out and the closest in pitch added together.")));
+            }
             ui.add_space(4.0);
             ui.label(
                 RichText::new(tr("Only import models from people you trust: a model file can run code on this computer when it loads."))
@@ -1223,7 +1239,8 @@ fn import_form(ctx: &egui::Context, st: &mut State) {
         Some(true) => {
             let catalog = st.separation.catalog.clone().unwrap_or_else(|| sep::catalog(&st.sep_dirs));
             let id = sep::import::new_id(&f.name, &catalog);
-            let m = sep::import::entry(&f.draft, &id, &f.name, &f.category, &f.outputs, "", 0);
+            let mut m = sep::import::entry(&f.draft, &id, &f.name, &f.category, &f.outputs, "", 0);
+            m.parts_splitter = f.parts_splitter && f.draft.target.is_none() && f.outputs.len() >= 3;
             start(st, Step::Import(m, f.ckpt));
         }
     }
@@ -1271,6 +1288,45 @@ fn steps_setting(ui: &mut egui::Ui, st: &mut State) {
         st.separation.save();
     }
     ui.label(dim(tr("How many times the model refines the sound. Fast takes half the time; Fine twice as long, a little cleaner.")));
+}
+
+/// How many parts a vocal-parts splitter hands back, shown while one is
+/// picked: Auto keeps every part it hears; fewer adds the parts closest
+/// in pitch together.
+fn parts_setting(ui: &mut egui::Ui, st: &mut State) {
+    let picked = st.separation.model.clone();
+    let most = st
+        .separation
+        .catalog
+        .as_ref()
+        .and_then(|c| c.iter().find(|m| Some(&m.id) == picked.as_ref()))
+        .filter(|m| m.parts_splitter)
+        .map(|m| m.output_names().len());
+    let Some(most) = most else { return };
+    let th = st.theme.clone();
+    let dim = |t: &str| RichText::new(t).size(11.0).color(c(th.text_dim));
+    let name = |n: Option<usize>| match n {
+        None => tr("Auto").to_string(),
+        Some(n) => n.to_string(),
+    };
+    let offered: Vec<Option<usize>> = sep::parts::CHOICES
+        .into_iter()
+        .filter(|n| n.is_none_or(|n| n <= most))
+        .collect();
+    let mut now = st.separation.parts.filter(|&n| n <= most);
+    ui.add_space(6.0);
+    egui::ComboBox::new("separation_parts", tr("Parts"))
+        .selected_text(name(now))
+        .show_ui(ui, |ui| {
+            for &n in &offered {
+                ui.selectable_value(&mut now, n, name(n));
+            }
+        });
+    if now != st.separation.parts {
+        st.separation.parts = now;
+        st.separation.save();
+    }
+    ui.label(dim(tr("Auto gives every part the model hears. Fewer adds together the parts closest in pitch.")));
 }
 
 /// Where `buf`'s sound stops: measured, or the top its sample rate allows

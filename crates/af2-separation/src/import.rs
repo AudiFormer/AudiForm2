@@ -207,6 +207,8 @@ pub fn entry(draft: &Draft, id: &str, name: &str, category: &str, outputs: &[Str
         input_cutoff_hz: None,
         steps: Vec::new(),
         custom: true,
+        parts_splitter: false,
+        parts: None,
         spec: draft.spec.clone(),
     }
 }

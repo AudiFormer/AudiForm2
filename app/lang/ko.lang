@@ -219,6 +219,10 @@ Audio stays bit for bit as FLAC when it came from 16- or 24-bit files. Float aud
 Audition Session (*.sesx), a copy = Audition 세션(*.sesx), 사본
 Aurora = 오로라
 Auto = 자동
+Auto gives every part the model hears. Fewer adds together the parts closest in pitch. = 자동은 모델이 듣는 모든 파트를 내보냅니다. 더 적게 고르면 음높이가 가장 가까운 파트끼리 합칩니다.
+Parts = 파트 수
+Its results are vocal parts by pitch, highest first = 결과가 음높이 순 보컬 파트(높은 것부터)입니다
+Then a Parts setting picks how many come back: silent ones are left out and the closest in pitch added together. = 그러면 파트 수 설정으로 몇 개를 낼지 고릅니다. 무음 파트는 빠지고 음높이가 가장 가까운 파트끼리 합쳐집니다.
 Auto Duck = 자동 더킹
 Auto Duck... = 자동 더킹...
 Auto Heal Selection = 선택 영역 자동 복구

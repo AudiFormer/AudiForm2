@@ -219,6 +219,10 @@ Audio stays bit for bit as FLAC when it came from 16- or 24-bit files. Float aud
 Audition Session (*.sesx), a copy = Audition 会话 (*.sesx)，副本
 Aurora = 极光
 Auto = 自动
+Auto gives every part the model hears. Fewer adds together the parts closest in pitch. = 自动会输出模型听到的每个声部。选更少时，会把音高最接近的声部相加。
+Parts = 声部数
+Its results are vocal parts by pitch, highest first = 结果是按音高排列的声部（从高到低）
+Then a Parts setting picks how many come back: silent ones are left out and the closest in pitch added together. = 这样“声部数”设置可选择输出几个：无声的声部会略去，音高最接近的声部相加。
 Auto Duck = 自动闪避
 Auto Duck... = 自动闪避...
 Auto Heal Selection = 自动修复选区

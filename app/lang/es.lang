@@ -219,6 +219,10 @@ Audio stays bit for bit as FLAC when it came from 16- or 24-bit files. Float aud
 Audition Session (*.sesx), a copy = Sesión de Audition (*.sesx), una copia
 Aurora = Aurora
 Auto = Auto
+Auto gives every part the model hears. Fewer adds together the parts closest in pitch. = Auto da cada parte que oye el modelo. Menos suma las partes más cercanas en tono.
+Parts = Partes
+Its results are vocal parts by pitch, highest first = Sus resultados son partes vocales por tono, la más aguda primero
+Then a Parts setting picks how many come back: silent ones are left out and the closest in pitch added together. = Así un ajuste Partes elige cuántas salen: las silenciosas se omiten y las más cercanas en tono se suman.
 Auto Duck = Atenuación automática
 Auto Duck... = Atenuación automática...
 Auto Heal Selection = Reparación automática de la selección
