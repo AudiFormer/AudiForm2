@@ -907,9 +907,15 @@ pub fn files(ui: &mut egui::Ui, st: &mut State) {
                         // A drag that starts in the top or bottom few
                         // pixels of a row draws a rubber band instead of
                         // carrying the row, so one is easy to begin between
-                        // rows. Clicks there still pick the row.
+                        // rows. Clicks there still pick the row. Only
+                        // presses in the list as shown count: the rows run
+                        // on past the panel's edge, under other panels
+                        // (a knob dragged beside the list is not a band).
                         if st.files_ui.band.is_none() && ui.ctx().dragged_id().is_some() {
-                            let at = ui.input(|i| i.pointer.press_origin());
+                            let shown = ui.clip_rect();
+                            let at = ui
+                                .input(|i| i.pointer.press_origin())
+                                .filter(|p| shown.contains(*p));
                             let on_edge = at.is_some_and(|p| {
                                 rects.iter().any(|(_, rr)| {
                                     rr.contains(p)
@@ -1855,6 +1861,43 @@ mod panel_tests {
         st.files_ui.select_all = true;
         draw(&mut ui, &mut st, vec![]);
         assert_eq!(st.files_ui.picked_in(&[a, b, c]), [a, b, c], "Ctrl+A");
+    }
+
+    #[test]
+    fn dragging_beside_the_panel_picks_no_files() {
+        // The rows run on past a narrow panel's edge; a knob dragged in the
+        // panel beside it, level with a row's edge, must not start a band.
+        let mut st = State::new();
+        let a = st.add_doc("a.wav".into(), None, AudioBuffer::new(48_000, 2, 480));
+        let b = st.add_doc("b.wav".into(), None, AudioBuffer::new(48_000, 2, 480));
+        let mut ui = Ui::new(800.0, 600.0);
+        let mut knob_dragged = false;
+        let mut frame = |ui: &mut Ui, st: &mut State, knob: &mut bool, ev: Vec<egui::Event>| {
+            ui.frame(ev, |ctx| {
+                egui::SidePanel::left("files")
+                    .exact_width(200.0)
+                    .resizable(false)
+                    .show(ctx, |ui| files(ui, st));
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let r = ui.interact(ui.max_rect(), ui.id().with("knob"), egui::Sense::drag());
+                    *knob |= r.dragged();
+                });
+            });
+        };
+        frame(&mut ui, &mut st, &mut knob_dragged, vec![]);
+        frame(&mut ui, &mut st, &mut knob_dragged, vec![]);
+        let pa = ui.find("a.wav").unwrap();
+        let from = egui::pos2(500.0, pa.y - 8.0);
+        let to = egui::pos2(520.0, pa.y + 40.0);
+        frame(&mut ui, &mut st, &mut knob_dragged, vec![egui::Event::PointerMoved(from)]);
+        frame(&mut ui, &mut st, &mut knob_dragged, vec![Ui::press(from, true)]);
+        for k in 1..=8 {
+            let p = from + (to - from) * (k as f32 / 8.0);
+            frame(&mut ui, &mut st, &mut knob_dragged, vec![egui::Event::PointerMoved(p)]);
+        }
+        frame(&mut ui, &mut st, &mut knob_dragged, vec![Ui::press(to, false)]);
+        assert!(knob_dragged, "the knob got the drag");
+        assert!(st.files_ui.picked_in(&[a, b]).is_empty(), "no files picked");
     }
 }
 
