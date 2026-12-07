@@ -707,6 +707,78 @@ fn render_to_file(
     Ok(rep)
 }
 
+/// Where `target` is written before it takes the target's place: a hidden
+/// file in the same folder (so the rename stays on one disk) that keeps
+/// the extension, as the writers and the check after saving read the
+/// format from it.
+fn staging_path(target: &Path) -> PathBuf {
+    let name = target
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let ext = target
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    target.with_file_name(format!(".{name}.saving-{}{ext}", std::process::id()))
+}
+
+/// The file a save to `target` replaces: a link's own file, so saving
+/// through a link keeps the link.
+fn real_target(target: &Path) -> PathBuf {
+    let link = std::fs::symlink_metadata(target).is_ok_and(|m| m.file_type().is_symlink());
+    if link {
+        if let Ok(p) = std::fs::canonicalize(target) {
+            return p;
+        }
+    }
+    target.to_path_buf()
+}
+
+/// Writes `targets` through staging files beside them. `write` gets the
+/// staging paths, in the same order, and writes and checks every one;
+/// only then is each renamed over its target. On an error (a full disk,
+/// an encoder error, a failed check, Cancel) the staging files are
+/// removed and the targets are left as they were, so a failed save never
+/// costs the file it was saving over. Errors name the targets.
+fn write_staged<T>(
+    targets: &[PathBuf],
+    write: impl FnOnce(&[PathBuf]) -> Result<T, String>,
+) -> Result<T, String> {
+    let real: Vec<PathBuf> = targets.iter().map(|t| real_target(t)).collect();
+    // A read-only file stays read-only: the rename would replace it
+    // where writing into it was refused.
+    for t in &real {
+        if std::fs::metadata(t).is_ok_and(|m| m.permissions().readonly()) {
+            return Err(format!(
+                "Could not write {}: the file is read-only",
+                t.display()
+            ));
+        }
+    }
+    let staged: Vec<PathBuf> = real.iter().map(|t| staging_path(t)).collect();
+    let mut r = write(&staged);
+    if r.is_ok() {
+        for (tmp, target) in staged.iter().zip(&real) {
+            // The new file keeps the old one's permissions.
+            if let Ok(m) = std::fs::metadata(target) {
+                let _ = std::fs::set_permissions(tmp, m.permissions());
+            }
+            if let Err(e) = std::fs::rename(tmp, target) {
+                r = Err(format!("Could not replace {}: {e}", target.display()));
+                break;
+            }
+        }
+    }
+    r.map_err(|mut e| {
+        for (tmp, target) in staged.iter().zip(targets) {
+            let _ = std::fs::remove_file(tmp);
+            e = e.replace(&tmp.display().to_string(), &target.display().to_string());
+        }
+        e
+    })
+}
+
 fn spawn(
     st: &mut State,
     label: String,
@@ -723,7 +795,9 @@ fn spawn(
     std::thread::spawn(move || {
         let r = work(&d2, &c2);
         if r.is_err() {
-            // A cancelled or failed export leaves no partial file.
+            // A cancelled or failed export leaves no partial file. Only
+            // files the job makes new are listed here: one that writes
+            // over a file goes through write_staged instead.
             for p in &cleanup {
                 let _ = std::fs::remove_file(p);
             }
@@ -832,20 +906,23 @@ fn start_save_doc(st: &mut State, id: DocId, path: PathBuf, mut opts: Options) {
         },
         float,
         move |done, _| {
-            let rep = ex::export_buffer(&p2, &buf, &opts, &meta)?;
-            done.store(total, Ordering::Relaxed);
-            let reload = if changes {
-                Some(af2_io::decode_file(&p2)?)
-            } else {
-                None
-            };
-            Ok(Done {
-                note: None,
-                reports: vec![rep],
-                reload,
+            write_staged(std::slice::from_ref(&p2), |tmp| {
+                let mut rep = ex::export_buffer(&tmp[0], &buf, &opts, &meta)?;
+                rep.path = p2.clone();
+                done.store(total, Ordering::Relaxed);
+                let reload = if changes {
+                    Some(af2_io::decode_file(&tmp[0])?)
+                } else {
+                    None
+                };
+                Ok(Done {
+                    note: None,
+                    reports: vec![rep],
+                    reload,
+                })
             })
         },
-        vec![path],
+        Vec::new(),
     );
 }
 
@@ -896,15 +973,18 @@ fn start_save_part(st: &mut State, id: DocId, r: Range, path: PathBuf, mut opts:
         Then::Files,
         float,
         move |done, _| {
-            let rep = ex::export_buffer(&p2, &buf, &opts, &meta)?;
-            done.store(total, Ordering::Relaxed);
-            Ok(Done {
-                note: None,
-                reports: vec![rep],
-                reload: None,
+            write_staged(std::slice::from_ref(&p2), |tmp| {
+                let mut rep = ex::export_buffer(&tmp[0], &buf, &opts, &meta)?;
+                rep.path = p2.clone();
+                done.store(total, Ordering::Relaxed);
+                Ok(Done {
+                    note: None,
+                    reports: vec![rep],
+                    reload: None,
+                })
             })
         },
-        vec![path],
+        Vec::new(),
     );
 }
 
@@ -1057,21 +1137,24 @@ fn start(st: &mut State, paths: Vec<PathBuf>) {
                 Then::Mixdown(path.clone()),
                 float,
                 move |done, cancel| {
-                    let r = render_to_file(
-                        program, rate, from, to, bed, tail, &p2, &opts, &meta, done, cancel,
-                    )?;
-                    let reload = if read_back {
-                        Some(af2_io::open_file(&p2)?.buf)
-                    } else {
-                        None
-                    };
-                    Ok(Done {
-                        note: None,
-                        reports: vec![r],
-                        reload,
+                    write_staged(std::slice::from_ref(&p2), |tmp| {
+                        let mut r = render_to_file(
+                            program, rate, from, to, bed, tail, &tmp[0], &opts, &meta, done, cancel,
+                        )?;
+                        r.path = p2.clone();
+                        let reload = if read_back {
+                            Some(af2_io::open_file(&tmp[0])?.buf)
+                        } else {
+                            None
+                        };
+                        Ok(Done {
+                            note: None,
+                            reports: vec![r],
+                            reload,
+                        })
                     })
                 },
-                vec![path],
+                Vec::new(),
             );
         }
         Purpose::Stems => {
@@ -1087,6 +1170,7 @@ fn start(st: &mut State, paths: Vec<PathBuf>) {
             let total = (to * rate as f64) as u64 * jobs.len() as u64;
             // Each stem rings out on its own, like a whole-session mix.
             let tail = tail_if(true);
+            let targets: Vec<PathBuf> = jobs.iter().map(|(_, p, _)| p.clone()).collect();
             spawn(
                 st,
                 format!("Exporting {} stems", jobs.len()),
@@ -1094,19 +1178,26 @@ fn start(st: &mut State, paths: Vec<PathBuf>) {
                 Then::Files,
                 float,
                 move |done, cancel| {
-                    let mut reports = Vec::new();
-                    for (program, path, meta) in jobs {
-                        reports.push(render_to_file(
-                            program, rate, 0.0, to, false, tail, &path, &opts, &meta, done, cancel,
-                        )?);
-                    }
-                    Ok(Done {
-                        reports,
-                        reload: None,
-                        note: None,
+                    // Every stem is written before any replaces a file of
+                    // the same name, so a failed export changes none.
+                    write_staged(&targets, |tmp| {
+                        let mut reports = Vec::new();
+                        for ((program, path, meta), tmp) in jobs.into_iter().zip(tmp) {
+                            let mut r = render_to_file(
+                                program, rate, 0.0, to, false, tail, tmp, &opts, &meta, done,
+                                cancel,
+                            )?;
+                            r.path = path;
+                            reports.push(r);
+                        }
+                        Ok(Done {
+                            reports,
+                            reload: None,
+                            note: None,
+                        })
                     })
                 },
-                paths,
+                Vec::new(),
             );
         }
     }
@@ -2572,6 +2663,76 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+    }
+
+    /// A write that fails partway leaves the file it was to replace as it
+    /// was, and no staging file behind; one that works replaces it.
+    #[test]
+    fn a_failed_staged_write_leaves_the_target_as_it_was() {
+        let dir = std::env::temp_dir().join(format!("af2-staged-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("Take.wav");
+        std::fs::write(&target, b"the original").unwrap();
+        let r: Result<(), String> = write_staged(std::slice::from_ref(&target), |tmp| {
+            std::fs::write(&tmp[0], b"half").unwrap();
+            Err(format!("Could not write {}: disk full", tmp[0].display()))
+        });
+        let e = r.unwrap_err();
+        assert!(e.contains("Take.wav") && !e.contains(".saving-"), "{e}");
+        assert_eq!(std::fs::read(&target).unwrap(), b"the original");
+        let names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("Take.wav")]);
+        write_staged(std::slice::from_ref(&target), |tmp| {
+            std::fs::write(&tmp[0], b"the new take").map_err(|e| e.to_string())
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"the new take");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// File > Save over a file whose write fails (here the staging file
+    /// can't be made): the file on disk is byte for byte what it was.
+    #[test]
+    fn a_failed_save_keeps_the_original_file() {
+        let ctx = egui::Context::default();
+        let dir = std::env::temp_dir().join(format!("af2-save-fail-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Take.wav");
+        let old = AudioBuffer::new(48_000, 2, 4_800);
+        ex::export_buffer(&path, &old, &Options::default(), &Meta::default()).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let mut st = State::new();
+        let id = st.add_doc(
+            "Take.wav".into(),
+            Some(path.clone()),
+            AudioBuffer::new(48_000, 2, 48_000),
+        );
+        let save = |st: &mut State| {
+            start_save_doc(st, id, path.clone(), Options::default());
+            for _ in 0..500 {
+                poll(st, &ctx);
+                if st.export.job.is_none() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(st.export.job.is_none());
+        };
+        let blocker = staging_path(&path);
+        std::fs::create_dir_all(&blocker).unwrap();
+        save(&mut st);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        std::fs::remove_dir(&blocker).unwrap();
+        // With nothing in the way the save goes through.
+        save(&mut st);
+        assert_ne!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(af2_io::decode_file(&path).unwrap().frames(), 48_000);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
