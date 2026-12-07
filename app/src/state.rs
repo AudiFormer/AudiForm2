@@ -3288,6 +3288,23 @@ impl State {
         id
     }
 
+    /// A new track right below the one you're on (the selected track),
+    /// else at the bottom, selected; one undo step. What the Add Track
+    /// keys and Multitrack > Tracks do.
+    pub fn add_track_here(&mut self, kind: af2_core::TrackKind) -> af2_core::TrackId {
+        let at = self
+            .selected_track
+            .and_then(|t| self.session.track_index(t))
+            .map(|i| i + 1);
+        let id = self.add_track_kind(kind);
+        if let Some(i) = at {
+            // The add's undo snapshot is from before the add.
+            self.session.move_track(id, i);
+            self.session_version += 1;
+        }
+        id
+    }
+
     /// Renders the session offline at its own rate: stereo as heard, or
     /// (3D sessions, `bed`) one channel per speaker.
     pub fn render_mix(&self, from: f64, to: f64, bed: bool) -> AudioBuffer {
@@ -3744,5 +3761,37 @@ impl Before {
 
     pub fn session(&self) -> Option<&Session> {
         self.0.as_ref()
+    }
+}
+
+#[cfg(test)]
+mod add_track_tests {
+    use super::*;
+    use af2_core::TrackKind;
+
+    #[test]
+    fn a_new_track_goes_right_below_the_one_youre_on() {
+        let mut st = State::new();
+        st.session = af2_core::Session::new("Tracks", 48_000, 0);
+        st.mode = Mode::Multitrack;
+        let a = st.add_track_kind(TrackKind::Audio);
+        let b = st.add_track_kind(TrackKind::Audio);
+        let c = st.add_track_kind(TrackKind::Audio);
+        // On the first track: the new one goes between it and the second,
+        // selected, so the next goes under that.
+        st.selected_track = Some(a);
+        let n = st.add_track_here(TrackKind::Bus);
+        let order = |st: &State| st.session.tracks.iter().map(|t| t.id).collect::<Vec<_>>();
+        assert_eq!(order(&st), vec![a, n, b, c]);
+        assert_eq!(st.selected_track, Some(n));
+        let m = st.add_track_here(TrackKind::Midi);
+        assert_eq!(order(&st), vec![a, n, m, b, c]);
+        // One undo step each.
+        st.undo();
+        assert_eq!(order(&st), vec![a, n, b, c]);
+        // None selected: at the bottom.
+        st.selected_track = None;
+        let z = st.add_track_here(TrackKind::Audio);
+        assert_eq!(*order(&st).last().unwrap(), z);
     }
 }

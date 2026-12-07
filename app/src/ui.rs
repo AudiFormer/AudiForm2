@@ -819,7 +819,7 @@ impl App {
             }
             Cmd::AddAudioTrack | Cmd::AddBusTrack => {
                 st.mode = Mode::Multitrack;
-                st.add_track_kind(if cmd == Cmd::AddBusTrack {
+                st.add_track_here(if cmd == Cmd::AddBusTrack {
                     af2_core::TrackKind::Bus
                 } else {
                     af2_core::TrackKind::Audio
