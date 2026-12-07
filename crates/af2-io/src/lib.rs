@@ -20,6 +20,8 @@ use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 
 pub mod meta;
+pub mod peek;
+pub use peek::probe_duration;
 mod ogg_chain;
 mod opus;
 mod riff;

@@ -3611,6 +3611,10 @@ impl App {
         crate::app_icon::frame();
         crate::linux_desktop::frame(ctx, &self.st);
         crate::wayland_dnd::frame(ctx);
+        // No files dragged over the window (any more): stop reading them.
+        if ctx.input(|i| i.raw.hovered_files.is_empty()) {
+            self.st.sessions.drag_peek.stop();
+        }
         let dropped: Vec<_> = ctx.input(|i| {
             i.raw
                 .dropped_files
