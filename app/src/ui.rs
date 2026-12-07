@@ -817,12 +817,12 @@ impl App {
                 st.prefs.save();
                 st.toast(if f { tr("Follow Playhead on") } else { tr("Follow Playhead off") });
             }
-            Cmd::AddAudioTrack | Cmd::AddBusTrack => {
+            Cmd::AddAudioTrack | Cmd::AddBusTrack | Cmd::AddMidiTrack => {
                 st.mode = Mode::Multitrack;
-                st.add_track_kind(if cmd == Cmd::AddBusTrack {
-                    af2_core::TrackKind::Bus
-                } else {
-                    af2_core::TrackKind::Audio
+                st.add_track_kind(match cmd {
+                    Cmd::AddBusTrack => af2_core::TrackKind::Bus,
+                    Cmd::AddMidiTrack => af2_core::TrackKind::Midi,
+                    _ => af2_core::TrackKind::Audio,
                 });
             }
             Cmd::DuplicateTrack => {

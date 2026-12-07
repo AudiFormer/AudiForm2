@@ -122,6 +122,7 @@ pub enum Cmd {
     FollowPlayhead,
     AddAudioTrack,
     AddBusTrack,
+    AddMidiTrack,
     DuplicateTrack,
     MuteClip,
     ResetMeters,
@@ -253,6 +254,7 @@ impl Cmd {
         Cmd::FollowPlayhead,
         Cmd::AddAudioTrack,
         Cmd::AddBusTrack,
+        Cmd::AddMidiTrack,
         Cmd::DuplicateTrack,
         Cmd::MuteClip,
         Cmd::ResetMeters,
@@ -384,6 +386,7 @@ impl Cmd {
             Cmd::FollowPlayhead => "Follow Playhead On/Off",
             Cmd::AddAudioTrack => "Add Audio Track",
             Cmd::AddBusTrack => "Add Bus Track",
+            Cmd::AddMidiTrack => "Add MIDI Track",
             Cmd::DuplicateTrack => "Duplicate Selected Track",
             Cmd::MuteClip => "Mute/Unmute Selected Clip",
             Cmd::ResetMeters => "Reset Peak Hold and Clip Lights",
@@ -514,6 +517,7 @@ impl Cmd {
             Cmd::FollowPlayhead => "View",
             Cmd::AddAudioTrack => "Multitrack",
             Cmd::AddBusTrack => "Multitrack",
+            Cmd::AddMidiTrack => "Multitrack",
             Cmd::DuplicateTrack => "Multitrack",
             Cmd::MuteClip => "Multitrack",
             Cmd::ResetMeters => "View",
@@ -680,6 +684,9 @@ impl Cmd {
             Cmd::NextMarker => vec![Binding { alt: true, ..c(K::ArrowRight) }],
             Cmd::RippleDeleteClips => vec![s(K::Delete)],
             Cmd::RippleDeleteTime => vec![Binding { shift: true, ..c(K::Delete) }],
+            Cmd::AddAudioTrack => vec![Binding { shift: true, ..c(K::T) }],
+            Cmd::AddBusTrack => vec![Binding { shift: true, ..c(K::B) }],
+            Cmd::AddMidiTrack => vec![Binding { shift: true, ..c(K::M) }],
             Cmd::Preferences
             | Cmd::ToggleEditors
             | Cmd::ToggleSpectral
@@ -687,8 +694,6 @@ impl Cmd {
             | Cmd::PlayheadToSelEnd
             | Cmd::ToggleSnapping
             | Cmd::FollowPlayhead
-            | Cmd::AddAudioTrack
-            | Cmd::AddBusTrack
             | Cmd::DuplicateTrack
             | Cmd::MuteClip
             | Cmd::ResetMeters
@@ -847,6 +852,7 @@ impl Cmd {
             Cmd::FollowPlayhead => vec![p(K::A)],
             Cmd::AddAudioTrack => vec![a(K::A)],
             Cmd::AddBusTrack => vec![a(K::B)],
+            Cmd::AddMidiTrack => vec![a(K::M)],
             Cmd::DuplicateTrack => vec![sa(K::D)],
             Cmd::MuteClip => vec![c(K::M)],
             Cmd::ResetMeters => vec![a(K::C)],
@@ -1428,6 +1434,21 @@ mod tests {
     #[test]
     fn the_defaults_have_no_conflicts() {
         assert!(Keymap::default().conflicts().is_empty());
+    }
+
+    /// Each kind of track has a key of its own, in both sets.
+    #[test]
+    fn adding_a_track_has_a_key() {
+        let ctrl_shift = |k| Binding { shift: true, ..Binding::ctrl(k) };
+        let alt = |k| Binding { alt: true, ..Binding::plain(k) };
+        let km = Keymap::default();
+        assert_eq!(km.lookup(ctrl_shift(Key::T)), Some(Cmd::AddAudioTrack));
+        assert_eq!(km.lookup(ctrl_shift(Key::B)), Some(Cmd::AddBusTrack));
+        assert_eq!(km.lookup(ctrl_shift(Key::M)), Some(Cmd::AddMidiTrack));
+        let km = Keymap::of(KeySet::Audition);
+        assert_eq!(km.lookup(alt(Key::A)), Some(Cmd::AddAudioTrack));
+        assert_eq!(km.lookup(alt(Key::B)), Some(Cmd::AddBusTrack));
+        assert_eq!(km.lookup(alt(Key::M)), Some(Cmd::AddMidiTrack));
     }
 
     #[test]
