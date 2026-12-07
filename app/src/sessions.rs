@@ -1330,6 +1330,9 @@ pub struct Sessions {
     pub batches: Vec<ImportBatch>,
     pub next_batch: u64,
     pub os_drop: Option<OsDrop>,
+    /// Lengths and waveforms of files being dragged in, for the boxes
+    /// showing where they will land.
+    pub drag_peek: crate::drag_peek::DragPeek,
     /// Where the Multitrack was drawn last frame (for files dropped on it
     /// outside its lanes).
     pub mt_area: Option<egui::Rect>,
@@ -1361,6 +1364,7 @@ impl Default for Sessions {
             batches: Vec::new(),
             next_batch: 1,
             os_drop: None,
+            drag_peek: Default::default(),
             mt_area: None,
             props: None,
             recovery: Vec::new(),
