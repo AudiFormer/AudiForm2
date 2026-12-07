@@ -924,6 +924,11 @@ pub(crate) fn mixdown_new(st: &mut State, range: Option<(f64, f64)>) {
     };
     let name = format!("{} Mixdown", st.session.name);
     let id = st.add_doc(name, None, buf);
+    // Not saved anywhere yet: closing it (or quitting) asks first, as for
+    // Paste to New File.
+    if let Some(d) = st.docs.iter_mut().find(|d| d.id == id) {
+        d.dirty = true;
+    }
     st.current = Some(id);
     st.mode = Mode::Waveform;
 }
