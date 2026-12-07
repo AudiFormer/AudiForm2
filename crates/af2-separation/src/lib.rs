@@ -434,9 +434,21 @@ pub struct Progress {
 pub type Shared = Arc<Mutex<Progress>>;
 
 fn set(p: &Shared, f: impl FnOnce(&mut Progress)) {
-    if let Ok(mut g) = p.lock() {
-        f(&mut g);
-    }
+    // A job that panicked while holding the lock still reports.
+    f(&mut p.lock().unwrap_or_else(|e| e.into_inner()));
+}
+
+/// Runs a job's work, turning a panic into an error, so a job that panics
+/// still finishes (with what went wrong) instead of staying busy for good.
+pub fn catch_panic<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|p| {
+        let why = p
+            .downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| p.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "unknown error".into());
+        Err(format!("The job stopped on an internal error: {why}"))
+    })
 }
 
 fn hide_window(cmd: &mut Command) {
@@ -508,18 +520,20 @@ pub fn spawn_channels(
     }));
     let p = progress.clone();
     std::thread::spawn(move || {
-        let r = run(
-            &dirs,
-            &model,
-            &source,
-            &source_name,
-            &out_dir,
-            gpu,
-            overlap,
-            &cancel,
-            &p,
-            &channels,
-        );
+        let r = catch_panic(|| {
+            run(
+                &dirs,
+                &model,
+                &source,
+                &source_name,
+                &out_dir,
+                gpu,
+                overlap,
+                &cancel,
+                &p,
+                &channels,
+            )
+        });
         set(&p, |g| match r {
             Ok(outs) => {
                 g.outputs = outs;
@@ -1221,6 +1235,28 @@ pub fn install_engine(dirs: &Dirs, cancel: &AtomicBool, p: &Shared) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A panic in a job's work comes back as an error, and progress can
+    /// still be set after a panic poisoned its lock.
+    #[test]
+    fn a_panicking_job_still_reports() {
+        let r: Result<(), String> = catch_panic(|| panic!("out of bounds"));
+        assert!(r.unwrap_err().contains("out of bounds"));
+        let n = 3;
+        let r: Result<(), String> = catch_panic(|| panic!("{n} stems"));
+        assert!(r.unwrap_err().contains("3 stems"));
+        assert_eq!(catch_panic(|| Ok(7)), Ok(7));
+        let p: Shared = Arc::new(Mutex::new(Progress::default()));
+        let p2 = p.clone();
+        let _ = std::thread::spawn(move || {
+            let _g = p2.lock().unwrap();
+            panic!("while holding the lock");
+        })
+        .join();
+        assert!(p.is_poisoned());
+        set(&p, |g| g.done = true);
+        assert!(p.lock().unwrap_or_else(|e| e.into_inner()).done);
+    }
 
     #[test]
     fn the_old_data_folder_moves_to_the_new_name() {
