@@ -883,9 +883,45 @@ fn unique(dir: &Path, stem: &str) -> PathBuf {
     p
 }
 
+/// A download gives up when it can't connect within this many seconds...
+const CONNECT_TIMEOUT_SECS: u32 = 20;
+/// ...or when it gets fewer than this many bytes a second...
+const LOW_SPEED_BYTES: u32 = 1024;
+/// ...for this many seconds in a row (a stalled connection).
+const LOW_SPEED_SECS: u32 = 60;
+
+/// What to say when curl fails with exit status `code` and `stderr`.
+fn download_error(code: Option<i32>, stderr: &str) -> String {
+    let stderr = stderr.trim();
+    // 28 is curl's "operation timed out", for both limits above.
+    if code == Some(28) {
+        let low = stderr.to_ascii_lowercase();
+        return if low.contains("too slow") {
+            format!(
+                "The download stalled (less than {} KB a second for {LOW_SPEED_SECS} seconds), \
+                 so it was stopped. Check the connection and try again.",
+                LOW_SPEED_BYTES / 1024
+            )
+        } else if low.contains("connect") {
+            format!(
+                "Could not reach the download site within {CONNECT_TIMEOUT_SECS} seconds. \
+                 Check the connection and try again."
+            )
+        } else {
+            format!("The download timed out: {stderr}")
+        };
+    }
+    if stderr.contains("404") {
+        return "The file is no longer at its download address (404).".into();
+    }
+    format!("Download failed: {stderr}")
+}
+
 /// Downloads `url` to `dest` with the system `curl` (HTTPS only, from
 /// github.com or huggingface.co), checks the SHA-256 when one is given,
 /// and moves the file into place only when it is complete and correct.
+/// A connection that can't be made, or one that stalls, ends the download
+/// with an error rather than leaving it waiting for good.
 pub fn download(
     url: &str,
     dest: &Path,
@@ -920,8 +956,14 @@ pub fn download(
         "=https",
         "--proto-redir",
         "=https",
-        "--output",
     ])
+    .arg("--connect-timeout")
+    .arg(CONNECT_TIMEOUT_SECS.to_string())
+    .arg("--speed-limit")
+    .arg(LOW_SPEED_BYTES.to_string())
+    .arg("--speed-time")
+    .arg(LOW_SPEED_SECS.to_string())
+    .arg("--output")
     .arg(&part)
     .arg(url)
     .stdin(Stdio::null())
@@ -945,11 +987,7 @@ pub fn download(
                     let _ = s.read_to_string(&mut err);
                 }
                 let _ = std::fs::remove_file(&part);
-                return Err(if err.contains("404") {
-                    "The file is no longer at its download address (404).".into()
-                } else {
-                    format!("Download failed: {}", err.trim())
-                });
+                return Err(download_error(status.code(), &err));
             }
             break;
         }
@@ -1221,6 +1259,36 @@ pub fn install_engine(dirs: &Dirs, cancel: &AtomicBool, p: &Shared) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// curl's own messages for each way a download fails.
+    #[test]
+    fn download_errors_say_what_happened() {
+        let e = download_error(
+            Some(28),
+            "curl: (28) Operation too slow. Less than 1024 bytes/sec transferred the last 60 seconds",
+        );
+        assert!(e.contains("stalled") && e.contains("60 seconds"), "{e}");
+        let e = download_error(
+            Some(28),
+            "curl: (28) Connection timed out after 20404 milliseconds",
+        );
+        assert!(e.contains("within 20 seconds"), "{e}");
+        let e = download_error(
+            Some(28),
+            "curl: (28) Failed to connect to github.com port 443 after 20001 ms: Timeout was reached",
+        );
+        assert!(e.contains("within 20 seconds"), "{e}");
+        let e = download_error(
+            Some(22),
+            "curl: (22) The requested URL returned error: 404\n",
+        );
+        assert!(e.contains("(404)"), "{e}");
+        let e = download_error(Some(6), "curl: (6) Could not resolve host: github.com\n");
+        assert_eq!(
+            e,
+            "Download failed: curl: (6) Could not resolve host: github.com"
+        );
+    }
 
     #[test]
     fn the_old_data_folder_moves_to_the_new_name() {
