@@ -26,7 +26,6 @@ use std::thread::{Thread, ThreadId};
 use std::time::{Duration, Instant};
 
 use clap_sys::audio_buffer::clap_audio_buffer;
-use clap_sys::entry::clap_plugin_entry;
 use clap_sys::events::*;
 use clap_sys::ext::audio_ports::*;
 use clap_sys::ext::gui::*;
@@ -191,6 +190,7 @@ impl Library {
 
     #[cfg(windows)]
     fn load(path: &Path) -> Result<Library, String> {
+        use clap_sys::entry::clap_plugin_entry;
         use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::System::LibraryLoader::{
             GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS,
