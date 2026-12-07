@@ -14,7 +14,8 @@
 //! VST 2 plug-ins are handed to the rest of the crate as if they were VST3
 //! classes: a class id of `56535432` ("VST2"), the plug-in's 4-character
 //! id and a hash of its name, and the DLL as the "bundle". The host process
-//! tells the two apart by the bundle's extension (`.dll`).
+//! tells the two apart by the bundle's extension ([`LIB_EXT`]: `.dll` on
+//! Windows, `.so` on Linux).
 
 use std::ffi::c_void;
 use std::io::{Read, Seek, SeekFrom};
@@ -356,9 +357,14 @@ pub fn is_vst2_cid(cid: &str) -> bool {
     cid.len() == 32 && cid[..8].eq_ignore_ascii_case(CID_PREFIX)
 }
 
-/// A VST 2 plug-in's "bundle" is its DLL.
+/// The file name ending of a VST 2 plug-in on this system.
+pub const LIB_EXT: &str = if cfg!(windows) { "dll" } else { "so" };
+
+/// A VST 2 plug-in's "bundle" is its library (a DLL on Windows, a `.so`
+/// on Linux).
 pub fn is_vst2_path(p: &Path) -> bool {
-    p.extension().is_some_and(|x| x.eq_ignore_ascii_case("dll"))
+    p.extension()
+        .is_some_and(|x| x.eq_ignore_ascii_case(LIB_EXT))
 }
 
 /// The 4-character id written as text when it is printable (`ADr2`), as
@@ -521,10 +527,19 @@ pub fn read_pe<R: Read + Seek>(f: &mut R) -> Option<PeInfo> {
     Some(info)
 }
 
-/// Whether `path` is a VST 2 plug-in this build can load: a DLL for this
-/// machine exporting `VSTPluginMain` (or the older `main`). Read from the
-/// file only; nothing is loaded.
+/// Whether `path` is a VST 2 plug-in this build can load: a library for
+/// this system and machine exporting `VSTPluginMain` (or the older
+/// `main`). Read from the file only; nothing is loaded.
 pub fn probe_dll(path: &Path) -> Result<(), String> {
+    if cfg!(windows) {
+        probe_pe(path)
+    } else {
+        probe_so(path)
+    }
+}
+
+/// [`probe_dll`] for a Windows DLL.
+pub fn probe_pe(path: &Path) -> Result<(), String> {
     let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let info = read_pe(&mut f).ok_or("It is not a Windows DLL.")?;
     let entry = info
@@ -541,6 +556,20 @@ pub fn probe_dll(path: &Path) -> Result<(), String> {
         });
     }
     Ok(())
+}
+
+/// [`probe_dll`] for a Linux `.so`.
+pub fn probe_so(path: &Path) -> Result<(), String> {
+    let info = crate::elf::probe_library(path)?;
+    let entry = info
+        .exports
+        .iter()
+        .any(|e| e == "VSTPluginMain" || e == "main");
+    if entry {
+        Ok(())
+    } else {
+        Err("It is not a VST 2 plug-in.".into())
+    }
 }
 
 pub fn is_vst2_dll(path: &Path) -> bool {
@@ -685,7 +714,8 @@ mod tests {
         )));
         assert_eq!(c_text(b"Name\0junk"), "Name");
         assert_eq!(c_text(b"\xC9cho\0"), "\u{c9}cho");
-        assert!(is_vst2_path(Path::new(r"C:\x\Y.DLL")));
+        let upper = LIB_EXT.to_uppercase();
+        assert!(is_vst2_path(Path::new(&format!(r"C:\x\Y.{upper}"))));
         assert!(!is_vst2_path(Path::new(r"C:\x\Y.vst3")));
     }
 
@@ -736,13 +766,32 @@ mod tests {
         let p = dir.join("a.dll");
         std::fs::write(&p, &dll).unwrap();
         if host_machine() == MACHINE_X64 {
-            assert!(probe_dll(&p).is_ok());
-            assert!(is_vst2_dll(&p));
+            assert!(probe_pe(&p).is_ok());
+            assert_eq!(is_vst2_dll(&p), cfg!(windows));
         }
         std::fs::write(&p, fake_dll(MACHINE_X86, &["main"])).unwrap();
-        assert!(probe_dll(&p).unwrap_err().contains("32-bit"));
+        assert!(probe_pe(&p).unwrap_err().contains("32-bit"));
         std::fs::write(&p, fake_dll(MACHINE_X64, &["DllMain"])).unwrap();
-        assert!(probe_dll(&p).unwrap_err().contains("not a VST 2"));
+        assert!(probe_pe(&p).unwrap_err().contains("not a VST 2"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn linux_vst2_libraries_are_told_from_helpers_and_windows_dlls() {
+        use crate::elf::{host_machine, tests::fake_so};
+        let dir = std::env::temp_dir().join(format!("af2-vst2-so-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("a.so");
+        std::fs::write(&p, fake_so(true, host_machine(), &["VSTPluginMain"])).unwrap();
+        assert!(probe_so(&p).is_ok());
+        assert_eq!(is_vst2_dll(&p), !cfg!(windows));
+        std::fs::write(&p, fake_so(true, host_machine(), &["main", "x"])).unwrap();
+        assert!(probe_so(&p).is_ok(), "the older entry name");
+        std::fs::write(&p, fake_so(true, host_machine(), &["helper_init"])).unwrap();
+        assert!(probe_so(&p).unwrap_err().contains("not a VST 2"));
+        std::fs::write(&p, fake_dll(MACHINE_X64, &["VSTPluginMain"])).unwrap();
+        assert!(probe_so(&p).unwrap_err().contains("not a Linux library"));
+        assert!(!is_vst2_dll(&p));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -5,8 +5,9 @@
 //! "AF2 CLAP Gain" and "AF2 CLAP Synth" in one `.clap`) built, scanned in
 //! a scan process, hosted in real host processes, played note by note
 //! and in exports, and crashed on purpose.
-// Plug-ins are hosted on Windows only for now, so these run there.
-#![cfg(windows)]
+// Plug-ins are hosted on Windows and Linux, so these run there (the
+// window test on Windows only).
+#![cfg(any(windows, target_os = "linux"))]
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -52,7 +53,11 @@ fn bundle() -> PathBuf {
             .status()
             .expect("cargo runs");
         assert!(st.success(), "the test plug-in builds");
-        let lib = target.join("debug").join("af2_clap_testplug.dll");
+        let lib = target.join("debug").join(if cfg!(windows) {
+            "af2_clap_testplug.dll"
+        } else {
+            "libaf2_clap_testplug.so"
+        });
         let dir = target.join("bundles");
         std::fs::create_dir_all(&dir).unwrap();
         let b = dir.join("AF2 Test.clap");
@@ -166,7 +171,11 @@ fn a_scan_reads_every_plug_in_in_the_file_with_its_features() {
     assert!(gain.params[4].hidden, "the plug-in's own bypass is hidden");
     let synth = class(&r, "AF2 CLAP Synth");
     assert!(synth.instrument);
-    assert!(synth.has_editor, "a window (win32)");
+    assert_eq!(
+        synth.has_editor,
+        cfg!(windows),
+        "a window (win32 only, so none on Linux)"
+    );
     assert_eq!(synth.sub_categories, "Instrument|Synth");
     let none = scan_bundle(
         &host(),
@@ -521,6 +530,7 @@ fn edits_and_states_from_a_running_copy_reach_the_app() {
 /// AudiForm 2's plug-in window, and its request to grow (to 400 x 260)
 /// resizes ours and then its own. Shows a window for a moment, so it
 /// runs only when `AF2_CLAP_EDITOR_TEST` is set.
+#[cfg(windows)]
 #[test]
 fn its_window_is_embedded_and_grows_when_it_asks() {
     use windows_sys::Win32::Foundation::RECT;

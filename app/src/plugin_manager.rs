@@ -1327,7 +1327,7 @@ fn folders_page(ui: &mut egui::Ui, st: &mut State, th: &Theme) {
     let mut scan_after = false;
     ui.label(dim(
         th,
-        "AudiForm 2 looks for VST3 plug-ins (and 64-bit VST2 plug-ins on Windows) in these folders and the folders inside them.",
+        "AudiForm 2 looks for VST3 plug-ins (and 64-bit VST2 plug-ins on Windows and Linux) in these folders and the folders inside them.",
     ));
     ui.add_space(4.0);
     {

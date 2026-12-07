@@ -76,7 +76,49 @@ unsafe fn hand_out<C: Class + 'static>(
 pub struct HostApp;
 
 impl Class for HostApp {
+    #[cfg(not(target_os = "linux"))]
     type Interfaces = (IHostApplication, IPlugInterfaceSupport);
+    // On Linux the run loop too: plug-ins ask their host context for it
+    // as well as their window's frame.
+    #[cfg(target_os = "linux")]
+    type Interfaces = (
+        IHostApplication,
+        IPlugInterfaceSupport,
+        vst3::Steinberg::Linux::IRunLoop,
+    );
+}
+
+#[cfg(target_os = "linux")]
+impl vst3::Steinberg::Linux::IRunLoopTrait for HostApp {
+    unsafe fn registerEventHandler(
+        &self,
+        handler: *mut vst3::Steinberg::Linux::IEventHandler,
+        fd: vst3::Steinberg::Linux::FileDescriptor,
+    ) -> tresult {
+        super::runloop::register_event_handler(handler, fd)
+    }
+
+    unsafe fn unregisterEventHandler(
+        &self,
+        handler: *mut vst3::Steinberg::Linux::IEventHandler,
+    ) -> tresult {
+        super::runloop::unregister_event_handler(handler)
+    }
+
+    unsafe fn registerTimer(
+        &self,
+        handler: *mut vst3::Steinberg::Linux::ITimerHandler,
+        milliseconds: vst3::Steinberg::Linux::TimerInterval,
+    ) -> tresult {
+        super::runloop::register_timer(handler, milliseconds)
+    }
+
+    unsafe fn unregisterTimer(
+        &self,
+        handler: *mut vst3::Steinberg::Linux::ITimerHandler,
+    ) -> tresult {
+        super::runloop::unregister_timer(handler)
+    }
 }
 
 impl IHostApplicationTrait for HostApp {
@@ -682,6 +724,14 @@ pub fn changes_ptr(c: &ComWrapper<ParamChanges>) -> Option<ComPtr<IParameterChan
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_host_context_hands_out_a_run_loop_on_linux() {
+        let host = host_app().unwrap();
+        assert!(host.cast::<vst3::Steinberg::Linux::IRunLoop>().is_some());
+        assert!(host.cast::<IPlugInterfaceSupport>().is_some());
+    }
 
     #[test]
     fn param_changes_reuse_their_queues() {

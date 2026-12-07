@@ -3,7 +3,8 @@
 
 //! Plug-in windows (Windows): a top-level window owned by the app's main
 //! window, the plug-in's view in a child window, and a strip along the
-//! bottom with a power button.
+//! bottom with a power button. On Linux the same through X11
+//! ([`x11`]); elsewhere none open yet ([`opens`]).
 
 /// Whether a window on a screen at `dpi` is made DPI aware. At whole 25%
 /// steps (100, 125, 150 ...) it is not: Windows stretches it, so a plug-in
@@ -23,6 +24,11 @@ pub fn scale_aware(dpi: u32, override_: Option<&str>) -> bool {
 
 #[cfg(windows)]
 pub use win::{planned_scale, pump_messages, View, Window};
+
+#[cfg(target_os = "linux")]
+pub mod x11;
+#[cfg(target_os = "linux")]
+pub use x11::{planned_scale, View, Window};
 
 /// The VST 3 key code (`VirtualKeyCodes`) of a Windows virtual key; 0 for
 /// a key that is a plain character.
@@ -68,11 +74,124 @@ pub fn vst_key_code(vk: u16) -> i16 {
     c as i16
 }
 
-#[cfg(not(windows))]
+/// Whether plug-ins' own windows open here. Where they do not (no X11
+/// display on Linux, or another system), plug-ins are scanned as having
+/// none, so the app shows its generic controls for them, and a request to
+/// open one is refused with a message instead.
+#[cfg(windows)]
+pub fn opens() -> bool {
+    true
+}
+
+#[cfg(target_os = "linux")]
+pub fn opens() -> bool {
+    x11::available()
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn opens() -> bool {
+    false
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub struct Window;
 
-#[cfg(not(windows))]
+/// Linux: the plug-in windows' X11 events, then the plug-ins' run loop
+/// (timers and file descriptors they gave the host, see
+/// [`super::runloop`]). Never waits.
+#[cfg(target_os = "linux")]
+pub fn pump_messages() {
+    x11::pump();
+    super::runloop::service();
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn pump_messages() {}
+
+/// The main loop's wait for its next message: up to `wait`. On Linux it
+/// sleeps on the plug-in windows' X11 connection, the plug-ins' file
+/// descriptors and timers as well, and wakes as soon as any is ready
+/// ([`wake`] for a message); elsewhere on the channel alone.
+#[cfg(not(target_os = "linux"))]
+pub fn recv<T>(
+    rx: &std::sync::mpsc::Receiver<T>,
+    wait: std::time::Duration,
+) -> Result<T, std::sync::mpsc::RecvTimeoutError> {
+    rx.recv_timeout(wait)
+}
+
+/// A message was sent to the main loop: wakes it from [`recv`].
+#[cfg(not(target_os = "linux"))]
+pub fn wake() {}
+
+#[cfg(target_os = "linux")]
+fn wake_fd() -> i32 {
+    static FD: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
+    // SAFETY: a new event counter, never closed.
+    *FD.get_or_init(|| unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) })
+}
+
+#[cfg(target_os = "linux")]
+pub fn wake() {
+    let fd = wake_fd();
+    if fd >= 0 {
+        let one = 1u64.to_ne_bytes();
+        // SAFETY: an 8-byte write to our own event counter.
+        unsafe { libc::write(fd, one.as_ptr().cast(), one.len()) };
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn recv<T>(
+    rx: &std::sync::mpsc::Receiver<T>,
+    wait: std::time::Duration,
+) -> Result<T, std::sync::mpsc::RecvTimeoutError> {
+    use std::sync::mpsc::{RecvTimeoutError, TryRecvError};
+    use std::time::Instant;
+    match rx.try_recv() {
+        Ok(m) => return Ok(m),
+        Err(TryRecvError::Disconnected) => return Err(RecvTimeoutError::Disconnected),
+        Err(TryRecvError::Empty) => {}
+    }
+    let wake = wake_fd();
+    if wake < 0 {
+        return rx.recv_timeout(wait);
+    }
+    let mut polls = vec![libc::pollfd {
+        fd: wake,
+        events: libc::POLLIN,
+        revents: 0,
+    }];
+    let x = x11::fd();
+    if let Some(fd) = x {
+        polls.push(libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        });
+    }
+    polls.extend(super::runloop::poll_list());
+    let now = Instant::now();
+    let wait =
+        super::runloop::next_due().map_or(wait, |t| wait.min(t.saturating_duration_since(now)));
+    // Rounded up, so a timer due in 0.4 ms is not polled for in a spin.
+    let ms = wait.as_micros().div_ceil(1000).min(i32::MAX as u128) as i32;
+    // SAFETY: a poll on our own array.
+    let n = unsafe { libc::poll(polls.as_mut_ptr(), polls.len() as libc::nfds_t, ms) };
+    if n > 0 && polls[0].revents != 0 {
+        let mut b = [0u8; 8];
+        // SAFETY: draining our own event counter (it does not block).
+        unsafe { libc::read(wake, b.as_mut_ptr().cast(), b.len()) };
+    }
+    if x.is_some() && polls[1].revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
+        x11::lost();
+    }
+    match rx.try_recv() {
+        Ok(m) => Ok(m),
+        Err(TryRecvError::Disconnected) => Err(RecvTimeoutError::Disconnected),
+        Err(TryRecvError::Empty) => Err(RecvTimeoutError::Timeout),
+    }
+}
 
 #[cfg(windows)]
 mod win {
@@ -88,10 +207,9 @@ mod win {
     use windows_sys::Win32::Graphics::Gdi::*;
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::HiDpi::{
-        AdjustWindowRectExForDpi, GetDpiForMonitor, GetDpiForWindow,
-        GetWindowDpiAwarenessContext, SetThreadDpiAwarenessContext,
-        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, DPI_AWARENESS_CONTEXT_UNAWARE,
-        MDT_EFFECTIVE_DPI,
+        AdjustWindowRectExForDpi, GetDpiForMonitor, GetDpiForWindow, GetWindowDpiAwarenessContext,
+        SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        DPI_AWARENESS_CONTEXT_UNAWARE, MDT_EFFECTIVE_DPI,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
