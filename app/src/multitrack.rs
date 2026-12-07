@@ -148,6 +148,9 @@ pub struct Drag {
     pub marquee_base: Vec<ClipId>,
     /// The marquee box this frame, on screen, to draw.
     pub marquee: Option<Rect>,
+    /// While one of several selected clips is trimmed: the rest of the
+    /// selection, whose same edge moves by as much.
+    pub trim_others: Vec<ClipId>,
 }
 
 /// Every clip (audio and MIDI) that the box from `t0..t1` across the
@@ -656,6 +659,65 @@ mod vzoom_tests {
         let c = &st.session.tracks[ti].clips[ci];
         assert!((c.start - 3.0).abs() < 0.05, "left edge in: {}", c.start);
         assert!((c.end() - 7.5).abs() < 0.05);
+    }
+
+    #[test]
+    fn trimming_one_of_several_selected_clips_trims_them_all() {
+        let mut st = State::new();
+        st.mode = crate::state::Mode::Multitrack;
+        st.prefs.snap_ruler = false;
+        st.prefs.snap_objects = false;
+        let doc = st.add_doc(
+            "t.wav".into(),
+            None,
+            af2_core::AudioBuffer::new(48_000, 1, 48_000 * 20),
+        );
+        let m = st.media_for_doc(doc).unwrap();
+        while st.session.tracks.len() < 2 {
+            st.add_track_kind(af2_core::TrackKind::Audio);
+        }
+        let (t0, t1) = (st.session.tracks[0].id, st.session.tracks[1].id);
+        let a = st.session.add_clip(t0, m, 2.0).unwrap();
+        let b = st.session.add_clip(t1, m, 1.0).unwrap();
+        for id in [a, b] {
+            let (ti, ci) = st.session.find_clip(id).unwrap();
+            let c = &mut st.session.tracks[ti].clips[ci];
+            c.length = 4.0;
+            c.fade_in = 0.0;
+            c.fade_out = 0.0;
+        }
+        st.session_view = View {
+            start: 0.0,
+            len: 10.0,
+        };
+        crate::clip_ops::select(&mut st, vec![a, b]);
+        let ctx = egui::Context::default();
+        let mut caches = Caches::default();
+        frame(&ctx, &mut st, &mut caches, vec![]);
+        frame(&ctx, &mut st, &mut caches, vec![]);
+        let (left, width, top) = lanes_geom(&st);
+        let x_of = |t: f64| left + width * (t / 10.0) as f32;
+        let y = top + st.session.tracks[0].height * 0.7;
+        let end = |st: &State, id: ClipId| {
+            let (ti, ci) = st.session.find_clip(id).unwrap();
+            st.session.tracks[ti].clips[ci].end()
+        };
+        // a's right edge (6 s) in to 5 s: b's (5 s) comes in to 4 s too.
+        drag(
+            &ctx,
+            &mut st,
+            &mut caches,
+            pos2(x_of(6.0) - 3.0, y),
+            pos2(x_of(5.0), y),
+        );
+        assert!((end(&st, a) - 5.0).abs() < 0.05, "a: {}", end(&st, a));
+        assert!((end(&st, b) - 4.0).abs() < 0.05, "b: {}", end(&st, b));
+        assert_eq!(st.session_history.undo_label(), Some("Trim clips"));
+        assert_eq!(crate::clip_ops::selected(&st).len(), 2, "the selection stays");
+        // One undo step puts both back.
+        st.undo();
+        assert!((end(&st, a) - 6.0).abs() < 1e-6);
+        assert!((end(&st, b) - 5.0).abs() < 1e-6);
     }
 
     #[test]
@@ -1566,6 +1628,18 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                 drag.group =
                     crate::clip_ops::GroupDrag::begin(before, crate::clip_ops::selected(st), alt);
             }
+            // An edge of one of several selected clips: the others' same
+            // edge goes with it (locked and MIDI clips stay as they are).
+            drag.trim_others.clear();
+            if let Some(DragKind::TrimLeft { clip } | DragKind::TrimRight { clip }) = kind {
+                let sel = crate::clip_ops::selected(st);
+                if sel.len() > 1 && sel.contains(&clip) {
+                    drag.trim_others = sel
+                        .into_iter()
+                        .filter(|&id| id != clip && st.session.find_clip(id).is_some() && !locked(st, id))
+                        .collect();
+                }
+            }
             drag.tucked.clear();
             if let Some(DragKind::Move { clip, .. }) = kind {
                 if let Some((ti, _)) = st.session.find_clip(clip) {
@@ -1585,7 +1659,7 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                         let mut new_start = (t - grab).max(0.0);
                         // The nearer of its start or end snaps, within 8 px.
                         let len = st.session.tracks[ti].clips[ci].length;
-                        let edges = snap_edges(st, clip, &marker_times);
+                        let edges = snap_edges(st, &[clip], &marker_times);
                         let tol = crate::ruler::reach(st, 8.0) as f64 * v.len / lanes.width() as f64;
                         let a = snap_time(st, new_start, &edges, tol, &v, lanes);
                         let b = snap_time(st, new_start + len, &edges, tol, &v, lanes);
@@ -1639,7 +1713,9 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                 }
                 Some(DragKind::TrimLeft { clip }) | Some(DragKind::TrimRight { clip }) => {
                     let left = matches!(drag.kind, Some(DragKind::TrimLeft { .. }));
-                    let edges = snap_edges(st, clip, &marker_times);
+                    let mut trimmed = drag.trim_others.clone();
+                    trimmed.push(clip);
+                    let edges = snap_edges(st, &trimmed, &marker_times);
                     let tol = crate::ruler::reach(st, 8.0) as f64 * v.len / lanes.width() as f64;
                     let t = match snap_time(st, t, &edges, tol, &v, lanes) {
                         Some(x) => {
@@ -1648,53 +1724,33 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                         }
                         None => t,
                     };
-                    if let Some((ti, ci)) = st.session.find_clip(clip) {
-                        let media_len = {
-                            let m = st.session.tracks[ti].clips[ci].media;
-                            st.session.media(m).map_or(f64::MAX, |m| {
-                                if m.duration > 0.0 {
-                                    m.duration
+                    // Where each trimmed edge was as the drag began: the
+                    // others move as far as the grabbed one has.
+                    let edge0 = |id: ClipId| {
+                        drag.before.as_ref().and_then(|b| {
+                            b.find_clip(id).map(|(ti, ci)| {
+                                let c = &b.tracks[ti].clips[ci];
+                                if left {
+                                    c.start
                                 } else {
-                                    f64::MAX
+                                    c.end()
                                 }
                             })
-                        };
-                        let c = &mut st.session.tracks[ti].clips[ci];
-                        let ratio = c.props.stretch.applied_ratio();
-                        let rev = c.props.reversed;
-                        // Source room before the clip's audio and after it,
-                        // in timeline seconds.
-                        let before_room = c.offset * ratio;
-                        let after_room = (media_len - c.offset - c.length / ratio).max(0.0) * ratio;
-                        let (room_l, room_r) = if rev {
-                            (after_room, before_room)
-                        } else {
-                            (before_room, after_room)
-                        };
-                        if left {
-                            let end = c.end();
-                            let new_start = t.clamp(c.start - room_l, end - 0.01).max(0.0);
-                            let d = new_start - c.start;
-                            c.start = new_start;
-                            c.length -= d;
-                            // The clip's lanes stay where they were in time.
-                            c.shift_lanes(-d);
-                            if !rev {
-                                c.offset = (c.offset + d / ratio).max(0.0);
-                            }
-                        } else {
-                            let new_len = (t - c.start).clamp(0.01, c.length + room_r);
-                            let d = c.length - new_len;
-                            c.length = new_len;
-                            if rev {
-                                c.offset = (c.offset + d / ratio).max(0.0);
+                        })
+                    };
+                    if st.session.find_clip(clip).is_some() {
+                        let moved = edge0(clip).map_or(0.0, |e0| t - e0);
+                        trim_clip_to(&mut st.session, clip, left, t);
+                        for &id in &drag.trim_others {
+                            if let Some(e) = edge0(id) {
+                                trim_clip_to(&mut st.session, id, left, e + moved);
                             }
                         }
-                        c.fade_in = c.fade_in.min(c.length);
-                        c.fade_out = c.fade_out.min(c.length - c.fade_in);
                         if st.prefs.auto_crossfade {
                             if let Some(before) = &drag.before {
-                                crate::overlap::auto_crossfade_drag(&mut st.session, before, clip);
+                                for &id in &trimmed {
+                                    crate::overlap::auto_crossfade_drag(&mut st.session, before, id);
+                                }
                             }
                         }
                         st.session_version += 1;
@@ -1877,7 +1933,11 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                 let label = match kind {
                     DragKind::Move { .. } => crate::i18n::mark("Move clip"),
                     DragKind::TrimLeft { .. } | DragKind::TrimRight { .. } => {
-                        crate::i18n::mark("Trim clip")
+                        if drag.trim_others.is_empty() {
+                            crate::i18n::mark("Trim clip")
+                        } else {
+                            crate::i18n::mark("Trim clips")
+                        }
                     }
                     DragKind::Select { .. } | DragKind::Marquee { .. } => "Select",
                     DragKind::MoveGroup { .. } => {
@@ -4406,16 +4466,66 @@ fn reset_handle(st: &mut State, clip: ClipId, h: Handle) {
 
 /// Where a dragged clip's edges can snap: every other clip's edges, the
 /// playhead, the markers and the session start.
-fn snap_edges(st: &State, moving: ClipId, markers: &[f64]) -> Vec<f64> {
+fn snap_edges(st: &State, moving: &[ClipId], markers: &[f64]) -> Vec<f64> {
     let mut e = vec![0.0, st.session_cursor];
     e.extend_from_slice(markers);
     for tr in &st.session.tracks {
-        for c in tr.clips.iter().filter(|c| c.id != moving) {
+        for c in tr.clips.iter().filter(|c| !moving.contains(&c.id)) {
             e.push(c.start);
             e.push(c.end());
         }
     }
     e
+}
+
+/// Clip `clip`'s start (`left`) or end to time `t`, kept within its source
+/// audio and at least 10 ms long; its lanes stay where they were in time.
+fn trim_clip_to(s: &mut Session, clip: ClipId, left: bool, t: f64) {
+    let Some((ti, ci)) = s.find_clip(clip) else {
+        return;
+    };
+    let media_len = {
+        let m = s.tracks[ti].clips[ci].media;
+        s.media(m).map_or(f64::MAX, |m| {
+            if m.duration > 0.0 {
+                m.duration
+            } else {
+                f64::MAX
+            }
+        })
+    };
+    let c = &mut s.tracks[ti].clips[ci];
+    let ratio = c.props.stretch.applied_ratio();
+    let rev = c.props.reversed;
+    // Source room before the clip's audio and after it, in timeline
+    // seconds.
+    let before_room = c.offset * ratio;
+    let after_room = (media_len - c.offset - c.length / ratio).max(0.0) * ratio;
+    let (room_l, room_r) = if rev {
+        (after_room, before_room)
+    } else {
+        (before_room, after_room)
+    };
+    if left {
+        let end = c.end();
+        let new_start = t.clamp(c.start - room_l, end - 0.01).max(0.0);
+        let d = new_start - c.start;
+        c.start = new_start;
+        c.length -= d;
+        c.shift_lanes(-d);
+        if !rev {
+            c.offset = (c.offset + d / ratio).max(0.0);
+        }
+    } else {
+        let new_len = (t - c.start).clamp(0.01, c.length + room_r);
+        let d = c.length - new_len;
+        c.length = new_len;
+        if rev {
+            c.offset = (c.offset + d / ratio).max(0.0);
+        }
+    }
+    c.fade_in = c.fade_in.min(c.length);
+    c.fade_out = c.fade_out.min(c.length - c.fade_in);
 }
 
 /// `t` snapped to the nearest of `edges` within `tol` seconds, else to a
