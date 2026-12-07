@@ -4037,7 +4037,7 @@ impl App {
             let on_mt = d.pos.zip(mt_area).is_some_and(|(p, r)| r.contains(p));
             let sessions = if on_mt {
                 let at = self.st.session_cursor;
-                crate::linked::take_dropped(&mut self.st, sessions, None, at)
+                crate::linked::take_dropped(&mut self.st, sessions, None, at).0
             } else {
                 sessions
             };
