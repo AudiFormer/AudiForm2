@@ -407,6 +407,11 @@ fn scan_bundles(bundles: Vec<PathBuf>) {
     let exe = m.host_exe();
     std::thread::spawn(move || {
         af2_vst3::registry::scan_into(m.registry_mutex(), &exe, bundles, &progress);
+        // Windows plug-ins this system can't load, for the hint. Read
+        // without holding the list, which the interface draws from.
+        let folders = m.registry_mutex().lock().unwrap().scan_folders();
+        let windows = af2_vst3::registry::windows_only_in(&folders);
+        m.registry_mutex().lock().unwrap().windows_only = windows;
         let _ = m.save_registry();
     });
 }
@@ -596,12 +601,46 @@ fn scan_bar(ui: &mut egui::Ui, th: &Theme) {
             }
         }
     });
+    let windows = manager().registry().windows_only.clone();
+    if !windows.is_empty() && !running {
+        windows_hint(ui, th, &windows);
+    }
     if manager().registry().stale && !running {
         ui.label(
             RichText::new(tr("The plug-in list is from an older version: scan again."))
                 .color(c(th.accent_alt)),
         );
     }
+}
+
+/// Windows plug-ins were found that this system can't load: how many, and
+/// that yabridge runs them, rather than leaving them out without a word.
+fn windows_hint(ui: &mut egui::Ui, th: &Theme, windows: &[PathBuf]) {
+    let names: Vec<String> = windows
+        .iter()
+        .take(12)
+        .map(|p| {
+            p.file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        })
+        .collect();
+    let more = windows.len().saturating_sub(names.len());
+    let mut list = names.join("\n");
+    if more > 0 {
+        list.push_str(&format!("\n{}", crate::i18n::fill(tr("… {0} more"), &[&more])));
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.label(dim(
+            th,
+            crate::i18n::fill(
+                tr("{0} Windows plug-ins were found that can't load on this system. yabridge runs Windows plug-ins on Linux; AudiForm 2 then finds them on the next scan."),
+                &[&windows.len()],
+            ),
+        ))
+        .on_hover_text(list);
+        ui.hyperlink_to(tr("About yabridge"), "https://github.com/robbert-vdh/yabridge");
+    });
 }
 
 /// (plug-ins, effects, instruments, VST2s, copies hidden as twins, CLAPs).
@@ -1327,7 +1366,7 @@ fn folders_page(ui: &mut egui::Ui, st: &mut State, th: &Theme) {
     let mut scan_after = false;
     ui.label(dim(
         th,
-        "AudiForm 2 looks for VST3 plug-ins (and 64-bit VST2 plug-ins on Windows) in these folders and the folders inside them.",
+        "AudiForm 2 looks for VST3 plug-ins (and 64-bit VST2 plug-ins on Windows and Linux) in these folders and the folders inside them.",
     ));
     ui.add_space(4.0);
     {

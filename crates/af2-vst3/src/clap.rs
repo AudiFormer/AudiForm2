@@ -82,8 +82,10 @@ pub fn folders() -> Vec<PathBuf> {
             out.push(PathBuf::from(h).join(".clap"));
         }
         out.push(PathBuf::from("/usr/lib/clap"));
+        out.push(PathBuf::from("/usr/local/lib/clap"));
         if std::env::var_os("FLATPAK_ID").is_some() {
             out.push(PathBuf::from("/run/host/usr/lib/clap"));
+            out.push(PathBuf::from("/run/host/usr/local/lib/clap"));
         }
     }
     if let Some(p) = std::env::var_os("CLAP_PATH") {

@@ -60,13 +60,19 @@ pub fn remember_window(frame: &eframe::Frame) {
     }
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     if let Ok(h) = frame.window_handle() {
-        if let RawWindowHandle::Win32(h) = h.as_raw() {
-            OWNER.store(h.hwnd.get() as u64, Ordering::Relaxed);
+        match h.as_raw() {
+            RawWindowHandle::Win32(h) => OWNER.store(h.hwnd.get() as u64, Ordering::Relaxed),
+            // On an X11 desktop, its window id: plug-in windows (X11 on
+            // Linux) are kept above it. On Wayland there is none to give.
+            RawWindowHandle::Xlib(h) => OWNER.store(u64::from(h.window), Ordering::Relaxed),
+            RawWindowHandle::Xcb(h) => OWNER.store(u64::from(h.window.get()), Ordering::Relaxed),
+            _ => {}
         }
     }
 }
 
-/// The app window's handle (an HWND), 0 before it is known.
+/// The app window's handle (an HWND, or an X11 window id), 0 before it
+/// is known or where there is none (Wayland).
 pub fn owner() -> u64 {
     OWNER.load(Ordering::Relaxed)
 }

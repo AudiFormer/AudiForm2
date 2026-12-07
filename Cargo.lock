@@ -342,11 +342,13 @@ dependencies = [
  "af2-dsp",
  "af2-engine",
  "clap-sys",
+ "libc",
  "rtrb",
  "serde",
  "serde_json",
  "vst3",
  "windows-sys 0.59.0",
+ "x11rb",
 ]
 
 [[package]]

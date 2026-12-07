@@ -225,6 +225,12 @@ pub fn serve() -> i32 {
     crate::exit_now(0)
 }
 
+/// Hands `m` to the main thread, and wakes it (see [`editor::recv`]).
+fn tell_main(to_main: &mpsc::Sender<ToMain>, m: ToMain) {
+    let _ = to_main.send(m);
+    editor::wake();
+}
+
 fn audio_loop(out: Out, to_main: mpsc::Sender<ToMain>, new_audio: mpsc::Receiver<(u32, AnyAudio)>) {
     crate::audio_priority();
     let mut stdin = io::stdin().lock();
@@ -247,10 +253,13 @@ fn audio_loop(out: Out, to_main: mpsc::Sender<ToMain>, new_audio: mpsc::Receiver
                 let ok = match audios.get_mut(&id) {
                     Some(au) => {
                         if !a.changes.is_empty() {
-                            let _ = to_main.send(ToMain::Follow {
-                                id,
-                                changes: a.changes.clone(),
-                            });
+                            tell_main(
+                                &to_main,
+                                ToMain::Follow {
+                                    id,
+                                    changes: a.changes.clone(),
+                                },
+                            );
                         }
                         au.process(
                             &a.samples,
@@ -283,25 +292,28 @@ fn audio_loop(out: Out, to_main: mpsc::Sender<ToMain>, new_audio: mpsc::Receiver
                         if let Some(au) = audios.get_mut(&id) {
                             au.queue(&changes);
                         }
-                        let _ = to_main.send(ToMain::Control {
-                            id,
-                            rid,
-                            req: Request::SetParams { changes },
-                        });
+                        tell_main(
+                            &to_main,
+                            ToMain::Control {
+                                id,
+                                rid,
+                                req: Request::SetParams { changes },
+                            },
+                        );
                     }
                     Request::Unload => {
                         audios.remove(&id);
-                        let _ = to_main.send(ToMain::Control { id, rid, req });
+                        tell_main(&to_main, ToMain::Control { id, rid, req });
                     }
                     req => {
-                        let _ = to_main.send(ToMain::Control { id, rid, req });
+                        tell_main(&to_main, ToMain::Control { id, rid, req });
                     }
                 }
             }
             _ => {}
         }
     }
-    let _ = to_main.send(ToMain::Quit);
+    tell_main(&to_main, ToMain::Quit);
 }
 
 struct Loaded {
@@ -330,7 +342,7 @@ fn main_loop(out: Out, rx: mpsc::Receiver<ToMain>, audio_tx: mpsc::Sender<(u32, 
         } else {
             50
         };
-        let mut next = rx.recv_timeout(Duration::from_millis(wait));
+        let mut next = editor::recv(&rx, Duration::from_millis(wait));
         loop {
             match next {
                 Ok(ToMain::Control { id, rid, req }) => {
@@ -526,9 +538,9 @@ fn handle(
         Request::CloseEditor => {
             if let Some(l) = plugins.get_mut(&id) {
                 if let Some(w) = l.plugin.window() {
-                    #[cfg(windows)]
+                    #[cfg(any(windows, target_os = "linux"))]
                     w.hide();
-                    #[cfg(not(windows))]
+                    #[cfg(not(any(windows, target_os = "linux")))]
                     let _ = w;
                     l.hidden.get_or_insert_with(Instant::now);
                     l.plugin.shown(false);
@@ -538,9 +550,9 @@ fn handle(
         }
         Request::ShowBypassed { bypassed } => {
             if let Some(w) = plugins.get(&id).and_then(|l| l.plugin.window().as_ref()) {
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "linux"))]
                 w.set_bypassed(bypassed);
-                #[cfg(not(windows))]
+                #[cfg(not(any(windows, target_os = "linux")))]
                 let _ = (w, bypassed);
             }
             Message::Ok
@@ -558,7 +570,7 @@ fn handle(
     reply(out, id, rid, &answer);
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn open_editor(l: &mut Loaded, title: &str, owner: u64, bypassed: bool) -> Message {
     if let Some(w) = l.plugin.window() {
         w.set_bypassed(bypassed);
@@ -589,9 +601,9 @@ fn open_editor(l: &mut Loaded, title: &str, owner: u64, bypassed: bool) -> Messa
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn open_editor(_l: &mut Loaded, _title: &str, _owner: u64, _bypassed: bool) -> Message {
     Message::Error {
-        message: "Plug-in windows open on Windows for now. The plug-in's controls are in its effect window.".into(),
+        message: "Plug-in windows do not open on this system yet. The plug-in's controls are in its effect window.".into(),
     }
 }

@@ -11,9 +11,13 @@
 
 pub mod clap;
 pub mod com;
+#[cfg(target_os = "linux")]
+pub mod dylib;
 pub mod editor;
 pub mod module;
 pub mod plugin;
+#[cfg(target_os = "linux")]
+pub mod runloop;
 pub mod scan;
 pub mod serve;
 pub mod vst2;

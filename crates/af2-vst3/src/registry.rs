@@ -18,8 +18,10 @@ use crate::protocol::{
     cid_other_order, parse_scan_output, ClassInfo, ScanLine, ScanResult, SCAN_PREFIX,
 };
 
-/// Bumped when older scans must be redone.
-pub const SCHEMA_VERSION: u32 = 1;
+/// Bumped when older scans must be redone. 2 (Linux only): plug-in
+/// windows open there now, so plug-ins scanned as having none are
+/// scanned again; Windows scans stand.
+pub const SCHEMA_VERSION: u32 = if cfg!(target_os = "linux") { 2 } else { 1 };
 /// Bundles scanned side by side.
 pub const SCAN_THREADS: usize = 4;
 /// One bundle's scan.
@@ -135,6 +137,10 @@ pub struct Registry {
     pub separate_makers: Vec<String>,
     /// Plug-ins (class ids) the user turned off: not offered in menus.
     pub disabled: Vec<String>,
+    /// Windows plug-ins found in the scanned folders that this system
+    /// can't load (off Windows; empty on Windows), as of the last scan,
+    /// leaving out ones a bridge such as yabridge already offers.
+    pub windows_only: Vec<PathBuf>,
     /// Set when the file was from an older scanner (a rescan is due).
     #[serde(skip)]
     pub stale: bool,
@@ -151,13 +157,14 @@ impl Default for Registry {
             stamps: BTreeMap::new(),
             separate_makers: Vec::new(),
             disabled: Vec::new(),
+            windows_only: Vec::new(),
             stale: false,
         }
     }
 }
 
 /// The standard VST3 folders of this system, then the CLAP ones (and
-/// those `CLAP_PATH` names), then (on Windows) the usual VST 2 folders.
+/// those `CLAP_PATH` names), then the usual VST 2 folders.
 pub fn standard_folders() -> Vec<PathBuf> {
     let mut out = vst3_folders();
     for f in crate::clap::folders().into_iter().chain(vst2_folders()) {
@@ -174,6 +181,15 @@ pub fn standard_folders() -> Vec<PathBuf> {
 /// (32-bit ones are often installed under Program Files (x86) too).
 pub fn vst2_folders() -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
+    if cfg!(target_os = "linux") {
+        return linux_vst2_folders(
+            std::env::var_os("VST_PATH").as_deref(),
+            std::env::var_os("HOME").as_deref(),
+        )
+        .into_iter()
+        .filter(|f| f.is_dir())
+        .collect();
+    }
     if !cfg!(windows) {
         return out;
     }
@@ -201,6 +217,37 @@ pub fn vst2_folders() -> Vec<PathBuf> {
                 .eq_ignore_ascii_case(&f.to_string_lossy())
         });
         if !known && f.is_dir() {
+            out.push(f);
+        }
+    }
+    out
+}
+
+/// The VST 2 folders Linux plug-ins install to and hosts read: those
+/// `VST_PATH` names first, then `~/.vst`, `~/.lxvst` and the system's
+/// `vst` and `lxvst` folders (whether they exist or not).
+pub fn linux_vst2_folders(
+    vst_path: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+) -> Vec<PathBuf> {
+    let mut all: Vec<PathBuf> = vst_path
+        .map(|p| {
+            std::env::split_paths(p)
+                .filter(|f| !f.as_os_str().is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some(h) = home {
+        all.push(Path::new(h).join(".vst"));
+        all.push(Path::new(h).join(".lxvst"));
+    }
+    for root in ["/usr/lib", "/usr/local/lib"] {
+        all.push(Path::new(root).join("vst"));
+        all.push(Path::new(root).join("lxvst"));
+    }
+    let mut out = Vec::new();
+    for f in all {
+        if !out.contains(&f) {
             out.push(f);
         }
     }
@@ -275,13 +322,139 @@ fn vst3_folders() -> Vec<PathBuf> {
             out.push(PathBuf::from("/run/host/usr/lib/vst3"));
             out.push(PathBuf::from("/run/host/usr/local/lib/vst3"));
         }
+        // And the ones `VST3_PATH` names, as for `CLAP_PATH`.
+        if let Some(p) = std::env::var_os("VST3_PATH") {
+            for f in std::env::split_paths(&p) {
+                if !f.as_os_str().is_empty() && !out.contains(&f) {
+                    out.push(f);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Whether a bundle found in a folder is one this system can load. On
+/// Windows every one is tried (a failure is listed). Elsewhere a bundle
+/// holding no library for this system (a Windows-only `.vst3`, a Windows
+/// `.clap` copied over) is passed over quietly.
+fn loadable_here(p: &Path) -> bool {
+    if cfg!(windows) {
+        return true;
+    }
+    let lib = crate::host::module::library_path(p);
+    if crate::clap::is_clap_path(p) {
+        // A `.clap` is the library itself.
+        return lib.is_file() && crate::elf::is_elf(&lib);
+    }
+    // A VST3 bundle: a folder holding `Contents/<arch>-linux/<name>.so`
+    // (a single-file `.vst3` is a Windows plug-in).
+    p.is_dir() && lib.is_file() && crate::elf::is_elf(&lib)
+}
+
+/// Whether `path` starts like a Windows executable or DLL.
+fn is_pe(path: &Path) -> bool {
+    let mut head = [0u8; 2];
+    std::fs::File::open(path)
+        .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head))
+        .is_ok()
+        && &head == b"MZ"
+}
+
+/// Whether a plug-in found in a folder is a Windows one that this system
+/// can't load: a `.vst3` (folder or single file) or `.clap` holding only
+/// a Windows library, or a 64- or 32-bit Windows VST 2 DLL. Never on
+/// Windows itself.
+fn windows_only(p: &Path) -> bool {
+    if cfg!(windows) {
+        return false;
+    }
+    let ext = p
+        .extension()
+        .map(|x| x.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "vst3" | "clap" if loadable_here(p) => false,
+        "vst3" if p.is_dir() => ["x86_64-win", "arm64-win", "arm64ec-win", "x86-win"]
+            .iter()
+            .filter_map(|arch| std::fs::read_dir(p.join("Contents").join(arch)).ok())
+            .flat_map(|rd| rd.flatten())
+            .any(|e| e.path().is_file() && is_pe(&e.path())),
+        "vst3" | "clap" => p.is_file() && is_pe(p),
+        "dll" => std::fs::File::open(p)
+            .ok()
+            .and_then(|mut f| crate::vst2::read_pe(&mut f))
+            .is_some_and(|i| {
+                i.exports
+                    .iter()
+                    .any(|e| e == "VSTPluginMain" || e == "main" || e == "MAIN")
+            }),
+        _ => false,
+    }
+}
+
+/// The Windows plug-ins under `dir` (as [`find_bundles`] looks) that this
+/// system can't load. Always empty on Windows.
+pub fn find_windows_only(dir: &Path) -> Vec<PathBuf> {
+    fn walk(d: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+        let Ok(rd) = std::fs::read_dir(d) else {
+            return;
+        };
+        let mut items: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+        items.sort();
+        for p in items {
+            let bundle = p.extension().is_some_and(|x| {
+                x.eq_ignore_ascii_case("vst3") || x.eq_ignore_ascii_case("clap")
+            });
+            if bundle || p.extension().is_some_and(|x| x.eq_ignore_ascii_case("dll")) {
+                if windows_only(&p) {
+                    out.push(p);
+                }
+            } else if p.is_dir() && depth > 0 {
+                walk(&p, depth - 1, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    if !cfg!(windows) {
+        walk(dir, 4, &mut out);
+    }
+    out
+}
+
+/// The Windows plug-ins in `folders` that this system can't load, leaving
+/// out each one a loadable plug-in of the same name stands in for (what
+/// yabridge makes of it). Always empty on Windows.
+pub fn windows_only_in(folders: &[PathBuf]) -> Vec<PathBuf> {
+    if cfg!(windows) {
+        return Vec::new();
+    }
+    let stem = |p: &Path| {
+        p.file_stem()
+            .map(|s| s.to_string_lossy().to_lowercase())
+            .unwrap_or_default()
+    };
+    let bridged: std::collections::HashSet<String> = folders
+        .iter()
+        .flat_map(|f| find_bundles(f))
+        .map(|b| stem(&b))
+        .collect();
+    let mut out: Vec<PathBuf> = Vec::new();
+    for f in folders {
+        for w in find_windows_only(f) {
+            if !bridged.contains(&stem(&w)) && !out.contains(&w) {
+                out.push(w);
+            }
+        }
     }
     out
 }
 
 /// Every `.vst3` bundle (folder or file) and `.clap` under `dir`, four
-/// levels deep, sorted, and every VST 2 plug-in DLL (64-bit, exporting
-/// its entry point; read from the file, not loaded).
+/// levels deep, sorted, and every VST 2 plug-in library (a DLL on
+/// Windows, a `.so` on Linux; 64-bit, exporting its entry point; read
+/// from the file, not loaded). Off Windows, bundles with no library for
+/// this system are left out.
 pub fn find_bundles(dir: &Path) -> Vec<PathBuf> {
     fn walk(d: &Path, depth: usize, out: &mut Vec<PathBuf>) {
         let Ok(rd) = std::fs::read_dir(d) else {
@@ -293,10 +466,11 @@ pub fn find_bundles(dir: &Path) -> Vec<PathBuf> {
             let is_vst3 = p
                 .extension()
                 .is_some_and(|x| x.eq_ignore_ascii_case("vst3"));
-            if is_vst3
-                || crate::clap::is_clap_path(&p)
-                || (cfg!(windows) && crate::vst2::is_vst2_dll(&p))
-            {
+            if is_vst3 || crate::clap::is_clap_path(&p) {
+                if loadable_here(&p) {
+                    out.push(p);
+                }
+            } else if (cfg!(windows) || cfg!(target_os = "linux")) && crate::vst2::is_vst2_dll(&p) {
                 out.push(p);
             } else if p.is_dir() && depth > 0 {
                 walk(&p, depth - 1, out);
@@ -490,6 +664,13 @@ impl Registry {
             }
         }
         out
+    }
+
+    /// Notes the Windows plug-ins in the scanned folders that this system
+    /// can't load (see [`windows_only_in`]). Reads the folders, so a scan
+    /// runs it off the interface thread.
+    pub fn note_windows_only(&mut self) {
+        self.windows_only = windows_only_in(&self.scan_folders());
     }
 
     /// Forgets plug-ins whose bundles are gone.
@@ -708,6 +889,138 @@ mod tests {
         assert!(r.effects().is_empty());
         r.set_disabled("B", false);
         assert_eq!(r.effects().len(), 1);
+    }
+
+    // `VST_PATH` is split as the system splits paths (`:` here).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_vst2_folders_follow_vst_path_then_the_usual_ones() {
+        use std::ffi::OsStr;
+        let f = linux_vst2_folders(
+            Some(OsStr::new("/opt/a:/opt/b::/usr/lib/vst")),
+            Some(OsStr::new("/home/x")),
+        );
+        let want: Vec<PathBuf> = [
+            "/opt/a",
+            "/opt/b",
+            "/usr/lib/vst",
+            "/home/x/.vst",
+            "/home/x/.lxvst",
+            "/usr/lib/lxvst",
+            "/usr/local/lib/vst",
+            "/usr/local/lib/lxvst",
+        ]
+        .iter()
+        .map(PathBuf::from)
+        .collect();
+        assert_eq!(f, want, "in order, once each, empty entries left out");
+        assert_eq!(linux_vst2_folders(None, None).len(), 4);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_folders_and_bundles() {
+        let v3 = vst3_folders();
+        for f in ["/usr/lib/vst3", "/usr/local/lib/vst3"] {
+            assert!(v3.contains(&PathBuf::from(f)), "{v3:?}");
+        }
+        let cl = crate::clap::folders();
+        for f in ["/usr/lib/clap", "/usr/local/lib/clap"] {
+            assert!(cl.contains(&PathBuf::from(f)), "{cl:?}");
+        }
+        if let Some(h) = std::env::var_os("HOME") {
+            assert!(v3.contains(&Path::new(&h).join(".vst3")));
+            assert!(cl.contains(&Path::new(&h).join(".clap")));
+        }
+
+        use crate::elf::{host_machine, tests::fake_so};
+        let dir = std::env::temp_dir().join(format!("af2-bundles-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mk = |rel: &str, bytes: &[u8]| {
+            let p = dir.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, bytes).unwrap();
+        };
+        let elf = fake_so(true, host_machine(), &["GetPluginFactory", "ModuleEntry"]);
+        let arch = if cfg!(target_arch = "aarch64") {
+            "aarch64-linux"
+        } else {
+            "x86_64-linux"
+        };
+        mk(&format!("Good.vst3/Contents/{arch}/Good.so"), &elf);
+        mk(
+            "WinOnly.vst3/Contents/x86_64-win/WinOnly.vst3",
+            b"MZ windows",
+        );
+        mk("Single.vst3", b"MZ a single-file Windows VST3");
+        mk(
+            "Synth.clap",
+            &fake_so(true, host_machine(), &["clap_entry"]),
+        );
+        mk("Win.clap", b"MZ a Windows CLAP");
+        mk(
+            "deep/er/Fx.so",
+            &fake_so(true, host_machine(), &["VSTPluginMain"]),
+        );
+        mk(
+            "helper.so",
+            &fake_so(true, host_machine(), &["helper_init"]),
+        );
+        mk("Win.dll", b"MZ a Windows VST2");
+        let found: Vec<String> = find_bundles(&dir)
+            .iter()
+            .map(|p| p.strip_prefix(&dir).unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(found, ["Good.vst3", "Synth.clap", "deep/er/Fx.so"]);
+        let lib = crate::host::module::library_path(&dir.join("Good.vst3"));
+        assert!(lib.ends_with(format!("Contents/{arch}/Good.so")));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Windows plug-ins in a scanned folder are noted (not scanned), except
+    /// those a loadable plug-in of the same name stands in for.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn windows_plugins_are_noted_unless_bridged() {
+        use crate::elf::{host_machine, tests::fake_so};
+        let dir = std::env::temp_dir().join(format!("af2-winonly-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mk = |rel: &str, bytes: &[u8]| {
+            let p = dir.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, bytes).unwrap();
+        };
+        mk("Synth V/x64/Synth V.vst3", b"MZ a single-file Windows VST3");
+        mk("Bundle.vst3/Contents/x86_64-win/Bundle.vst3", b"MZ windows");
+        mk("Win.clap", b"MZ a Windows CLAP");
+        mk("helper.dll", b"MZ not a plug-in");
+        mk("notes.vst3", b"not a plug-in at all");
+        // What yabridge makes of a Windows plug-in: a Linux bundle of the
+        // same name, with the Windows library beside it.
+        let so = fake_so(true, host_machine(), &["GetPluginFactory", "ModuleEntry"]);
+        mk("Bridged.vst3/Contents/x86_64-linux/Bridged.so", &so);
+        mk("Bridged.vst3/Contents/x86_64-win/Bridged.vst3", b"MZ windows");
+        mk("win/Bridged.vst3", b"MZ the original");
+        let rel = |v: Vec<PathBuf>| -> Vec<String> {
+            v.iter()
+                .map(|p| p.strip_prefix(&dir).unwrap().to_string_lossy().into_owned())
+                .collect()
+        };
+        assert_eq!(
+            rel(find_windows_only(&dir)),
+            ["Bundle.vst3", "Synth V/x64/Synth V.vst3", "Win.clap", "win/Bridged.vst3"]
+        );
+        let mut r = Registry {
+            folders: vec![dir.clone()],
+            skipped: standard_folders(),
+            ..Registry::default()
+        };
+        r.note_windows_only();
+        assert_eq!(
+            rel(r.windows_only.clone()),
+            ["Bundle.vst3", "Synth V/x64/Synth V.vst3", "Win.clap"]
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
