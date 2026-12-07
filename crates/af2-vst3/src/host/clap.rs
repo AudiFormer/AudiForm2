@@ -20,6 +20,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
+use std::sync::atomic::AtomicPtr;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::thread::{Thread, ThreadId};
@@ -34,6 +36,8 @@ use clap_sys::ext::latency::*;
 use clap_sys::ext::log::*;
 use clap_sys::ext::note_ports::*;
 use clap_sys::ext::params::*;
+#[cfg(target_os = "linux")]
+use clap_sys::ext::posix_fd_support::*;
 use clap_sys::ext::state::*;
 use clap_sys::ext::tail::*;
 use clap_sys::ext::thread_check::*;
@@ -49,6 +53,13 @@ use clap_sys::version::{clap_version_is_compatible, CLAP_VERSION};
 
 use super::com::{Edit, Edits};
 use crate::protocol::{ClassInfo, Loaded, NoteEvent, ParamInfo, ScanLine, Timed, MAX_BLOCK};
+
+/// The kind of window plug-ins are asked to open in: a Win32 window, or
+/// an X11 one on Linux.
+#[cfg(not(target_os = "linux"))]
+const WINDOW_API: &CStr = CLAP_WINDOW_API_WIN32;
+#[cfg(target_os = "linux")]
+const WINDOW_API: &CStr = CLAP_WINDOW_API_X11;
 
 /// "The settings changed" goes to the app at most this often.
 const DIRTY_EVERY: Duration = Duration::from_millis(1500);
@@ -316,6 +327,12 @@ struct Shared {
     timers: Mutex<Vec<Timer>>,
     next_timer: AtomicU32,
     helper: OnceLock<Thread>,
+    /// The plug-in and its `posix-fd-support`, for the file descriptors
+    /// it gives the host (set once both are known).
+    #[cfg(target_os = "linux")]
+    fd_plugin: AtomicPtr<clap_plugin>,
+    #[cfg(target_os = "linux")]
+    fd_ext: AtomicPtr<c_void>,
 }
 
 impl Shared {
@@ -341,6 +358,10 @@ impl Shared {
             timers: Mutex::new(Vec::new()),
             next_timer: AtomicU32::new(1),
             helper: OnceLock::new(),
+            #[cfg(target_os = "linux")]
+            fd_plugin: AtomicPtr::new(std::ptr::null_mut()),
+            #[cfg(target_os = "linux")]
+            fd_ext: AtomicPtr::new(std::ptr::null_mut()),
         });
         let me = &mut *b as *mut Shared;
         b.host.host_data = me.cast();
@@ -509,6 +530,65 @@ unsafe extern "C" fn timer_unregister(host: *const clap_host, id: clap_id) -> bo
     t.len() != before
 }
 
+/// `posix-fd-support` (Linux): the plug-in's file descriptors are
+/// watched by the host's run loop, with the plug-in windows' and VST3
+/// plug-ins', and handed back to its `on_fd` on the main thread.
+#[cfg(target_os = "linux")]
+fn fd_key(s: &Shared) -> usize {
+    s as *const Shared as usize
+}
+
+#[cfg(target_os = "linux")]
+unsafe fn fd_ready(key: usize, fd: i32, flags: u32) {
+    // The key is the plug-in's `Shared`, alive while its descriptors are
+    // watched (they are forgotten before it is destroyed).
+    let s = &*(key as *const Shared);
+    let plugin = s.fd_plugin.load(Ordering::SeqCst);
+    let ext = s.fd_ext.load(Ordering::SeqCst) as *const clap_plugin_posix_fd_support;
+    if let (false, Some(on)) = (plugin.is_null(), ext.as_ref().and_then(|e| e.on_fd)) {
+        on(plugin, fd, flags);
+    }
+}
+
+#[cfg(target_os = "linux")]
+unsafe extern "C" fn fd_register(
+    host: *const clap_host,
+    fd: i32,
+    flags: clap_posix_fd_flags,
+) -> bool {
+    match shared(host) {
+        Some(s) => super::runloop::watch_callback(fd_key(s), fd, flags, fd_ready),
+        None => false,
+    }
+}
+
+#[cfg(target_os = "linux")]
+unsafe extern "C" fn fd_modify(
+    host: *const clap_host,
+    fd: i32,
+    flags: clap_posix_fd_flags,
+) -> bool {
+    shared(host).is_some_and(|s| super::runloop::modify_callback(fd_key(s), fd, flags))
+}
+
+#[cfg(target_os = "linux")]
+unsafe extern "C" fn fd_unregister(host: *const clap_host, fd: i32) -> bool {
+    shared(host).is_some_and(|s| super::runloop::unwatch_callback(fd_key(s), fd))
+}
+
+#[cfg(target_os = "linux")]
+static HOST_POSIX_FD: clap_host_posix_fd_support = clap_host_posix_fd_support {
+    register_fd: Some(fd_register),
+    modify_fd: Some(fd_modify),
+    unregister_fd: Some(fd_unregister),
+};
+
+/// The plug-in is going: its file descriptors are no longer watched.
+fn forget_fds(_s: &Shared) {
+    #[cfg(target_os = "linux")]
+    super::runloop::forget(fd_key(_s));
+}
+
 static HOST_LOG: clap_host_log = clap_host_log { log: Some(log_log) };
 static HOST_THREAD_CHECK: clap_host_thread_check = clap_host_thread_check {
     is_main_thread: Some(tc_is_main),
@@ -575,11 +655,15 @@ unsafe extern "C" fn host_get_extension(
         p(&HOST_AUDIO_PORTS)
     } else if id == CLAP_EXT_NOTE_PORTS {
         p(&HOST_NOTE_PORTS)
-    } else if id == CLAP_EXT_GUI && cfg!(windows) {
+    } else if id == CLAP_EXT_GUI && cfg!(any(windows, target_os = "linux")) {
         p(&HOST_GUI)
     } else if id == CLAP_EXT_TIMER_SUPPORT {
         p(&HOST_TIMER)
     } else {
+        #[cfg(target_os = "linux")]
+        if id == CLAP_EXT_POSIX_FD_SUPPORT {
+            return p(&HOST_POSIX_FD);
+        }
         std::ptr::null()
     }
 }
@@ -1046,6 +1130,7 @@ impl ClapPlugin {
             return Err("It refused to start.".into());
         };
         if !p.init.is_some_and(|i| i(plugin)) {
+            forget_fds(&shared);
             if let Some(d) = p.destroy {
                 d(plugin);
             }
@@ -1065,6 +1150,16 @@ impl ClapPlugin {
             note_ports: ext_of(CLAP_EXT_NOTE_PORTS).cast(),
             timer: ext_of(CLAP_EXT_TIMER_SUPPORT).cast(),
         };
+        #[cfg(target_os = "linux")]
+        {
+            shared.fd_ext.store(
+                ext_of(CLAP_EXT_POSIX_FD_SUPPORT) as *mut c_void,
+                Ordering::SeqCst,
+            );
+            shared
+                .fd_plugin
+                .store(plugin as *mut clap_plugin, Ordering::SeqCst);
+        }
         stage("reading its controls");
         let mut table = HashMap::new();
         let mut infos = Vec::new();
@@ -1175,11 +1270,10 @@ impl ClapPlugin {
                 (i.id, if got { core.norm(i.id, v) } else { i.default })
             })
             .collect();
-        let has_editor = cfg!(windows)
-            && ext.gui.as_ref().is_some_and(|g| {
-                g.is_api_supported
-                    .is_some_and(|s| s(plugin, CLAP_WINDOW_API_WIN32.as_ptr(), false))
-            });
+        let has_editor = ext.gui.as_ref().is_some_and(|g| {
+            g.is_api_supported
+                .is_some_and(|s| s(plugin, WINDOW_API.as_ptr(), false))
+        }) && super::editor::opens();
         let features: Vec<String> = desc.features.clone();
         let instrument = features.iter().any(|f| f == "instrument")
             || (ports.ins.is_empty() && ports.note_in && !ports.outs.is_empty());
@@ -1320,7 +1414,7 @@ impl ClapPlugin {
             .unwrap_or_default();
         v.retain(|e| match *e {
             Edit::Resize(w, h) => {
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "linux"))]
                 if let Some(win) = &self.window {
                     win.resize(w, h);
                     // Its own request: told the size back only if its
@@ -1334,7 +1428,7 @@ impl ClapPlugin {
                         }
                     }
                 }
-                #[cfg(not(windows))]
+                #[cfg(not(any(windows, target_os = "linux")))]
                 let _ = (w, h);
                 false
             }
@@ -1358,7 +1452,8 @@ impl ClapPlugin {
     }
 
     /// The main thread's turn: callbacks the plug-in asked for, its
-    /// timers, and a restart it asked for.
+    /// timers, and a restart it asked for. On Linux the main loop is
+    /// asked to wake for its next timer (it sleeps on file descriptors).
     pub fn idle(&self) {
         let core = &self.core;
         let s = &core.shared;
@@ -1370,13 +1465,19 @@ impl ClapPlugin {
         let due: Vec<clap_id> = {
             let now = Instant::now();
             let mut t = s.timers.lock().unwrap();
-            t.iter_mut()
+            let due: Vec<clap_id> = t
+                .iter_mut()
                 .filter(|x| x.next <= now)
                 .map(|x| {
                     x.next = now + x.period;
                     x.id
                 })
-                .collect()
+                .collect();
+            #[cfg(target_os = "linux")]
+            if let Some(next) = t.iter().map(|x| x.next).min() {
+                super::runloop::wake_by(next);
+            }
+            due
         };
         if !due.is_empty() {
             if let Some(on) = unsafe { core.ext.timer.as_ref() }.and_then(|t| t.on_timer) {
@@ -1451,7 +1552,7 @@ impl ClapPlugin {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     pub fn open_editor(
         &self,
         title: &str,
@@ -1460,11 +1561,17 @@ impl ClapPlugin {
     ) -> Result<super::editor::Window, String> {
         let plugin = self.core.plugin;
         let g = *self.gui().ok_or("This plug-in has no window of its own.")?;
-        let api = CLAP_WINDOW_API_WIN32.as_ptr();
+        let api = WINDOW_API.as_ptr();
         unsafe {
             if !g.is_api_supported.is_some_and(|f| f(plugin, api, false)) {
+                #[cfg(windows)]
                 return Err("This plug-in's window does not work on Windows.".into());
+                #[cfg(target_os = "linux")]
+                return Err("This plug-in's window does not work on Linux (X11).".into());
             }
+            // Before the plug-in makes its window: no display, no window.
+            #[cfg(target_os = "linux")]
+            super::editor::x11::check()?;
             if !g.create.is_some_and(|f| f(plugin, api, false)) {
                 return Err("The plug-in would not make its window.".into());
             }
@@ -1491,6 +1598,17 @@ impl ClapPlugin {
                         f(self.0.plugin, w, h);
                     }
                 }
+                // The nearest size it takes, for the user's resizing.
+                #[cfg(target_os = "linux")]
+                unsafe fn adjust(&self, w: i32, h: i32) -> (i32, i32) {
+                    let (mut w2, mut h2) = (w.max(1) as u32, h.max(1) as u32);
+                    match self.1.adjust_size {
+                        Some(f) if self.2 && f(self.0.plugin, &mut w2, &mut h2) => {
+                            (w2.min(16384) as i32, h2.min(16384) as i32)
+                        }
+                        _ => (w, h),
+                    }
+                }
                 // Keys reach the plug-in's own window from Windows directly.
                 unsafe fn key(&self, _down: bool, _ch: u16, _code: i16, _mods: i16) -> bool {
                     false
@@ -1509,11 +1627,16 @@ impl ClapPlugin {
                 owner,
                 bypassed,
                 self.edits.clone(),
-                &mut |hwnd| {
+                &mut |parent| {
                     let win = clap_window {
                         api,
+                        #[cfg(windows)]
                         specific: clap_window_handle {
-                            win32: hwnd as *mut c_void,
+                            win32: parent as *mut c_void,
+                        },
+                        #[cfg(target_os = "linux")]
+                        specific: clap_window_handle {
+                            x11: parent as clap_xwnd,
                         },
                     };
                     if !g.set_parent.is_some_and(|f| f(plugin, &win)) {
@@ -1564,6 +1687,7 @@ impl Drop for ClapPlugin {
                     d(core.plugin);
                 }
             }
+            forget_fds(&core.shared);
             if let Some(d) = p.destroy {
                 d(core.plugin);
             }

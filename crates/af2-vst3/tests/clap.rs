@@ -173,8 +173,8 @@ fn a_scan_reads_every_plug_in_in_the_file_with_its_features() {
     assert!(synth.instrument);
     assert_eq!(
         synth.has_editor,
-        af2_vst3::host::editor::OPENS,
-        "a window (win32)"
+        cfg!(windows),
+        "a window (win32 only, so none on Linux)"
     );
     assert_eq!(synth.sub_categories, "Instrument|Synth");
     let none = scan_bundle(

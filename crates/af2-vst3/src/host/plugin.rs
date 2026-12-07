@@ -17,7 +17,7 @@ use vst3::Steinberg::Vst::{
 use vst3::Steinberg::{kResultOk, kResultTrue, IBStream, IPluginBaseTrait, IPluginFactoryTrait};
 use vst3::{ComPtr, ComWrapper, Interface};
 
-use super::com::{self, Edit, EventList, Edits, MemStream, ParamChanges, Sendable};
+use super::com::{self, Edit, Edits, EventList, MemStream, ParamChanges, Sendable};
 use super::module::{wstr, Module};
 use crate::protocol::{join_state, split_state, Loaded, NoteEvent, ParamInfo, Timed, MAX_BLOCK};
 
@@ -75,6 +75,11 @@ pub struct Plugin {
     /// Edits from the window that the audio half picks up.
     pub to_audio: Arc<Mutex<Vec<(u32, f64)>>>,
     pub name: String,
+    /// The component handler the controller was given, kept for as long
+    /// as the plug-in runs: some plug-ins keep it without a reference of
+    /// their own (Dragonfly Reverb's VST3 called into a freed one when
+    /// its settings were set).
+    _handler: Option<ComPtr<vst3::Steinberg::Vst::IComponentHandler>>,
     _host: ComPtr<vst3::Steinberg::Vst::IHostApplication>,
     _module: Arc<Module>,
 }
@@ -207,9 +212,11 @@ impl Plugin {
             }
         }
         let edits: Edits = Arc::new(Mutex::new(Vec::new()));
+        let mut handler = None;
         if let Some(c) = &controller {
             if let Some(h) = com::handler(&edits) {
                 c.setComponentHandler(h.as_ptr());
+                handler = Some(h);
             }
         }
         stage("setting up its audio");
@@ -390,6 +397,7 @@ impl Plugin {
             edits,
             to_audio,
             name,
+            _handler: handler,
             _host: host,
             _module: module.clone(),
         };
@@ -405,8 +413,8 @@ impl Plugin {
         }
         let values = plugin.values(&infos);
         // Its own window only where this host can show one (see
-        // `editor::OPENS`); elsewhere the app gives it generic controls.
-        let has_editor = super::editor::OPENS && plugin.controller.is_some();
+        // `editor::opens`); elsewhere the app gives it generic controls.
+        let has_editor = plugin.controller.is_some() && super::editor::opens();
         Ok((
             plugin,
             audio,

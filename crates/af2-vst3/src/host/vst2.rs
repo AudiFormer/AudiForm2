@@ -382,7 +382,7 @@ impl Effect {
             keyed_latency: None,
             tail: tail.clamp(0, u32::MAX as isize) as u32,
             params,
-            has_editor: super::editor::OPENS && self.flags() & flags::HAS_EDITOR != 0,
+            has_editor: self.flags() & flags::HAS_EDITOR != 0 && super::editor::opens(),
             sidechain: false,
             instrument,
             values,
@@ -688,11 +688,11 @@ impl Vst2Plugin {
             .unwrap_or_default();
         v.retain(|e| match *e {
             Edit::Resize(w, h) => {
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "linux"))]
                 if let Some(win) = &self.window {
                     win.resize(w, h);
                 }
-                #[cfg(not(windows))]
+                #[cfg(not(any(windows, target_os = "linux")))]
                 let _ = (w, h);
                 false
             }
@@ -712,7 +712,7 @@ impl Vst2Plugin {
     /// Gives the plug-in's window its time (many VST 2 editors redraw
     /// only then).
     pub fn idle(&self) {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         if let Some(w) = self.window.as_ref().filter(|w| w.visible()) {
             self.effect
                 .dispatch(eff::EDIT_IDLE, 0, 0, std::ptr::null_mut(), 0.0);
@@ -720,7 +720,7 @@ impl Vst2Plugin {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     pub fn open_editor(
         &self,
         title: &str,
@@ -753,10 +753,16 @@ impl Vst2Plugin {
             owner,
             bypassed,
             self.edits.clone(),
-            &mut |hwnd| {
+            &mut |parent| {
+                // The view window: an HWND on Windows, an X11 window id
+                // on Linux.
+                #[cfg(windows)]
+                let parent = parent as *mut c_void;
+                #[cfg(target_os = "linux")]
+                let parent = parent as usize as *mut c_void;
                 // What it answers varies by plug-in; its size after is
                 // what counts.
-                fx.dispatch(eff::EDIT_OPEN, 0, 0, hwnd as *mut c_void, 0.0);
+                fx.dispatch(eff::EDIT_OPEN, 0, 0, parent, 0.0);
                 Some(fx.editor_size().unwrap_or(size))
             },
         )

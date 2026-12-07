@@ -18,8 +18,10 @@ use crate::protocol::{
     cid_other_order, parse_scan_output, ClassInfo, ScanLine, ScanResult, SCAN_PREFIX,
 };
 
-/// Bumped when older scans must be redone.
-pub const SCHEMA_VERSION: u32 = 1;
+/// Bumped when older scans must be redone. 2 (Linux only): plug-in
+/// windows open there now, so plug-ins scanned as having none are
+/// scanned again; Windows scans stand.
+pub const SCHEMA_VERSION: u32 = if cfg!(target_os = "linux") { 2 } else { 1 };
 /// Bundles scanned side by side.
 pub const SCAN_THREADS: usize = 4;
 /// One bundle's scan.
