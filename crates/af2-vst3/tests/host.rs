@@ -4,9 +4,8 @@
 //! End-to-end: the test plug-in (crates/af2-vst3-testplug) is built into
 //! a bundle, scanned, hosted in real host processes and played through
 //! chains.
-// Plug-ins are hosted on Windows only for now (the scanner says so
-// elsewhere), so these run there.
-#![cfg(windows)]
+// Plug-ins are hosted on Windows and Linux, so these run there.
+#![cfg(any(windows, target_os = "linux"))]
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -145,7 +144,8 @@ fn a_scan_reads_both_plug_ins_and_a_missing_bundle_is_an_error() {
     assert_eq!(gain.latency, 32);
     assert_eq!(gain.params.len(), 3);
     assert_eq!(gain.params[0].title, "Gain");
-    assert!(!gain.sidechain && !gain.instrument && gain.has_editor);
+    assert!(!gain.sidechain && !gain.instrument);
+    assert_eq!(gain.has_editor, af2_vst3::host::editor::OPENS);
     assert!(class(&r, "AF2 Test Keyed").sidechain);
     let none = scan_bundle(
         &host(),

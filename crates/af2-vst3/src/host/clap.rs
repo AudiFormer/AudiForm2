@@ -240,9 +240,45 @@ impl Library {
         }
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    fn load(path: &Path) -> Result<Library, String> {
+        if !path.is_file() {
+            return Err(format!("Its file was not found ({}).", path.display()));
+        }
+        crate::elf::probe_library(path)?;
+        let lib = super::dylib::Lib::open(path)?;
+        // Never closed (see `Library`): the entry's `deinit` is not called.
+        unsafe {
+            let sym = lib
+                .sym(c"clap_entry")
+                .ok_or("It is not a CLAP plug-in (no clap_entry).")?;
+            // `clap_entry` is a structure, not a function.
+            let entry = (sym as *const clap_plugin_entry)
+                .as_ref()
+                .ok_or("It is not a CLAP plug-in (no clap_entry).")?;
+            if !clap_version_is_compatible(entry.clap_version) {
+                return Err("It is made for a CLAP version AudiForm 2 does not know.".into());
+            }
+            let p = CString::new(path.to_string_lossy().into_owned()).unwrap_or_default();
+            if let Some(init) = entry.init {
+                if !init(p.as_ptr()) {
+                    return Err("It refused to start (its entry would not initialise).".into());
+                }
+            }
+            let factory = entry
+                .get_factory
+                .map_or(std::ptr::null(), |g| g(CLAP_PLUGIN_FACTORY_ID.as_ptr()))
+                as *const clap_plugin_factory;
+            if factory.is_null() {
+                return Err("It gave no plug-in factory.".into());
+            }
+            Ok(Library { factory })
+        }
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
     fn load(_path: &Path) -> Result<Library, String> {
-        Err("CLAP plug-ins are hosted on Windows for now.".into())
+        Err("CLAP plug-ins are hosted on Windows and Linux for now.".into())
     }
 
     /// Every plug-in the library offers.

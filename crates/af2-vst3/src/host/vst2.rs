@@ -382,7 +382,7 @@ impl Effect {
             keyed_latency: None,
             tail: tail.clamp(0, u32::MAX as isize) as u32,
             params,
-            has_editor: self.flags() & flags::HAS_EDITOR != 0,
+            has_editor: super::editor::OPENS && self.flags() & flags::HAS_EDITOR != 0,
             sidechain: false,
             instrument,
             values,
@@ -561,9 +561,24 @@ fn entry(path: &Path) -> Result<vst2::MainFn, String> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn entry(path: &Path) -> Result<vst2::MainFn, String> {
+    if !path.is_file() {
+        return Err(format!("Its file was not found ({}).", path.display()));
+    }
+    vst2::probe_dll(path)?;
+    let lib = super::dylib::Lib::open(path)?;
+    let f = lib
+        .sym(c"VSTPluginMain")
+        .or_else(|| lib.sym(c"main"))
+        .ok_or("It is not a VST 2 plug-in (no VSTPluginMain).")?;
+    // SAFETY: the entry point's signature is the VST 2 binary interface.
+    Ok(unsafe { std::mem::transmute::<*mut c_void, vst2::MainFn>(f) })
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn entry(_path: &Path) -> Result<vst2::MainFn, String> {
-    Err("VST 2 plug-ins are hosted on Windows for now.".into())
+    Err("VST 2 plug-ins are hosted on Windows and Linux for now.".into())
 }
 
 // ---- The two halves --------------------------------------------------------

@@ -13,21 +13,32 @@ use vst3::Steinberg::{
 
 use crate::protocol::cid_hex;
 
+/// The folder inside a bundle's `Contents` holding this system's library,
+/// and the library's file name ending.
+const BUNDLE_ARCH: (&str, &str) = if cfg!(windows) {
+    if cfg!(target_arch = "aarch64") {
+        ("arm64-win", "vst3")
+    } else {
+        ("x86_64-win", "vst3")
+    }
+} else if cfg!(target_arch = "aarch64") {
+    ("aarch64-linux", "so")
+} else {
+    ("x86_64-linux", "so")
+};
+
 /// The library inside a bundle: `Contents/x86_64-win/<name>.vst3` for a
-/// bundle folder, the file itself for a single-file plug-in.
+/// bundle folder (`Contents/x86_64-linux/<name>.so` on Linux), the file
+/// itself for a single-file plug-in.
 pub fn library_path(bundle: &Path) -> PathBuf {
     if bundle.is_dir() {
         let stem = bundle
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let arch = if cfg!(target_arch = "aarch64") {
-            "arm64-win"
-        } else {
-            "x86_64-win"
-        };
+        let (arch, ext) = BUNDLE_ARCH;
         let dir = bundle.join("Contents").join(arch);
-        let named = dir.join(format!("{stem}.vst3"));
+        let named = dir.join(format!("{stem}.{ext}"));
         if named.is_file() {
             return named;
         }
@@ -35,10 +46,7 @@ pub fn library_path(bundle: &Path) -> PathBuf {
         if let Ok(rd) = std::fs::read_dir(&dir) {
             for e in rd.flatten() {
                 let p = e.path();
-                if p.extension()
-                    .is_some_and(|x| x.eq_ignore_ascii_case("vst3"))
-                    && p.is_file()
-                {
+                if p.extension().is_some_and(|x| x.eq_ignore_ascii_case(ext)) && p.is_file() {
                     return p;
                 }
             }
@@ -75,6 +83,8 @@ pub struct Module {
     pub vendor: String,
     #[cfg(windows)]
     lib: windows_sys::Win32::Foundation::HMODULE,
+    #[cfg(target_os = "linux")]
+    lib: super::dylib::Lib,
 }
 
 // The factory is only used from the host's main thread; the module is
@@ -150,9 +160,48 @@ impl Module {
         }
     }
 
-    #[cfg(not(windows))]
+    /// Linux: the bundle's `.so`, its `ModuleEntry` (which a Linux VST3
+    /// module must be given before anything else), then its factory.
+    #[cfg(target_os = "linux")]
+    pub fn open(bundle: &Path) -> Result<Module, String> {
+        let path = library_path(bundle);
+        if !path.is_file() {
+            return Err(format!("Its library was not found ({}).", path.display()));
+        }
+        crate::elf::probe_library(&path)?;
+        let lib = super::dylib::Lib::open(&path)?;
+        unsafe {
+            if let Some(entry) = lib.sym(c"ModuleEntry") {
+                let entry: extern "C" fn(*mut std::ffi::c_void) -> bool =
+                    std::mem::transmute(entry);
+                if !entry(lib.handle()) {
+                    return Err("It refused to start (ModuleEntry).".into());
+                }
+            }
+            let Some(get) = lib.sym(c"GetPluginFactory") else {
+                return Err("It is not a VST3 plug-in (no GetPluginFactory).".into());
+            };
+            let get: extern "C" fn() -> *mut IPluginFactory = std::mem::transmute(get);
+            let Some(factory) = ComPtr::from_raw(get()) else {
+                return Err("It gave no plug-in factory.".into());
+            };
+            let mut info: vst3::Steinberg::PFactoryInfo = std::mem::zeroed();
+            let vendor = if factory.getFactoryInfo(&mut info) == vst3::Steinberg::kResultOk {
+                cstr(&info.vendor)
+            } else {
+                String::new()
+            };
+            Ok(Module {
+                factory: std::mem::ManuallyDrop::new(factory),
+                vendor,
+                lib,
+            })
+        }
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
     pub fn open(_bundle: &Path) -> Result<Module, String> {
-        Err("Plug-ins are hosted on Windows for now.".into())
+        Err("Plug-ins are hosted on Windows and Linux for now.".into())
     }
 
     /// Every class the factory lists (the newer form when it has it).
@@ -221,6 +270,14 @@ impl Drop for Module {
                 exit();
             }
             // Never FreeLibrary (see the type's comment).
+        }
+        #[cfg(target_os = "linux")]
+        unsafe {
+            if let Some(exit) = self.lib.sym(c"ModuleExit") {
+                let exit: extern "C" fn() -> bool = std::mem::transmute(exit);
+                exit();
+            }
+            // Never dlclose, for the same reason.
         }
     }
 }

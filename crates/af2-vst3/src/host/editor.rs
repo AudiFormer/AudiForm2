@@ -3,7 +3,7 @@
 
 //! Plug-in windows (Windows): a top-level window owned by the app's main
 //! window, the plug-in's view in a child window, and a strip along the
-//! bottom with a power button.
+//! bottom with a power button. Elsewhere none open yet ([`OPENS`]).
 
 /// Whether a window on a screen at `dpi` is made DPI aware. At whole 25%
 /// steps (100, 125, 150 ...) it is not: Windows stretches it, so a plug-in
@@ -68,10 +68,24 @@ pub fn vst_key_code(vk: u16) -> i16 {
     c as i16
 }
 
+/// Whether plug-ins' own windows open on this system. Where they do not
+/// (Linux for now), plug-ins are scanned as having none, so the app shows
+/// its generic controls for them, and a request to open one is refused
+/// with a message instead.
+pub const OPENS: bool = cfg!(windows);
+
 #[cfg(not(windows))]
 pub struct Window;
 
-#[cfg(not(windows))]
+/// Linux: the plug-ins' run loop (timers and file descriptors they gave
+/// the host, see [`super::runloop`]). Plug-in windows will add their X11
+/// connection's events here.
+#[cfg(target_os = "linux")]
+pub fn pump_messages() {
+    super::runloop::service();
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn pump_messages() {}
 
 #[cfg(windows)]

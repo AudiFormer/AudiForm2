@@ -592,6 +592,6 @@ fn open_editor(l: &mut Loaded, title: &str, owner: u64, bypassed: bool) -> Messa
 #[cfg(not(windows))]
 fn open_editor(_l: &mut Loaded, _title: &str, _owner: u64, _bypassed: bool) -> Message {
     Message::Error {
-        message: "Plug-in windows open on Windows for now. The plug-in's controls are in its effect window.".into(),
+        message: "Plug-in windows do not open on this system yet. The plug-in's controls are in its effect window.".into(),
     }
 }

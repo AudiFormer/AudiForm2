@@ -404,7 +404,9 @@ impl Plugin {
             audio.flush(params);
         }
         let values = plugin.values(&infos);
-        let has_editor = plugin.controller.is_some();
+        // Its own window only where this host can show one (see
+        // `editor::OPENS`); elsewhere the app gives it generic controls.
+        let has_editor = super::editor::OPENS && plugin.controller.is_some();
         Ok((
             plugin,
             audio,

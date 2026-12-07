@@ -157,7 +157,7 @@ impl Default for Registry {
 }
 
 /// The standard VST3 folders of this system, then the CLAP ones (and
-/// those `CLAP_PATH` names), then (on Windows) the usual VST 2 folders.
+/// those `CLAP_PATH` names), then the usual VST 2 folders.
 pub fn standard_folders() -> Vec<PathBuf> {
     let mut out = vst3_folders();
     for f in crate::clap::folders().into_iter().chain(vst2_folders()) {
@@ -174,6 +174,15 @@ pub fn standard_folders() -> Vec<PathBuf> {
 /// (32-bit ones are often installed under Program Files (x86) too).
 pub fn vst2_folders() -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
+    if cfg!(target_os = "linux") {
+        return linux_vst2_folders(
+            std::env::var_os("VST_PATH").as_deref(),
+            std::env::var_os("HOME").as_deref(),
+        )
+        .into_iter()
+        .filter(|f| f.is_dir())
+        .collect();
+    }
     if !cfg!(windows) {
         return out;
     }
@@ -201,6 +210,37 @@ pub fn vst2_folders() -> Vec<PathBuf> {
                 .eq_ignore_ascii_case(&f.to_string_lossy())
         });
         if !known && f.is_dir() {
+            out.push(f);
+        }
+    }
+    out
+}
+
+/// The VST 2 folders Linux plug-ins install to and hosts read: those
+/// `VST_PATH` names first, then `~/.vst`, `~/.lxvst` and the system's
+/// `vst` and `lxvst` folders (whether they exist or not).
+pub fn linux_vst2_folders(
+    vst_path: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+) -> Vec<PathBuf> {
+    let mut all: Vec<PathBuf> = vst_path
+        .map(|p| {
+            std::env::split_paths(p)
+                .filter(|f| !f.as_os_str().is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some(h) = home {
+        all.push(Path::new(h).join(".vst"));
+        all.push(Path::new(h).join(".lxvst"));
+    }
+    for root in ["/usr/lib", "/usr/local/lib"] {
+        all.push(Path::new(root).join("vst"));
+        all.push(Path::new(root).join("lxvst"));
+    }
+    let mut out = Vec::new();
+    for f in all {
+        if !out.contains(&f) {
             out.push(f);
         }
     }
@@ -275,13 +315,41 @@ fn vst3_folders() -> Vec<PathBuf> {
             out.push(PathBuf::from("/run/host/usr/lib/vst3"));
             out.push(PathBuf::from("/run/host/usr/local/lib/vst3"));
         }
+        // And the ones `VST3_PATH` names, as for `CLAP_PATH`.
+        if let Some(p) = std::env::var_os("VST3_PATH") {
+            for f in std::env::split_paths(&p) {
+                if !f.as_os_str().is_empty() && !out.contains(&f) {
+                    out.push(f);
+                }
+            }
+        }
     }
     out
 }
 
+/// Whether a bundle found in a folder is one this system can load. On
+/// Windows every one is tried (a failure is listed). Elsewhere a bundle
+/// holding no library for this system (a Windows-only `.vst3`, a Windows
+/// `.clap` copied over) is passed over quietly.
+fn loadable_here(p: &Path) -> bool {
+    if cfg!(windows) {
+        return true;
+    }
+    let lib = crate::host::module::library_path(p);
+    if crate::clap::is_clap_path(p) {
+        // A `.clap` is the library itself.
+        return lib.is_file() && crate::elf::is_elf(&lib);
+    }
+    // A VST3 bundle: a folder holding `Contents/<arch>-linux/<name>.so`
+    // (a single-file `.vst3` is a Windows plug-in).
+    p.is_dir() && lib.is_file() && crate::elf::is_elf(&lib)
+}
+
 /// Every `.vst3` bundle (folder or file) and `.clap` under `dir`, four
-/// levels deep, sorted, and every VST 2 plug-in DLL (64-bit, exporting
-/// its entry point; read from the file, not loaded).
+/// levels deep, sorted, and every VST 2 plug-in library (a DLL on
+/// Windows, a `.so` on Linux; 64-bit, exporting its entry point; read
+/// from the file, not loaded). Off Windows, bundles with no library for
+/// this system are left out.
 pub fn find_bundles(dir: &Path) -> Vec<PathBuf> {
     fn walk(d: &Path, depth: usize, out: &mut Vec<PathBuf>) {
         let Ok(rd) = std::fs::read_dir(d) else {
@@ -293,10 +361,11 @@ pub fn find_bundles(dir: &Path) -> Vec<PathBuf> {
             let is_vst3 = p
                 .extension()
                 .is_some_and(|x| x.eq_ignore_ascii_case("vst3"));
-            if is_vst3
-                || crate::clap::is_clap_path(&p)
-                || (cfg!(windows) && crate::vst2::is_vst2_dll(&p))
-            {
+            if is_vst3 || crate::clap::is_clap_path(&p) {
+                if loadable_here(&p) {
+                    out.push(p);
+                }
+            } else if (cfg!(windows) || cfg!(target_os = "linux")) && crate::vst2::is_vst2_dll(&p) {
                 out.push(p);
             } else if p.is_dir() && depth > 0 {
                 walk(&p, depth - 1, out);
@@ -708,6 +777,92 @@ mod tests {
         assert!(r.effects().is_empty());
         r.set_disabled("B", false);
         assert_eq!(r.effects().len(), 1);
+    }
+
+    // `VST_PATH` is split as the system splits paths (`:` here).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_vst2_folders_follow_vst_path_then_the_usual_ones() {
+        use std::ffi::OsStr;
+        let f = linux_vst2_folders(
+            Some(OsStr::new("/opt/a:/opt/b::/usr/lib/vst")),
+            Some(OsStr::new("/home/x")),
+        );
+        let want: Vec<PathBuf> = [
+            "/opt/a",
+            "/opt/b",
+            "/usr/lib/vst",
+            "/home/x/.vst",
+            "/home/x/.lxvst",
+            "/usr/lib/lxvst",
+            "/usr/local/lib/vst",
+            "/usr/local/lib/lxvst",
+        ]
+        .iter()
+        .map(PathBuf::from)
+        .collect();
+        assert_eq!(f, want, "in order, once each, empty entries left out");
+        assert_eq!(linux_vst2_folders(None, None).len(), 4);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_folders_and_bundles() {
+        let v3 = vst3_folders();
+        for f in ["/usr/lib/vst3", "/usr/local/lib/vst3"] {
+            assert!(v3.contains(&PathBuf::from(f)), "{v3:?}");
+        }
+        let cl = crate::clap::folders();
+        for f in ["/usr/lib/clap", "/usr/local/lib/clap"] {
+            assert!(cl.contains(&PathBuf::from(f)), "{cl:?}");
+        }
+        if let Some(h) = std::env::var_os("HOME") {
+            assert!(v3.contains(&Path::new(&h).join(".vst3")));
+            assert!(cl.contains(&Path::new(&h).join(".clap")));
+        }
+
+        use crate::elf::{host_machine, tests::fake_so};
+        let dir = std::env::temp_dir().join(format!("af2-bundles-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mk = |rel: &str, bytes: &[u8]| {
+            let p = dir.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, bytes).unwrap();
+        };
+        let elf = fake_so(true, host_machine(), &["GetPluginFactory", "ModuleEntry"]);
+        let arch = if cfg!(target_arch = "aarch64") {
+            "aarch64-linux"
+        } else {
+            "x86_64-linux"
+        };
+        mk(&format!("Good.vst3/Contents/{arch}/Good.so"), &elf);
+        mk(
+            "WinOnly.vst3/Contents/x86_64-win/WinOnly.vst3",
+            b"MZ windows",
+        );
+        mk("Single.vst3", b"MZ a single-file Windows VST3");
+        mk(
+            "Synth.clap",
+            &fake_so(true, host_machine(), &["clap_entry"]),
+        );
+        mk("Win.clap", b"MZ a Windows CLAP");
+        mk(
+            "deep/er/Fx.so",
+            &fake_so(true, host_machine(), &["VSTPluginMain"]),
+        );
+        mk(
+            "helper.so",
+            &fake_so(true, host_machine(), &["helper_init"]),
+        );
+        mk("Win.dll", b"MZ a Windows VST2");
+        let found: Vec<String> = find_bundles(&dir)
+            .iter()
+            .map(|p| p.strip_prefix(&dir).unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(found, ["Good.vst3", "Synth.clap", "deep/er/Fx.so"]);
+        let lib = crate::host::module::library_path(&dir.join("Good.vst3"));
+        assert!(lib.ends_with(format!("Contents/{arch}/Good.so")));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
