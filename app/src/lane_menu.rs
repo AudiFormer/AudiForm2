@@ -434,22 +434,40 @@ fn clip_items(ui: &mut egui::Ui, st: &mut State, clip: ClipId) {
     }
 }
 
-/// Adds a track of `kind`: above or below the track the menu was opened
-/// on (by which half was clicked), else at the end.
-fn add_at(st: &mut State, kind: TrackKind, at: Option<(usize, bool)>) {
-    let id = st.add_track_kind(kind);
-    if let Some((ti, below)) = at {
-        // One undo step: the add's snapshot is from before the add.
-        st.session.move_track(id, ti + below as usize);
-        st.session_version += 1;
+/// Where an added track goes.
+#[derive(Clone, Copy)]
+enum Place {
+    /// Above or below the track the menu was opened on (by which half
+    /// was clicked).
+    Track(usize, bool),
+    /// Right below the selected track, else at the end (the menu bar).
+    Here,
+    End,
+}
+
+/// Adds a track of `kind` where `at` says.
+fn add_at(st: &mut State, kind: TrackKind, at: Place) {
+    match at {
+        Place::Track(ti, below) => {
+            let id = st.add_track_kind(kind);
+            // One undo step: the add's snapshot is from before the add.
+            st.session.move_track(id, ti + below as usize);
+            st.session_version += 1;
+        }
+        Place::Here => {
+            st.add_track_here(kind);
+        }
+        Place::End => {
+            st.add_track_kind(kind);
+        }
     }
 }
 
-fn add_track_items(ui: &mut egui::Ui, st: &mut State, at: Option<(usize, bool)>) {
+fn add_track_items(ui: &mut egui::Ui, st: &mut State, at: Place) {
     let place = match at {
-        Some((_, true)) => " Below",
-        Some((_, false)) => " Above",
-        None => "",
+        Place::Track(_, true) => " Below",
+        Place::Track(_, false) => " Above",
+        Place::Here | Place::End => "",
     };
     for (label, kind) in [
         (crate::i18n::mark("Add Mono Audio Track"), TrackKind::Audio),
@@ -500,7 +518,7 @@ fn track_items(ui: &mut egui::Ui, st: &mut State, ti: usize, below: bool) {
         ui.close_menu();
     }
     ui.separator();
-    add_track_items(ui, st, Some((ti, below)));
+    add_track_items(ui, st, Place::Track(ti, below));
     ui.separator();
     let buses: Vec<(TrackId, String, bool)> = st
         .session
@@ -782,7 +800,7 @@ fn empty_items(ui: &mut egui::Ui, st: &mut State, at: MenuAt) {
         soon(ui, "Ungroup Selected Clips");
     });
     ui.menu_button(tr("Track"), |ui| {
-        add_track_items(ui, st, at.track.map(|t| (t, at.below)));
+        add_track_items(ui, st, at.track.map_or(Place::End, |t| Place::Track(t, at.below)));
         ui.separator();
         if ui.button(tr("Delete Empty Tracks")).clicked() {
             edit(st, "Delete empty tracks", |s| s.delete_empty_tracks() > 0);
@@ -937,7 +955,7 @@ pub fn multitrack_menu_top(ui: &mut egui::Ui, st: &mut State) {
     let sel_track = st.selected_track;
     let has_session = !st.no_session() || !st.session.tracks.is_empty();
     ui.menu_button(tr("Tracks"), |ui| {
-        add_track_items(ui, st, None);
+        add_track_items(ui, st, Place::Here);
         ui.separator();
         if ui
             .add_enabled(
