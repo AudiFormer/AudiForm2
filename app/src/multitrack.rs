@@ -3434,7 +3434,7 @@ fn file_drop(
     snap_marks: &[f64],
 ) {
     use crate::files_panel::DragFiles;
-    use crate::sessions::{layout_drop, Lane, Layout};
+    use crate::sessions::{layout_drop, split_drop, Lane, Layout, Placement};
     let land = |st: &State, pos: egui::Pos2| {
         let track = track_at(st, lanes.top(), scroll, pos.y).map(|i| st.session.tracks[i].id);
         let t = x_to_time(v, lanes, pos.x).max(0.0);
@@ -3473,7 +3473,8 @@ fn file_drop(
     if on_lanes {
         if let Some(d) = st.sessions.os_drop.take() {
             let (track, at) = land(st, d.pos.unwrap_or_default());
-            let paths = crate::linked::take_dropped(st, d.paths, track, at);
+            // Session files first, then the audio from the lane after them.
+            let (paths, track) = crate::linked::take_dropped(st, d.paths, track, at);
             if paths.is_empty() {
                 return;
             }
@@ -3493,9 +3494,10 @@ fn file_drop(
     let th = st.theme.clone();
     let ppp = ui.ctx().pixels_per_point();
     let modifiers_alt = ui.input(|i| i.modifiers.alt);
-    // (name, length when known) for each file coming in.
+    // (name, length when known) for each file coming in, and how many of
+    // them (the first) are session files.
     type Items = Vec<(String, Option<f64>)>;
-    let (items, pos, alt): (Items, Option<egui::Pos2>, bool) = if let Some(d) =
+    let (items, n_sessions, pos, alt): (Items, usize, Option<egui::Pos2>, bool) = if let Some(d) =
         egui::DragAndDrop::payload::<crate::files_panel::DragSession>(ui.ctx())
     {
         let item = st
@@ -3505,6 +3507,7 @@ fn file_drop(
             .map(|p| (p.session.name.clone(), Some(p.session.duration().max(0.1))));
         (
             item.into_iter().collect(),
+            0,
             ui.input(|i| i.pointer.hover_pos()),
             false,
         )
@@ -3514,7 +3517,7 @@ fn file_drop(
                 .filter_map(|d| st.doc_by_id(*d))
                 .map(|d| (d.name.clone(), Some(d.duration())))
                 .collect();
-        (items, ui.input(|i| i.pointer.hover_pos()), modifiers_alt)
+        (items, 0, ui.input(|i| i.pointer.hover_pos()), modifiers_alt)
     } else {
         let hovered: Vec<std::path::PathBuf> = ui.input(|i| {
             i.raw
@@ -3530,11 +3533,14 @@ fn file_drop(
         let loose: Vec<std::path::PathBuf> = hovered.into_iter().filter(|p| !p.is_dir()).collect();
         let (audio, _) = crate::sessions::expand_paths(&loose);
         // Session files go in as session clips: shown landing too.
-        let sessions = loose
+        let sessions: Vec<std::path::PathBuf> = loose
             .iter()
             .filter(|p| crate::linked::is_session_file(p))
-            .cloned();
+            .cloned()
+            .collect();
+        let n_sessions = sessions.len();
         let items = sessions
+            .into_iter()
             .chain(audio)
             .collect::<Vec<_>>()
             .iter()
@@ -3553,7 +3559,12 @@ fn file_drop(
         let pos = crate::hwcursor::system_pointer()
             .map(|(x, y)| egui::pos2(x / ppp, y / ppp))
             .or(ui.input(|i| i.pointer.hover_pos()));
-        (items, pos, modifiers_alt || crate::hwcursor::alt_down())
+        (
+            items,
+            n_sessions,
+            pos,
+            modifiers_alt || crate::hwcursor::alt_down(),
+        )
     };
     let Some(pos) = pos.filter(|pp| lanes.contains(*pp)) else {
         return;
@@ -3572,7 +3583,31 @@ fn file_drop(
         .map(|t| t.kind == af2_core::TrackKind::Audio)
         .collect();
     let target = track.and_then(|id| st.session.track_index(id));
-    let placements = layout_drop(&lengths, &audio, target, at, alt);
+    // Laid out as the drop places them: session files first, one per
+    // track, then the audio from the lane after them.
+    let (session_lanes, next) = split_drop(n_sessions, &audio, target);
+    let taken = session_lanes
+        .iter()
+        .filter(|l| matches!(l, Lane::New(_)))
+        .count();
+    let placements: Vec<Placement> = session_lanes
+        .into_iter()
+        .map(|lane| Placement {
+            lane,
+            start: at.max(0.0),
+        })
+        .chain(
+            layout_drop(&lengths[n_sessions..], &audio, next, at, alt)
+                .into_iter()
+                .map(|p| match p.lane {
+                    Lane::New(k) => Placement {
+                        lane: Lane::New(k + taken),
+                        ..p
+                    },
+                    _ => p,
+                }),
+        )
+        .collect();
     let mut tops = Vec::with_capacity(st.session.tracks.len());
     let mut y = lanes.top() - scroll;
     for t in &st.session.tracks {

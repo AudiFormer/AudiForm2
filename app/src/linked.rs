@@ -464,22 +464,36 @@ pub fn follow(s: &mut Session, m: MediaId, old: f64, new: f64) {
     }
 }
 
-/// Session files among dropped paths go in as session clips at `(track,
-/// at)`; what's left is returned.
+/// Session files among dropped paths go in as session clips from `(track,
+/// at)`, one per track as [`crate::sessions::split_drop`] lays them out.
+/// What's left is returned, with the track the rest should land from
+/// (None: new tracks), so the whole drop lands where its preview showed.
 pub fn take_dropped(
     st: &mut State,
     paths: Vec<PathBuf>,
     track: Option<TrackId>,
     at: f64,
-) -> Vec<PathBuf> {
+) -> (Vec<PathBuf>, Option<TrackId>) {
     let (sessions, rest): (Vec<PathBuf>, Vec<PathBuf>) = paths
         .into_iter()
         .partition(|p| p.is_file() && is_session_file(p));
-    for (k, p) in sessions.iter().enumerate() {
-        // Several at once: each on its own new track after the first.
-        insert(st, p, if k == 0 { track } else { None }, at);
+    let audio: Vec<bool> = st
+        .session
+        .tracks
+        .iter()
+        .map(|t| t.kind == TrackKind::Audio)
+        .collect();
+    let target = track.and_then(|id| st.session.track_index(id));
+    let (lanes, next) = crate::sessions::split_drop(sessions.len(), &audio, target);
+    let ids: Vec<TrackId> = st.session.tracks.iter().map(|t| t.id).collect();
+    for (p, lane) in sessions.iter().zip(lanes) {
+        let on = match lane {
+            crate::sessions::Lane::Track(i) => Some(ids[i]),
+            crate::sessions::Lane::New(_) => None,
+        };
+        insert(st, p, on, at);
     }
-    rest
+    (rest, next.map(|i| ids[i]))
 }
 
 #[cfg(test)]

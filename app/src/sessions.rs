@@ -408,6 +408,27 @@ pub fn layout_drop(
         .collect()
 }
 
+/// A drop with session files in it: they go first, one per track as
+/// [`layout_drop`] lays files without Alt (a session's length is known
+/// only once its mix is rendered), and the audio files follow from the
+/// lane after them. Returns the sessions' lanes and the target for the
+/// audio (None: new tracks after the sessions' own).
+pub fn split_drop(
+    sessions: usize,
+    audio: &[bool],
+    target: Option<usize>,
+) -> (Vec<Lane>, Option<usize>) {
+    let mut lanes: Vec<Lane> = layout_drop(&vec![0.0; sessions + 1], audio, target, 0.0, false)
+        .into_iter()
+        .map(|p| p.lane)
+        .collect();
+    let next = match lanes.pop() {
+        Some(Lane::Track(i)) => Some(i),
+        _ => None,
+    };
+    (lanes, next)
+}
+
 /// Insert Files as Tracks: each on its own new track at the start.
 pub fn layout_as_tracks(n: usize) -> Vec<Placement> {
     (0..n)
@@ -3500,6 +3521,28 @@ mod tests {
             );
         }
         assert!(layout_drop(&[], &audio, Some(0), 0.0, false).is_empty());
+    }
+
+    #[test]
+    fn session_files_take_the_first_lanes_and_audio_follows() {
+        // Tracks: audio, bus, audio, audio. Two sessions dropped on track 0.
+        let audio = [true, false, true, true];
+        let (s, next) = split_drop(2, &audio, Some(0));
+        assert_eq!(s, [Lane::Track(0), Lane::Track(2)]);
+        assert_eq!(next, Some(3), "audio starts on the next audio track");
+        // Sessions use up the tracks: the audio goes on new tracks.
+        let (s, next) = split_drop(3, &audio, Some(2));
+        assert_eq!(s, [Lane::Track(2), Lane::Track(3), Lane::New(0)]);
+        assert_eq!(next, None);
+        // No sessions: the audio lands where it always did.
+        assert_eq!(split_drop(0, &audio, Some(2)), (vec![], Some(2)));
+        assert_eq!(split_drop(0, &audio, Some(1)), (vec![], None));
+        // Together the lanes are the ones the whole drop would get.
+        let all = layout_drop(&[1.0; 4], &audio, Some(0), 0.0, false);
+        let (s, next) = split_drop(1, &audio, Some(0));
+        let rest = layout_drop(&[1.0; 3], &audio, next, 0.0, false);
+        assert_eq!(lanes(&all)[..1], s[..]);
+        assert_eq!(lanes(&all)[1..], lanes(&rest)[..]);
     }
 
     #[test]
