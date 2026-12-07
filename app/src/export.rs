@@ -2655,6 +2655,7 @@ mod mixdown_focus_tests {
             "{}",
             d.name
         );
+        assert!(d.dirty, "not saved yet: closing it asks to save");
         let end = st.session.duration();
         let d = st.doc().unwrap();
         assert!(
