@@ -8,7 +8,9 @@
 //! and three written for AF2: Band EQ (10, 20 or 30 fixed bands), Tube
 //! Master, a valve mastering compressor for mono, stereo or a speaker
 //! bed, and Delay and Echo (its sound our own,
-//! its controls Audiform's so sessions carry over).
+//! its controls Audiform's so sessions carry over); and Mastering, a
+//! Multiband Compressor, Distortion and the Doppler Shifter, the kinds a
+//! long-time editor's Effects menu has.
 //!
 //! [`registry`] lists them, [`build`] makes a running [`Processor`] for
 //! one, and [`params_from`] turns saved values into [`Params`].
@@ -33,7 +35,8 @@ use effects::{
     center_remover, phase_rotate, pitch,
     curve_eq, filters,
     dynamics,
-    amp, band_eq, center, echo, mixer, modulation, parametric_eq, phase_curve, reverb, tube, tube_master,
+    amp, band_eq, center, distortion, doppler, echo, mastering, mixer, modulation, multiband, parametric_eq,
+    phase_curve, reverb, tube, tube_master,
     restore, speech, studio, verb, vocal, width,
 };
 
@@ -45,6 +48,7 @@ pub fn registry() -> Vec<EffectInfo> {
         tube::opto_info(),
         dynamics::dynamics_info(),
         dynamics::limiter_info(),
+        multiband::info(),
         dynamics::deesser_info(),
         dynamics::gain_info(),
         speech::leveler_info(),
@@ -55,6 +59,7 @@ pub fn registry() -> Vec<EffectInfo> {
         restore::click_info(),
         restore::clip_info(),
         tube_master::info(),
+        mastering::info(),
         vocal::vocal_info(),
         echo::echo_info(),
         studio::studio_info(),
@@ -68,6 +73,8 @@ pub fn registry() -> Vec<EffectInfo> {
         phase_rotate::phase_rotate_info(),
         center_remover::center_remover_info(),
         pitch::pitch_info(),
+        distortion::info(),
+        doppler::info(),
         band_eq::info(),
         parametric_eq::info(),
         curve_eq::info(),
@@ -138,6 +145,10 @@ pub fn build_with(
         restore::CLIP => Box::new(restore::BlockRepair::clip(p, rate)),
         tube::PREAMP => Box::new(tube::Preamp::new(p, rate, meter())),
         tube_master::ID => Box::new(tube_master::TubeMaster::new(p, rate)),
+        mastering::ID => Box::new(mastering::Mastering::new(p, rate)),
+        multiband::ID => Box::new(multiband::Multiband::new(p, rate)),
+        distortion::ID => Box::new(distortion::Distortion::new(p, rate)),
+        doppler::ID => Box::new(doppler::Doppler::new(p, rate)),
         vocal::VOCAL => Box::new(vocal::VoxStrip::new(p, rate, meter())),
         echo::ID => Box::new(echo::Echo::new(p, rate)),
         studio::ID => Box::new(studio::StudioReverb::new(p, rate)),
