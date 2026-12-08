@@ -126,6 +126,35 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn silence_after_tiny_input_settles_to_true_zeros() {
+        // No denormals lingering (they cost the processor dearly).
+        for i in [
+            super::super::mastering::info(),
+            super::super::multiband::info(),
+            super::super::distortion::info(),
+            super::super::doppler::info(),
+        ] {
+            for rate in [44_100, 192_000] {
+                let mut fx = build(i.id, rate, &defaults(i.id)).unwrap();
+                let mut tiny = vec![1e-39f32; 1024];
+                fx.process(&mut tiny);
+                let mut left = Vec::new();
+                for _ in 0..(rate as usize * 3 / 512) {
+                    let mut b = vec![0.0f32; 1024];
+                    fx.process(&mut b);
+                    left = b;
+                }
+                assert!(
+                    left.iter().all(|s| *s == 0.0 || s.abs() > 1e-30),
+                    "{} at {rate}: {:?}",
+                    i.id,
+                    left.iter().find(|s| **s != 0.0)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn each_preset_group_is_listed_together() {
         // The window heads each group once ("Pop: Shiny" under Pop).
         for i in [
