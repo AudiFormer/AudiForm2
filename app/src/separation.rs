@@ -89,6 +89,8 @@ enum Ask {
         req: Request,
         engine: bool,
         model: bool,
+        /// The drum kit splitter, when it runs afterwards and is missing.
+        drums: Option<Model>,
     },
     /// A Download button in the list.
     Download(Step),
@@ -126,6 +128,9 @@ struct Prefs {
     /// Parts splitters' part count; None is Auto.
     #[serde(default)]
     parts: Option<usize>,
+    /// Split a model's Drums stem into the kit pieces afterwards.
+    #[serde(default)]
+    split_drums: bool,
 }
 
 impl Default for Prefs {
@@ -138,6 +143,7 @@ impl Default for Prefs {
             cutoff: None,
             steps: None,
             parts: None,
+            split_drums: false,
         }
     }
 }
@@ -153,6 +159,8 @@ pub struct SeparationUi {
     steps: Option<u32>,
     /// Parts splitters' part count; None is Auto.
     parts: Option<usize>,
+    /// Split a model's Drums stem into the kit pieces afterwards.
+    split_drums: bool,
     /// The current file's measured cutoff, by its id and version.
     measured: Option<((crate::state::DocId, u64), Option<f32>)>,
     /// The running download, check or separation (the window keeps
@@ -210,6 +218,7 @@ impl SeparationUi {
             cutoff: p.cutoff,
             steps: p.steps,
             parts: p.parts,
+            split_drums: p.split_drums,
             measured: None,
             job: None,
             job_title: String::new(),
@@ -235,6 +244,7 @@ impl SeparationUi {
             cutoff: self.cutoff,
             steps: self.steps,
             parts: self.parts,
+            split_drums: self.split_drums,
         };
         let _ = std::fs::create_dir_all(data_dir());
         if let Ok(t) = serde_json::to_string_pretty(&p) {
@@ -722,6 +732,18 @@ fn separate(st: &mut State, model: Model) {
         let catalog = st.separation.catalog.clone().unwrap_or_default();
         sep::pick_variant(&catalog, &model, hz)
     };
+    // The drum kit splitter afterwards, when asked for and the model
+    // gives a Drums stem.
+    let drums = (st.separation.split_drums && model.has_drums_stem())
+        .then(|| {
+            st.separation
+                .catalog
+                .as_ref()
+                .and_then(|c| c.iter().find(|m| m.id == sep::DRUM_SPLITTER).cloned())
+        })
+        .flatten();
+    let missing_drums = drums.clone().filter(|d| st.sep_dirs.model(d).is_none());
+    let model = model.with_drum_split(drums);
     let req = Request {
         model: model.clone(),
         source,
@@ -744,11 +766,12 @@ fn separate(st: &mut State, model: Model) {
         ));
         return;
     }
-    if engine || missing_model {
+    if engine || missing_model || missing_drums.is_some() {
         st.separation.ask = Some(Ask::DownloadFirst {
             req,
             engine,
             model: missing_model,
+            drums: missing_drums,
         });
     } else {
         start(st, Step::Separate(req));
@@ -827,7 +850,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                 }
             } else {
                 let src = describe(st);
-                let native = model.as_ref().is_some_and(|m| m.native());
+                let native = model.as_ref().is_some_and(|m| m.native() && !m.splits());
                 let in_plugin = model.as_ref().is_some_and(|m| m.plugin().is_some());
                 ui.label(match &src {
                     Some(s) if native => tr!("Enhances {0}.", s.label),
@@ -1088,6 +1111,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                         cutoff_setting(ui, st);
                         steps_setting(ui, st);
                         parts_setting(ui, st);
+                        drums_setting(ui, st);
                     });
                 ui.add_space(4.0);
                 ui.label(dim(tr(CONSENT)));
@@ -1329,6 +1353,31 @@ fn parts_setting(ui: &mut egui::Ui, st: &mut State) {
     ui.label(dim(tr("Auto gives every part the model hears. Fewer adds together the parts closest in pitch.")));
 }
 
+/// Whether a model's Drums stem is split into the kit pieces afterwards,
+/// shown while a model with a Drums stem is picked.
+fn drums_setting(ui: &mut egui::Ui, st: &mut State) {
+    let picked = st.separation.model.clone();
+    let has = st
+        .separation
+        .catalog
+        .as_ref()
+        .and_then(|c| c.iter().find(|m| Some(&m.id) == picked.as_ref()))
+        .is_some_and(|m| m.has_drums_stem());
+    if !has {
+        return;
+    }
+    let th = st.theme.clone();
+    let dim = |t: &str| RichText::new(t).size(11.0).color(c(th.text_dim));
+    ui.add_space(6.0);
+    let mut on = st.separation.split_drums;
+    ui.checkbox(&mut on, tr("Also split the drums into kick, snare, toms, hi-hat and cymbals"));
+    if on != st.separation.split_drums {
+        st.separation.split_drums = on;
+        st.separation.save();
+    }
+    ui.label(dim(tr("Runs the drum kit splitter on the Drums stem afterwards; its five stems come back beside the others.")));
+}
+
 /// Where `buf`'s sound stops: measured, or the top its sample rate allows
 /// when it reaches that.
 fn measured_cutoff(buf: &af2_core::AudioBuffer) -> f32 {
@@ -1412,7 +1461,7 @@ fn hover(m: &Model) -> String {
         sep::size_text(m.bytes),
         if m.custom { tr("Imported by you.").to_string() } else { tr!("By {0}.", m.author) },
         m.licence,
-        if m.sdr_note.is_empty() || m.native() || m.plugin().is_some() {
+        if m.sdr_note.is_empty() || (m.native() && !m.splits()) || m.plugin().is_some() {
             String::new()
         } else {
             tr!("Score: {0}. Higher is better.", m.sdr_note)
@@ -1443,18 +1492,21 @@ fn dialogs(ctx: &egui::Context, st: &mut State) {
     };
     let size = |b: u64| sep::size_text(b);
     let (title, text, yes, no) = match &ask {
-        Ask::DownloadFirst { req, engine, model } => {
+        Ask::DownloadFirst { req, engine, model, drums } => {
             let mut parts = Vec::new();
             if *model {
                 parts.push(format!("{} ({})", req.model.name, size(req.model.bytes)));
             }
+            if let Some(d) = drums {
+                parts.push(format!("{} ({})", d.name, size(d.bytes)));
+            }
             if *engine {
                 parts.push(tr("the separation engine (about 10 MB, once)").into());
             }
-            let both = if parts.len() == 2 {
-                tr!("{0} and {1}", parts[0], parts[1])
-            } else {
-                parts.join("")
+            let both = match parts.len() {
+                2 => tr!("{0} and {1}", parts[0], parts[1]),
+                3 => tr!("{0} and {1}", format!("{}, {}", parts[0], parts[1]), parts[2]),
+                _ => parts.join(""),
             };
             (
                 tr("Download first?").to_string(),
@@ -1566,7 +1618,7 @@ fn dialogs(ctx: &egui::Context, st: &mut State) {
         None => st.separation.ask = Some(ask),
         Some(false) => {}
         Some(true) => match ask {
-            Ask::DownloadFirst { req, engine, model } => {
+            Ask::DownloadFirst { req, engine, model, drums } => {
                 let q = &mut st.separation.queue;
                 q.clear();
                 if engine {
@@ -1574,6 +1626,9 @@ fn dialogs(ctx: &egui::Context, st: &mut State) {
                 }
                 if model {
                     q.push(Step::DownloadModel(req.model.clone()));
+                }
+                if let Some(d) = drums {
+                    q.push(Step::DownloadModel(d));
                 }
                 q.push(Step::Separate(req));
                 next(st);
@@ -1616,6 +1671,40 @@ fn dialogs(ctx: &egui::Context, st: &mut State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn splitting_the_drums_downloads_and_queues_the_kit_splitter() {
+        let root = std::env::temp_dir().join(format!("af2-sep-drums-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut st = State::new();
+        st.sep_dirs = sep::Dirs { own: root.join("separation"), legacy: None };
+        let catalog = sep::catalog(&st.sep_dirs);
+        st.separation.catalog = Some(catalog.clone());
+        let id = st.add_doc("song.wav".into(), None, af2_core::AudioBuffer::new(44_100, 2, 4_410));
+        st.current = Some(id);
+        st.mode = Mode::Waveform;
+        let six = catalog.iter().find(|m| m.id == "bs-roformer-sw").unwrap().clone();
+        let ask = |st: &mut State| match st.separation.ask.take() {
+            Some(Ask::DownloadFirst { req, model, drums, .. }) => (req, model, drums),
+            _ => panic!("expected a download question"),
+        };
+        // Off: the model alone.
+        separate(&mut st, six.clone());
+        let (req, model, drums) = ask(&mut st);
+        assert!(model && drums.is_none() && req.model.then_drums.is_none());
+        // On: the kit splitter is downloaded too and runs on the Drums stem.
+        st.separation.split_drums = true;
+        separate(&mut st, six.clone());
+        let (req, _, drums) = ask(&mut st);
+        assert_eq!(drums.map(|d| d.id).as_deref(), Some(sep::DRUM_SPLITTER));
+        assert_eq!(req.model.then_drums.as_deref().map(|d| d.id.as_str()), Some(sep::DRUM_SPLITTER));
+        // A model without a Drums stem ignores it.
+        let vocals = catalog.iter().find(|m| m.id == "mel-roformer-kim").unwrap().clone();
+        separate(&mut st, vocals);
+        let (req, _, drums) = ask(&mut st);
+        assert!(drums.is_none() && req.model.then_drums.is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn an_imported_model_is_found_with_its_settings_listed_picked_and_removed() {

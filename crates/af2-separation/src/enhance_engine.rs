@@ -20,7 +20,7 @@ use serde_json::json;
 use crate::{download, hide_window, parse_sha256, set, Dirs, Shared};
 
 /// What this AudiForm 2 speaks to the engine.
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;
 
 /// The engine's file name on this system.
 pub const EXE: &str = if cfg!(windows) { "audiform2-enhance.exe" } else { "audiform2-enhance" };
@@ -147,10 +147,15 @@ pub struct Job<'a> {
     pub gpu: bool,
     pub cutoff_hz: Option<f32>,
     pub steps: Option<usize>,
+    /// A stem splitter's stem count: it takes one stereo pair and gives
+    /// each stem's left and right, stem after stem.
+    pub stems: Option<usize>,
 }
 
 /// Enhances each of `channels` (all the same length, at the model's rate)
-/// in the engine. `progress` hears 0..1. Cancelling stops the engine.
+/// in the engine, or for a stem splitter (`job.stems`) splits the stereo
+/// pair into each stem's left and right. `progress` hears 0..1.
+/// Cancelling stops the engine.
 pub fn run(
     exe: &Path,
     job: &Job,
@@ -209,11 +214,12 @@ pub fn run(
     result?;
     let b = std::fs::read(&outp).map_err(|e| format!("The AI enhancement engine's result is missing: {e}"))?;
     let _ = std::fs::remove_file(&outp);
-    if b.len() != frames * channels.len() * 4 {
+    let outs = channels.len() * job.stems.unwrap_or(1);
+    if b.len() != frames * outs * 4 {
         return Err("The AI enhancement engine's result is the wrong length.".into());
     }
     let all: Vec<f32> = b.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
-    Ok(all.chunks(frames.max(1)).take(channels.len()).map(<[f32]>::to_vec).collect())
+    Ok(all.chunks(frames.max(1)).take(outs).map(<[f32]>::to_vec).collect())
 }
 
 /// Reads the engine's lines to the end of a job. The reading happens on a

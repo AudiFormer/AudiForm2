@@ -113,6 +113,10 @@ pub struct Model {
     /// is Auto: every part heard). Not part of the catalog.
     #[serde(skip)]
     pub parts: Option<usize>,
+    /// The drum kit splitter to run on this model's Drums stem afterwards
+    /// (the user's choice for this run). Not part of the catalog.
+    #[serde(skip)]
+    pub then_drums: Option<Box<Model>>,
     pub spec: Value,
 }
 
@@ -154,6 +158,12 @@ pub fn pick_variant(catalog: &[Model], m: &Model, cutoff: Option<f32>) -> Model 
 impl Model {
     pub fn native(&self) -> bool {
         self.runner == "native"
+    }
+
+    /// A model AudiForm 2 runs itself that splits stems (a stereo pair in,
+    /// several stereo stems out) rather than enhancing.
+    pub fn splits(&self) -> bool {
+        self.native() && !self.stems.is_empty()
     }
 
     /// The native plug-in that runs it (runner "plugin", `spec.plugin`):
@@ -200,6 +210,20 @@ impl Model {
         if self.parts_splitter {
             m.parts = n.filter(|n| (1..=self.output_names().len()).contains(n));
         }
+        m
+    }
+
+    /// Whether one of its results is a drums stem the drum kit splitter
+    /// can take apart.
+    pub fn has_drums_stem(&self) -> bool {
+        !self.splits() && self.output_names().iter().any(|n| n.eq_ignore_ascii_case("drums"))
+    }
+
+    /// This model, then `drums` run on its Drums stem (models with one
+    /// only; None runs it alone).
+    pub fn with_drum_split(&self, drums: Option<Model>) -> Model {
+        let mut m = self.clone();
+        m.then_drums = drums.filter(|_| self.has_drums_stem()).map(Box::new);
         m
     }
 
@@ -641,8 +665,42 @@ pub fn spawn_in_process(
     progress
 }
 
+/// The built-in drum kit splitter (see [`Model::with_drum_split`]).
+pub const DRUM_SPLITTER: &str = "drumsep-mdx23c-5";
+
+/// Runs `m`, then the drum kit splitter on its Drums stem if asked: both
+/// sets of results, the kit pieces named "<name> (Drums) (Kick)" and so on.
 #[allow(clippy::too_many_arguments)]
 fn run(
+    dirs: &Dirs,
+    m: &Model,
+    source: &AudioBuffer,
+    name: &str,
+    out_dir: &Path,
+    gpu: bool,
+    overlap: Option<u32>,
+    cancel: &AtomicBool,
+    p: &Shared,
+    channels: &Channels,
+) -> Result<Vec<(String, PathBuf)>, String> {
+    let mut outs = run_one(dirs, m, source, name, out_dir, gpu, overlap, cancel, p, channels)?;
+    let Some(d) = m.then_drums.as_deref() else { return Ok(outs) };
+    let Some((_, drums)) = outs.iter().find(|(n, _)| n.eq_ignore_ascii_case("drums")) else {
+        return Ok(outs);
+    };
+    let buf = af2_io::decode_file(drums)?;
+    set(p, |g| {
+        g.status = "Splitting the drums".into();
+        g.fraction = 0.0;
+        g.notes.clear();
+    });
+    let more = run_one(dirs, d, &buf, &format!("{name} (Drums)"), out_dir, gpu, overlap, cancel, p, channels)?;
+    outs.extend(more);
+    Ok(outs)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_one(
     dirs: &Dirs,
     m: &Model,
     source: &AudioBuffer,
@@ -657,6 +715,9 @@ fn run(
     let ckpt = dirs
         .model(m)
         .ok_or_else(|| format!("{} is not downloaded yet.", m.name))?;
+    if m.native() && m.splits() {
+        return run_native_split(dirs, m, &ckpt, source, name, out_dir, gpu, cancel, p, channels);
+    }
     if m.native() {
         return run_native(dirs, m, &ckpt, source, name, out_dir, gpu, cancel, p, channels);
     }
@@ -789,6 +850,7 @@ fn run_native(
         gpu,
         cutoff_hz: m.spec["input_cutoff_hz"].as_f64().map(|v| v as f32),
         steps: m.spec["steps"].as_u64().map(|v| v as usize),
+        stems: None,
     };
     let rate = m.sample_rate();
     let mut input = af2_dsp::resample::resample(source, rate);
@@ -868,6 +930,75 @@ fn run_native(
         af2_io::write_wav(&dest, &out, af2_io::WavFormat::Float32)?;
     }
     Ok(vec![(stem, dest)])
+}
+
+/// A stem splitter AudiForm 2 runs itself (the multi-drum models): each
+/// channel pair switched on, through the AI enhancement engine, then
+/// written like any other separation's stems.
+#[allow(clippy::too_many_arguments)]
+fn run_native_split(
+    dirs: &Dirs,
+    m: &Model,
+    ckpt: &Path,
+    source: &AudioBuffer,
+    name: &str,
+    out_dir: &Path,
+    gpu: bool,
+    cancel: &AtomicBool,
+    p: &Shared,
+    channels: &Channels,
+) -> Result<Vec<(String, PathBuf)>, String> {
+    let engine = enhance_engine::ensure(dirs, cancel, p)?;
+    let groups =
+        multichannel::channel_groups(source.num_channels(), channels.mask, &channels.enabled);
+    if groups.is_empty() {
+        return Err("No channels are switched on to separate.".into());
+    }
+    let names = m.output_names();
+    let job = enhance_engine::Job {
+        arch: m.spec["arch"].as_str().unwrap_or_default(),
+        weights: ckpt,
+        gpu,
+        cutoff_hz: None,
+        steps: None,
+        stems: Some(names.len()),
+    };
+    let work = std::env::temp_dir().join("audiform2-enhance");
+    let total = groups.len();
+    let rate = m.sample_rate();
+    let grouped = multichannel::separate_grouped(source, &groups, names.len(), |k, input| {
+        set(p, |g| {
+            g.status = "Separating".into();
+            g.indeterminate = false;
+            g.notes = if total > 1 { vec![format!("Pass {} of {total}: {}", k + 1, groups[k].label)] } else { Vec::new() };
+        });
+        let model_in = af2_dsp::resample::resample(input, rate);
+        let pair: Vec<Vec<f32>> = match model_in.num_channels() {
+            0 => return Err("Nothing to separate.".into()),
+            1 => vec![model_in.channels[0].clone(), model_in.channels[0].clone()],
+            _ => model_in.channels[..2].to_vec(),
+        };
+        drop(model_in);
+        let span = (k as f32 / total as f32, (k + 1) as f32 / total as f32);
+        let done = enhance_engine::run(&engine, &job, &pair, &work, cancel, &|f| {
+            set(p, |g| g.fraction = (span.0 + (span.1 - span.0) * f) * 0.95)
+        });
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Separation cancelled.".into());
+        }
+        let outs = done?;
+        let mut stems = Vec::with_capacity(names.len());
+        for lr in outs.chunks(2) {
+            let b = AudioBuffer { rate, channels: lr.to_vec() };
+            let mut back = af2_dsp::resample::resample(&b, input.rate);
+            for c in &mut back.channels {
+                c.resize(input.frames(), 0.0);
+            }
+            stems.push(back);
+        }
+        Ok(stems)
+    })?;
+    write_stems(&names, &grouped, name, out_dir, channels, p, Vec::new())
 }
 
 /// What one run of the model needs.
@@ -1181,6 +1312,7 @@ pub fn mode_label(m: &Model) -> &'static str {
         "Denoise" => "Clean and removed noise",
         "Enhance" if m.cutoff.is_some() => "Rebuild the missing top end (super-resolution)",
         "Enhance" => "Restore damaged or compressed sound",
+        _ if m.splits() => "Drum kit pieces (run on a drums stem)",
         _ if m.stems.len() > 2 => "Six stems: vocals, drums, bass, guitar, piano, other",
         "Instruments" => "Single instrument and the rest",
         // Trained for a full instrumental and scored on it: a group of
@@ -1221,7 +1353,7 @@ pub fn sdr_text(m: &Model) -> String {
     if m.custom {
         return "Imported".into();
     }
-    if m.native() || m.plugin().is_some() {
+    if (m.native() && !m.splits()) || m.plugin().is_some() {
         // No separation score: what it is for (its note), or where it runs.
         if !m.sdr_note.is_empty() {
             return m.sdr_note.clone();
@@ -1703,6 +1835,26 @@ mod tests {
             names,
             ["Bass", "Drums", "Guitar", "Other", "Piano", "Vocals"]
         );
+    }
+
+    #[test]
+    fn the_drum_kit_splitter_runs_after_a_drums_stem() {
+        let c = test_catalog();
+        let d = c.iter().find(|m| m.id == DRUM_SPLITTER).expect("drum splitter listed");
+        assert!(d.native() && d.splits() && d.spec["arch"] == "mdx23c");
+        assert_eq!(d.output_names(), ["Kick", "Snare", "Toms", "Hi-hat", "Cymbals"]);
+        assert!(mode_label(d).starts_with("Drum kit pieces"));
+        assert!(sdr_text(d).contains("16.66") || sdr_text(d).contains("16.7"), "{}", sdr_text(d));
+        // Offered after models with a Drums stem, not after others or itself.
+        let six = c.iter().find(|m| m.id == "bs-roformer-sw").unwrap();
+        assert!(six.has_drums_stem());
+        assert!(six.with_drum_split(Some(d.clone())).then_drums.is_some());
+        let vocals = c.iter().find(|m| m.id == "mel-roformer-kim").unwrap();
+        assert!(vocals.with_drum_split(Some(d.clone())).then_drums.is_none());
+        assert!(!d.has_drums_stem());
+        // Not written into the catalog.
+        let j = serde_json::to_value(six.with_drum_split(Some(d.clone()))).unwrap();
+        assert!(j.get("then_drums").is_none());
     }
 
     #[test]

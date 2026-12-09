@@ -1872,7 +1872,7 @@ mod panel_tests {
         let b = st.add_doc("b.wav".into(), None, AudioBuffer::new(48_000, 2, 480));
         let mut ui = Ui::new(800.0, 600.0);
         let mut knob_dragged = false;
-        let mut frame = |ui: &mut Ui, st: &mut State, knob: &mut bool, ev: Vec<egui::Event>| {
+        let frame = |ui: &mut Ui, st: &mut State, knob: &mut bool, ev: Vec<egui::Event>| {
             ui.frame(ev, |ctx| {
                 egui::SidePanel::left("files")
                     .exact_width(200.0)

@@ -547,6 +547,48 @@
   }
  },
  {
+  "id": "drumsep-mdx23c-5",
+  "name": "DrumSep (5 drum stems)",
+  "category": "Instruments",
+  "sdr": 10.19,
+  "sdr_note": "average of the five stems, MVSep quality checker",
+  "target_name": "Kick",
+  "rest_name": "Rest of the kit",
+  "stems": [
+   {
+    "name": "Kick",
+    "sdr": 16.66
+   },
+   {
+    "name": "Snare",
+    "sdr": 11.54
+   },
+   {
+    "name": "Toms",
+    "sdr": 12.34
+   },
+   {
+    "name": "Hi-hat",
+    "sdr": 4.04
+   },
+   {
+    "name": "Cymbals",
+    "sdr": 6.36
+   }
+  ],
+  "author": "aufr33 and jarredou, as re-uploaded by noblebarkrr",
+  "page": "https://huggingface.co/noblebarkrr/mvsepless_resources/tree/main/mdx23c",
+  "url": "https://huggingface.co/noblebarkrr/mvsepless_resources/resolve/main/mdx23c/mdx23c_drumsep_5stem_aufr33_jarredou.ckpt",
+  "sha256": "1f8e636fb674b88a52c8399fde9a4ebe2b72b065ca07eed4e03ab1c9f0bfb2e0",
+  "bytes": 437648758,
+  "licence": "No licence is stated for the weights (listed as unknown; treat as non-commercial until the authors say otherwise).",
+  "runner": "native",
+  "spec": {
+   "arch": "mdx23c",
+   "sample_rate": 44100
+  }
+ },
+ {
   "id": "xlance-guitar",
   "name": "Guitar (single instrument)",
   "category": "Instruments",

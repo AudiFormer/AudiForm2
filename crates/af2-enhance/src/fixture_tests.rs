@@ -568,3 +568,45 @@ fn apollo_stereo_coherence() {
             corr(&l, &r), corr(&hl, &hr), 10.0 * (mid / side).log10());
     }
 }
+
+/// The drum splitter against PyTorch on one full chunk (made by the
+/// script beside the fixture from the published weights).
+#[test]
+#[ignore]
+fn mdx23c_matches_the_original() {
+    let Some(dir) = refdir() else { return };
+    let gpu = std::env::var_os("AF2_TEST_GPU").is_some();
+    let m = crate::mdx23c::Mdx23c::load(&dir.join("drumsep5.ckpt"), gpu).unwrap();
+    eprintln!("on the card: {}", m.on_gpu());
+    assert_eq!(m.stems(), 5);
+    let f = candle_core::safetensors::load(dir.join("mdx23c_fixture.safetensors"), &Device::Cpu).unwrap();
+    let x: Vec<Vec<f32>> = f["input"].to_vec2().unwrap();
+    // The spectrum in, laid out as the original's.
+    let mix = crate::mdx23c::input_for_test(&m, &x[0], &x[1]).unwrap();
+    let spec = f["spec"].reshape((4, 4, 256, 1024)).unwrap().reshape((16, 256, 1024)).unwrap();
+    let ds = max_diff(&mix, &spec);
+    eprintln!("spectrum: {ds}");
+    assert!(ds < 1e-2);
+    let first = crate::mdx23c::first_for_test(&m, &mix).unwrap();
+    let df = max_diff(&first, &f["first_conv"]);
+    eprintln!("first layer: {df}");
+    let t = std::time::Instant::now();
+    let y = m.chunk(&x[0], &x[1]).unwrap();
+    eprintln!("one chunk: {:?} ({:?})", t.elapsed(), crate::gpu::card());
+    let t = std::time::Instant::now();
+    let _ = m.chunk(&x[0], &x[1]).unwrap();
+    eprintln!("again: {:?}", t.elapsed());
+    let r: Vec<Vec<Vec<f32>>> = f["stems"].to_vec3().unwrap();
+    for (st, pair) in y.iter().enumerate() {
+        for side in 0..2 {
+            let a = &pair[side];
+            let b = &r[st][side];
+            let peak = b.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+            let d = a.iter().zip(b).map(|(p, q)| (p - q).abs()).fold(0.0f32, f32::max);
+            let e: f32 = a.iter().zip(b).map(|(p, q)| (p - q) * (p - q)).sum();
+            let s: f32 = b.iter().map(|q| q * q).sum();
+            eprintln!("stem {st} side {side}: peak {peak:.3} max diff {d:.2e} error {:.1} dB", 10.0 * (e / s.max(1e-20)).log10());
+            assert!(e / s.max(1e-20) < 1e-6, "stem {st}");
+        }
+    }
+}

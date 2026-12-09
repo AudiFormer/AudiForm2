@@ -13,6 +13,7 @@ pub mod apollo;
 pub mod audiosr;
 pub mod gpu;
 mod kern;
+pub mod mdx23c;
 pub mod mel;
 pub mod stft;
 
@@ -128,6 +129,46 @@ pub(crate) fn read_weights(path: &Path, key: Option<&str>) -> candle_core::Resul
     } else {
         candle_core::safetensors::load(path, &Device::Cpu)
     }
+}
+
+/// A loaded stem splitter: a stereo pair in, several stereo stems out.
+pub trait Separator: Send + Sync {
+    /// The rate it works at.
+    fn rate(&self) -> u32;
+    /// How many stems it gives.
+    fn stems(&self) -> usize;
+    /// Splits `l` and `r` (at [`Separator::rate`]): each stem's left and
+    /// right, the same length. `progress` hears 0..1 and answers false to
+    /// stop.
+    fn run(&self, l: &[f32], r: &[f32], progress: &dyn Fn(f32) -> bool) -> Result<Vec<[Vec<f32>; 2]>, String>;
+}
+
+impl Separator for mdx23c::Mdx23c {
+    fn rate(&self) -> u32 {
+        mdx23c::RATE
+    }
+    fn stems(&self) -> usize {
+        mdx23c::Mdx23c::stems(self)
+    }
+    fn run(&self, l: &[f32], r: &[f32], progress: &dyn Fn(f32) -> bool) -> Result<Vec<[Vec<f32>; 2]>, String> {
+        mdx23c::Mdx23c::run(self, l, r, progress).map_err(|e| e.to_string())
+    }
+}
+
+/// Whether models of the kind `arch` split stems (see [`load_separator`])
+/// rather than enhance.
+pub fn is_separator(arch: &str) -> bool {
+    arch == "mdx23c"
+}
+
+/// Loads the stem splitter `arch` names ("mdx23c") from `path`, on the
+/// graphics card if `gpu` and one can be used, else the processor.
+pub fn load_separator(arch: &str, path: &Path, gpu: bool) -> Result<Box<dyn Separator>, String> {
+    let e = |e: candle_core::Error| format!("Could not load the model: {e}");
+    Ok(match arch {
+        "mdx23c" => Box::new(mdx23c::Mdx23c::load(path, gpu).map_err(e)?),
+        other => return Err(format!("AudiForm 2 can't run models of the kind \"{other}\".")),
+    })
 }
 
 #[cfg(test)]
