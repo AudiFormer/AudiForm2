@@ -1,0 +1,65 @@
+name: Test Flatpak (wine-plugins)
+
+# A Flatpak of the wine-plugins branch, kept as a workflow artifact (not
+# attached to any release), for trying Windows plug-ins through Wine.
+
+on:
+  push:
+    branches: [wine-plugins]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.99.1
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev pkg-config libxkbcommon-dev libwayland-dev libudev-dev clang lld llvm
+      - run: cargo build --release -p audiform2
+      - name: Windows plug-in host (for Wine)
+        run: |
+          cargo install cargo-xwin --locked
+          cargo xwin build --release --target x86_64-pc-windows-msvc -p af2-vst3 --bin af2-plughost
+          cp target/x86_64-pc-windows-msvc/release/af2-plughost.exe target/release/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: audiform2-linux
+          path: |
+            target/release/audiform2
+            target/release/af2-plughost.exe
+
+  flatpak:
+    needs: linux
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: audiform2-linux
+          path: packaging/flatpak
+      - name: Flatpak tools and runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+      - name: Build the bundle
+        run: |
+          ID=io.github.audiformer.AudiForm2
+          V=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          flatpak-builder --user --install-deps-from=flathub --force-clean \
+            --repo=repo build "packaging/flatpak/$ID.yml"
+          flatpak build-bundle repo "AudiForm2-${V}-wine-linux-x64.flatpak" "$ID" \
+            --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo
+      - uses: actions/upload-artifact@v4
+        with:
+          name: audiform2-flatpak
+          path: AudiForm2-*-wine-linux-x64.flatpak

@@ -23,6 +23,8 @@ A plug-in that crashes, or crashes Wine, takes down only its own host.
 
 ## Setting it up
 
+(The Flatpak has Wine and the host built in: skip to step 3.)
+
 1. Install Wine from your distribution (`sudo dnf install wine` on Fedora,
    `sudo apt install wine` on Debian/Ubuntu). Only 64-bit plug-ins are
    used, so 32-bit Wine is not needed.
@@ -74,4 +76,7 @@ minute.
 - **Mounted Windows drives.** Mount the drive read-write if a plug-in
   writes next to itself (settings, licences). A drive that Windows left
   hibernated (Fast Startup) mounts read-only.
-- **Flatpak builds** do not run Windows plug-ins yet. Use the tarball.
+- **The Flatpak** brings its own Wine (Flathub's Wine base app) and the
+  host, so nothing needs installing. Its Wine prefix is its own,
+  `~/.var/app/io.github.audiformer.AudiForm2/data/wine`. Plug-ins installed
+  in `~/.wine` are still found and run from there.

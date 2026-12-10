@@ -19,7 +19,8 @@
 //!   the app, in `../lib/audiform2/` from it, or in
 //!   `~/.local/share/Audiform2/` (the app's settings folder).
 //!
-//! The Wine prefix is Wine's own choice (`WINEPREFIX`, else `~/.wine`).
+//! The Wine prefix: `WINEPREFIX`, else (in the Flatpak, whose Wine is its
+//! own) `~/.var/app/<id>/data/wine`, else Wine's default `~/.wine`.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -107,7 +108,17 @@ pub fn command(exe: &Path) -> Command {
     let mut cmd = Command::new(wine);
     cmd.arg(exe);
     quiet(&mut cmd);
+    with_prefix(&mut cmd);
     cmd
+}
+
+/// Names the prefix when it is not Wine's own default.
+fn with_prefix(cmd: &mut Command) {
+    if std::env::var_os("WINEPREFIX").is_none() {
+        if let Some(p) = prefix().filter(|p| Some(p) != home_prefix().as_ref()) {
+            cmd.env("WINEPREFIX", p);
+        }
+    }
 }
 
 /// Wine's own messages off, unless the user asked for them.
@@ -117,11 +128,24 @@ fn quiet(cmd: &mut Command) {
     }
 }
 
-/// The prefix Wine will use.
+/// The system's own prefix, `~/.wine`.
+fn home_prefix() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".wine"))
+}
+
+/// The prefix Wine will use: `WINEPREFIX`, else in a Flatpak one of the
+/// app's own (its Wine is not the system's, and sharing `~/.wine` would
+/// have each update the other's), else `~/.wine`.
 fn prefix() -> Option<PathBuf> {
-    std::env::var_os("WINEPREFIX")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".wine")))
+    if let Some(p) = std::env::var_os("WINEPREFIX") {
+        return Some(PathBuf::from(p));
+    }
+    if std::env::var_os("FLATPAK_ID").is_some() {
+        if let Some(d) = std::env::var_os("XDG_DATA_HOME") {
+            return Some(PathBuf::from(d).join("wine"));
+        }
+    }
+    home_prefix()
 }
 
 /// Sets up the Wine prefix once, before the first host starts: creating
@@ -142,6 +166,7 @@ fn prepare_prefix(wine: &Path) {
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
         quiet(&mut cmd);
+        with_prefix(&mut cmd);
         if let Ok(mut child) = cmd.spawn() {
             let start = std::time::Instant::now();
             while start.elapsed() < std::time::Duration::from_secs(300) {
@@ -179,9 +204,11 @@ pub fn windows_path(path: &Path) -> String {
 /// `Program Files` folder), as on a dual-boot machine.
 pub fn windows_roots() -> Vec<PathBuf> {
     let mut out = Vec::new();
-    if let Some(p) = prefix() {
+    // The prefix in use, and the system's own (plug-ins installed there
+    // run from it as they are).
+    for p in [prefix(), home_prefix()].into_iter().flatten() {
         let c = p.join("drive_c");
-        if c.is_dir() {
+        if c.is_dir() && !out.contains(&c) {
             out.push(c);
         }
     }
