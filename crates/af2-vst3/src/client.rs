@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::io::BufWriter;
 use std::path::Path;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -66,6 +66,8 @@ pub struct Conn {
     next_id: AtomicU32,
     next_rid: AtomicU32,
     alive: Arc<AtomicBool>,
+    /// A Windows host under Wine: it is handed paths as Wine sees them.
+    wine: bool,
 }
 
 fn push(events: &Events, e: Event) {
@@ -78,11 +80,15 @@ impl Conn {
     /// Starts a host process (`exe --plugin-host`) and checks it speaks
     /// this build's protocol.
     pub fn spawn(exe: &Path) -> Result<Arc<Conn>, String> {
-        let mut cmd = Command::new(exe);
-        cmd.arg("--plugin-host")
-            .arg("--parent")
-            .arg(std::process::id().to_string())
-            .stdin(Stdio::piped())
+        let wine = crate::wine::is_wine_host(exe);
+        let mut cmd = crate::wine::command(exe);
+        cmd.arg("--plugin-host");
+        // A Linux process id means nothing under Wine; a host there ends
+        // when its stdin closes instead.
+        if !wine {
+            cmd.arg("--parent").arg(std::process::id().to_string());
+        }
+        cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             // AF2_PLUGHOST_STDERR: what plug-ins log, shown (for finding
             // why one fails).
@@ -189,6 +195,7 @@ impl Conn {
             next_id: AtomicU32::new(0),
             next_rid: AtomicU32::new(1),
             alive,
+            wine,
         });
         conn.write(HELLO, 0, &VERSION.to_le_bytes())?;
         match hello_rx.recv_timeout(HELLO_TIMEOUT) {
@@ -336,7 +343,11 @@ impl Plug {
             },
         );
         let req = Request::Load {
-            path: path.to_string_lossy().into_owned(),
+            path: if conn.wine {
+                crate::wine::windows_path(path)
+            } else {
+                path.to_string_lossy().into_owned()
+            },
             cid: cid.to_string(),
             rate: rate as f64,
             state,

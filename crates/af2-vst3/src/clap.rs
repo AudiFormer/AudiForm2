@@ -85,6 +85,7 @@ pub fn folders() -> Vec<PathBuf> {
         if std::env::var_os("FLATPAK_ID").is_some() {
             out.push(PathBuf::from("/run/host/usr/lib/clap"));
         }
+        out.extend(crate::wine::clap_folders());
     }
     if let Some(p) = std::env::var_os("CLAP_PATH") {
         for f in std::env::split_paths(&p) {

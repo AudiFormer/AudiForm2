@@ -38,6 +38,7 @@ cargo run --release -p audiform2
 ```
 
 Windows is the main target. Linux builds need the ALSA headers (`libasound2-dev` on Debian/Ubuntu, `alsa-lib-devel` on Fedora).
+On Linux, Windows VST3, VST 2 and CLAP plug-ins (also ones on a dual-boot Windows drive) run through Wine: `scripts/build-wine-host.sh` builds the Windows plug-in host they need. See `docs/wine.md`.
 You can pass files or sessions on the command line, or drop them on the window.
 
 ASIO is optional. It needs LLVM (`LIBCLANG_PATH`) and builds against

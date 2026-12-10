@@ -70,6 +70,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libasound2-dev pkg-config libxkbcommon-dev libwayland-dev libudev-dev
       - run: cargo build --profile dist -p audiform2
+      # The Windows plug-in host, run through Wine for Windows plug-ins
+      # (docs/wine.md); cross-built here so it matches this build's
+      # protocol.
+      - name: Windows plug-in host (for Wine)
+        run: |
+          rustup target add x86_64-pc-windows-msvc
+          cargo install cargo-xwin --locked
+          sudo apt-get install -y clang lld llvm
+          cargo xwin build --profile dist --target x86_64-pc-windows-msvc -p af2-vst3 --bin af2-plughost
       # For the Flatpak job.
       - uses: actions/upload-artifact@v4
         with:
@@ -81,6 +90,7 @@ jobs:
           D="AudiForm2-${V}-linux-x64"
           mkdir -p "$D"
           cp target/dist/audiform2 "$D/audiform2"
+          cp target/x86_64-pc-windows-msvc/dist/af2-plughost.exe "$D/af2-plughost.exe"
           cp assets/icon/audiform2-256.png "$D/audiform2.png"
           cp LICENSE "$D/"
           cat > "$D/README.txt" <<'EOF'
@@ -89,6 +99,11 @@ jobs:
           Run ./audiform2 from this folder. It needs ALSA (libasound2), which
           almost every desktop distribution has. Settings are kept in
           ~/.local/share/Audiform2.
+
+          Windows VST3, VST 2 and CLAP plug-ins run through Wine (install
+          wine from your distribution): af2-plughost.exe beside audiform2 is
+          the plug-in host Wine runs. Plug-ins on a mounted Windows drive and
+          in ~/.wine are found by a scan. Keep the two files together.
 
           Linux builds are still lightly tested: please report problems at
           https://github.com/AudiFormer/AudiForm2/issues

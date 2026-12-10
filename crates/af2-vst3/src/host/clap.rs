@@ -242,7 +242,7 @@ impl Library {
 
     #[cfg(not(windows))]
     fn load(_path: &Path) -> Result<Library, String> {
-        Err("CLAP plug-ins are hosted on Windows for now.".into())
+        Err(crate::wine::NEEDS_WINE.into())
     }
 
     /// Every plug-in the library offers.

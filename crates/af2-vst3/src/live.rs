@@ -1071,13 +1071,20 @@ impl Manager {
     /// the app at one fixed path (see [`crate::stable`]), so Windows'
     /// network question, answered once, stays answered for every build;
     /// the app itself when that copy cannot be made; another program when
-    /// `AF2_PLUGIN_HOST` names one.
+    /// `AF2_PLUGIN_HOST` names one; on Linux, the Windows host run
+    /// through Wine (see [`crate::wine`]).
     pub fn host_exe(&self) -> PathBuf {
         if let Some(e) = self.exe.lock().unwrap().clone() {
             return e;
         }
         if let Some(e) = std::env::var_os("AF2_PLUGIN_HOST") {
             return PathBuf::from(e);
+        }
+        // Off Windows, plug-ins are Windows plug-ins run through Wine.
+        if crate::wine::available() {
+            if let Some(h) = crate::wine::host_program() {
+                return h;
+            }
         }
         static STABLE: OnceLock<Option<PathBuf>> = OnceLock::new();
         let me = std::env::current_exe().ok();

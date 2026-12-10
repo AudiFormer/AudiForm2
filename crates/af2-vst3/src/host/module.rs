@@ -152,7 +152,7 @@ impl Module {
 
     #[cfg(not(windows))]
     pub fn open(_bundle: &Path) -> Result<Module, String> {
-        Err("Plug-ins are hosted on Windows for now.".into())
+        Err(crate::wine::NEEDS_WINE.into())
     }
 
     /// Every class the factory lists (the newer form when it has it).

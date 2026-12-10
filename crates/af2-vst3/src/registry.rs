@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -175,7 +175,8 @@ pub fn standard_folders() -> Vec<PathBuf> {
 pub fn vst2_folders() -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
     if !cfg!(windows) {
-        return out;
+        // Elsewhere: the Windows folders Wine can reach.
+        return crate::wine::vst2_folders();
     }
     let env = |k: &str, d: &str| {
         std::env::var_os(k)
@@ -275,6 +276,9 @@ fn vst3_folders() -> Vec<PathBuf> {
             out.push(PathBuf::from("/run/host/usr/lib/vst3"));
             out.push(PathBuf::from("/run/host/usr/local/lib/vst3"));
         }
+        // Windows plug-ins through Wine: the prefix's and any mounted
+        // Windows drive's VST3 folders.
+        out.extend(crate::wine::vst3_folders());
     }
     out
 }
@@ -295,7 +299,7 @@ pub fn find_bundles(dir: &Path) -> Vec<PathBuf> {
                 .is_some_and(|x| x.eq_ignore_ascii_case("vst3"));
             if is_vst3
                 || crate::clap::is_clap_path(&p)
-                || (cfg!(windows) && crate::vst2::is_vst2_dll(&p))
+                || ((cfg!(windows) || crate::wine::available()) && crate::vst2::is_vst2_dll(&p))
             {
                 out.push(p);
             } else if p.is_dir() && depth > 0 {
@@ -544,12 +548,18 @@ fn drain<R: Read + Send + 'static>(
 
 /// Scans one bundle in a scan process (`exe --plugin-scan <bundle>`).
 pub fn scan_bundle(exe: &Path, bundle: &Path, timeout: Duration, stop: &AtomicBool) -> ScanResult {
-    let mut cmd = Command::new(exe);
-    cmd.arg("--plugin-scan")
-        .arg(bundle)
-        .arg("--parent")
-        .arg(std::process::id().to_string())
-        .stdin(Stdio::null())
+    let mut cmd = crate::wine::command(exe);
+    cmd.arg("--plugin-scan");
+    if crate::wine::is_wine_host(exe) {
+        // Under Wine: the path as Wine sees it, and no Linux process id
+        // (a scan ends on its own, or is ended at its time limit).
+        cmd.arg(crate::wine::windows_path(bundle));
+    } else {
+        cmd.arg(bundle)
+            .arg("--parent")
+            .arg(std::process::id().to_string());
+    }
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     #[cfg(windows)]

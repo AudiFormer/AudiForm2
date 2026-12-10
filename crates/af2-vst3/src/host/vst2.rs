@@ -563,7 +563,7 @@ fn entry(path: &Path) -> Result<vst2::MainFn, String> {
 
 #[cfg(not(windows))]
 fn entry(_path: &Path) -> Result<vst2::MainFn, String> {
-    Err("VST 2 plug-ins are hosted on Windows for now.".into())
+    Err(crate::wine::NEEDS_WINE.into())
 }
 
 // ---- The two halves --------------------------------------------------------

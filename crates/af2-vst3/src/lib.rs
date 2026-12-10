@@ -25,6 +25,7 @@ pub mod protocol;
 pub mod registry;
 pub mod stable;
 pub mod vst2;
+pub mod wine;
 
 pub use live::{build_instrument, build_live, manager, Manager, PIPELINE_DEFAULT};
 pub use registry::{Found, Registry};
