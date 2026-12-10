@@ -79,18 +79,21 @@ jobs:
           cargo install cargo-xwin --locked
           sudo apt-get install -y clang lld llvm
           cargo xwin build --profile dist --target x86_64-pc-windows-msvc -p af2-vst3 --bin af2-plughost
-      # For the Flatpak job.
+          cp target/x86_64-pc-windows-msvc/dist/af2-plughost.exe target/dist/
+      # For the Flatpak and AppImage jobs (the AppImage carries the host).
       - uses: actions/upload-artifact@v4
         with:
           name: audiform2-linux
-          path: target/dist/audiform2
+          path: |
+            target/dist/audiform2
+            target/dist/af2-plughost.exe
       - name: Package
         run: |
           V="${TAG#v}"
           D="AudiForm2-${V}-linux-x64"
           mkdir -p "$D"
           cp target/dist/audiform2 "$D/audiform2"
-          cp target/x86_64-pc-windows-msvc/dist/af2-plughost.exe "$D/af2-plughost.exe"
+          cp target/dist/af2-plughost.exe "$D/af2-plughost.exe"
           cp assets/icon/audiform2-256.png "$D/audiform2.png"
           cp LICENSE "$D/"
           cat > "$D/README.txt" <<'EOF'
@@ -158,7 +161,8 @@ jobs:
   appimage:
     # The same Linux program as an AppImage (one file people make
     # executable and run). Built from the 22.04 program, so it runs on
-    # distributions with glibc 2.35 or newer.
+    # distributions with glibc 2.35 or newer. It carries the Windows
+    # plug-in host (af2-plughost.exe) for Windows plug-ins through Wine.
     needs: linux
     runs-on: ubuntu-22.04
     steps:
@@ -182,7 +186,7 @@ jobs:
         env:
           # No FUSE on the runners: appimagetool unpacks itself instead.
           APPIMAGE_EXTRACT_AND_RUN: "1"
-        run: APPIMAGETOOL="$PWD/appimagetool" packaging/appimage/build-appimage.sh dist/audiform2 "${TAG#v}"
+        run: APPIMAGETOOL="$PWD/appimagetool" packaging/appimage/HOST_EXE="$PWD/dist/af2-plughost.exe" packaging/appimage/build-appimage.sh dist/audiform2 "${TAG#v}"
       - name: Attach to the release
         env:
           GH_TOKEN: ${{ github.token }}

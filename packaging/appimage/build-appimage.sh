@@ -8,6 +8,11 @@
 # Needs appimagetool on PATH (or APPIMAGETOOL=/path/to/appimagetool):
 # https://github.com/AppImage/appimagetool/releases
 #
+# The Windows plug-in host (af2-plughost.exe, run through Wine for Windows
+# plug-ins, docs/wine.md) goes in beside the program when it is found:
+# HOST_EXE=/path/to/af2-plughost.exe, else next to the program, else
+# target/x86_64-pc-windows-msvc/release (scripts/build-wine-host.sh).
+#
 # The program links only glibc and ALSA (libasound2), which every desktop
 # distribution has, so nothing else is bundled. An AppImage runs on
 # distributions with the glibc it was built against or newer: build it on
@@ -28,6 +33,15 @@ OUT="${OUT:-$PWD/AudiForm2-${V}-linux-x64.AppImage}"
     exit 1
 }
 chmod +x "$BIN" 2>/dev/null || true
+HOST="${HOST_EXE:-}"
+for h in "$(dirname "$BIN")/af2-plughost.exe" "$ROOT/target/x86_64-pc-windows-msvc/release/af2-plughost.exe"; do
+    [ -n "$HOST" ] || [ ! -f "$h" ] || HOST="$h"
+done
+if [ -n "$HOST" ]; then
+    echo "Windows plug-in host: $HOST"
+else
+    echo "No af2-plughost.exe: this AppImage will not run Windows plug-ins (scripts/build-wine-host.sh)" >&2
+fi
 command -v "$TOOL" >/dev/null || {
     echo "appimagetool not found: install it (paru -S appimagetool-bin) or set APPIMAGETOOL=/path/to/appimagetool" >&2
     exit 1
@@ -37,6 +51,8 @@ APPDIR="$(mktemp -d)/AudiForm2.AppDir"
 trap 'rm -rf "$(dirname "$APPDIR")"' EXIT
 
 install -Dm755 "$BIN" "$APPDIR/usr/bin/audiform2"
+# Found by the app beside itself.
+[ -z "$HOST" ] || install -Dm755 "$HOST" "$APPDIR/usr/bin/af2-plughost.exe"
 install -Dm644 "$ROOT/packaging/flatpak/$ID.desktop" "$APPDIR/usr/share/applications/$ID.desktop"
 install -Dm644 "$ROOT/packaging/flatpak/$ID.metainfo.xml" "$APPDIR/usr/share/metainfo/$ID.appdata.xml"
 for s in 64 128 256; do

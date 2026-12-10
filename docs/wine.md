@@ -26,8 +26,8 @@ A plug-in that crashes, or crashes Wine, takes down only its own host.
 1. Install Wine from your distribution (`sudo dnf install wine` on Fedora,
    `sudo apt install wine` on Debian/Ubuntu). Only 64-bit plug-ins are
    used, so 32-bit Wine is not needed.
-2. Put `af2-plughost.exe` beside `audiform2`. The Linux release
-   tarball already has it. From source:
+2. Put `af2-plughost.exe` beside `audiform2`. The AppImage and the Linux release
+   tarball already have it. From source:
 
    ```bash
    scripts/build-wine-host.sh
