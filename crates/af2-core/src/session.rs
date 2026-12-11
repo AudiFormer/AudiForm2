@@ -495,6 +495,10 @@ pub struct Track {
     /// Stays heard while other tracks are soloed (a shared reverb bus).
     #[serde(default, skip_serializing_if = "is_default")]
     pub solo_safe: bool,
+    /// Buses: the tracks routed into it are kept together right under it,
+    /// in their track order (see [`Session::tidy_gathered`]).
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub gather: bool,
     /// How the track's controls write into its lanes while playing.
     #[serde(default, skip_serializing_if = "is_default")]
     pub automation: crate::automation::AutomationMode,
@@ -950,6 +954,7 @@ impl Session {
             prerender: false,
             polarity: false,
             solo_safe: false,
+            gather: false,
             automation: Default::default(),
             lanes: Vec::new(),
             show_lanes: false,

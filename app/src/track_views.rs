@@ -304,6 +304,14 @@ pub fn button_symbol(
             p.circle_stroke(m, s * 0.3, line);
             p.line_segment([at(-0.36, 0.36), at(0.36, -0.36)], line);
         }
+        "Gather" => {
+            // A bus with its tracks tucked under it: a stem and three
+            // branches.
+            p.line_segment([at(-0.5, -0.4), at(-0.5, 0.34)], line);
+            for y in [-0.34, 0.0, 0.34] {
+                p.line_segment([at(-0.5, y), at(0.55, y)], line);
+            }
+        }
         _ => return false,
     }
     true
@@ -1106,6 +1114,7 @@ pub fn header(ui: &mut egui::Ui, st: &mut State, ti: usize, rect: Rect) {
     let mut live = false;
     let mut structural = false;
     let mut clicked: Option<char> = None;
+    let mut gather_click = false;
     let mut moved: Vec<(LaneTarget, f64)> = Vec::new();
     let mods = ui.input(|i| i.modifiers);
     let kind = st.session.tracks[ti].kind;
@@ -1145,6 +1154,19 @@ pub fn header(ui: &mut egui::Ui, st: &mut State, ti: usize, rect: Rect) {
                     mono_button(ui, st, ti, &th);
                 }
                 let tr = &st.session.tracks[ti];
+                // Buses: Gather keeps what is routed in right under it.
+                if kind == TrackKind::Bus
+                    && letter(
+                        ui,
+                        tr.gather,
+                        "Gather",
+                        th.accent,
+                        mark("Gather: keep the tracks routed into this bus together right under it, in their track order"),
+                        &th,
+                    )
+                {
+                    gather_click = true;
+                }
                 if kind != TrackKind::Bus
                     && letter(
                         ui,
@@ -1334,6 +1356,12 @@ pub fn header(ui: &mut egui::Ui, st: &mut State, ti: usize, rect: Rect) {
         for (target, value) in moved {
             st.auto_moved(ti, target, value);
         }
+    }
+    if gather_click {
+        let before = st.session.clone();
+        let t = &mut st.session.tracks[ti];
+        t.gather = !t.gather;
+        st.commit_session("Gather Routed Tracks", before);
     }
     match clicked {
         Some('S') => st.click_solo(ti, mods),

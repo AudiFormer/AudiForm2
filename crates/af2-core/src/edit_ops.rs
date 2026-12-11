@@ -76,6 +76,74 @@ impl Session {
         empty.len()
     }
 
+    /// The gathering bus track `id` sits under: the bus its output goes to,
+    /// when that bus has Gather on.
+    pub fn gathered_by(&self, id: TrackId) -> Option<TrackId> {
+        let out = self.tracks.iter().find(|t| t.id == id)?.output?;
+        self.tracks
+            .iter()
+            .find(|b| b.id == out && b.kind == TrackKind::Bus && b.gather)
+            .map(|b| b.id)
+    }
+
+    /// How many gathering buses track `id` sits under (0: none), for the
+    /// header's indent.
+    pub fn gather_depth(&self, id: TrackId) -> usize {
+        let mut depth = 0;
+        let mut cur = id;
+        while let Some(b) = self.gathered_by(cur) {
+            depth += 1;
+            cur = b;
+            if depth > self.tracks.len() {
+                break;
+            }
+        }
+        depth
+    }
+
+    /// Puts the tracks routed into each bus with Gather on right under
+    /// that bus, keeping their order among themselves (a gathered bus
+    /// brings its own group with it). True when anything moved.
+    pub fn tidy_gathered(&mut self) -> bool {
+        if !self.tracks.iter().any(|t| t.gather && t.kind == TrackKind::Bus) {
+            return false;
+        }
+        let ids: Vec<TrackId> = self.tracks.iter().map(|t| t.id).collect();
+        let parent: Vec<Option<TrackId>> = ids.iter().map(|&id| self.gathered_by(id)).collect();
+        let mut order: Vec<TrackId> = Vec::with_capacity(ids.len());
+        fn place(id: TrackId, ids: &[TrackId], parent: &[Option<TrackId>], order: &mut Vec<TrackId>) {
+            if order.contains(&id) {
+                return;
+            }
+            order.push(id);
+            for (k, &m) in ids.iter().enumerate() {
+                if parent[k] == Some(id) {
+                    place(m, ids, parent, order);
+                }
+            }
+        }
+        for (k, &id) in ids.iter().enumerate() {
+            if parent[k].is_none() {
+                place(id, &ids, &parent, &mut order);
+            }
+        }
+        // Anything left (cannot happen while routing has no loops).
+        for &id in &ids {
+            if !order.contains(&id) {
+                order.push(id);
+            }
+        }
+        if order == ids {
+            return false;
+        }
+        let mut old = std::mem::take(&mut self.tracks);
+        for id in order {
+            let i = old.iter().position(|t| t.id == id).unwrap();
+            self.tracks.push(old.remove(i));
+        }
+        true
+    }
+
     /// Moves a track to position `to` (0 is the top).
     pub fn move_track(&mut self, id: TrackId, to: usize) {
         if let Some(i) = self.track_index(id) {
@@ -394,6 +462,47 @@ mod tests {
             ext_id: None,
         });
         (s, id)
+    }
+
+    #[test]
+    fn a_gathering_bus_keeps_its_tracks_under_it_in_order() {
+        let mut s = Session::new("t", 48_000, 0);
+        let a = s.add_track();
+        let drums = s.add_track_of(TrackKind::Bus);
+        let b = s.add_track();
+        let c = s.add_track();
+        let vox = s.add_track_of(TrackKind::Bus);
+        let d = s.add_track();
+        let order = |s: &Session| s.tracks.iter().map(|t| t.id).collect::<Vec<_>>();
+        for t in [c, a] {
+            s.track_mut(t).unwrap().output = Some(drums);
+        }
+        s.track_mut(d).unwrap().output = Some(vox);
+        // Off: nothing moves.
+        assert!(!s.tidy_gathered());
+        assert_eq!(order(&s), [a, drums, b, c, vox, d]);
+        s.track_mut(drums).unwrap().gather = true;
+        assert!(s.tidy_gathered());
+        // a and c under the bus, in their own order; the rest as they were.
+        assert_eq!(order(&s), [drums, a, c, b, vox, d]);
+        assert!(!s.tidy_gathered(), "already tidy");
+        assert_eq!(s.gather_depth(a), 1);
+        assert_eq!(s.gather_depth(b), 0);
+        assert_eq!(s.gathered_by(c), Some(drums));
+        // A gathered bus brings its own group: vox into drums, both on.
+        s.track_mut(vox).unwrap().gather = true;
+        s.track_mut(vox).unwrap().output = Some(drums);
+        assert!(s.tidy_gathered());
+        assert_eq!(order(&s), [drums, a, c, vox, d, b]);
+        assert_eq!(s.gather_depth(d), 2);
+        // Moving the bus moves the group; a member dragged away comes back.
+        s.move_track(drums, 5);
+        s.move_track(c, 0);
+        s.tidy_gathered();
+        assert_eq!(order(&s), [b, drums, c, a, vox, d]);
+        // Routed out again: it stays where it is, no longer gathered.
+        s.track_mut(a).unwrap().output = None;
+        assert_eq!(s.gathered_by(a), None);
     }
 
     #[test]

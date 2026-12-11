@@ -1481,6 +1481,66 @@ mod multi {
     }
 
     #[test]
+    fn a_gathering_bus_pulls_its_tracks_under_it_in_one_undo_step() {
+        let mut st = empty_session();
+        let a = st.add_track_kind(TrackKind::Audio);
+        let b = st.add_track_kind(TrackKind::Audio);
+        let c = st.add_track_kind(TrackKind::Audio);
+        let bus = st.add_track_kind(TrackKind::Bus);
+        let order = |st: &State| st.session.tracks.iter().map(|t| t.id).collect::<Vec<_>>();
+        // Route a and c in, then turn Gather on: they move under the bus.
+        for t in [a, c] {
+            let before = st.session.clone();
+            st.session.track_mut(t).unwrap().output = Some(bus);
+            st.commit_session("Output", before);
+        }
+        assert_eq!(order(&st), [a, b, c, bus]);
+        let before = st.session.clone();
+        st.session.track_mut(bus).unwrap().gather = true;
+        st.commit_session("Gather Routed Tracks", before);
+        assert_eq!(order(&st), [b, bus, a, c]);
+        // Routing b in later puts it with them, in track order.
+        let before = st.session.clone();
+        st.session.track_mut(b).unwrap().output = Some(bus);
+        st.commit_session("Output", before);
+        assert_eq!(order(&st), [bus, b, a, c]);
+        // One undo puts the order and the routing back together.
+        st.undo();
+        assert_eq!(order(&st), [b, bus, a, c]);
+        assert_eq!(st.session.tracks.iter().find(|t| t.id == b).unwrap().output, None);
+        st.undo();
+        assert_eq!(order(&st), [a, b, c, bus]);
+        assert!(!st.session.tracks.iter().find(|t| t.id == bus).unwrap().gather);
+    }
+
+    /// Writes a session with a gathering bus to `AF2_GATHER_DEMO` (a .af2
+    /// path), to look at in the app.
+    #[test]
+    #[ignore]
+    fn write_gather_demo() {
+        let Ok(path) = std::env::var("AF2_GATHER_DEMO") else { return };
+        let mut st = empty_session();
+        let names = ["Vocal", "Kick", "Bass", "Snare", "Guitar", "Hi-hat"];
+        let ids: Vec<_> = names
+            .iter()
+            .map(|n| {
+                let id = st.add_track_kind(TrackKind::Audio);
+                st.session.track_mut(id).unwrap().name = n.to_string();
+                id
+            })
+            .collect();
+        let bus = st.add_track_kind(TrackKind::Bus);
+        st.session.track_mut(bus).unwrap().name = "Drums".into();
+        for k in [1, 3, 5] {
+            st.session.track_mut(ids[k]).unwrap().output = Some(bus);
+        }
+        let before = st.session.clone();
+        st.session.track_mut(bus).unwrap().gather = true;
+        st.commit_session("Gather Routed Tracks", before);
+        st.save_session_to(std::path::PathBuf::from(path));
+    }
+
+    #[test]
     fn solo_mute_and_arm_clicks() {
         let mut st = empty_session();
         for _ in 0..3 {

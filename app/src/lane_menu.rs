@@ -557,7 +557,7 @@ fn track_items(ui: &mut egui::Ui, st: &mut State, ti: usize, below: bool) {
         }
     });
     ui.separator();
-    let toggles: [(&str, bool, Flag, &str); 4] = [
+    let toggles: [(&str, bool, Flag, &str); 5] = [
         (
             "Pre-render",
             t.prerender,
@@ -582,9 +582,18 @@ fn track_items(ui: &mut egui::Ui, st: &mut State, ti: usize, below: bool) {
             |t| &mut t.solo_safe,
             "Stay heard while other tracks are soloed (a shared reverb bus)",
         ),
+        (
+            "Gather Routed Tracks",
+            t.gather,
+            |t| &mut t.gather,
+            "Keep the tracks routed into this bus together right under it, in their track order",
+        ),
     ];
     for (label, on, field, tip) in toggles {
         if (label == "Invert Polarity" || label == "Pre-render") && t.kind == TrackKind::Bus {
+            continue;
+        }
+        if label == "Gather Routed Tracks" && t.kind != TrackKind::Bus {
             continue;
         }
         if ui

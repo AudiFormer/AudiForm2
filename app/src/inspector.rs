@@ -143,6 +143,12 @@ pub fn track_settings(ui: &mut egui::Ui, st: &mut State, ti: usize) {
             .checkbox(&mut t.solo_safe, tr("Solo safe"))
             .on_hover_text(tr("Stays heard while other tracks are soloed"))
             .changed();
+        if t.kind == TrackKind::Bus {
+            structural |= ui
+                .checkbox(&mut t.gather, tr("Gather routed tracks"))
+                .on_hover_text(tr("Keeps the tracks routed into this bus together right under it, in their track order"))
+                .changed();
+        }
     });
     egui::ComboBox::new("Automation", tr("Automation"))
         .selected_text(st.session.tracks[ti].automation.label())

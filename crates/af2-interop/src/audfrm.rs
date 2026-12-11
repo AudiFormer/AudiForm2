@@ -705,6 +705,7 @@ struct Strip {
     mono: bool,
     polarity: bool,
     solo_safe: bool,
+    gather: bool,
     mono_input: bool,
     automation: AutomationMode,
     show_lanes: bool,
@@ -721,6 +722,7 @@ fn strip_from(t: &Value) -> Strip {
         mono: flag("mono"),
         polarity: flag("polarity_inverted"),
         solo_safe: flag("af27_solo_safe"),
+        gather: flag("af27_gather"),
         mono_input: flag("af27_mono_input"),
         automation: t
             .get("automation_mode")
@@ -755,6 +757,9 @@ fn write_strip(o: &mut Map<String, Value>, now: &Strip, is_bus: bool) {
         ("af27_solo_safe", now.solo_safe, was.solo_safe),
         ("af27_mono_input", now.mono_input, was.mono_input),
     ];
+    if is_bus {
+        optional.push(("af27_gather", now.gather, was.gather));
+    }
     if !is_bus {
         optional.push(("polarity_inverted", now.polarity, was.polarity));
         optional.push(("show_automation", now.show_lanes, was.show_lanes));
@@ -1348,6 +1353,7 @@ fn import_value(v: Value, base_dir: &Path) -> Result<Imported, String> {
             tr.mono = sf.mono;
             tr.polarity = sf.polarity;
             tr.solo_safe = sf.solo_safe;
+            tr.gather = sf.gather && kind == TrackKind::Bus;
             tr.mono_input = sf.mono_input;
             tr.automation = sf.automation;
             tr.show_lanes = sf.show_lanes;
@@ -1881,6 +1887,7 @@ pub fn export(session: &mut Session, base: Option<&Value>) -> Value {
                 mono: t.mono,
                 polarity: t.polarity,
                 solo_safe: t.solo_safe,
+                gather: t.gather,
                 mono_input: t.mono_input,
                 automation: t.automation,
                 show_lanes: t.show_lanes,
@@ -3306,6 +3313,30 @@ mod tests {
             serde_json::to_string_pretty(&a).unwrap(),
             serde_json::to_string_pretty(&b).unwrap()
         );
+    }
+
+    #[test]
+    fn a_gathering_bus_keeps_its_flag_and_order() {
+        let imp = import(MIX, Path::new(".")).unwrap();
+        let base = imp.base.clone().unwrap();
+        let mut s = imp.session;
+        let group = s.tracks[3].id;
+        s.tracks[3].gather = true;
+        s.tracks[2].output = Some(group);
+        s.tidy_gathered();
+        let names = |s: &Session| s.tracks.iter().map(|t| t.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&s), ["Voice", "Reverb", "Group", "Keys"]);
+        let out = export(&mut s, Some(&base));
+        let bus = out["buses"].as_array().unwrap().iter().find(|b| b["name"] == "Group").unwrap();
+        assert_eq!(bus["af27_gather"], json!(true));
+        let back = import(&out.to_string(), Path::new(".")).unwrap().session;
+        assert_eq!(names(&back), ["Voice", "Reverb", "Group", "Keys"]);
+        assert!(back.tracks[2].gather);
+        // Off again: the key goes.
+        s.tracks[2].gather = false;
+        let out = export(&mut s, Some(&base));
+        let bus = out["buses"].as_array().unwrap().iter().find(|b| b["name"] == "Group").unwrap();
+        assert!(bus.get("af27_gather").is_none());
     }
 
     #[test]

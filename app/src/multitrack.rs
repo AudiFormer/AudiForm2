@@ -2913,8 +2913,30 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
         let lvl =
             st.track_levels.get(ti).map_or(0.0, |l| l.1) * af2_core::time::db_to_gain(tr.volume_db);
         crate::track_views::header_meter(&head_p, meter_r, lvl, &th);
+        // Gathered under a bus: a line in the bus's colour beside the
+        // colour tab for each bus it sits under, and the header indented.
+        let depth = st.session.gather_depth(tr.id).min(4);
+        let mut by = st.session.gathered_by(tr.id);
+        for k in (0..depth).rev() {
+            let Some(b) = by else { break };
+            let col = st.session.tracks.iter().find(|t| t.id == b).map_or(th.accent, |b| b.color);
+            let x = head.left() + 10.0 + k as f32 * 5.0;
+            head_p.line_segment(
+                [pos2(x, head.top()), pos2(x, head.bottom())],
+                Stroke::new(2.0_f32, c(col)),
+            );
+            by = st.session.gathered_by(b);
+        }
+        // A gathering bus: the same line starts at its bottom half.
+        if tr.kind == af2_core::TrackKind::Bus && tr.gather && st.session.tracks.iter().any(|t| t.output == Some(tr.id)) {
+            let x = head.left() + 10.0 + depth as f32 * 5.0;
+            head_p.line_segment(
+                [pos2(x, head.center().y), pos2(x, head.bottom())],
+                Stroke::new(2.0_f32, c(tr.color)),
+            );
+        }
         let inner = Rect::from_min_max(
-            pos2(head.left() + 12.0, head.top() + 4.0),
+            pos2(head.left() + 12.0 + depth as f32 * 5.0, head.top() + 4.0),
             pos2(head.right() - 15.0, head.bottom() - 4.0),
         );
         // Clipped to the header column, so a track scrolled up under the

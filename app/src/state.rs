@@ -1405,6 +1405,9 @@ impl State {
             self.session_history.push("Track Height", h);
         }
         self.session_history.push(label, before);
+        // Buses with Gather on keep what is routed to them under them,
+        // in the same undo step as the edit that moved or rerouted it.
+        self.session.tidy_gathered();
         self.session_dirty = true;
         self.session_version += 1;
     }
@@ -3025,6 +3028,7 @@ impl State {
         if !self.mixing.pass_open() {
             self.session_history.push(label, before);
         }
+        self.session.tidy_gathered();
         self.session_dirty = true;
     }
 
