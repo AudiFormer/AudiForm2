@@ -9,6 +9,7 @@
 // needed on one and not another.
 #![allow(clippy::missing_safety_doc, clippy::unnecessary_cast)]
 
+pub mod ara;
 pub mod clap;
 pub mod com;
 pub mod editor;

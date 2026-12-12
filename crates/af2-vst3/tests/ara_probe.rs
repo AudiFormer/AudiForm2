@@ -112,3 +112,85 @@ fn a_real_ara_plugin_gives_its_factory() {
         }
     }
 }
+
+/// Describes two clips to a real ARA plug-in, binds an instance and has
+/// it play one: its input is silence, so what comes out came through ARA.
+#[test]
+#[ignore]
+fn a_real_ara_plugin_plays_a_clip_from_its_document() {
+    use af2_vst3::host::ara::{Document, Factory, Samples};
+    use af2_vst3::host::plugin::Plugin;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let Some(b) = std::env::var_os("AF2_ARA_VST3") else {
+        return;
+    };
+    af2_vst3::host::init_com();
+    let module = Arc::new(Module::open(&PathBuf::from(b)).expect("opens"));
+    let factory = Factory::of(&module).expect("ARA factory");
+    println!("{} stores its documents as {}", factory.name(), factory.archive_id());
+    let mut doc = Document::new(factory, "Probe").expect("document");
+    doc.track(1, "Guide", 0);
+    doc.track(2, "Dub", 1);
+    let rate = 48_000.0;
+    let n = 96_000;
+    // Bursts of a sung-like tone; the dub comes 30 ms late.
+    let voice = |delay: usize| -> Vec<f32> {
+        (0..n)
+            .map(|i: usize| {
+                let t = i as f64 / rate;
+                let j = i.saturating_sub(delay) as f64 / rate;
+                let on = i >= delay && (j * 2.0).fract() < 0.6;
+                if on { (0.3 * (2.0 * std::f64::consts::PI * 220.0 * t).sin()) as f32 } else { 0.0 }
+            })
+            .collect()
+    };
+    let guide = voice(0);
+    let dub = voice(1440);
+    doc.source(1, "Guide", Arc::new(Samples { rate, channels: vec![guide.clone(), guide] }));
+    doc.source(2, "Dub", Arc::new(Samples { rate, channels: vec![dub.clone(), dub] }));
+    doc.clip(1, 1, 1, 0.0, 2.0, 0.0);
+    doc.clip(2, 2, 2, 0.0, 2.0, 0.0);
+
+    let cid = module.audio_classes()[0].cid;
+    let mut bound = None;
+    let (plugin, mut audio, _loaded) = Plugin::load_bound(
+        &module,
+        &cid,
+        rate,
+        None,
+        &[],
+        &|s| println!("  {s}"),
+        &mut |c| bound = doc.bind(c),
+    )
+    .expect("loads");
+    let bound = bound.expect("binds to the document");
+    bound.add_region(&doc, 2);
+    for _ in 0..100 {
+        doc.idle();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    println!("analysis {:?}", doc.host.progress.lock().unwrap());
+
+    let block = 512;
+    let silence = vec![0.0f32; block * 2];
+    let mut out = vec![0.0f32; block * 2];
+    let mut energy = 0.0f64;
+    let mut t = 0i64;
+    while (t as usize) < n {
+        audio.set_time(t);
+        audio.process(&silence, None, &[], &[], &mut out);
+        energy += out.iter().map(|&v| (v as f64) * (v as f64)).sum::<f64>();
+        t += block as i64;
+    }
+    let rms = (energy / (n * 2) as f64).sqrt();
+    println!("ARA playback RMS {rms:.4} (the dub alone is about 0.16)");
+    let archive = doc.store();
+    println!("archive: {:?} bytes", archive.as_ref().map(|a| a.len()));
+    bound.remove_region(&doc, 2);
+    drop(audio);
+    drop(plugin);
+    drop(doc);
+    assert!(rms > 0.01, "nothing played through ARA");
+}

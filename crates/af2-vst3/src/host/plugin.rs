@@ -124,7 +124,22 @@ impl Plugin {
         params: &[(u32, f64)],
         stage: Stage,
     ) -> Result<(Plugin, Audio, Loaded), String> {
-        unsafe { Self::load_inner(module, cid, rate, state, params, stage) }
+        unsafe { Self::load_inner(module, cid, rate, state, params, stage, None) }
+    }
+
+    /// As [`Plugin::load`], calling `bind` once the plug-in has started and
+    /// before it gets its settings, is switched on or shows a window: the
+    /// one moment ARA lets a host bind it to a document.
+    pub fn load_bound(
+        module: &Arc<Module>,
+        cid: &[u8; 16],
+        rate: f64,
+        state: Option<&[u8]>,
+        params: &[(u32, f64)],
+        stage: Stage,
+        bind: &mut dyn FnMut(&ComPtr<IComponent>),
+    ) -> Result<(Plugin, Audio, Loaded), String> {
+        unsafe { Self::load_inner(module, cid, rate, state, params, stage, Some(bind)) }
     }
 
     unsafe fn load_inner(
@@ -134,6 +149,7 @@ impl Plugin {
         state: Option<&[u8]>,
         params: &[(u32, f64)],
         stage: Stage,
+        bind: Option<&mut dyn FnMut(&ComPtr<IComponent>)>,
     ) -> Result<(Plugin, Audio, Loaded), String> {
         let name = module
             .audio_classes()
@@ -148,6 +164,10 @@ impl Plugin {
         stage("starting it");
         if component.initialize(host.as_ptr().cast()) != kResultOk {
             return Err("It refused to start.".into());
+        }
+        if let Some(bind) = bind {
+            stage("binding it to its ARA document");
+            bind(&component);
         }
         let processor = component
             .cast::<IAudioProcessor>()
@@ -698,6 +718,12 @@ impl Audio {
                 }
             }
         }
+    }
+
+    /// Moves the transport to `samples` from the session's start, for the
+    /// next block (an ARA plug-in plays its clips by this position).
+    pub fn set_time(&mut self, samples: i64) {
+        self.time = samples;
     }
 
     /// Runs `input` (interleaved stereo) through the plug-in into `out`
