@@ -341,6 +341,26 @@ impl State {
         self.live_all_tracks();
     }
 
+    /// The Master row's S: solos every track, or, when every track is
+    /// already soloed, unsolos them all.
+    pub fn click_master_solo(&mut self) {
+        if self.session.tracks.is_empty() {
+            return;
+        }
+        let on = !self.all_soloed();
+        let before = self.session.clone();
+        for t in &mut self.session.tracks {
+            t.solo = on;
+        }
+        self.commit_live("Solo", before);
+        self.live_all_tracks();
+    }
+
+    /// Every track is soloed (and there is at least one).
+    pub fn all_soloed(&self) -> bool {
+        !self.session.tracks.is_empty() && self.session.tracks.iter().all(|t| t.solo)
+    }
+
     /// A click on a track's M (Ctrl+Shift: every track).
     pub fn click_mute(&mut self, ti: usize, mods: Modifiers) {
         let Some(t) = self.session.tracks.get(ti) else {

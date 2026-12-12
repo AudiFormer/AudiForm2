@@ -532,6 +532,9 @@ pub struct State {
     pub new_session_ui: Option<crate::new_dialogs::NewSessionDraft>,
     /// The rack row last clicked: (rack, row).
     pub rack_row: Option<(u16, usize)>,
+    /// The last click was in the effects rack: Delete removes the effect
+    /// in its picked row.
+    pub rack_focus: bool,
     /// Each track's rack meters (from the mix the engine plays), and the
     /// levels shown (falling back slowly).
     pub rack_meters: Vec<std::sync::Arc<af2_engine::mix::RackMeter>>,
@@ -915,6 +918,7 @@ impl State {
             new_session_ui: None,
             af1_prompt: None,
             rack_row: None,
+            rack_focus: false,
             rack_meters: Vec::new(),
             clip_meters: HashMap::new(),
             clip_targets: Default::default(),

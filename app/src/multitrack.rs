@@ -1159,6 +1159,29 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
         .or(resp.hover_pos())
         .filter(|pp| lanes.contains(*pp) && st.tool != Tool::Razor)
         .and_then(|pp| crate::ruler::edge_at(st.session_sel, &v, lanes, pp.x));
+    // A plain left click anywhere in the lanes (on a clip, its line or
+    // title, a lane point, or empty space) clears the time selection,
+    // unless it was on one of the selection's edges or under a menu or
+    // window. Widgets on the clips take some clicks for themselves, so
+    // this is read from the pointer, not from the lanes' own response.
+    if st.session_sel.is_some() {
+        let click_at = ui.input(|i| {
+            (i.pointer.primary_released()
+                && i.pointer.could_any_button_be_click()
+                && !i.modifiers.shift
+                && !i.modifiers.command)
+                // (Where it was let go: a click has not moved far.)
+                .then(|| i.pointer.interact_pos())
+                .flatten()
+        });
+        if let Some(q) = click_at {
+            let ours = ui.ctx().layer_id_at(q).map_or(true, |l| l == ui.layer_id());
+            let edge = crate::ruler::edge_at(st.session_sel, &v, lanes, q.x);
+                if lanes.contains(q) && ui.clip_rect().contains(q) && ours && edge.is_none() {
+                st.session_sel = None;
+            }
+        }
+    }
 
     // Hit-test clips under a point: (track index, clip id, near left edge, near right edge).
     // Unfolded tracks' layer bands, as the frame began.
@@ -1549,6 +1572,8 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                     } else {
                         Vec::new()
                     };
+                    // A box drawn elsewhere leaves the time selection.
+                    st.session_sel = None;
                     Some(DragKind::Marquee {
                         t0: t,
                         y0: pp.y - lanes.top() + scroll,
@@ -1872,6 +1897,16 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
     if resp.drag_stopped() {
         drag.snap_line = None;
         drag.marquee = None;
+        // A click that moved a pixel or two (read as a drag) leaves no
+        // sliver of a selection behind: it clears like a click.
+        if matches!(drag.kind, Some(DragKind::Select { .. })) {
+            if let Some((a, b)) = st.session_sel {
+                let w = time_to_x(&v, lanes, b) - time_to_x(&v, lanes, a);
+                if w < 3.0 {
+                    st.session_sel = None;
+                }
+            }
+        }
         if let (Some(kind), Some(before)) = (drag.kind.take(), drag.before.take()) {
             if before != st.session && !matches!(kind, DragKind::Select { .. }) {
                 let label = match kind {
@@ -1923,6 +1958,9 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                     (_, Some((ti, id, _, _))) if lanes.contains(pp) => {
                         st.selected_clip = Some(id);
                         st.clip_sel.clear();
+                        // Clicking away from the time selection, on a
+                        // clip, clears it too.
+                        st.session_sel = None;
                         st.selected_track = Some(st.session.tracks[ti].id);
                         if !playing {
                             st.set_cursor(t);

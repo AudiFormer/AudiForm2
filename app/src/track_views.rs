@@ -116,10 +116,23 @@ pub fn dial_sized(
     let (rect, mut resp) =
         ui.allocate_exact_size(vec2(w, d.max(14.0) + 2.0), Sense::click_and_drag());
     let knob = Rect::from_center_size(pos2(rect.left() + d / 2.0, rect.center().y), vec2(d, d));
-    if resp.double_clicked() {
+    // Double-click the value beside the knob to type one in (Enter keeps
+    // it, Escape or clicking away leaves it); on the knob, the default.
+    let typing_id = resp.id.with("typed");
+    let mut typing = ui.ctx().data(|m| m.get_temp::<String>(typing_id));
+    let on_text = text
+        && resp
+            .interact_pointer_pos()
+            .is_some_and(|p| p.x > knob.right() + 1.0);
+    if resp.double_clicked() && on_text {
+        let t = fmt(*value);
+        typing = Some(t.trim_start_matches('+').to_string());
+        ui.ctx().data_mut(|m| m.insert_temp(typing_id, typing.clone().unwrap()));
+        ui.ctx().memory_mut(|m| m.request_focus(typing_id));
+    } else if resp.double_clicked() {
         *value = default;
         resp.mark_changed();
-    } else if resp.dragged() {
+    } else if resp.dragged() && typing.is_none() {
         let fine = ui.input(|i| i.modifiers.shift);
         let dv = resp.drag_delta();
         let px = dv.x - dv.y;
@@ -142,7 +155,7 @@ pub fn dial_sized(
     if resp.hovered() || resp.dragged() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
     }
-    let p = ui.painter();
+    let p = ui.painter().clone();
     let hot = resp.hovered() || resp.dragged();
     let ctr = knob.center();
     let rad = d * 0.42;
@@ -193,7 +206,31 @@ pub fn dial_sized(
             Stroke::new(2.0_f32, ca(th.accent, (40.0 * th.glow) as u8)),
         );
     }
-    if text {
+    if let Some(mut t) = typing {
+        let box_r = Rect::from_min_max(pos2(knob.right() + 2.0, rect.top()), rect.max);
+        let te = ui.put(
+            box_r,
+            egui::TextEdit::singleline(&mut t)
+                .id(typing_id)
+                .font(FontId::proportional(11.0))
+                .margin(vec2(2.0, 0.0)),
+        );
+        let (enter, escape) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+        if te.lost_focus() || escape {
+            ui.ctx().data_mut(|m| m.remove::<String>(typing_id));
+            if enter && !escape {
+                if let Some(v) = typed_value(&t) {
+                    let v = v.clamp(lo, hi);
+                    if v != *value {
+                        *value = v;
+                        resp.mark_changed();
+                    }
+                }
+            }
+        } else {
+            ui.ctx().data_mut(|m| m.insert_temp(typing_id, t));
+        }
+    } else if text {
         p.galley(
             pos2(knob.right() + 4.0, rect.center().y - galley.size().y / 2.0),
             galley,
@@ -201,6 +238,28 @@ pub fn dial_sized(
         );
     }
     resp
+}
+
+/// A value typed into a dial: a number, with "dB" and the like ignored;
+/// "L 30" / "30L" is -30 and "R 30" is 30 (pan), "C" is 0, and "-inf"
+/// the bottom of the range.
+pub fn typed_value(t: &str) -> Option<f32> {
+    let t = t.trim().to_ascii_lowercase();
+    if t == "c" || t == "centre" || t == "center" {
+        return Some(0.0);
+    }
+    if t.starts_with("-inf") {
+        return Some(f32::NEG_INFINITY);
+    }
+    let left = t.starts_with('l') || t.ends_with('l');
+    let right = t.starts_with('r') || t.ends_with('r');
+    let num: String = t
+        .chars()
+        .filter(|ch| ch.is_ascii_digit() || matches!(ch, '.' | '-' | '+' | ','))
+        .map(|ch| if ch == ',' { '.' } else { ch })
+        .collect();
+    let v: f32 = num.parse().ok()?;
+    Some(if left { -v.abs() } else if right { v.abs() } else { v })
 }
 
 /// `text` cut to fit `max_w` points in `font`, ending in "…" when cut.
@@ -1040,11 +1099,11 @@ impl HeaderFit {
 }
 
 fn tr_volume_tip() -> String {
-    tr("Volume (dB). Double-click for 0 dB.").to_string()
+    tr("Volume (dB). Double-click the knob for 0 dB, or the number to type one.").to_string()
 }
 
 fn tr_pan_tip() -> String {
-    tr("Pan. Double-click for centre.").to_string()
+    tr("Pan. Double-click the knob for centre, or the number to type one (L30, R30, C).").to_string()
 }
 
 /// A pan of -100..100 as the header shows it.
@@ -2240,35 +2299,78 @@ fn key_rows(ui: &mut egui::Ui, st: &mut State, ti: usize, th: &Theme) -> bool {
 }
 
 /// The track's rack in the header: the rack power, then the slots.
+/// An effect carried from one track header's FX list to another's.
+#[derive(Clone, Copy)]
+struct HeaderFx {
+    track: af2_core::TrackId,
+    slot: usize,
+}
+
+/// The FX view of a track header: the track's effects as its Track
+/// Effects rack lists them (same row numbers and names). Click the power
+/// to bypass, double-click a name to open it, drag a name onto another
+/// track's header to copy the effect there.
 fn rack_rows(ui: &mut egui::Ui, st: &mut State, ti: usize, h: f32, th: &Theme) {
     let target = ti as u16;
+    let me = st.session.tracks[ti].id;
     let before = crate::state::Before::take(ui, st);
-    let n = st.session.tracks[ti].chain.len();
+    let area = ui.available_rect_before_wrap();
+    let list = st.session.tracks[ti].chain.clone();
+    let filled: Vec<(usize, usize)> = crate::rack::rows(&list)
+        .iter()
+        .enumerate()
+        .filter_map(|(r, i)| i.map(|i| (r, i)))
+        .collect();
+    let n = filled.len();
     let room = (((h - 30.0) / 19.0).floor() as usize).max(1);
     let mut toggle = None;
     let mut open = None;
     let mut add = None;
     ui.spacing_mut().item_spacing.y = 1.0;
-    for i in 0..n.min(room) {
-        let s = st.session.tracks[ti].chain[i].clone();
+    for &(row, i) in filled.iter().take(room) {
+        let s = &list[i];
         ui.horizontal(|ui| {
             let (pr, resp) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::click());
             crate::rack::power_icon(ui.painter(), pr, !s.bypass, resp.hovered(), th);
-            if resp.clicked() {
+            if resp.on_hover_text(tr("On or bypassed")).clicked() {
                 toggle = Some(i);
             }
             let r = ui.add(
                 egui::Label::new(
-                    RichText::new(format!("{} {}", i + 1, crate::fx::name(&s.effect)))
+                    RichText::new(format!("{} {}", row + 1, crate::rack::slot_name(s)))
                         .size(11.0)
                         .color(if s.bypass { c(th.text_dim) } else { c(th.text) }),
                 )
-                .sense(Sense::click())
+                .sense(Sense::click_and_drag())
                 .truncate(),
             );
-            if r.on_hover_text(tr("Open")).clicked() {
+            if r.drag_started() {
+                egui::DragAndDrop::set_payload(ui.ctx(), HeaderFx { track: me, slot: i });
+            }
+            if r.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                if let Some(q) = ui.input(|inp| inp.pointer.interact_pos()) {
+                    let layer = egui::LayerId::new(egui::Order::Tooltip, ui.id().with("header-fx-carry"));
+                    let pp = ui.ctx().layer_painter(layer);
+                    let name = crate::rack::slot_name(s);
+                    let g = Rect::from_min_size(q + vec2(8.0, -10.0), vec2(140.0, 20.0));
+                    pp.rect_filled(g, 3.0, ca(th.panel, 230));
+                    pp.rect_stroke(g, 3.0, Stroke::new(1.0_f32, c(th.accent)));
+                    pp.text(
+                        g.left_center() + vec2(6.0, 0.0),
+                        Align2::LEFT_CENTER,
+                        name,
+                        FontId::proportional(11.5),
+                        c(th.text),
+                    );
+                }
+            }
+            if r.double_clicked() {
                 open = Some(i);
             }
+            r.on_hover_text(tr(
+                "Double-click to open it. Drag onto another track's header to copy it there.",
+            ));
         });
     }
     if n > room {
@@ -2289,6 +2391,19 @@ fn rack_rows(ui: &mut egui::Ui, st: &mut State, ti: usize, h: f32, th: &Theme) {
             },
         );
     }
+    // An effect dragged from another track's header lands here as a copy.
+    let drop = ui.interact(area, ui.id().with(("header-fx-drop", me)), Sense::hover());
+    if let Some(p) = drop.dnd_hover_payload::<HeaderFx>() {
+        if p.track != me {
+            ui.painter().rect_stroke(area.shrink(1.0), 2.0, Stroke::new(1.5_f32, c(th.accent)));
+        }
+    }
+    let mut copied = None;
+    if let Some(p) = drop.dnd_release_payload::<HeaderFx>() {
+        if p.track != me {
+            copied = Some(*p);
+        }
+    }
     if let Some(i) = toggle {
         let s = &mut st.session.tracks[ti].chain[i];
         s.bypass = !s.bypass;
@@ -2304,6 +2419,27 @@ fn rack_rows(ui: &mut egui::Ui, st: &mut State, ti: usize, h: f32, th: &Theme) {
         crate::rack::open_window(st, target, at);
         st.commit_session("Add effect", before.get(st));
     }
+    if let Some(p) = copied {
+        // A plug-in's settings as they are now, not as last saved.
+        crate::plugins::capture_all(st);
+        let slot = st
+            .session
+            .tracks
+            .iter()
+            .find(|t| t.id == p.track)
+            .and_then(|t| t.chain.get(p.slot))
+            .cloned();
+        if let Some(mut slot) = slot {
+            if st.session.tracks[ti].chain.len() >= af2_core::session::CHAIN_SLOTS {
+                st.toast(tr("That track's rack is full"));
+            } else {
+                let b = st.session.clone();
+                slot.position = None;
+                st.session.tracks[ti].chain.push(slot);
+                st.commit_session("Copy effect", b);
+            }
+        }
+    }
 }
 
 // ------------------------------------------------------------ master row
@@ -2313,6 +2449,7 @@ pub fn master_header(ui: &mut egui::Ui, st: &mut State, rect: Rect) {
     let th = st.theme.clone();
     let before = crate::state::Before::take(ui, st);
     let mut changed = false;
+    let mut solo_all = false;
     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(rect), |ui| {
         ui.spacing_mut().item_spacing = vec2(4.0, 3.0);
         ui.horizontal(|ui| {
@@ -2390,6 +2527,16 @@ pub fn master_header(ui: &mut egui::Ui, st: &mut State, rect: Rect) {
                 st.session.master_invert = !inv;
                 changed = true;
             }
+            if letter(
+                ui,
+                st.all_soloed(),
+                "S",
+                th.solo_key(),
+                mark("Solo every track, or unsolo them all"),
+                &th,
+            ) {
+                solo_all = true;
+            }
         });
         ui.horizontal(|ui| {
             ui.label(RichText::new("←").color(c(th.text_dim)));
@@ -2402,6 +2549,9 @@ pub fn master_header(ui: &mut egui::Ui, st: &mut State, rect: Rect) {
             );
         });
     });
+    if solo_all {
+        st.click_master_solo();
+    }
     if changed {
         st.live_master();
         let down = ui.input(|i| i.pointer.any_down());

@@ -676,8 +676,14 @@ pub fn files(ui: &mut egui::Ui, st: &mut State) {
     let th = st.theme.clone();
     // A click here gives the panel the keys (Delete closes the picked
     // rows); a click anywhere else takes them back.
+    // Only presses on this panel itself count: inside its own area and
+    // on its own layer (not a window, menu or panel drawn over it).
+    let panel = ui.max_rect().intersect(ui.clip_rect());
+    let layer = ui.layer_id();
+    let ctx = ui.ctx().clone();
+    let ours = move |q: egui::Pos2| panel.contains(q) && ctx.layer_id_at(q).map_or(true, |l| l == layer);
     if let Some(q) = ui.input(|i| i.pointer.press_origin().filter(|_| i.pointer.any_pressed())) {
-        st.files_focus = ui.max_rect().contains(q) && ui.clip_rect().contains(q);
+        st.files_focus = ours(q);
     }
     ui.horizontal_wrapped(|ui| {
         if ui
@@ -915,7 +921,7 @@ pub fn files(ui: &mut egui::Ui, st: &mut State) {
                             let shown = ui.clip_rect();
                             let at = ui
                                 .input(|i| i.pointer.press_origin())
-                                .filter(|p| shown.contains(*p));
+                                .filter(|p| shown.contains(*p) && ours(*p));
                             let on_edge = at.is_some_and(|p| {
                                 rects.iter().any(|(_, rr)| {
                                     rr.contains(p)

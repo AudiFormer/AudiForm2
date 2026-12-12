@@ -1481,6 +1481,24 @@ mod multi {
     }
 
     #[test]
+    fn master_solo_solos_every_track_then_none() {
+        let mut st = empty_session();
+        st.add_track_kind(TrackKind::Audio);
+        st.add_track_kind(TrackKind::Audio);
+        st.add_track_kind(TrackKind::Bus);
+        st.session.tracks[0].solo = true;
+        assert!(!st.all_soloed());
+        st.click_master_solo();
+        assert!(st.session.tracks.iter().all(|t| t.solo));
+        assert!(st.all_soloed());
+        st.click_master_solo();
+        assert!(st.session.tracks.iter().all(|t| !t.solo));
+        // One undo step each.
+        st.undo();
+        assert!(st.all_soloed());
+    }
+
+    #[test]
     fn a_gathering_bus_pulls_its_tracks_under_it_in_one_undo_step() {
         let mut st = empty_session();
         let a = st.add_track_kind(TrackKind::Audio);

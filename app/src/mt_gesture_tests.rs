@@ -1132,3 +1132,196 @@ fn the_midi_mono_button_looks_like_the_audio_one_at_every_height() {
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].col, lit, "Mono Input lights the MIDI Mono");
 }
+
+/// Turning a track header's knobs and clicking its keys, with a long Files
+/// list beside it, never picks files in the list.
+#[test]
+fn header_knobs_and_keys_never_pick_files() {
+    let mut st = mt_state();
+    for k in 0..60 {
+        add_file(&mut st, &format!("stem {k}.wav"), 1);
+    }
+    let t = st.add_track_kind(af2_core::TrackKind::Audio);
+    st.session.tracks.retain(|x| x.id == t);
+    st.session.tracks[0].height = 120.0;
+    st.files_ui.set_picked([]);
+    let mut w = Win::new(true);
+    for _ in 0..3 {
+        w.frame(&mut st, vec![]);
+    }
+    let vol = w.find("+0").expect("the volume value shows");
+    // The knob is just left of its value.
+    let knob = vol - vec2(14.0, 0.0);
+    w.drag(&mut st, knob, knob - vec2(0.0, 40.0), 8);
+    assert!(st.session.tracks[0].volume_db > 0.0, "the knob turned");
+    assert!(st.files_ui.picked_items().is_empty(), "turning a knob picked files");
+    let m = w.find("M").expect("Mute key");
+    w.frame(&mut st, vec![Event::PointerMoved(m)]);
+    w.frame(&mut st, vec![press(m, true)]);
+    w.frame(&mut st, vec![press(m, false)]);
+    w.frame(&mut st, vec![]);
+    assert!(st.session.tracks[0].mute);
+    assert!(st.files_ui.picked_items().is_empty(), "clicking Mute picked files");
+}
+
+fn click(w: &mut Win, st: &mut State, at: Pos2) {
+    w.frame(st, vec![Event::PointerMoved(at)]);
+    w.frame(st, vec![press(at, true)]);
+    w.frame(st, vec![press(at, false)]);
+}
+
+/// Double-clicking the volume or pan number in a header types a value in.
+#[test]
+fn a_header_value_double_clicked_takes_a_typed_value() {
+    let mut st = mt_state();
+    let t = st.add_track_kind(af2_core::TrackKind::Audio);
+    st.session.tracks.retain(|x| x.id == t);
+    st.session.tracks[0].height = 120.0;
+    let mut w = Win::new(false);
+    for _ in 0..3 {
+        w.frame(&mut st, vec![]);
+    }
+    let vol = w.find("+0").expect("the volume value shows");
+    click(&mut w, &mut st, vol);
+    click(&mut w, &mut st, vol);
+    w.frame(&mut st, vec![]);
+    w.frame(
+        &mut st,
+        vec![
+            Event::Key {
+                key: egui::Key::A,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            },
+            Event::Text("-6.5 dB".into()),
+        ],
+    );
+    w.frame(
+        &mut st,
+        vec![Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }],
+    );
+    w.frame(&mut st, vec![]);
+    assert_eq!(st.session.tracks[0].volume_db, -6.5);
+    // The pan takes "L30".
+    let pan = w
+        .texts
+        .iter()
+        .filter(|x| x.0 == "0" && (x.1.center().y - vol.y).abs() < 4.0 && x.1.center().x > vol.x)
+        .map(|x| x.1.center())
+        .next()
+        .expect("the pan value shows");
+    // Long enough after the volume clicks that these are a fresh pair.
+    for _ in 0..40 {
+        w.frame(&mut st, vec![]);
+    }
+    click(&mut w, &mut st, pan);
+    click(&mut w, &mut st, pan);
+    w.frame(&mut st, vec![]);
+    w.frame(
+        &mut st,
+        vec![
+            Event::Key {
+                key: egui::Key::A,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            },
+            Event::Text("L30".into()),
+        ],
+    );
+    w.frame(
+        &mut st,
+        vec![Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }],
+    );
+    w.frame(&mut st, vec![]);
+    assert!((st.session.tracks[0].pan + 0.3).abs() < 1e-6, "pan {}", st.session.tracks[0].pan);
+    // Undo takes it back.
+    st.undo();
+    assert_eq!(st.session.tracks[0].pan, 0.0);
+}
+
+/// A click away from a time selection clears it, on a clip too, and a
+/// click that moved a pixel leaves no sliver behind.
+#[test]
+fn clicking_away_clears_the_time_selection() {
+    let (mut st, _) = lane_state(false);
+    let mut w = ready(&mut st);
+    let (left, width, top) = w.lanes(&st);
+    let x = |t: f32| left + width * t / 10.0;
+    // On the clip (2..6 s): a clip click clears the selection.
+    st.session_sel = Some((1.0, 8.0));
+    click(&mut w, &mut st, pos2(x(4.0), top + 70.0));
+    w.frame(&mut st, vec![]);
+    assert_eq!(st.session_sel, None, "a click on a clip");
+    // A wobbly click on empty space (Time Selection tool).
+    st.tool = crate::state::Tool::TimeSelect;
+    st.session_sel = Some((1.0, 8.0));
+    let at = pos2(x(8.5), top + 70.0);
+    w.drag(&mut st, at, at + vec2(1.5, 0.0), 2);
+    assert_eq!(st.session_sel, None, "a click that moved a pixel");
+}
+
+/// The header FX view lists a track's effects by their rack rows and
+/// names; a name dragged onto another track's header copies the effect.
+#[test]
+fn header_fx_rows_match_the_rack_and_drag_copy_to_another_track() {
+    let mut st = mt_state();
+    st.prefs.header_view = crate::track_views::HeaderView::Effects;
+    let a = st.add_track_kind(af2_core::TrackKind::Audio);
+    let b = st.add_track_kind(af2_core::TrackKind::Audio);
+    st.session.tracks.retain(|x| x.id == a || x.id == b);
+    for t in &mut st.session.tracks {
+        t.height = 120.0;
+    }
+    let mut slot = crate::rack::new_slot("compressor");
+    slot.position = Some(2);
+    st.session.tracks[0].chain.push(slot);
+    let name = crate::rack::slot_name(&st.session.tracks[0].chain[0]);
+    let mut w = Win::new(false);
+    for _ in 0..3 {
+        w.frame(&mut st, vec![]);
+    }
+    // Row 3, as the Track Effects rack numbers it.
+    let label = format!("3 {name}");
+    let from = w.find(&label).unwrap_or_else(|| panic!("{label} shows"));
+    let to = pos2(from.x, from.y + 120.0);
+    w.drag(&mut st, from, to, 10);
+    let copied: Vec<_> = st.session.tracks[1].chain.iter().map(|s| s.effect.clone()).collect();
+    assert_eq!(copied, ["compressor"]);
+    assert_eq!(st.session.tracks[0].chain.len(), 1, "the original stays");
+    st.undo();
+    assert!(st.session.tracks[1].chain.is_empty());
+}
+
+/// Delete after clicking an effect in the rack removes that effect.
+#[test]
+fn delete_removes_the_picked_rack_effect() {
+    let mut st = mt_state();
+    let a = st.add_track_kind(af2_core::TrackKind::Audio);
+    st.session.tracks.retain(|x| x.id == a);
+    st.session.tracks[0].chain.push(crate::rack::new_slot("compressor"));
+    st.session.tracks[0].chain.push(crate::rack::new_slot("compressor"));
+    st.rack_row = Some((0, 1));
+    assert!(crate::rack::delete_picked(&mut st));
+    assert_eq!(st.session.tracks[0].chain.len(), 1);
+    // An empty row: nothing to delete.
+    st.rack_row = Some((0, 5));
+    assert!(!crate::rack::delete_picked(&mut st));
+    st.undo();
+    assert_eq!(st.session.tracks[0].chain.len(), 2);
+}

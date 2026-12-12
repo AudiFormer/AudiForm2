@@ -175,12 +175,30 @@ pub fn open_window(st: &mut State, target: u16, slot: usize) {
 /// How far (points) a slot's name must be pulled before it lifts to move.
 const SLOT_DRAG_PX: f32 = 8.0;
 
-fn slot_name(s: &EffectSlot) -> String {
+pub fn slot_name(s: &EffectSlot) -> String {
     if af2_core::plugin::is_plugin(&s.effect) {
         crate::plugins::slot_name(s)
     } else {
         crate::fx::name(&s.effect)
     }
+}
+
+/// Removes the effect in the rack row last clicked (the Delete key after
+/// a click on it). False when that row holds none.
+pub fn delete_picked(st: &mut State) -> bool {
+    let Some((target, row)) = st.rack_row else {
+        return false;
+    };
+    let Some(i) = chain_ref(st, target).and_then(|c| rows(c)[row.min(CHAIN_SLOTS - 1)]) else {
+        return false;
+    };
+    let before = st.session.clone();
+    if let Some(c) = chain_of(st, target) {
+        c.remove(i);
+    }
+    remap_windows(st, target, i, None);
+    structural(st, target, "Remove effect", before);
+    true
 }
 
 /// Window indexes follow a slot that moved from `from` to `to`, and close
@@ -216,6 +234,16 @@ fn remap_windows(st: &mut State, target: u16, from: usize, to: Option<usize>) {
 /// The Effects tab.
 pub fn panel(ui: &mut egui::Ui, st: &mut State) {
     let th = st.theme.clone();
+    // A click here gives the rack the Delete key; a click anywhere else
+    // (or on a window over it) takes it back.
+    {
+        let area = ui.max_rect().intersect(ui.clip_rect());
+        let layer = ui.layer_id();
+        if let Some(q) = ui.input(|i| i.pointer.press_origin().filter(|_| i.pointer.any_pressed())) {
+            st.rack_focus =
+                area.contains(q) && ui.ctx().layer_id_at(q).map_or(true, |l| l == layer);
+        }
+    }
     if st.mode == Mode::Multitrack {
         ui.horizontal(|ui| {
             let w = ui.available_width();
