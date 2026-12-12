@@ -60,6 +60,11 @@ pub struct PluginData {
     /// the original"): no stand-in replaces it again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep_original: bool,
+    /// An ARA-capable plug-in on an audio track that the user switched to
+    /// ARA: it reads the track's clips and plays them itself. Off, it is a
+    /// plain effect on the track's sound.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub use_ara: bool,
     /// An ARA plug-in on a track: its maker's ARA document as the plug-in
     /// stored it (base64), what it did to the session's clips.
     #[serde(default, skip_serializing_if = "Option::is_none")]

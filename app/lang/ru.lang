@@ -2364,3 +2364,6 @@ also in Effects, to run live = также в «Эффектах», в реаль
 Voice Denoise is not installed. = Очистка голоса не установлена.
 Voice Denoise could not start. = Не удалось запустить очистку голоса.
 Voice Denoise stopped working. = Очистка голоса перестала работать.
+Use ARA = Использовать ARA
+The plug-in reads this track's clips itself and plays them in place of the track's sound (VocAlign captures at once, without playing). For VocAlign, put it on the guide's track too. = Плагин сам читает клипы этой дорожки и воспроизводит их вместо звука дорожки (VocAlign захватывает сразу, без воспроизведения). Для VocAlign поставьте его и на дорожку-образец.
+Stop Using ARA = Не использовать ARA

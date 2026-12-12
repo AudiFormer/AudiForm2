@@ -261,6 +261,9 @@ fn a_real_ara_plugin_plays_its_track_through_a_host_process() {
     }
     let p = Plug::load_ara(&conn, &bundle, &cid, rate as u32, None, vec![], Some(2)).expect("loads");
     assert!(p.info.ara, "bound to the document");
+    // Selecting a clip reaches the bound copy's editor view.
+    let r = conn.ara(&Request::AraSelect { path: path.clone(), clips: vec![2] }).expect("select");
+    assert!(matches!(r, af2_vst3::protocol::Message::Ok), "{r:?}");
 
     let block = 512;
     let noise: Vec<f32> = (0..block * 2).map(|i| if i % 2 == 0 { 0.8 } else { -0.8 }).collect();

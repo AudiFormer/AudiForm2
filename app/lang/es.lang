@@ -2364,3 +2364,6 @@ also in Effects, to run live = también en Efectos, en directo
 Voice Denoise is not installed. = Limpieza de voz no está instalada.
 Voice Denoise could not start. = Limpieza de voz no pudo iniciarse.
 Voice Denoise stopped working. = Limpieza de voz dejó de funcionar.
+Use ARA = Usar ARA
+The plug-in reads this track's clips itself and plays them in place of the track's sound (VocAlign captures at once, without playing). For VocAlign, put it on the guide's track too. = El plug-in lee él mismo los clips de esta pista y los reproduce en lugar del sonido de la pista (VocAlign captura al instante, sin reproducir). Para VocAlign, ponlo también en la pista guía.
+Stop Using ARA = Dejar de usar ARA

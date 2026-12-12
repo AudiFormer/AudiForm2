@@ -2,7 +2,8 @@
 // Copyright (c) The Audiform2 contributors.
 
 //! ARA plug-ins on tracks (VocAlign, Melodyne...): an ARA plug-in in an
-//! audio track's effects plays that track's clips itself, edited, and can
+//! audio track's effects, switched to ARA ("Use ARA" in its slot's menu),
+//! plays that track's clips itself, edited, and can
 //! see every other audio track's clips (a guide, say). This describes the
 //! session to the plug-ins' documents (see `af2_vst3::ara`), and keeps
 //! each document with the session when it is saved.
@@ -31,7 +32,7 @@ fn slots(st: &State) -> Vec<Slot<'_>> {
             let Some(found) = af2_vst3::cid_of(&s.effect).and_then(|c| manager().find(c)) else {
                 continue;
             };
-            if found.info.ara {
+            if found.info.ara && s.plugin_data().use_ara {
                 out.push(Slot {
                     slot: s,
                     bundle: found.bundle.clone(),
@@ -50,6 +51,32 @@ pub fn sync(st: &mut State) {
     let found = slots(st);
     if found.is_empty() && !af2_vst3::ara::active() {
         return;
+    }
+    // The selected clips, for capturing (VocAlign takes what is selected).
+    let mut sel: Vec<u64> = if st.clip_sel.is_empty() {
+        st.selected_clip.into_iter().collect()
+    } else {
+        st.clip_sel.clone()
+    };
+    sel.sort_unstable();
+    let bundles: Vec<PathBuf> = {
+        let mut b: Vec<PathBuf> = found.iter().map(|s| s.bundle.clone()).collect();
+        b.dedup();
+        b
+    };
+    let changed_sel = SEL.with(|l| {
+        let mut l = l.borrow_mut();
+        let new = (sel.clone(), bundles.clone());
+        let c = *l != new;
+        *l = new;
+        c
+    });
+    if changed_sel {
+        std::thread::spawn(move || {
+            for b in bundles {
+                af2_vst3::ara::select(&b, sel.clone());
+            }
+        });
     }
     let keys: HashMap<String, u64> = found
         .iter()
@@ -111,6 +138,7 @@ pub fn sync(st: &mut State) {
 
 thread_local! {
     static LAST: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    static SEL: std::cell::RefCell<(Vec<u64>, Vec<PathBuf>)> = const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
 }
 
 /// Every audio track and clip, as the documents hold them.
@@ -210,9 +238,20 @@ mod tests {
         st.place_doc(guide, t2, 3.0);
         let k2 = st.session.tracks.iter().position(|t| t.id == t2).unwrap();
         st.session.tracks[k2].clips[1].muted = true;
+        let ara_slot = || {
+            let mut s = crate::plugins::new_slot(&format!("vst3:{CID}"));
+            let mut d = s.plugin_data();
+            d.use_ara = true;
+            s.set_plugin_data(&d);
+            s
+        };
+        // Not switched to ARA: a plain effect.
         st.session.tracks[k2].chain.push(crate::plugins::new_slot(&format!("vst3:{CID}")));
+        assert!(slots(&st).is_empty(), "ARA is off until it is chosen");
+        st.session.tracks[k2].chain.clear();
+        st.session.tracks[k2].chain.push(ara_slot());
         let kb = st.session.tracks.iter().position(|t| t.id == bus).unwrap();
-        st.session.tracks[kb].chain.push(crate::plugins::new_slot(&format!("vst3:{CID}")));
+        st.session.tracks[kb].chain.push(ara_slot());
 
         let found = slots(&st);
         assert_eq!(found.len(), 1, "only the audio track's slot is ARA's");

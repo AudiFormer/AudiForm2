@@ -2364,3 +2364,6 @@ also in Effects, to run live = エフェクトでもライブで使えます
 Voice Denoise is not installed. = ボイスデノイズがインストールされていません。
 Voice Denoise could not start. = ボイスデノイズを開始できませんでした。
 Voice Denoise stopped working. = ボイスデノイズが動作を停止しました。
+Use ARA = ARA を使用
+The plug-in reads this track's clips itself and plays them in place of the track's sound (VocAlign captures at once, without playing). For VocAlign, put it on the guide's track too. = プラグインがこのトラックのクリップを自ら読み込み、トラックの音の代わりに再生します（VocAlign は再生せずにすぐキャプチャします）。VocAlign はガイドのトラックにも挿してください。
+Stop Using ARA = ARA の使用を停止

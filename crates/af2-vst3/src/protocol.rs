@@ -295,6 +295,12 @@ pub enum Request {
     AraRestoreDone {
         path: String,
     },
+    /// ARA: the clips selected in the app, told to every bound copy's
+    /// editor view (VocAlign captures what is selected).
+    AraSelect {
+        path: String,
+        clips: Vec<u64>,
+    },
 }
 
 fn is_zero(v: &u64) -> bool {

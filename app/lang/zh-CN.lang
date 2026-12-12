@@ -2364,3 +2364,6 @@ also in Effects, to run live = 也可在效果中实时使用
 Voice Denoise is not installed. = 人声降噪未安装。
 Voice Denoise could not start. = 人声降噪无法启动。
 Voice Denoise stopped working. = 人声降噪已停止工作。
+Use ARA = 使用 ARA
+The plug-in reads this track's clips itself and plays them in place of the track's sound (VocAlign captures at once, without playing). For VocAlign, put it on the guide's track too. = 插件自行读取此轨道的片段，并代替轨道声音播放（VocAlign 无需播放即可立即捕获）。使用 VocAlign 时，也要将其放在引导轨道上。
+Stop Using ARA = 停止使用 ARA

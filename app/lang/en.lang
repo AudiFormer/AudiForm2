@@ -2349,3 +2349,6 @@ the theme's =
 🔍 Search =
 🔍 Search instruments =
 🗁 Open =
+Use ARA =
+The plug-in reads this track's clips itself and plays them in place of the track's sound (VocAlign captures at once, without playing). For VocAlign, put it on the guide's track too. =
+Stop Using ARA =

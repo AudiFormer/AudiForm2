@@ -543,6 +543,28 @@ impl Bound {
         }
     }
 
+    /// Tells the instance's editor view which clips are selected.
+    pub fn select(&self, doc: &Document, clips: &[u64]) {
+        let refs: Vec<ARAPlaybackRegionRef> =
+            clips.iter().filter_map(|c| doc.regions.get(c).map(|&(_, r)| r)).collect();
+        let sel = ARAViewSelection {
+            structSize: std::mem::size_of::<ARAViewSelection>(),
+            playbackRegionRefsCount: refs.len(),
+            playbackRegionRefs: refs.as_ptr(),
+            regionSequenceRefsCount: 0,
+            regionSequenceRefs: null(),
+            timeRange: null(),
+        };
+        unsafe {
+            let e = self.ext;
+            if let Some(i) = (e.editorViewInterface).as_ref().map(|p| read_unaligned(p)) {
+                if let Some(f) = i.notifySelection {
+                    f(e.editorViewRef, &sel);
+                }
+            }
+        }
+    }
+
     /// Takes `region` off this instance, before it is destroyed.
     pub fn remove_region(&self, doc: &Document, region: u64) {
         let Some(&(_, r)) = doc.regions.get(&region) else {

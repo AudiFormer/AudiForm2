@@ -224,12 +224,14 @@ struct AraDoc {
     /// Clip to its track.
     clips: HashMap<u64, u64>,
     bound: Vec<Binding>,
+    /// The clips selected in the app.
+    selected: Vec<u64>,
 }
 
 impl AraDoc {
     /// Gives each bound copy its track's clips, and takes back others.
     fn refresh(&mut self) {
-        let AraDoc { doc, clips, bound } = self;
+        let AraDoc { doc, clips, bound, .. } = self;
         for b in bound.iter_mut() {
             let want: HashSet<u64> = clips
                 .iter()
@@ -266,6 +268,7 @@ impl Ara {
                     doc,
                     clips: HashMap::new(),
                     bound: Vec::new(),
+                    selected: Vec::new(),
                 },
             );
         }
@@ -613,6 +616,9 @@ fn handle(
                                         regions: HashSet::new(),
                                     });
                                     d.refresh();
+                                    if let Some(b) = d.bound.last() {
+                                        b.bound.select(&d.doc, &d.selected);
+                                    }
                                 }
                             }
                             // The audio half first: the app may send audio as
@@ -708,6 +714,15 @@ fn handle(
             (Err(e), _) => err(&e),
             (_, None) => err("The saved document is damaged."),
         },
+        Request::AraSelect { path, clips } => {
+            if let Some(d) = ara.docs.get_mut(&PathBuf::from(path)) {
+                d.selected = clips;
+                for b in &d.bound {
+                    b.bound.select(&d.doc, &d.selected);
+                }
+            }
+            Message::Ok
+        }
         Request::AraRestoreDone { path } => {
             if let Some(d) = ara.docs.get_mut(&PathBuf::from(path)) {
                 d.doc.end_restore();

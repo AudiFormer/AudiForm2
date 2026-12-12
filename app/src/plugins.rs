@@ -748,6 +748,29 @@ pub fn slot_menu(ui: &mut egui::Ui, st: &mut State, target: u16, i: usize) {
     let Some(f) = found(&slot.effect) else {
         return;
     };
+    let audio_track = target < crate::rack::CLIP_BASE
+        && st
+            .session
+            .tracks
+            .get(target as usize)
+            .is_some_and(|t| t.kind == af2_core::TrackKind::Audio);
+    if f.info.ara && audio_track {
+        let mut on = slot.plugin_data().use_ara;
+        if ui
+            .checkbox(&mut on, tr("Use ARA"))
+            .on_hover_text(tr(
+                "The plug-in reads this track's clips itself and plays them in place of the track's sound (VocAlign captures at once, without playing). For VocAlign, put it on the guide's track too.",
+            ))
+            .clicked()
+        {
+            let before = st.session.clone();
+            edit_slot(st, target, i, |d| d.use_ara = on);
+            st.session_version += 1;
+            st.commit_session(if on { "Use ARA" } else { "Stop Using ARA" }, before);
+            ui.close_menu();
+        }
+        ui.separator();
+    }
     let mut load: Option<PathBuf> = None;
     ui.menu_button(tr("Presets"), |ui| {
         let list = preset_list(&f);

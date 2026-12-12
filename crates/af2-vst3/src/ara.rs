@@ -232,6 +232,22 @@ fn send_changes(conn: &Arc<Conn>, path: &str, m: &Model, s: &mut Sent, fresh: bo
     Ok(())
 }
 
+/// Tells `bundle`'s ARA plug-ins which clips are selected in the app.
+pub fn select(bundle: &Path, clips: Vec<u64>) {
+    let path = bundle.to_string_lossy().into_owned();
+    for i in manager().instances() {
+        if i.ara.is_some() && !i.offline && i.bundle() == bundle && i.running() {
+            if let Some(p) = i.plug() {
+                let _ = p.conn().ara(&Request::AraSelect {
+                    path: path.clone(),
+                    clips: clips.clone(),
+                });
+                return;
+            }
+        }
+    }
+}
+
 /// The document of `bundle`'s ARA plug-ins, as its plug-in stores it
 /// (base64), from the process playing it. None when none plays.
 pub fn archive(bundle: &Path) -> Option<String> {
