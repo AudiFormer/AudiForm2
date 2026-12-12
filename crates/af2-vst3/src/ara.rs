@@ -87,9 +87,10 @@ pub fn track_of(key: &str) -> Option<u64> {
 
 /// Describes the session: which slots (by key) are ARA plug-ins on which
 /// tracks, and what each bundle's document should hold. Running copies
-/// whose track changed start again (an ARA binding is for life); host
-/// processes are brought in step in the background.
-pub fn set(slots: HashMap<String, u64>, models: HashMap<PathBuf, Model>) {
+/// whose track changed are let go of (an ARA binding is for life): true
+/// when any was, and the chains must be built again to start them anew.
+/// Host processes are brought in step in the background.
+pub fn set(slots: HashMap<String, u64>, models: HashMap<PathBuf, Model>) -> bool {
     let changed: Vec<String> = {
         let mut st = state().lock().unwrap();
         let changed = manager()
@@ -102,10 +103,17 @@ pub fn set(slots: HashMap<String, u64>, models: HashMap<PathBuf, Model>) {
         st.models = models;
         changed
     };
+    let any = !changed.is_empty();
     for key in changed {
         manager().forget(&key);
     }
     std::thread::spawn(sync_all);
+    any
+}
+
+/// Whether anything is described at all (no ARA slots: nothing to do).
+pub fn active() -> bool {
+    !state().lock().unwrap().slots.is_empty()
 }
 
 /// Brings every host process running an ARA copy in step.

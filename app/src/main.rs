@@ -7,6 +7,7 @@
 mod i18n;
 mod af1_import;
 mod app_icon;
+mod ara_tracks;
 mod archive;
 mod voice_denoise;
 mod backlit;

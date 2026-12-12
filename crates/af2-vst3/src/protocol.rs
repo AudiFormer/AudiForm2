@@ -159,6 +159,10 @@ pub struct ClassInfo {
     /// CLAP one (see [`crate::clap`]); empty for VST3.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub format: String,
+    /// The bundle has an ARA side: on a track, it plays the track's clips
+    /// itself (VocAlign, Melodyne...).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ara: bool,
 }
 
 /// What a host reports once a plug-in is running.

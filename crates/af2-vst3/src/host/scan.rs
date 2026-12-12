@@ -46,6 +46,10 @@ pub fn scan(bundle: &Path) -> i32 {
         }
     };
     let classes = module.audio_classes();
+    let ara = module
+        .classes()
+        .iter()
+        .any(|c| c.category.as_bytes() == af2_ara::sys::kARAMainFactoryClass.to_bytes());
     let named: Vec<ClassInfo> = classes
         .iter()
         .map(|c| ClassInfo {
@@ -55,6 +59,7 @@ pub fn scan(bundle: &Path) -> i32 {
             version: c.version.clone(),
             sub_categories: c.sub_categories.clone(),
             instrument: named_instrument(&c.sub_categories),
+            ara,
             ..Default::default()
         })
         .collect();

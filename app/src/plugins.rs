@@ -849,6 +849,7 @@ pub fn tick(st: &mut State) {
     // sends a plug-in a value older than one it just reported (a knob
     // turned in its window would jump back).
     take_notices(st);
+    crate::ara_tracks::sync(st);
     let version = st.session_version;
     if UI.with(|u| u.borrow().synced_version) != version {
         UI.with(|u| u.borrow_mut().synced_version = version);
@@ -1089,6 +1090,7 @@ pub fn capture_all(st: &mut State) {
         }
     }
     crate::instruments::capture(st);
+    crate::ara_tracks::capture(st);
 }
 
 // ------------------------------------------------------------ windows

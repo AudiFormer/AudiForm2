@@ -338,6 +338,7 @@ impl Effect {
             sidechain: false,
             note: None,
             format: "VST2".into(),
+            ara: false,
         }
     }
 

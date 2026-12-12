@@ -114,6 +114,7 @@ pub fn found_lib(lib: &Lib) -> Found {
             sidechain: false,
             note: None,
             format: FORMAT.into(),
+            ara: false,
         },
     }
 }

@@ -19,7 +19,7 @@ use crate::protocol::{
 };
 
 /// Bumped when older scans must be redone.
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 /// Bundles scanned side by side.
 pub const SCAN_THREADS: usize = 4;
 /// One bundle's scan.

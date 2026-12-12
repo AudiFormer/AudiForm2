@@ -1075,6 +1075,16 @@ pub fn manager() -> &'static Manager {
     })
 }
 
+/// The key of a slot's live copy.
+pub fn slot_key(slot: &EffectSlot) -> String {
+    let d = slot.plugin_data();
+    if d.inst.is_empty() {
+        format!("{}#{}", slot.effect, slot.ext_id.as_deref().unwrap_or(""))
+    } else {
+        d.inst
+    }
+}
+
 /// Scope of shared processes: playback and offline renders never share.
 const LIVE: u32 = 0;
 const OFFLINE: u32 = 1;
@@ -1317,11 +1327,7 @@ impl Manager {
         let cid = crate::cid_of(&slot.effect)?;
         let found = self.find(cid)?;
         let d = slot.plugin_data();
-        let key = if d.inst.is_empty() {
-            format!("{}#{}", slot.effect, slot.ext_id.as_deref().unwrap_or(""))
-        } else {
-            d.inst.clone()
-        } + suffix;
+        let key = slot_key(slot) + suffix;
         let mut map = self.instances.lock().unwrap();
         let mut pooled = true;
         if let Some(i) = map.get(&key) {

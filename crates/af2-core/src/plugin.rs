@@ -60,6 +60,10 @@ pub struct PluginData {
     /// the original"): no stand-in replaces it again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep_original: bool,
+    /// An ARA plug-in on a track: its maker's ARA document as the plug-in
+    /// stored it (base64), what it did to the session's clips.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ara_doc: Option<String>,
 }
 
 /// The third-party plug-in a native stand-in replaced in a slot, kept as
