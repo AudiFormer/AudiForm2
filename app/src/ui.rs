@@ -790,6 +790,7 @@ impl App {
                 if st.mode == Mode::Multitrack {
                     if let Some(c) = st.selected_clip.take() {
                         crate::lane_menu::edit(st, "Ripple delete", |s| {
+                            crate::overlap::forget_crossfades(s, &[c]);
                             s.ripple_delete_clips(&[c]);
                             true
                         });

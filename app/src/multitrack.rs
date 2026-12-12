@@ -1242,11 +1242,17 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                 }
             }
             let fi = fade_handle(cr, time_to_x(&v, lanes, c.start + c.fade_in));
-            if fi.expand(3.0).contains(pp) {
+            let fo = fade_handle(cr, time_to_x(&v, lanes, c.end() - c.fade_out));
+            let (on_in, on_out) = (fi.expand(3.0).contains(pp), fo.expand(3.0).contains(pp));
+            // Where the two handles meet (a fade across the whole clip),
+            // the one with length: an empty fade there has no room to grow.
+            if on_in && on_out {
+                return Some((ti, c.id, Handle::Fade(c.fade_in >= c.fade_out)));
+            }
+            if on_in {
                 return Some((ti, c.id, Handle::Fade(true)));
             }
-            let fo = fade_handle(cr, time_to_x(&v, lanes, c.end() - c.fade_out));
-            if fo.expand(3.0).contains(pp) {
+            if on_out {
                 return Some((ti, c.id, Handle::Fade(false)));
             }
             if gain_handle(cr).expand(2.0).contains(pp) {

@@ -8,6 +8,7 @@ pub mod automation;
 pub mod buffer;
 pub mod drums;
 mod edit_ops;
+pub use edit_ops::SHRUNK_TRACK_H;
 pub mod history;
 pub mod midi;
 pub mod midi_live;

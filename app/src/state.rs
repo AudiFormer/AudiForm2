@@ -1412,6 +1412,7 @@ impl State {
         // Buses with Gather on keep what is routed to them under them,
         // in the same undo step as the edit that moved or rerouted it.
         self.session.tidy_gathered();
+        self.session.fit_shrunk();
         self.session_dirty = true;
         self.session_version += 1;
     }
@@ -3000,6 +3001,7 @@ impl State {
         }
         if let Some(c) = self.selected_clip.take() {
             let before = self.session.clone();
+            crate::overlap::forget_crossfades(&mut self.session, &[c]);
             if self.session.remove_clip(c).is_some() {
                 self.commit_session("Delete clip", before);
             } else if let Some((ti, ci)) = self.session.find_midi(c) {
@@ -3033,6 +3035,7 @@ impl State {
             self.session_history.push(label, before);
         }
         self.session.tidy_gathered();
+        self.session.fit_shrunk();
         self.session_dirty = true;
     }
 

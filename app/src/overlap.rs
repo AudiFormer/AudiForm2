@@ -246,6 +246,25 @@ pub fn auto_crossfade_drag(s: &mut Session, before: &Session, id: ClipId) {
     s.tracks[ti].clips.insert(ci, m);
 }
 
+/// Clips `ids` are about to go: the crossfades they made with the clips
+/// left on their tracks go too (fades exactly as long as the overlap;
+/// fades set by hand stay), as when the clips are moved apart.
+pub fn forget_crossfades(s: &mut Session, ids: &[ClipId]) {
+    for &id in ids {
+        let Some((ti, ci)) = s.find_clip(id) else {
+            continue;
+        };
+        let clips = &mut s.tracks[ti].clips;
+        let mut m = clips.remove(ci);
+        let others: Vec<usize> = (0..clips.len()).filter(|&k| !ids.contains(&clips[k].id)).collect();
+        let prev = Some(span(&m));
+        for k in others {
+            auto_crossfade(&mut m, prev, false, std::slice::from_mut(&mut clips[k]));
+        }
+        clips.insert(ci, m);
+    }
+}
+
 /// The other half of a crossfade with clip `id`'s fade in (`fade_in`) or
 /// fade out: the clip on the same track whose opposite fade covers the
 /// same stretch of time.
@@ -635,6 +654,27 @@ mod tests {
         auto_crossfade(&mut m, Some(prev), true, &mut others);
         assert_eq!(others[0].fade_out, 0.0);
         assert_eq!(m.fade_in, 0.0);
+    }
+
+    #[test]
+    fn deleting_a_clip_takes_its_crossfade_off_the_one_left() {
+        let mut s = Session::new("t", 48_000, 0);
+        let t = s.add_track();
+        let mut a = clip(1, 0.0, 4.0);
+        let mut b = clip(2, 10.0, 4.0);
+        let prev = span(&b);
+        b.start = 1.0; // overlaps a by three seconds
+        auto_crossfade(&mut b, Some(prev), true, std::slice::from_mut(&mut a));
+        let mut c = clip(3, 20.0, 4.0);
+        c.fade_in = 0.5; // set by hand
+        s.track_mut(t).unwrap().clips = vec![a, b, c];
+        assert_eq!(s.tracks[0].clips[0].fade_out, 3.0);
+        forget_crossfades(&mut s, &[2]);
+        let left = &s.tracks[0].clips;
+        assert_eq!(left[0].fade_out, 0.0, "the crossfade goes with the clip");
+        assert_eq!(left[2].fade_in, 0.5, "a fade set by hand stays");
+        // Both halves at once: nothing left to fade against.
+        forget_crossfades(&mut s, &[1, 2]);
     }
 
     #[test]

@@ -706,6 +706,7 @@ struct Strip {
     polarity: bool,
     solo_safe: bool,
     gather: bool,
+    gather_shrink: bool,
     mono_input: bool,
     automation: AutomationMode,
     show_lanes: bool,
@@ -723,6 +724,7 @@ fn strip_from(t: &Value) -> Strip {
         polarity: flag("polarity_inverted"),
         solo_safe: flag("af27_solo_safe"),
         gather: flag("af27_gather"),
+        gather_shrink: flag("af27_gather_shrink"),
         mono_input: flag("af27_mono_input"),
         automation: t
             .get("automation_mode")
@@ -759,6 +761,7 @@ fn write_strip(o: &mut Map<String, Value>, now: &Strip, is_bus: bool) {
     ];
     if is_bus {
         optional.push(("af27_gather", now.gather, was.gather));
+        optional.push(("af27_gather_shrink", now.gather_shrink, was.gather_shrink));
     }
     if !is_bus {
         optional.push(("polarity_inverted", now.polarity, was.polarity));
@@ -1354,6 +1357,7 @@ fn import_value(v: Value, base_dir: &Path) -> Result<Imported, String> {
             tr.polarity = sf.polarity;
             tr.solo_safe = sf.solo_safe;
             tr.gather = sf.gather && kind == TrackKind::Bus;
+            tr.gather_shrink = sf.gather_shrink && kind == TrackKind::Bus;
             tr.mono_input = sf.mono_input;
             tr.automation = sf.automation;
             tr.show_lanes = sf.show_lanes;
@@ -1455,6 +1459,8 @@ fn import_value(v: Value, base_dir: &Path) -> Result<Imported, String> {
     if silent_fx > 0 {
         notices.push(format!("{silent_fx} effect(s) Audiform2 does not have stay in their chains, silent here, and are saved back unchanged."));
     }
+    // Tracks under a bus with Shrink on show shrunk.
+    out.fit_shrunk();
     Ok(Imported {
         session: out,
         notices,
@@ -1862,9 +1868,12 @@ pub fn export(session: &mut Session, base: Option<&Value>) -> Value {
         o.insert("id".into(), json!(t.ext_id.clone().unwrap()));
         o.insert("name".into(), json!(t.name));
         o.entry("channels").or_insert_with(|| json!("stereo"));
+        // A track shrunk under its bus keeps its own height in the file
+        // (shrunk again when opened here).
+        let height = t.unshrunk_height.unwrap_or(t.height);
         let had_height = o.get("height").and_then(Value::as_f64);
-        if had_height.map(|h| (h as f32).max(40.0)) != Some(t.height) {
-            o.insert("height".into(), json!(t.height.round() as u32));
+        if had_height.map(|h| (h as f32).max(40.0)) != Some(height) {
+            o.insert("height".into(), json!(height.round() as u32));
         }
         // The track's colour (it was read but never written: a session
         // from a .sesx or made here came back in the default colours). A
@@ -1888,6 +1897,7 @@ pub fn export(session: &mut Session, base: Option<&Value>) -> Value {
                 polarity: t.polarity,
                 solo_safe: t.solo_safe,
                 gather: t.gather,
+                gather_shrink: t.gather_shrink,
                 mono_input: t.mono_input,
                 automation: t.automation,
                 show_lanes: t.show_lanes,
@@ -3313,6 +3323,30 @@ mod tests {
             serde_json::to_string_pretty(&a).unwrap(),
             serde_json::to_string_pretty(&b).unwrap()
         );
+    }
+
+    #[test]
+    fn a_shrinking_bus_keeps_its_flag_and_its_tracks_own_heights() {
+        let imp = import(MIX, Path::new(".")).unwrap();
+        let base = imp.base.clone().unwrap();
+        let mut s = imp.session;
+        let group = s.tracks[3].id;
+        s.tracks[3].gather = true;
+        s.tracks[3].gather_shrink = true;
+        s.tracks[2].output = Some(group);
+        s.tracks[2].height = 130.0;
+        s.tidy_gathered();
+        s.fit_shrunk();
+        assert_eq!(s.tracks[3].height, af2_core::SHRUNK_TRACK_H);
+        let out = export(&mut s, Some(&base));
+        let bus = out["buses"].as_array().unwrap().iter().find(|b| b["name"] == "Group").unwrap();
+        assert_eq!(bus["af27_gather_shrink"], json!(true));
+        let keys = out["tracks"].as_array().unwrap().iter().find(|t| t["name"] == "Keys").unwrap();
+        assert_eq!(keys["height"], json!(130));
+        let back = import(&out.to_string(), Path::new(".")).unwrap().session;
+        assert!(back.tracks[2].gather_shrink);
+        assert_eq!(back.tracks[3].height, af2_core::SHRUNK_TRACK_H);
+        assert_eq!(back.tracks[3].unshrunk_height, Some(130.0));
     }
 
     #[test]

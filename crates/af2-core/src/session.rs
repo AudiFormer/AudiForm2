@@ -499,6 +499,14 @@ pub struct Track {
     /// in their track order (see [`Session::tidy_gathered`]).
     #[serde(default, skip_serializing_if = "is_default")]
     pub gather: bool,
+    /// Buses with Gather on: the gathered tracks shown at the smallest
+    /// height (see [`Session::fit_shrunk`]).
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub gather_shrink: bool,
+    /// A track shrunk under its bus: its height from before, given back
+    /// when the bus stops shrinking it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unshrunk_height: Option<f32>,
     /// How the track's controls write into its lanes while playing.
     #[serde(default, skip_serializing_if = "is_default")]
     pub automation: crate::automation::AutomationMode,
@@ -955,6 +963,8 @@ impl Session {
             polarity: false,
             solo_safe: false,
             gather: false,
+            gather_shrink: false,
+            unshrunk_height: None,
             automation: Default::default(),
             lanes: Vec::new(),
             show_lanes: false,

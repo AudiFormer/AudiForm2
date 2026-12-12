@@ -7,6 +7,9 @@
 
 use crate::session::{ClipId, Session, TrackId, TrackKind};
 
+/// The height a track shrunk under its bus takes (the smallest there is).
+pub const SHRUNK_TRACK_H: f32 = 40.0;
+
 impl Session {
     /// Removes a track. Whatever went to it (a bus) goes to the master
     /// instead, sends to it are dropped, and effects keyed from it go
@@ -142,6 +145,43 @@ impl Session {
             self.tracks.push(old.remove(i));
         }
         true
+    }
+
+    /// Tracks under a gathering bus with Shrink on (at any depth) take the
+    /// smallest height, keeping their own to come back to; tracks no longer
+    /// shrunk get theirs back. True when any height changed.
+    pub fn fit_shrunk(&mut self) -> bool {
+        let shrunk: Vec<bool> = self
+            .tracks
+            .iter()
+            .map(|t| {
+                let mut cur = t.id;
+                while let Some(b) = self.gathered_by(cur) {
+                    if self.tracks.iter().any(|x| x.id == b && x.gather_shrink) {
+                        return true;
+                    }
+                    cur = b;
+                }
+                false
+            })
+            .collect();
+        let mut changed = false;
+        for (t, s) in self.tracks.iter_mut().zip(shrunk) {
+            match (s, t.unshrunk_height) {
+                (true, None) => {
+                    t.unshrunk_height = Some(t.height);
+                    t.height = SHRUNK_TRACK_H;
+                    changed = true;
+                }
+                (false, Some(h)) => {
+                    t.height = h;
+                    t.unshrunk_height = None;
+                    changed = true;
+                }
+                _ => {}
+            }
+        }
+        changed
     }
 
     /// Moves a track to position `to` (0 is the top).
@@ -462,6 +502,40 @@ mod tests {
             ext_id: None,
         });
         (s, id)
+    }
+
+    #[test]
+    fn a_shrinking_bus_shrinks_its_gathered_tracks_and_gives_their_heights_back() {
+        let mut s = Session::new("t", 48_000, 0);
+        let bus = s.add_track_of(TrackKind::Bus);
+        let a = s.add_track();
+        let b = s.add_track();
+        let other = s.add_track();
+        for (t, h) in [(a, 150.0), (b, 90.0), (other, 120.0)] {
+            s.track_mut(t).unwrap().height = h;
+        }
+        s.track_mut(a).unwrap().output = Some(bus);
+        s.track_mut(b).unwrap().output = Some(bus);
+        let h = |s: &Session| s.tracks.iter().map(|t| t.height).collect::<Vec<_>>();
+        let base = h(&s);
+        // Shrink does nothing without Gather.
+        s.track_mut(bus).unwrap().gather_shrink = true;
+        assert!(!s.fit_shrunk());
+        s.track_mut(bus).unwrap().gather = true;
+        s.tidy_gathered();
+        assert!(s.fit_shrunk());
+        assert_eq!(h(&s)[1..], [super::SHRUNK_TRACK_H, super::SHRUNK_TRACK_H, 120.0]);
+        assert!(!s.fit_shrunk(), "already shrunk");
+        // A track routed away gets its height back.
+        s.track_mut(b).unwrap().output = None;
+        s.fit_shrunk();
+        assert_eq!(s.track_mut(b).unwrap().height, 90.0);
+        s.track_mut(b).unwrap().output = Some(bus);
+        s.fit_shrunk();
+        // Off: everyone's own height again.
+        s.track_mut(bus).unwrap().gather_shrink = false;
+        assert!(s.fit_shrunk());
+        assert_eq!(h(&s), base);
     }
 
     #[test]

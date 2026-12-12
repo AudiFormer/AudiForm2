@@ -426,6 +426,7 @@ fn clip_items(ui: &mut egui::Ui, st: &mut State, clip: ClipId) {
     }
     if ui.button(tr("Ripple Delete Clip")).clicked() {
         edit(st, "Ripple delete", |s| {
+            crate::overlap::forget_crossfades(s, &[clip]);
             s.ripple_delete_clips(&[clip]);
             true
         });
@@ -678,6 +679,7 @@ fn empty_items(ui: &mut egui::Ui, st: &mut State, at: MenuAt) {
         {
             if let Some(c) = st.selected_clip.take() {
                 edit(st, "Ripple delete", |s| {
+                    crate::overlap::forget_crossfades(s, &[c]);
                     s.ripple_delete_clips(&[c]);
                     true
                 });

@@ -236,6 +236,7 @@ pub fn delete_selected(st: &mut State, label: &str) -> bool {
         return false;
     }
     let before = st.session.clone();
+    crate::overlap::forget_crossfades(&mut st.session, &sel);
     remove(&mut st.session, &sel);
     if st.piano_clip.is_some_and(|p| sel.contains(&p)) {
         st.piano_clip = None;

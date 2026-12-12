@@ -1346,6 +1346,62 @@ fn shift_double_clicked_values_are_typed_into_together() {
     assert_eq!(v(&st), [0.0, 0.0, -2.0]);
 }
 
+/// Four tracks typed into together, then a click away somewhere: every
+/// one of them takes the typed value.
+#[test]
+fn a_click_away_sets_every_track_typed_into() {
+    for (name, away) in [
+        ("lane", vec2(700.0, 0.0)),
+        ("clip", vec2(450.0, 0.0)),
+        ("header gap", vec2(60.0, 40.0)),
+        ("toolbar", vec2(400.0, -1.0)),
+    ] {
+        let mut st = mt_state();
+        let doc = add_file(&mut st, "take.wav", 8);
+        let ids: Vec<_> = (0..4).map(|_| st.add_track_kind(af2_core::TrackKind::Audio)).collect();
+        st.session.tracks.retain(|x| ids.contains(&x.id));
+        for (k, t) in ids.iter().enumerate() {
+            st.place_doc(doc, *t, 2.0);
+            st.session.tracks[k].height = 120.0;
+        }
+        let mut w = Win::new(false);
+        for _ in 0..3 {
+            w.frame(&mut st, vec![]);
+        }
+        let mut vols: Vec<Pos2> = w.texts.iter().filter(|x| x.0 == "+0").map(|x| x.1.center()).collect();
+        vols.sort_by(|p, q| p.y.total_cmp(&q.y));
+        assert_eq!(vols.len(), 4, "four volume values");
+        let gap = |w: &mut Win, st: &mut State| {
+            for _ in 0..40 {
+                w.frame(st, vec![]);
+            }
+        };
+        click(&mut w, &mut st, vols[3]);
+        click(&mut w, &mut st, vols[3]);
+        // Shift-double-clicked one after another, quickly.
+        gap(&mut w, &mut st);
+        for v in &vols[..3] {
+            w.mods = egui::Modifiers::SHIFT;
+            click(&mut w, &mut st, *v);
+            click(&mut w, &mut st, *v);
+            w.mods = Default::default();
+        }
+        w.frame(&mut st, vec![]);
+        w.frame(&mut st, vec![Event::Text("-7.5".into())]);
+        w.frame(&mut st, vec![]);
+        let at = if away.y < 0.0 {
+            pos2(away.x, 20.0)
+        } else {
+            pos2(vols[1].x + away.x - 60.0 + 60.0 * (away.y > 0.0) as u8 as f32 * 0.0, vols[1].y + away.y)
+        };
+        gap(&mut w, &mut st);
+        click(&mut w, &mut st, at);
+        gap(&mut w, &mut st);
+        let v: Vec<f32> = st.session.tracks.iter().map(|t| t.volume_db).collect();
+        assert_eq!(v, [-7.5; 4], "clicked away on the {name}");
+    }
+}
+
 /// A click away from a time selection clears it, on a clip too, and a
 /// click that moved a pixel leaves no sliver behind.
 #[test]
@@ -1388,8 +1444,11 @@ fn header_fx_rows_match_the_rack_and_drag_copy_to_another_track() {
         w.frame(&mut st, vec![]);
     }
     // Row 3, as the Track Effects rack numbers it.
-    let label = format!("3 {name}");
-    let from = w.find(&label).unwrap_or_else(|| panic!("{label} shows"));
+    let from = w.find(&name).unwrap_or_else(|| panic!("{name} shows"));
+    assert!(
+        w.texts.iter().any(|x| x.0 == "3" && (x.1.center().y - from.y).abs() < 3.0 && x.1.center().x < from.x),
+        "numbered 3, in its own column"
+    );
     let to = pos2(from.x, from.y + 120.0);
     w.drag(&mut st, from, to, 10);
     let copied: Vec<_> = st.session.tracks[1].chain.iter().map(|s| s.effect.clone()).collect();

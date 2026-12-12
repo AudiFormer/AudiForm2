@@ -120,6 +120,9 @@ struct TypeGroup {
     text: String,
     /// All of it selected (as when typing starts): shown highlighted.
     selected: bool,
+    /// The last track added or taken out, and when: the second click of
+    /// a Shift-double-click does not take it out again.
+    last: Option<(TrackId, f64)>,
     /// The typed value, once entered, for [`apply_type_group`].
     done: Option<f32>,
 }
@@ -194,14 +197,23 @@ fn dial_in(
     let mut mirror: Option<(String, bool)> = None;
     if let (Some((kind, me)), Some(mut g)) = (group, open_group.clone()) {
         if g.kind == kind && g.owner != resp.id {
-            if resp.double_clicked() && shift {
+            // Each Shift-click counts on its own (egui's double-click
+            // count runs on across tracks clicked in quick succession, so
+            // a fast second pair would read as a triple-click): the first
+            // click joins, a second straight after is the same gesture.
+            let now = ui.input(|i| i.time);
+            let echo = g.last.is_some_and(|(t, at)| t == me && now - at < 0.5);
+            if resp.clicked() && shift {
                 joined = true;
-                if let Some(i) = g.tracks.iter().position(|t| *t == me) {
-                    g.tracks.remove(i);
-                } else {
-                    g.tracks.push(me);
+                if !echo {
+                    if let Some(i) = g.tracks.iter().position(|t| *t == me) {
+                        g.tracks.remove(i);
+                    } else {
+                        g.tracks.push(me);
+                    }
+                    g.last = Some((me, now));
+                    ui.ctx().data_mut(|m| m.insert_temp(type_group_id(), g.clone()));
                 }
-                ui.ctx().data_mut(|m| m.insert_temp(type_group_id(), g.clone()));
             }
             if g.tracks.contains(&me) {
                 mirror = Some((g.text.clone(), g.selected));
@@ -233,6 +245,7 @@ fn dial_in(
                 tracks: vec![me],
                 text: typing.clone().unwrap_or_default(),
                 selected: true,
+                last: None,
                 done: None,
             };
             ui.ctx().data_mut(|m| m.insert_temp(type_group_id(), g));
@@ -526,6 +539,15 @@ pub fn button_symbol(
             p.line_segment([at(-0.5, -0.4), at(-0.5, 0.34)], line);
             for y in [-0.34, 0.0, 0.34] {
                 p.line_segment([at(-0.5, y), at(0.55, y)], line);
+            }
+        }
+        "Shrink" => {
+            // Two arrows pressing in on a line: made shorter.
+            p.line_segment([at(-0.5, 0.0), at(0.5, 0.0)], line);
+            for d in [-1.0f32, 1.0] {
+                p.line_segment([at(0.0, 0.5 * d), at(0.0, 0.16 * d)], line);
+                p.line_segment([at(-0.2, 0.34 * d), at(0.0, 0.16 * d)], line);
+                p.line_segment([at(0.2, 0.34 * d), at(0.0, 0.16 * d)], line);
             }
         }
         _ => return false,
@@ -1332,6 +1354,7 @@ pub fn header(ui: &mut egui::Ui, st: &mut State, ti: usize, rect: Rect) {
     let mut structural = false;
     let mut clicked: Option<char> = None;
     let mut gather_click = false;
+    let mut shrink_click = false;
     let mut moved: Vec<(LaneTarget, f64)> = Vec::new();
     let mods = ui.input(|i| i.modifiers);
     let kind = st.session.tracks[ti].kind;
@@ -1383,6 +1406,21 @@ pub fn header(ui: &mut egui::Ui, st: &mut State, ti: usize, rect: Rect) {
                     )
                 {
                     gather_click = true;
+                }
+                // With Gather on: Shrink shows the gathered tracks at the
+                // smallest height (their own comes back when it is off).
+                if kind == TrackKind::Bus
+                    && tr.gather
+                    && letter(
+                        ui,
+                        tr.gather_shrink,
+                        "Shrink",
+                        th.accent,
+                        mark("Shrink the gathered tracks to the smallest height (click again for their own)"),
+                        &th,
+                    )
+                {
+                    shrink_click = true;
                 }
                 if kind != TrackKind::Bus
                     && letter(
@@ -1583,6 +1621,12 @@ pub fn header(ui: &mut egui::Ui, st: &mut State, ti: usize, rect: Rect) {
         let t = &mut st.session.tracks[ti];
         t.gather = !t.gather;
         st.commit_session("Gather Routed Tracks", before);
+    }
+    if shrink_click {
+        let before = st.session.clone();
+        let t = &mut st.session.tracks[ti];
+        t.gather_shrink = !t.gather_shrink;
+        st.commit_session("Shrink Gathered Tracks", before);
     }
     match clicked {
         Some('S') => st.click_solo(ti, mods),
@@ -2484,74 +2528,183 @@ fn rack_rows(ui: &mut egui::Ui, st: &mut State, ti: usize, h: f32, th: &Theme) {
         .filter_map(|(r, i)| i.map(|i| (r, i)))
         .collect();
     let n = filled.len();
-    let room = (((h - 30.0) / 19.0).floor() as usize).max(1);
+    // Rows as in the Effects rack: number, power, name and an open arrow,
+    // shaded every other row, in one frame.
+    let row_h = 18.0;
+    // Only whole rows: a header too short for one shows none.
+    let fit = ((ui.available_height().min(h) - 2.0) / row_h).floor().max(0.0) as usize;
+    if fit == 0 {
+        return;
+    }
+    // The last row says how many more there are when they do not all fit.
+    let room = if n > fit { fit - 1 } else { fit };
     let mut toggle = None;
     let mut open = None;
     let mut add = None;
-    ui.spacing_mut().item_spacing.y = 1.0;
-    for &(row, i) in filled.iter().take(room) {
-        let s = &list[i];
-        ui.horizontal(|ui| {
-            let (pr, resp) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::click());
-            crate::rack::power_icon(ui.painter(), pr, !s.bypass, resp.hovered(), th);
-            if resp.on_hover_text(tr("On or bypassed")).clicked() {
-                toggle = Some(i);
-            }
-            let r = ui.add(
-                egui::Label::new(
-                    RichText::new(format!("{} {}", row + 1, crate::rack::slot_name(s)))
-                        .size(11.0)
-                        .color(if s.bypass { c(th.text_dim) } else { c(th.text) }),
-                )
-                .sense(Sense::click_and_drag())
-                .truncate(),
-            );
-            if r.drag_started() {
-                egui::DragAndDrop::set_payload(ui.ctx(), HeaderFx { track: me, slot: i });
-            }
-            if r.dragged() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-                if let Some(q) = ui.input(|inp| inp.pointer.interact_pos()) {
-                    let layer = egui::LayerId::new(egui::Order::Tooltip, ui.id().with("header-fx-carry"));
-                    let pp = ui.ctx().layer_painter(layer);
-                    let name = crate::rack::slot_name(s);
-                    let g = Rect::from_min_size(q + vec2(8.0, -10.0), vec2(140.0, 20.0));
-                    pp.rect_filled(g, 3.0, ca(th.panel, 230));
-                    pp.rect_stroke(g, 3.0, Stroke::new(1.0_f32, c(th.accent)));
-                    pp.text(
-                        g.left_center() + vec2(6.0, 0.0),
-                        Align2::LEFT_CENTER,
-                        name,
-                        FontId::proportional(11.5),
-                        c(th.text),
-                    );
-                }
-            }
-            if r.double_clicked() {
-                open = Some(i);
-            }
-            r.on_hover_text(tr(
-                "Double-click to open it. Drag onto another track's header to copy it there.",
-            ));
-        });
-    }
-    if n > room {
-        ui.label(
-            RichText::new(format!("+{} more", n - room))
-                .size(10.0)
-                .color(c(th.text_dim)),
-        );
-    } else if n < af2_core::session::CHAIN_SLOTS {
-        ui.menu_button(
-            RichText::new(tr("+ Add effect"))
-                .size(10.5)
-                .color(c(th.text_dim)),
-            |ui| {
-                if let Some(id) = crate::rack::effect_picker(ui) {
-                    add = Some(id);
-                }
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let w = ui.available_width();
+    let shown = n.min(room);
+    let more = n > room;
+    let add_row = !more && n < af2_core::session::CHAIN_SLOTS && n < fit;
+    let rows_n = shown + (more || add_row) as usize;
+    let frame = Rect::from_min_size(area.min, vec2(w, row_h * rows_n as f32));
+    let line = |a: u8| Stroke::new(1.0_f32, ca(th.border, a));
+    let cells = |rect: Rect| {
+        let num = Rect::from_min_size(rect.min, vec2(18.0, row_h));
+        let pow = Rect::from_min_size(pos2(num.right(), rect.top()), vec2(20.0, row_h));
+        let arrow = Rect::from_min_max(pos2(rect.right() - 18.0, rect.top()), rect.max);
+        (num, pow, arrow)
+    };
+    let shade = |p: &egui::Painter, rect: Rect, k: usize| {
+        p.rect_filled(
+            rect,
+            Rounding::ZERO,
+            if k % 2 == 1 {
+                ca(th.panel_raised, 110)
+            } else {
+                ca(th.panel_raised, 55)
             },
         );
+        p.line_segment([rect.left_bottom(), rect.right_bottom()], line(90));
+        let (num, pow, arrow) = cells(rect);
+        for x in [num.right(), pow.right(), arrow.left()] {
+            p.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], line(120));
+        }
+    };
+    for (k, &(row, i)) in filled.iter().take(shown).enumerate() {
+        let s = &list[i];
+        let (rect, _) = ui.allocate_exact_size(vec2(w, row_h), Sense::hover());
+        let p = ui.painter_at(rect);
+        shade(&p, rect, k);
+        let (num, pow, arrow) = cells(rect);
+        p.text(
+            num.center(),
+            Align2::CENTER_CENTER,
+            format!("{}", row + 1),
+            FontId::proportional(10.5),
+            c(th.text_dim),
+        );
+        let resp = ui.interact(pow, ui.id().with(("header-fx-pow", me, i)), Sense::click());
+        crate::rack::power_icon(&p, pow.shrink(2.0), !s.bypass, resp.hovered(), th);
+        if resp.on_hover_text(tr("On or bypassed")).clicked() {
+            toggle = Some(i);
+        }
+        let name_r = Rect::from_min_max(
+            pos2(pow.right() + 5.0, rect.top()),
+            pos2(arrow.left() - 3.0, rect.bottom()),
+        );
+        let r = ui.interact(name_r, ui.id().with(("header-fx-name", me, i)), Sense::click_and_drag());
+        let name = crate::rack::slot_name(s);
+        let font = FontId::proportional(11.5);
+        let short = elide(ui, &name, &font, name_r.width());
+        p.text(
+            name_r.left_center(),
+            Align2::LEFT_CENTER,
+            short,
+            font,
+            if s.bypass { c(th.text_dim) } else { c(th.text) },
+        );
+        let a = ui.interact(arrow, ui.id().with(("header-fx-open", me, i)), Sense::click());
+        p.text(
+            arrow.center(),
+            Align2::CENTER_CENTER,
+            "▶",
+            FontId::proportional(9.0),
+            if a.hovered() { c(th.accent) } else { c(th.text) },
+        );
+        if a.on_hover_text(tr("Open")).clicked() {
+            open = Some(i);
+        }
+        if r.drag_started() {
+            egui::DragAndDrop::set_payload(ui.ctx(), HeaderFx { track: me, slot: i });
+        }
+        if r.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            if let Some(q) = ui.input(|inp| inp.pointer.interact_pos()) {
+                let layer = egui::LayerId::new(egui::Order::Tooltip, ui.id().with("header-fx-carry"));
+                let pp = ui.ctx().layer_painter(layer);
+                let g = Rect::from_min_size(q + vec2(8.0, -10.0), vec2(140.0, 20.0));
+                pp.rect_filled(g, 3.0, ca(th.panel, 230));
+                pp.rect_stroke(g, 3.0, Stroke::new(1.0_f32, c(th.accent)));
+                pp.text(
+                    g.left_center() + vec2(6.0, 0.0),
+                    Align2::LEFT_CENTER,
+                    name.clone(),
+                    FontId::proportional(11.5),
+                    c(th.text),
+                );
+            }
+        }
+        if r.double_clicked() {
+            open = Some(i);
+        }
+        r.on_hover_text(tr(
+            "Double-click to open it. Drag onto another track's header to copy it there.",
+        ));
+    }
+    if more || add_row {
+        // The last row: how many more there are, or an empty slot that adds
+        // an effect, as in the rack.
+        let (rect, resp) = ui.allocate_exact_size(vec2(w, row_h), Sense::click());
+        let p = ui.painter_at(rect);
+        shade(&p, rect, shown);
+        let (num, pow, arrow) = cells(rect);
+        if more {
+            p.text(
+                pow.right_center() + vec2(5.0, 0.0),
+                Align2::LEFT_CENTER,
+                format!("+{} more", n - room),
+                FontId::proportional(10.5),
+                c(th.text_dim),
+            );
+        } else {
+            p.text(
+                num.center(),
+                Align2::CENTER_CENTER,
+                format!("{}", filled.last().map_or(0, |f| f.0 + 1) + 1),
+                FontId::proportional(10.5),
+                c(th.text_dim),
+            );
+            let dim = Theme {
+                accent: th.text_dim,
+                ..th.clone()
+            };
+            crate::rack::power_icon(&p, pow.shrink(3.0), false, false, &dim);
+            p.text(
+                pow.right_center() + vec2(5.0, 0.0),
+                Align2::LEFT_CENTER,
+                tr("+ Add effect"),
+                FontId::proportional(10.5),
+                if resp.hovered() { c(th.accent) } else { c(th.text_dim) },
+            );
+            p.text(
+                arrow.center(),
+                Align2::CENTER_CENTER,
+                "▶",
+                FontId::proportional(9.0),
+                c(th.text_dim),
+            );
+            let pop = ui.id().with(("header-fx-add", me));
+            if resp.clicked() {
+                ui.memory_mut(|m| m.toggle_popup(pop));
+            }
+            egui::popup_below_widget(
+                ui,
+                pop,
+                &resp,
+                egui::PopupCloseBehavior::CloseOnClickOutside,
+                |ui| {
+                    ui.set_min_width(180.0);
+                    if let Some(id) = crate::rack::effect_picker(ui) {
+                        add = Some(id);
+                        ui.memory_mut(|m| m.close_popup());
+                    }
+                },
+            );
+        }
+    }
+    if rows_n > 0 {
+        ui.painter().rect_stroke(frame, Rounding::ZERO, line(200));
     }
     // An effect dragged from another track's header lands here as a copy.
     let drop = ui.interact(area, ui.id().with(("header-fx-drop", me)), Sense::hover());
