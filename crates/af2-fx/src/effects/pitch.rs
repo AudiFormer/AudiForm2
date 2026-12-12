@@ -346,6 +346,13 @@ impl Processor for PitchShift {
     /// built at a factor of 1 passes the sound straight through with no
     /// latency, so shifting it needs a rebuild; one already shifting keeps
     /// its latency even when brought back to 1.
+    /// Built at no shift it passes the sound straight through, and an
+    /// automated shift could never start: ready to shift (with its
+    /// latency) from the first block instead.
+    fn automated(&mut self) {
+        self.active = true;
+    }
+
     fn update(&mut self, p: &Params) -> bool {
         let f = factor(p);
         if !self.active && (f - 1.0).abs() >= 1e-9 {

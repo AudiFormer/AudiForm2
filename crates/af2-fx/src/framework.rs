@@ -281,6 +281,12 @@ pub trait Processor: Send {
     /// on a speaker bed's other pairs (copy `k`), so effects that sweep
     /// or drift do not move in lockstep. Called once, after building.
     fn vary(&mut self, _k: usize) {}
+    /// Its values will be moved by automation while it plays, where no
+    /// rebuild can follow a [`Processor::update`] that asks for one: an
+    /// effect that runs leaner at some settings (no latency where it does
+    /// nothing) gets ready for any of them instead. Called once, after
+    /// building, before its latency is read.
+    fn automated(&mut self) {}
 }
 
 #[cfg(test)]

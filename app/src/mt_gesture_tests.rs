@@ -1402,6 +1402,45 @@ fn a_click_away_sets_every_track_typed_into() {
     }
 }
 
+/// The Razor cuts wherever it clicks a clip: its title bar, its body,
+/// low in the lane; a press that moves a little still cuts, and never
+/// moves the clip.
+#[test]
+fn the_razor_cuts_on_the_title_bar_too() {
+    for (name, dy, wobble) in [
+        ("title", 7.0, 0.0),
+        ("title, moved a little", 7.0, 6.0),
+        ("top edge", 3.0, 0.0),
+        ("body", 60.0, 0.0),
+        ("body, moved a little", 60.0, 6.0),
+        ("title, dragged", 7.0, 25.0),
+        ("body, dragged", 60.0, 25.0),
+    ] {
+        let (mut st, id) = lane_state(false);
+        st.tool = crate::state::Tool::Razor;
+        let mut w = ready(&mut st);
+        let (left, width, top) = w.lanes(&st);
+        // The clip runs 2..6 s of a 10 s view; cut at 4 s.
+        let x = left + width * 0.4;
+        let at = pos2(x, top + dy);
+        w.frame(&mut st, vec![Event::PointerMoved(at)]);
+        w.frame(&mut st, vec![press(at, true)]);
+        if wobble > 0.0 {
+            for k in 1..=3 {
+                w.frame(&mut st, vec![Event::PointerMoved(at + vec2(wobble * k as f32 / 3.0, 0.0))]);
+            }
+        }
+        let end = at + vec2(wobble, 0.0);
+        w.frame(&mut st, vec![press(end, false)]);
+        for _ in 0..3 {
+            w.frame(&mut st, vec![]);
+        }
+        let clips = &st.session.tracks[0].clips;
+        assert_eq!(clips.len(), 2, "cut on the {name}");
+        assert_eq!(clip_start(&st, id), 2.0, "not moved ({name})");
+    }
+}
+
 /// A click away from a time selection clears it, on a clip too, and a
 /// click that moved a pixel leaves no sliver behind.
 #[test]

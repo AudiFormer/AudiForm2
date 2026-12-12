@@ -52,7 +52,7 @@ use af2_core::automation::{Lane, LanePoint, LaneTarget, RackParam, SILENT_DB};
 use af2_core::session::{balance, fader_gain};
 use af2_core::time::db_to_gain;
 use af2_core::{AudioBuffer, Session, TrackKind};
-use af2_dsp::live::{build_chain, Chain, Delay};
+use af2_dsp::live::{build_chain_automated, Chain, Delay};
 use af2_dsp::wide::{build_wide_chain, WideChain};
 
 use crate::synth::{self, Synth};
@@ -150,6 +150,25 @@ fn chain_vals(slots: &[af2_core::EffectSlot]) -> Vec<Vec<f32>> {
     slots.iter().map(|s| s.values.clone()).collect()
 }
 
+/// The slots of `slots` that playing effect lanes in `lanes` move.
+fn automated_slots(slots: &[af2_core::EffectSlot], lanes: &[Lane]) -> Vec<usize> {
+    lanes
+        .iter()
+        .filter(|l| l.plays())
+        .filter_map(|l| match &l.target {
+            LaneTarget::Effect { slot, .. } => slots
+                .iter()
+                .position(|s| s.ext_id.as_deref() == Some(slot.as_str())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// [`build_chain_automated`] for `slots` and the lanes that play on them.
+fn build_chain_for(slots: &[af2_core::EffectSlot], lanes: &[Lane], rate: u32) -> Chain {
+    build_chain_automated(slots, rate, BLOCK, &automated_slots(slots, lanes))
+}
+
 impl ClipFx {
     /// The rack of `c` at `rate`, None when the clip has no effects.
     /// Allocates; on the UI thread.
@@ -158,7 +177,7 @@ impl ClipFx {
         if slots.is_empty() {
             return None;
         }
-        let mut chain = build_chain(slots, rate, BLOCK);
+        let mut chain = build_chain_for(slots, &c.props.lanes, rate);
         chain.set_rack(&c.props.rack);
         let plug = clip_plug_lanes(c);
         let lanes = c
@@ -1719,7 +1738,7 @@ pub fn build(
                 font,
                 plug,
                 chain: {
-                    let mut c = build_chain(&t.chain, rate, BLOCK);
+                    let mut c = build_chain_for(&t.chain, &t.lanes, rate);
                     c.set_rack(&t.rack);
                     c
                 },
@@ -1800,7 +1819,7 @@ pub fn build(
     } else {
         &session.master_chain
     };
-    let mut master_chain = build_chain(master_slots, rate, BLOCK);
+    let mut master_chain = build_chain_for(master_slots, &session.master_lanes, rate);
     let master_keys: Vec<Option<usize>> = master_slots
         .iter()
         .zip(&master_chain.slots)

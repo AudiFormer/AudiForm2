@@ -1568,6 +1568,16 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                         }
                     })
                 }
+                // A press that moved before letting go still cuts, where
+                // it went down (a click cuts on release, below); the clip
+                // stays put.
+                (Tool::Razor, Some((_, id, _, _))) => {
+                    let before = st.session.clone();
+                    if st.session.split_clip(id, t).is_some() {
+                        st.commit_session("Split", before);
+                    }
+                    None
+                }
                 (Tool::Razor, _) => None,
                 // The Move tool selects clips with a box; time is the
                 // Time Selection tool's.

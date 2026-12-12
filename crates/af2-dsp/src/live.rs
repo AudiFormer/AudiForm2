@@ -46,6 +46,10 @@ pub trait Live: Send {
     /// bed's other speaker pairs (copy `k`), so sweeps and tails do not
     /// move in lockstep. Called once, after building, off the audio thread.
     fn vary(&mut self, _k: usize) {}
+    /// Its values will be moved by automation while it plays (see
+    /// `af2_fx::Processor::automated`). Called once, before the chain
+    /// reads its latency.
+    fn automated(&mut self) {}
     /// This copy will run in an offline render (an export, Apply), not
     /// live: it may take its time on each block but must not leave any
     /// out. Effects that run in another process (VST3 plug-ins) start a
@@ -1067,10 +1071,25 @@ pub fn build_slot(s: &af2_core::EffectSlot, rate: u32) -> Option<Box<dyn Live>> 
 /// Builds a chain from stored slots (effect id, values, bypass). A slot
 /// whose effect cannot run live passes the sound through.
 pub fn build_chain(slots: &[af2_core::EffectSlot], rate: u32, max_block: usize) -> Chain {
+    build_chain_automated(slots, rate, max_block, &[])
+}
+
+/// [`build_chain`], the slots at `automated` (indices into `slots`)
+/// told their values will be moved by automation while it plays.
+pub fn build_chain_automated(
+    slots: &[af2_core::EffectSlot],
+    rate: u32,
+    max_block: usize,
+    automated: &[usize],
+) -> Chain {
     let built = slots
         .iter()
-        .map(|s| {
-            let p = build_slot(s, rate).unwrap_or_else(|| Box::new(Gain { g: 1.0 }));
+        .enumerate()
+        .map(|(i, s)| {
+            let mut p = build_slot(s, rate).unwrap_or_else(|| Box::new(Gain { g: 1.0 }));
+            if automated.contains(&i) {
+                p.automated();
+            }
             (p, s.bypass)
         })
         .collect();

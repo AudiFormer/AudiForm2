@@ -218,6 +218,10 @@ impl Live for FxLive {
     fn vary(&mut self, k: usize) {
         self.p.vary(k);
     }
+
+    fn automated(&mut self) {
+        self.p.automated();
+    }
 }
 
 fn factory(slot: &EffectSlot, rate: u32) -> Option<Box<dyn Live>> {
@@ -431,6 +435,33 @@ mod tests {
             }
         }
         assert!(count >= 25, "{count}");
+    }
+
+    #[test]
+    fn an_automated_pitch_shift_set_at_no_shift_still_follows_its_lane() {
+        register();
+        let id = af2_fx::effects::pitch::ID;
+        let mut s = slot(id);
+        s.values = vec![0.0, 0.0];
+        // Zero crossings a second of 440 Hz through it, after the shift
+        // moves to an octave up the way automation moves it.
+        let run = |automated: &[usize]| {
+            let mut c = af2_dsp::live::build_chain_automated(std::slice::from_ref(&s), 48_000, 512, automated);
+            c.set(0, &[12.0, 0.0]);
+            let tone: Vec<f32> = (0..96_000)
+                .map(|i| (std::f32::consts::TAU * 440.0 * i as f32 / 48_000.0).sin() * 0.5)
+                .collect();
+            let (mut l, mut r) = (tone.clone(), tone);
+            for (a, b) in l.chunks_mut(512).zip(r.chunks_mut(512)) {
+                c.process(a, b);
+            }
+            let tail = &l[48_000..];
+            tail.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count()
+        };
+        let plain = run(&[]);
+        let moved = run(&[0]);
+        assert!((430..=450).contains(&plain), "not built to shift: unchanged ({plain})");
+        assert!((860..=900).contains(&moved), "automated: an octave up ({moved})");
     }
 
     #[test]
