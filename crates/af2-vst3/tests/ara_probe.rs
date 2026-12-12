@@ -176,6 +176,15 @@ fn a_real_ara_plugin_plays_a_clip_from_its_document() {
     if std::env::var_os("AF2_ARA_ANALYZE").is_some() {
         doc.analyze(2);
     }
+    if std::env::var_os("AF2_ARA_SELECT").is_some() {
+        bound.select(&doc, &[2]);
+    }
+    let _window = if std::env::var_os("AF2_ARA_GUI").is_some() {
+        let c = plugin.controller.clone().expect("controller");
+        Some(af2_vst3::host::editor::Window::open(&c, "ARA probe", 0, false, plugin.edits.clone()).expect("window"))
+    } else {
+        None
+    };
     let wait = std::env::var("AF2_ARA_WAIT").ok().and_then(|v| v.parse().ok()).unwrap_or(100);
     for _ in 0..wait {
         doc.idle();

@@ -752,19 +752,19 @@ impl Document {
             channelArrangement: (&arrangement as *const u64).cast(),
         };
         lock(&self.host.sources).insert(id, samples);
-        let made = self.edit(|d| unsafe {
+        // Access is enabled within the same edit, so plug-ins that start
+        // analysing when an edit ends (Auto-Tune Pro) find it readable.
+        self.edit(|d| unsafe {
             if d.sources.contains_key(&id) {
-                return None;
+                return;
             }
-            dc!(d, createAudioSource, id as usize as ARAAudioSourceHostRef, &props)
+            if let Some(s) = dc!(d, createAudioSource, id as usize as ARAAudioSourceHostRef, &props)
                 .filter(|s| !s.is_null())
-        });
-        if let Some(s) = made {
-            self.sources.insert(id, s);
-            unsafe {
-                dc!(self, enableAudioSourceSamplesAccess, s, 1);
+            {
+                d.sources.insert(id, s);
+                dc!(d, enableAudioSourceSamplesAccess, s, 1);
             }
-        }
+        });
     }
 
     /// Places clip `id`, playing `duration` seconds of source `source`

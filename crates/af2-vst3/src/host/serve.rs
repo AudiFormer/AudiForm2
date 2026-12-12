@@ -247,6 +247,23 @@ impl AraDoc {
                 b.regions.insert(c);
             }
         }
+        self.tell_selection();
+    }
+
+    /// Tells each bound copy what is selected: the app's selected clips,
+    /// or with none selected its own track's clips (Auto-Tune Pro offers
+    /// tracking only for selected clips). Selected clips it does not hold
+    /// count as none.
+    fn tell_selection(&self) {
+        let picked: Vec<u64> = self.selected.iter().copied().filter(|c| self.doc.has_clip(*c)).collect();
+        for b in &self.bound {
+            let sel: Vec<u64> = if picked.is_empty() {
+                b.regions.iter().copied().collect()
+            } else {
+                picked.clone()
+            };
+            b.bound.select(&self.doc, &sel);
+        }
     }
 }
 
@@ -616,9 +633,6 @@ fn handle(
                                         regions: HashSet::new(),
                                     });
                                     d.refresh();
-                                    if let Some(b) = d.bound.last() {
-                                        b.bound.select(&d.doc, &d.selected);
-                                    }
                                 }
                             }
                             // The audio half first: the app may send audio as
@@ -717,9 +731,7 @@ fn handle(
         Request::AraSelect { path, clips } => {
             if let Some(d) = ara.docs.get_mut(&PathBuf::from(path)) {
                 d.selected = clips;
-                for b in &d.bound {
-                    b.bound.select(&d.doc, &d.selected);
-                }
+                d.tell_selection();
             }
             Message::Ok
         }
