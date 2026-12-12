@@ -2367,3 +2367,7 @@ Voice Denoise stopped working. = Limpeza de voz parou de funcionar.
 Use ARA = Usar ARA
 The plug-in reads this track's clips itself and plays them in place of the track's sound (VocAlign captures at once, without playing). It sees the clips of every track with it on (VocAlign: put it on the guide's track too). = O plug-in lê ele mesmo os clipes desta faixa e os toca no lugar do som da faixa (o VocAlign captura na hora, sem tocar). Para o VocAlign, coloque-o também na faixa guia.
 Stop Using ARA = Parar de usar ARA
+Fast Capture = Captura rápida
+Feeds this track's clips through the plug-in far faster than real time, at their places on the timeline, without playing. Arm the plug-in's capture first (a pitch tracker's Track in Graph mode). = Passa os clipes desta faixa pelo plug-in muito mais rápido que o tempo real, nas posições da linha do tempo, sem reproduzir. Arme antes a captura do plug-in (num corretor de afinação, Track no modo Graph).
+The plug-in isn't running. = O plug-in não está em execução.
+The track has no clips. = A faixa não tem clipes.

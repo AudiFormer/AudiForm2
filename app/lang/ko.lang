@@ -2367,3 +2367,7 @@ Voice Denoise stopped working. = 보이스 디노이즈가 작동을 멈췄습�
 Use ARA = ARA 사용
 The plug-in reads this track's clips itself and plays them in place of the track's sound (VocAlign captures at once, without playing). It sees the clips of every track with it on (VocAlign: put it on the guide's track too). = 플러그인이 이 트랙의 클립을 직접 읽어 트랙 소리 대신 재생합니다(VocAlign은 재생 없이 바로 캡처합니다). VocAlign은 가이드 트랙에도 넣으세요.
 Stop Using ARA = ARA 사용 중지
+Fast Capture = 빠른 캡처
+Feeds this track's clips through the plug-in far faster than real time, at their places on the timeline, without playing. Arm the plug-in's capture first (a pitch tracker's Track in Graph mode). = 이 트랙의 클립을 재생하지 않고 타임라인의 제자리에서 실시간보다 훨씬 빠르게 플러그인에 통과시킵니다. 먼저 플러그인의 캡처를 켜 두세요(피치 보정기라면 Graph 모드의 Track).
+The plug-in isn't running. = 플러그인이 실행 중이 아닙니다.
+The track has no clips. = 트랙에 클립이 없습니다.

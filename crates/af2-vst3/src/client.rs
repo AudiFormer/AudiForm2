@@ -417,6 +417,28 @@ impl Plug {
         self.conn.request(self.id, req, REQUEST_TIMEOUT)
     }
 
+    /// Feeds `samples` (interleaved stereo) of a fast capture through the
+    /// plug-in, from timeline frame `start`, in pieces; `last` ends the take.
+    pub fn capture(&self, start: u64, samples: &[f32], last: bool) -> Result<(), String> {
+        let mut bytes = Vec::new();
+        let total = samples.len() / 2;
+        let mut at = 0;
+        loop {
+            let end = (at + SAMPLES_PIECE).min(total);
+            let piece = CaptureIn {
+                start: start + at as u64,
+                last: last && end >= total,
+                samples: samples[at * 2..end * 2].to_vec(),
+            };
+            encode_capture(&mut bytes, &piece);
+            self.conn.write(CAPTURE, self.id, &bytes)?;
+            at = end;
+            if at >= total {
+                return Ok(());
+            }
+        }
+    }
+
     pub fn tell(&self, req: &Request) {
         self.conn.tell(self.id, req)
     }

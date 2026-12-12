@@ -234,6 +234,29 @@ fn processes_with_latency_gain_changes_and_long_blocks() {
 }
 
 #[test]
+fn a_fast_capture_runs_through_the_plug_in_and_live_blocks_go_on_after() {
+    let _g = serial();
+    let r = scan();
+    let gain = class(&r, "AF2 Test Gain");
+    let conn = Conn::spawn(&host()).unwrap();
+    let p = Plug::load(&conn, &bundle(), &gain.cid, 48_000, None, vec![(0, 0.25)]).unwrap();
+    // A long take in pieces, the last one empty: it ends the take.
+    let take: Vec<f32> = (0..300_000 * 2).map(|i| ((i / 2) % 100) as f32 * 1e-3).collect();
+    p.capture(48_000, &take, false).unwrap();
+    p.capture(48_000 + 300_000, &[], true).unwrap();
+    let (mut out, mut bytes) = (Vec::new(), Vec::new());
+    let ok = p
+        .process(&impulse(256, 10), None, &[], &mut out, &mut bytes, Duration::from_secs(10))
+        .unwrap();
+    assert!(ok, "the plug-in runs live again after the capture");
+    // Its 32-sample delay line still holds the end of the take; the
+    // impulse comes through at half gain, in time.
+    let (at, v) = peak_at(&out);
+    assert_eq!(at, 42);
+    assert!((v - 0.5).abs() < 1e-6, "{v}");
+}
+
+#[test]
 fn a_sidechain_input_hears_the_key_and_reports_its_keyed_latency() {
     let _g = serial();
     let r = scan();

@@ -368,6 +368,8 @@ fn audio_loop(out: Out, to_main: mpsc::Sender<ToMain>, new_audio: mpsc::Receiver
     let mut a = AudioIn::default();
     let mut processed: Vec<f32> = Vec::new();
     let mut bytes: Vec<u8> = Vec::new();
+    // Copies taking a fast capture: live blocks pass them by meanwhile.
+    let mut capturing: std::collections::HashSet<u32> = std::collections::HashSet::new();
     while let Ok(Some(frame)) = read_frame(&mut stdin) {
         while let Ok((id, au)) = new_audio.try_recv() {
             audios.insert(id, au);
@@ -381,8 +383,16 @@ fn audio_loop(out: Out, to_main: mpsc::Sender<ToMain>, new_audio: mpsc::Receiver
                 }
                 processed.resize(a.frames * 2, 0.0);
                 let ok = match audios.get_mut(&id) {
+                    Some(_) if capturing.contains(&id) => {
+                        processed.copy_from_slice(&a.samples);
+                        false
+                    }
                     Some(au) => {
+                        // Every copy sees the session's own transport, as
+                        // in any DAW: what a plug-in learned at a timeline
+                        // position (a pitch tracker's graph) plays back at it.
                         if let (Some((t, playing)), AnyAudio::V3(v)) = (a.time, &mut *au) {
+                            v.follows = true;
                             v.transport(t, playing);
                         }
                         if !a.changes.is_empty() {
@@ -410,6 +420,15 @@ fn audio_loop(out: Out, to_main: mpsc::Sender<ToMain>, new_audio: mpsc::Receiver
             SAMPLES => {
                 if let Some(s) = decode_samples(&frame.payload) {
                     let _ = to_main.send(ToMain::Samples(s));
+                }
+            }
+            CAPTURE => {
+                if let (Some(c), Some(au)) = (decode_capture(&frame.payload), audios.get_mut(&id)) {
+                    capturing.insert(id);
+                    capture(au, &c, &mut processed);
+                    if c.last {
+                        capturing.remove(&id);
+                    }
                 }
             }
             CONTROL => {
@@ -446,6 +465,32 @@ fn audio_loop(out: Out, to_main: mpsc::Sender<ToMain>, new_audio: mpsc::Receiver
         }
     }
     let _ = to_main.send(ToMain::Quit);
+}
+
+/// Feeds a fast-capture piece through `au` block by block, as fast as it
+/// goes, with the transport running at the piece's timeline positions;
+/// after the last piece the transport stops where the take ended.
+fn capture(au: &mut AnyAudio, c: &CaptureIn, out: &mut Vec<f32>) {
+    const BLOCK: usize = 512;
+    let frames = c.samples.len() / 2;
+    let mut at = 0;
+    while at < frames {
+        let n = BLOCK.min(frames - at);
+        if let AnyAudio::V3(v) = au {
+            v.at((c.start + at as u64) as i64, true);
+        }
+        out.resize(n * 2, 0.0);
+        au.process(&c.samples[at * 2..(at + n) * 2], None, &[], &[], out);
+        at += n;
+    }
+    if c.last {
+        let quiet = vec![0.0f32; BLOCK * 2];
+        out.resize(BLOCK * 2, 0.0);
+        if let AnyAudio::V3(v) = au {
+            v.at((c.start + frames as u64) as i64, false);
+        }
+        au.process(&quiet, None, &[], &[], out);
+    }
 }
 
 struct Loaded {

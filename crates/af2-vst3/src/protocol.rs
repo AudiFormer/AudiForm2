@@ -26,17 +26,23 @@
 //!
 //! `SAMPLES` to the host: a piece of an ARA audio source's audio (see
 //! [`encode_samples`]), sent before the source is described.
+//!
+//! `CAPTURE` to the host: a piece of a take fed through plug-in `id` much
+//! faster than real time, with the transport running at the take's own
+//! timeline positions (see [`encode_capture`]): a plug-in that learns by
+//! listening (a pitch tracker's graph) captures it without playing.
 
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
 /// Bumped whenever a frame or message changes shape.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 
 pub const HELLO: u8 = 0;
 pub const CONTROL: u8 = 1;
 pub const AUDIO: u8 = 2;
 pub const SAMPLES: u8 = 3;
+pub const CAPTURE: u8 = 4;
 
 /// AUDIO flags: a sidechain key follows the input.
 pub const KEYED: u8 = 1;
@@ -627,6 +633,43 @@ pub fn decode_samples(payload: &[u8]) -> Option<SamplesIn> {
     Some(SamplesIn { path, source, rate, total, offset, channels: out })
 }
 
+/// A piece of a fast capture, as a CAPTURE payload.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct CaptureIn {
+    /// The timeline frame of the piece's first sample.
+    pub start: u64,
+    /// The take ends with this piece: the transport stops after it.
+    pub last: bool,
+    /// Interleaved stereo.
+    pub samples: Vec<f32>,
+}
+
+/// Writes a CAPTURE payload: `start u64`, `last u8`, `frames u32`, then
+/// `frames * 2` interleaved stereo f32.
+pub fn encode_capture(out: &mut Vec<u8>, c: &CaptureIn) {
+    out.clear();
+    out.extend_from_slice(&c.start.to_le_bytes());
+    out.push(c.last as u8);
+    let frames = c.samples.len() / 2;
+    out.extend_from_slice(&(frames as u32).to_le_bytes());
+    for v in &c.samples[..frames * 2] {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+}
+
+pub fn decode_capture(payload: &[u8]) -> Option<CaptureIn> {
+    let mut b = payload;
+    let start = u64::from_le_bytes(take(&mut b, 8)?.try_into().ok()?);
+    let last = take(&mut b, 1)?[0] != 0;
+    let frames = u32_at(&mut b)? as usize;
+    if frames > SAMPLES_PIECE {
+        return None;
+    }
+    let mut samples = Vec::new();
+    f32s(&mut b, frames * 2, &mut samples)?;
+    Some(CaptureIn { start, last, samples })
+}
+
 /// Writes the host's AUDIO answer.
 pub fn encode_audio_reply(out: &mut Vec<u8>, seq: u32, ok: bool, samples: &[f32]) {
     out.clear();
@@ -1093,6 +1136,19 @@ mod tests {
         encode_samples(&mut out, &s);
         assert_eq!(decode_samples(&out), Some(s));
         assert_eq!(decode_samples(&out[..out.len() - 1]), None);
+    }
+
+    #[test]
+    fn a_fast_capture_piece_survives_the_trip() {
+        let c = CaptureIn {
+            start: 1_234_567,
+            last: true,
+            samples: vec![0.25, -0.5, 1.0, 0.0],
+        };
+        let mut out = Vec::new();
+        encode_capture(&mut out, &c);
+        assert_eq!(decode_capture(&out), Some(c));
+        assert_eq!(decode_capture(&out[..out.len() - 1]), None);
     }
 
 }

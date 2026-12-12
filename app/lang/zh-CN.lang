@@ -2367,3 +2367,7 @@ Voice Denoise stopped working. = 人声降噪已停止工作。
 Use ARA = 使用 ARA
 The plug-in reads this track's clips itself and plays them in place of the track's sound (VocAlign captures at once, without playing). It sees the clips of every track with it on (VocAlign: put it on the guide's track too). = 插件自行读取此轨道的片段，并代替轨道声音播放（VocAlign 无需播放即可立即捕获）。使用 VocAlign 时，也要将其放在引导轨道上。
 Stop Using ARA = 停止使用 ARA
+Fast Capture = 快速捕获
+Feeds this track's clips through the plug-in far faster than real time, at their places on the timeline, without playing. Arm the plug-in's capture first (a pitch tracker's Track in Graph mode). = 不播放，以远快于实时的速度把这条轨道的片段按其在时间线上的位置送入插件。请先在插件中开启捕获(音高校正器：Graph 模式下的 Track)。
+The plug-in isn't running. = 插件未在运行。
+The track has no clips. = 该轨道没有片段。

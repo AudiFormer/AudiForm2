@@ -484,6 +484,15 @@ impl Instance {
         &self.bundle
     }
 
+    /// Feeds a piece of a fast capture through this copy (see
+    /// [`Plug::capture`]).
+    pub fn capture(&self, start: u64, samples: &[f32], last: bool) -> Result<(), String> {
+        match self.plug() {
+            Some(p) => p.capture(start, samples, last),
+            None => Err(format!("{} isn't running.", self.name)),
+        }
+    }
+
     pub fn plug(&self) -> Option<Arc<Plug>> {
         self.plug.lock().unwrap().clone()
     }

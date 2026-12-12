@@ -779,6 +779,13 @@ impl Audio {
         self.time = samples;
     }
 
+    /// The timeline position and transport state for the next block,
+    /// whatever the copy follows (a fast capture).
+    pub fn at(&mut self, samples: i64, playing: bool) {
+        self.time = samples;
+        self.playing = playing;
+    }
+
     /// The session's transport for the next block, for a copy that
     /// follows it (others keep their own running clock).
     pub fn transport(&mut self, seconds: f64, playing: bool) {

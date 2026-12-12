@@ -222,6 +222,8 @@ enum Then {
     },
     /// A session archive; `note` says what went in.
     Archive(PathBuf),
+    /// A fast capture: `note` says what went through what.
+    Captured,
 }
 
 struct Done {
@@ -983,6 +985,113 @@ pub fn bounce_track(st: &mut State) {
     );
 }
 
+/// A plug-in slot's Fast Capture: the track's sound as it reaches slot
+/// `i` (its unmuted clips through the effects before the slot; no fader,
+/// pan, sends or master) fed through the slot's live copy far faster than
+/// real time, with the transport running at the clips' own timeline
+/// positions. A plug-in that learns by listening (a pitch tracker's graph
+/// mode with tracking armed, an aligner capturing) takes the whole track
+/// in at once, where it would otherwise need it played through.
+pub fn fast_capture(st: &mut State, ti: usize, i: usize) {
+    if st.export.job.is_some() {
+        st.error(tr("An export is still running."));
+        return;
+    }
+    let Some(track) = st.session.tracks.get(ti) else {
+        return;
+    };
+    let Some(slot) = track.chain.get(i).cloned() else {
+        return;
+    };
+    let Some(inst) = crate::plugins::instance(st, &slot) else {
+        st.error(tr("The plug-in isn't running."));
+        return;
+    };
+    let (mut from, mut to) = (f64::MAX, 0.0f64);
+    for c in track.clips.iter().filter(|c| !c.muted) {
+        from = from.min(c.start);
+        to = to.max(c.end());
+    }
+    if from >= to {
+        st.error(tr("The track has no clips."));
+        return;
+    }
+    let track_name = track.name.clone();
+    if st.is_playing() {
+        st.stop();
+    }
+    let mut s = only_track(&st.session, ti);
+    {
+        let t = &mut s.tracks[ti];
+        t.chain.truncate(i);
+        t.rack = Default::default();
+        t.volume_db = 0.0;
+        t.pan = 0.0;
+        t.output = None;
+        t.sends.clear();
+    }
+    s.master_chain.clear();
+    s.master_rack = Default::default();
+    s.master_db = 0.0;
+    s.master_pan = 0.0;
+    s.master_mono = false;
+    s.master_invert = false;
+    s.master_lanes.clear();
+    let rate = inst.rate;
+    let program = af2_engine::mix_program(&s, &|m| st.media_buffer(m), rate);
+    let total = ((to - from) * rate as f64) as u64;
+    let name = inst.name.clone();
+    spawn(
+        st,
+        format!("Fast capture: {track_name} into {name}"),
+        total,
+        Then::Captured,
+        false,
+        move |done, cancel| {
+            const PIECE: usize = 1 << 17;
+            let start = (from * rate as f64).round() as u64;
+            let mut sent = 0u64;
+            let mut piece: Vec<f32> = Vec::with_capacity(PIECE + 4096);
+            let mut failed = None;
+            let began = std::time::Instant::now();
+            af2_engine::render_each_tail(program, rate, from, to, false, None, |b| {
+                if cancel.load(Ordering::Relaxed) {
+                    return false;
+                }
+                piece.extend_from_slice(b);
+                if piece.len() >= PIECE {
+                    if let Err(e) = inst.capture(start + sent, &piece, false) {
+                        failed = Some(e);
+                        return false;
+                    }
+                    sent += (piece.len() / 2) as u64;
+                    done.store(sent, Ordering::Relaxed);
+                    piece.clear();
+                }
+                true
+            });
+            if let Some(e) = failed {
+                return Err(e);
+            }
+            // The take ends (and the transport stops) even when cancelled.
+            inst.capture(start + sent, &piece, true)?;
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Cancelled.".into());
+            }
+            let secs = to - from;
+            Ok(Done {
+                reports: Vec::new(),
+                note: Some(format!(
+                    "Fed {secs:.0} s of {track_name} through {name} in {:.1} s",
+                    began.elapsed().as_secs_f64()
+                )),
+                reload: None,
+            })
+        },
+        Vec::new(),
+    );
+}
+
 /// Starts the dialog's export.
 fn start(st: &mut State, paths: Vec<PathBuf>) {
     let Some(purpose) = st.export.purpose else {
@@ -1220,6 +1329,11 @@ pub fn poll(st: &mut State, ctx: &egui::Context) {
                 .unwrap_or_else(|| format!("Archived to {}", path.display()));
             crate::linux_desktop::job_done(&text);
             st.toast_file(text, path);
+        }
+        Then::Captured => {
+            if let Some(n) = done.note {
+                st.toast(n);
+            }
         }
         Then::Bounce { name, at } => {
             if let (Some(buf), Some(rep)) = (done.reload, done.reports.first()) {

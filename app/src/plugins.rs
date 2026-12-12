@@ -350,7 +350,7 @@ pub fn value_text(slot: &EffectSlot, id: u32, v: f64) -> Option<String> {
     manager().get(&slot.plugin_data().inst)?.value_text(id, v)
 }
 
-fn instance(st: &State, slot: &EffectSlot) -> Option<Arc<Instance>> {
+pub fn instance(st: &State, slot: &EffectSlot) -> Option<Arc<Instance>> {
     let d = slot.plugin_data();
     manager()
         .get(&d.inst)
@@ -768,6 +768,19 @@ pub fn slot_menu(ui: &mut egui::Ui, st: &mut State, target: u16, i: usize) {
             st.session_version += 1;
             st.commit_session(if on { "Use ARA" } else { "Stop Using ARA" }, before);
             ui.close_menu();
+        }
+        ui.separator();
+    }
+    if audio_track && !slot.plugin_data().use_ara {
+        if ui
+            .button(tr("Fast Capture"))
+            .on_hover_text(tr(
+                "Feeds this track's clips through the plug-in far faster than real time, at their places on the timeline, without playing. Arm the plug-in's capture first (a pitch tracker's Track in Graph mode).",
+            ))
+            .clicked()
+        {
+            ui.close_menu();
+            crate::export::fast_capture(st, target as usize, i);
         }
         ui.separator();
     }
