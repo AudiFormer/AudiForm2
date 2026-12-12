@@ -1214,6 +1214,29 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
             })
     };
 
+    // On the title bar of the clip under a point: there the Razor works as
+    // the Move tool (a click picks the clip, a drag moves it, the fade
+    // handles bend); it cuts below.
+    let on_title = |st: &State, pp: egui::Pos2| -> bool {
+        let Some((ti, id, _, _)) = hit(st, pp) else {
+            return false;
+        };
+        let Some(c) = st.session.tracks[ti].clips.iter().find(|c| c.id == id) else {
+            return false;
+        };
+        let b = bands.row(row_of(st, ti), id);
+        let cr = clip_rect(b.top(), b.height(), time_to_x(&v, lanes, c.start), time_to_x(&v, lanes, c.end()));
+        pp.y < cr.top() + 15.0
+    };
+    // The tool a press at `pp` works as.
+    let tool_at = |st: &State, pp: egui::Pos2| -> Tool {
+        if st.tool == Tool::Razor && on_title(st, pp) {
+            Tool::Move
+        } else {
+            st.tool
+        }
+    };
+
     // A handle on the clip under a point (only on clips wide and tall
     // enough to show them).
     let stretch_on = st.prefs.stretch_handles;
@@ -1474,14 +1497,15 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
             && drag.kind.is_none()
         {
             let t = x_to_time(&v, lanes, pp.x).max(0.0);
-            let handle = (st.tool == Tool::Move).then(|| handle_at(st, pp)).flatten();
+            let tool = tool_at(st, pp);
+            let handle = (tool == Tool::Move).then(|| handle_at(st, pp)).flatten();
             let hidden = hidden_at(st, pp);
             let locked = |st: &State, id: ClipId| {
                 st.session
                     .find_clip(id)
                     .is_some_and(|(ti, ci)| st.session.tracks[ti].clips[ci].props.locked)
             };
-            let kind = match (st.tool, hit(st, pp)) {
+            let kind = match (tool, hit(st, pp)) {
                 _ if handle.is_some() => {
                     let (ti, id, h) = handle.unwrap();
                     st.selected_clip = Some(id);
@@ -1958,7 +1982,7 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
             // playing, a click in the lanes leaves the playhead alone.
             if lanes.contains(pp) && on_edge.is_none() {
                 let t = x_to_time(&v, lanes, pp.x).max(0.0);
-                match (st.tool, hit(st, pp)) {
+                match (tool_at(st, pp), hit(st, pp)) {
                     (Tool::Razor, Some((_, id, _, _))) => {
                         let before = st.session.clone();
                         if st.session.split_clip(id, t).is_some() {
@@ -2008,11 +2032,11 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
     }
     let hover_handle = resp
         .hover_pos()
-        .filter(|_| st.tool == Tool::Move)
+        .filter(|hp| tool_at(st, *hp) == Tool::Move)
         .and_then(|hp| handle_at(st, hp));
     let hover_midi_stretch = resp.hover_pos().and_then(|hp| midi_stretch_at(st, hp));
     if let Some(hp) = resp.hover_pos() {
-        let icon = match (st.tool, hit(st, hp)) {
+        let icon = match (tool_at(st, hp), hit(st, hp)) {
             _ if hover_midi_stretch.is_some() => egui::CursorIcon::ResizeHorizontal,
             _ if midi_edge_at(st, hp).is_some() => egui::CursorIcon::ResizeHorizontal,
             _ if hover_handle.is_some() => match hover_handle.unwrap().2 {
