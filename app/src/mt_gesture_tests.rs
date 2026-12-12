@@ -1270,6 +1270,50 @@ fn a_header_value_double_clicked_takes_a_typed_value() {
     assert_eq!(st.session.tracks[0].volume_db, -3.0);
 }
 
+/// Typing a header value, Shift-click other tracks' knobs of the same
+/// kind: Enter sets them all, in one undo step.
+#[test]
+fn shift_clicked_knobs_take_the_typed_value_too() {
+    let mut st = mt_state();
+    let a = st.add_track_kind(af2_core::TrackKind::Audio);
+    let b = st.add_track_kind(af2_core::TrackKind::Audio);
+    let c = st.add_track_kind(af2_core::TrackKind::Audio);
+    st.session.tracks.retain(|x| [a, b, c].contains(&x.id));
+    for t in &mut st.session.tracks {
+        t.height = 120.0;
+    }
+    let mut w = Win::new(false);
+    for _ in 0..3 {
+        w.frame(&mut st, vec![]);
+    }
+    let mut vols: Vec<Pos2> = w.texts.iter().filter(|x| x.0 == "+0").map(|x| x.1.center()).collect();
+    vols.sort_by(|p, q| p.y.total_cmp(&q.y));
+    assert_eq!(vols.len(), 3, "three volume values");
+    click(&mut w, &mut st, vols[0]);
+    click(&mut w, &mut st, vols[0]);
+    w.frame(&mut st, vec![]);
+    w.frame(&mut st, vec![Event::Text("-4".into())]);
+    // Shift-click the third track's knob (its number would do too).
+    let knob = vols[2] - vec2(16.0, 0.0);
+    click_with(&mut w, &mut st, knob, egui::Modifiers::SHIFT);
+    w.frame(
+        &mut st,
+        vec![Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }],
+    );
+    w.frame(&mut st, vec![]);
+    w.frame(&mut st, vec![]);
+    let v = |st: &State| st.session.tracks.iter().map(|t| t.volume_db).collect::<Vec<_>>();
+    assert_eq!(v(&st), [-4.0, 0.0, -4.0]);
+    st.undo();
+    assert_eq!(v(&st), [0.0, 0.0, 0.0]);
+}
+
 /// A click away from a time selection clears it, on a clip too, and a
 /// click that moved a pixel leaves no sliver behind.
 #[test]

@@ -103,6 +103,64 @@ pub fn dial_sized(
     d: f32,
     text: bool,
 ) -> Response {
+    dial_in(ui, value, range, default, fmt, th, d, text, None)
+}
+
+/// Several tracks' volume (kind 0) or pan (kind 1) typed at once: while one
+/// header's value is being typed, Shift-click other tracks' knobs of the
+/// same kind to add (or take out) them; Enter sets them all in one step.
+#[derive(Clone)]
+struct TypeGroup {
+    kind: u8,
+    /// The dial being typed into.
+    owner: egui::Id,
+    tracks: Vec<TrackId>,
+    /// The typed value, once entered, for [`apply_type_group`].
+    done: Option<f32>,
+}
+
+fn type_group_id() -> egui::Id {
+    egui::Id::new("header-type-group")
+}
+
+/// A value typed for several tracks at once, entered last frame: set on
+/// them all as one undo step.
+fn apply_type_group(ui: &egui::Ui, st: &mut State) {
+    let Some(g) = ui.ctx().data(|m| m.get_temp::<TypeGroup>(type_group_id())) else {
+        return;
+    };
+    let Some(v) = g.done else {
+        return;
+    };
+    ui.ctx().data_mut(|m| m.remove::<TypeGroup>(type_group_id()));
+    let before = st.session.clone();
+    for id in &g.tracks {
+        if let Some(t) = st.session.track_mut(*id) {
+            if g.kind == 0 {
+                t.volume_db = v;
+            } else {
+                t.pan = v / 100.0;
+            }
+        }
+    }
+    st.commit_session("Track settings", before);
+    st.live_all_tracks();
+}
+
+/// [`dial_sized`] on a track header: `group` is its kind (0 volume, 1
+/// pan) and track, for typing a value into several tracks at once.
+#[allow(clippy::too_many_arguments)]
+fn dial_in(
+    ui: &mut egui::Ui,
+    value: &mut f32,
+    range: RangeInclusive<f32>,
+    default: f32,
+    fmt: impl Fn(f32) -> String,
+    th: &Theme,
+    d: f32,
+    text: bool,
+    group: Option<(u8, TrackId)>,
+) -> Response {
     let (lo, hi) = (*range.start(), *range.end());
     let label = if text { fmt(*value) } else { String::new() };
     let galley = ui
@@ -120,6 +178,26 @@ pub fn dial_sized(
     // clicking away keeps it, Escape leaves it); on the knob, the default.
     let typing_id = resp.id.with("typed");
     let mut typing = ui.ctx().data(|m| m.get_temp::<String>(typing_id));
+    let shift = ui.input(|i| i.modifiers.shift);
+    let open_group = ui
+        .ctx()
+        .data(|m| m.get_temp::<TypeGroup>(type_group_id()))
+        .filter(|g| g.done.is_none());
+    // In the group being typed into: ringed.
+    let mut member = false;
+    if let (Some((kind, me)), Some(mut g)) = (group, open_group.clone()) {
+        if g.kind == kind {
+            if resp.clicked() && shift && g.owner != resp.id {
+                if let Some(i) = g.tracks.iter().position(|t| *t == me) {
+                    g.tracks.remove(i);
+                } else {
+                    g.tracks.push(me);
+                }
+                ui.ctx().data_mut(|m| m.insert_temp(type_group_id(), g.clone()));
+            }
+            member = g.tracks.len() > 1 && g.tracks.contains(&me);
+        }
+    }
     let on_text = text
         && resp
             .interact_pointer_pos()
@@ -137,6 +215,15 @@ pub fn dial_sized(
             egui::text::CCursor::new(n),
         )));
         state.store(ui.ctx(), typing_id);
+        if let Some((kind, me)) = group {
+            let g = TypeGroup {
+                kind,
+                owner: resp.id,
+                tracks: vec![me],
+                done: None,
+            };
+            ui.ctx().data_mut(|m| m.insert_temp(type_group_id(), g));
+        }
     } else if resp.double_clicked() {
         *value = default;
         resp.mark_changed();
@@ -214,6 +301,9 @@ pub fn dial_sized(
             Stroke::new(2.0_f32, ca(th.accent, (40.0 * th.glow) as u8)),
         );
     }
+    if member {
+        p.circle_stroke(ctr, rad + 2.5, Stroke::new(1.5_f32, c(th.accent)));
+    }
     if let Some(mut t) = typing {
         let box_r = Rect::from_min_max(pos2(knob.right() + 2.0, rect.top()), rect.max);
         let te = ui.put(
@@ -224,15 +314,30 @@ pub fn dial_sized(
                 .margin(vec2(2.0, 0.0)),
         );
         let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
-        if te.lost_focus() || escape {
+        let ours = open_group.filter(|g| g.owner == resp.id);
+        if te.lost_focus() && shift && !escape && ours.is_some() {
+            // A Shift-click on another track's knob: still typing.
+            ui.ctx().data_mut(|m| m.insert_temp(typing_id, t));
+            ui.ctx().memory_mut(|m| m.request_focus(typing_id));
+        } else if te.lost_focus() || escape {
             ui.ctx().data_mut(|m| m.remove::<String>(typing_id));
             // Enter or clicking away keeps what was typed; Escape drops it.
-            if !escape {
-                if let Some(v) = typed_value(&t) {
-                    let v = v.clamp(lo, hi);
-                    if v != *value {
-                        *value = v;
-                        resp.mark_changed();
+            let typed = if escape { None } else { typed_value(&t).map(|v| v.clamp(lo, hi)) };
+            match (ours, typed) {
+                // Several tracks: all set together next frame.
+                (Some(mut g), Some(v)) if g.tracks.len() > 1 => {
+                    g.done = Some(v);
+                    ui.ctx().data_mut(|m| m.insert_temp(type_group_id(), g));
+                }
+                (ours, typed) => {
+                    if ours.is_some() {
+                        ui.ctx().data_mut(|m| m.remove::<TypeGroup>(type_group_id()));
+                    }
+                    if let Some(v) = typed {
+                        if v != *value {
+                            *value = v;
+                            resp.mark_changed();
+                        }
                     }
                 }
             }
@@ -1108,11 +1213,11 @@ impl HeaderFit {
 }
 
 fn tr_volume_tip() -> String {
-    tr("Volume (dB). Double-click the knob for 0 dB, or the number to type one.").to_string()
+    tr("Volume (dB). Double-click the knob for 0 dB, or the number to type one; while typing, Shift-click other tracks' knobs to set them too.").to_string()
 }
 
 fn tr_pan_tip() -> String {
-    tr("Pan. Double-click the knob for centre, or the number to type one (L30, R30, C).").to_string()
+    tr("Pan. Double-click the knob for centre, or the number to type one (L30, R30, C); while typing, Shift-click other tracks' knobs to set them too.").to_string()
 }
 
 /// A pan of -100..100 as the header shows it.
@@ -1177,6 +1282,7 @@ fn track_name(ui: &mut egui::Ui, st: &mut State, ti: usize, w: f32) -> Response 
 
 /// One track's header, as the strip's view says.
 pub fn header(ui: &mut egui::Ui, st: &mut State, ti: usize, rect: Rect) {
+    apply_type_group(ui, st);
     let th = st.theme.clone();
     let before = crate::state::Before::take(ui, st);
     let mut live = false;
@@ -1276,7 +1382,7 @@ pub fn header(ui: &mut egui::Ui, st: &mut State, ti: usize, rect: Rect) {
                     if fit.pan {
                         let mut pan = tr.pan * 100.0;
                         let tip = format!("{} {}", tr_pan_tip(), pan_text(pan));
-                        if dial_sized(
+                        if dial_in(
                             ui,
                             &mut pan,
                             -100.0..=100.0,
@@ -1285,6 +1391,7 @@ pub fn header(ui: &mut egui::Ui, st: &mut State, ti: usize, rect: Rect) {
                             &th,
                             14.0,
                             false,
+                            Some((1, tr.id)),
                         )
                         .on_hover_text(tip)
                         .changed()
@@ -1295,7 +1402,7 @@ pub fn header(ui: &mut egui::Ui, st: &mut State, ti: usize, rect: Rect) {
                         }
                     }
                     let tip = format!("{} {} dB", tr_volume_tip(), level_text(tr.volume_db));
-                    if dial_sized(
+                    if dial_in(
                         ui,
                         &mut tr.volume_db,
                         -60.0..=12.0,
@@ -1304,7 +1411,8 @@ pub fn header(ui: &mut egui::Ui, st: &mut State, ti: usize, rect: Rect) {
                         &th,
                         14.0,
                         false,
-                    )
+                            Some((0, tr.id)),
+                        )
                     .on_hover_text(tip)
                     .changed()
                     {
@@ -1332,7 +1440,7 @@ pub fn header(ui: &mut egui::Ui, st: &mut State, ti: usize, rect: Rect) {
                         head_icon(ui, HeadIcon::Volume, &th);
                     }
                     let tip = format!("{} {} dB", tr_volume_tip(), level_text(tr.volume_db));
-                    if dial_sized(
+                    if dial_in(
                         ui,
                         &mut tr.volume_db,
                         -60.0..=12.0,
@@ -1341,7 +1449,8 @@ pub fn header(ui: &mut egui::Ui, st: &mut State, ti: usize, rect: Rect) {
                         &th,
                         fit.knob,
                         fit.values,
-                    )
+                            Some((0, tr.id)),
+                        )
                     .on_hover_text(tip)
                     .changed()
                     {
@@ -1355,7 +1464,7 @@ pub fn header(ui: &mut egui::Ui, st: &mut State, ti: usize, rect: Rect) {
                         }
                         let mut pan = tr.pan * 100.0;
                         let tip = format!("{} {}", tr_pan_tip(), pan_text(pan));
-                        if dial_sized(
+                        if dial_in(
                             ui,
                             &mut pan,
                             -100.0..=100.0,
@@ -1364,6 +1473,7 @@ pub fn header(ui: &mut egui::Ui, st: &mut State, ti: usize, rect: Rect) {
                             &th,
                             fit.knob,
                             fit.values,
+                            Some((1, tr.id)),
                         )
                         .on_hover_text(tip)
                         .changed()
