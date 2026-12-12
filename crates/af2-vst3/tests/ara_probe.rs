@@ -167,7 +167,16 @@ fn a_real_ara_plugin_plays_a_clip_from_its_document() {
         None,
         &[],
         &|s| println!("  {s}"),
-        &mut |c| bound = doc.bind(c),
+        &mut |c| {
+            bound = doc.bind(c);
+            // Strict ARA order: regions go to the renderer before the
+            // plug-in is ever switched on.
+            if std::env::var_os("AF2_ARA_EARLY_REGION").is_some() {
+                if let Some(b) = &bound {
+                    b.add_region(&doc, 2);
+                }
+            }
+        },
     )
     .expect("loads");
     let bound = bound.expect("binds to the document");
@@ -175,7 +184,8 @@ fn a_real_ara_plugin_plays_a_clip_from_its_document() {
     if std::env::var_os("AF2_ARA_CHANNEL").is_some() {
         plugin.set_channel("2", "Dub", 1);
     }
-    if std::env::var_os("AF2_ARA_INACTIVE").is_some() {
+    if std::env::var_os("AF2_ARA_EARLY_REGION").is_some() {
+    } else if std::env::var_os("AF2_ARA_INACTIVE").is_some() {
         audio.inactive(|| bound.add_region(&doc, 2));
     } else {
         bound.add_region(&doc, 2);
@@ -194,10 +204,14 @@ fn a_real_ara_plugin_plays_a_clip_from_its_document() {
         None
     };
     let wait = std::env::var("AF2_ARA_WAIT").ok().and_then(|v| v.parse().ok()).unwrap_or(100);
-    for _ in 0..wait {
+    for k in 0..wait {
         doc.idle();
         af2_vst3::host::editor::pump_messages();
         std::thread::sleep(Duration::from_millis(20));
+        // With the window open: select again once it is up.
+        if k == 50 && std::env::var_os("AF2_ARA_GUI").is_some() {
+            bound.select(&doc, &[2]);
+        }
     }
     println!("analysis {:?}", doc.host.progress.lock().unwrap());
     println!("samples read {}", af2_vst3::host::ara::READS.load(std::sync::atomic::Ordering::Relaxed));
@@ -217,7 +231,27 @@ fn a_real_ara_plugin_plays_a_clip_from_its_document() {
     let mut out = vec![0.0f32; block * 2];
     let mut energy = 0.0f64;
     let mut t = 0i64;
+    let playing = std::env::var_os("AF2_ARA_PLAYING").is_some();
+    if playing {
+        audio.follows = true;
+    }
+    let passes = if playing { 4 } else { 1 };
+    for _ in 0..passes - 1 {
+        let mut t = 0i64;
+        while (t as usize) < n {
+            audio.transport(t as f64 / rate, true);
+            audio.process(&silence, None, &[], &[], &mut out);
+            t += block as i64;
+            doc.idle();
+            af2_vst3::host::editor::pump_messages();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    println!("samples read after playing {}", af2_vst3::host::ara::READS.load(std::sync::atomic::Ordering::Relaxed));
     while (t as usize) < n {
+        if playing {
+            audio.transport(t as f64 / rate, true);
+        }
         audio.set_time(t);
         audio.process(&silence, None, &[], &[], &mut out);
         energy += out.iter().map(|&v| (v as f64) * (v as f64)).sum::<f64>();
