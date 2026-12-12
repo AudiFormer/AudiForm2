@@ -547,17 +547,48 @@ impl Bound {
         }
     }
 
+    /// Which roles the plug-in took (for diagnosis).
+    pub fn describe(&self) -> String {
+        let e = self.ext;
+        let size = e.structSize;
+        let (pr, er, ev) = (e.playbackRendererInterface, e.editorRendererInterface, e.editorViewInterface);
+        format!(
+            "extension size {size}, playback renderer {}, editor renderer {}, editor view {}",
+            !pr.is_null(),
+            !er.is_null(),
+            !ev.is_null()
+        )
+    }
+
     /// Tells the instance's editor view which clips are selected.
     pub fn select(&self, doc: &Document, clips: &[u64]) {
         let refs: Vec<ARAPlaybackRegionRef> =
             clips.iter().filter_map(|c| doc.regions.get(c).map(|&(_, r)| r)).collect();
+        // As DAWs do: the clips' tracks and the time they span too.
+        let mut seqs: Vec<ARARegionSequenceRef> = Vec::new();
+        let (mut lo, mut hi) = (f64::MAX, f64::MIN);
+        for c in clips {
+            if let Some(&(t, start, dur)) = doc.spans.get(c) {
+                if let Some(&s) = doc.sequences.get(&t) {
+                    if !seqs.contains(&s) {
+                        seqs.push(s);
+                    }
+                }
+                lo = lo.min(start);
+                hi = hi.max(start + dur);
+            }
+        }
+        let range = ARAContentTimeRange {
+            start: lo,
+            duration: hi - lo,
+        };
         let sel = ARAViewSelection {
             structSize: std::mem::size_of::<ARAViewSelection>(),
             playbackRegionRefsCount: refs.len(),
             playbackRegionRefs: refs.as_ptr(),
-            regionSequenceRefsCount: 0,
-            regionSequenceRefs: null(),
-            timeRange: null(),
+            regionSequenceRefsCount: seqs.len(),
+            regionSequenceRefs: seqs.as_ptr(),
+            timeRange: if hi > lo { &range } else { null() },
         };
         unsafe {
             let e = self.ext;
@@ -604,6 +635,8 @@ pub struct Document {
     sources: HashMap<u64, ARAAudioSourceRef>,
     /// Per clip: its audio modification and playback region.
     regions: HashMap<u64, (ARAAudioModificationRef, ARAPlaybackRegionRef)>,
+    /// Per clip: its track, and where it plays (start, duration).
+    spans: HashMap<u64, (u64, f64, f64)>,
     editing: u32,
     /// The archive being restored from, until the restore ends.
     restoring: Option<Box<ArchiveIn>>,
@@ -664,6 +697,7 @@ impl Document {
                 sequences: HashMap::new(),
                 sources: HashMap::new(),
                 regions: HashMap::new(),
+                spans: HashMap::new(),
                 editing: 0,
                 restoring: None,
             };
@@ -789,6 +823,7 @@ impl Document {
             name: clip_name.as_ptr(),
             color: &CLIP_COLOR,
         };
+        self.spans.insert(id, (track, start, duration));
         self.edit(|d| unsafe {
             if let Some(&(_, r)) = d.regions.get(&id) {
                 dc!(d, updatePlaybackRegionProperties, r, &props);
@@ -826,11 +861,13 @@ impl Document {
             return;
         };
         let (n, types) = (self.factory.info.analyzeableContentTypesCount, self.factory.info.analyzeableContentTypes);
-        if n == 0 || types.is_null() {
-            return;
-        }
         unsafe {
-            dc!(self, requestAudioSourceContentAnalysis, src, n, types);
+            if n == 0 || types.is_null() {
+                let notes = [kARAContentTypeNotes];
+                dc!(self, requestAudioSourceContentAnalysis, src, 1, notes.as_ptr());
+            } else {
+                dc!(self, requestAudioSourceContentAnalysis, src, n, types);
+            }
         }
     }
 
@@ -841,6 +878,7 @@ impl Document {
 
     /// Removes clip `id` (take it off every bound instance first).
     pub fn remove_clip(&mut self, id: u64) {
+        self.spans.remove(&id);
         let Some((m, r)) = self.regions.remove(&id) else {
             return;
         };

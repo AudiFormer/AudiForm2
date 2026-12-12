@@ -119,6 +119,37 @@ fn speaker_count(a: SpeakerArrangement) -> usize {
 }
 
 impl Plugin {
+    /// Tells the plug-in which track it is on (VST3 channel context): its
+    /// ID, name and place. ARA plug-ins (Auto-Tune Pro) match themselves
+    /// to that track's clips by it.
+    pub fn set_channel(&self, uid: &str, name: &str, index: i64) {
+        use vst3::Steinberg::Vst::ChannelContext::{
+            kChannelIndexKey, kChannelNameKey, kChannelNameLengthKey, kChannelUIDKey, IInfoListener,
+            IInfoListenerTrait,
+        };
+        use vst3::Steinberg::Vst::{IAttributeList, IAttributeListTrait};
+        let Some(c) = &self.controller else {
+            return;
+        };
+        let Some(l) = c.cast::<IInfoListener>() else {
+            return;
+        };
+        let attrs = ComWrapper::new(com::Attributes::default()).to_com_ptr::<IAttributeList>();
+        let Some(attrs) = attrs else {
+            return;
+        };
+        let w = |t: &str| -> Vec<u16> { t.encode_utf16().chain(std::iter::once(0)).collect() };
+        let (u, n) = (w(uid), w(name));
+        unsafe {
+            attrs.setString(kChannelUIDKey, u.as_ptr());
+            attrs.setInt(vst3::Steinberg::Vst::ChannelContext::kChannelUIDLengthKey, (u.len() - 1) as i64);
+            attrs.setString(kChannelNameKey, n.as_ptr());
+            attrs.setInt(kChannelNameLengthKey, (n.len() - 1) as i64);
+            attrs.setInt(kChannelIndexKey, index);
+            l.setChannelContextInfos(attrs.as_ptr());
+        }
+    }
+
     /// Creates, sets up and switches on plug-in `cid` from `module`.
     pub fn load(
         module: &Arc<Module>,
@@ -592,6 +623,21 @@ impl Audio {
             self.processor.setProcessing(1);
         }
         self.key_on = on;
+    }
+
+    /// Runs `f` with the plug-in switched off (ARA: a playback renderer's
+    /// regions change only while it is not processing).
+    pub fn inactive<R>(&mut self, f: impl FnOnce() -> R) -> R {
+        unsafe {
+            self.processor.setProcessing(0);
+            self.component.setActive(0);
+        }
+        let r = f();
+        unsafe {
+            self.component.setActive(1);
+            self.processor.setProcessing(1);
+        }
+        r
     }
 
     /// Clears tails: effects pause and resume (switching them off and on

@@ -226,6 +226,8 @@ struct AraDoc {
     bound: Vec<Binding>,
     /// The clips selected in the app.
     selected: Vec<u64>,
+    /// Track names and places, for telling plug-ins which track they are on.
+    tracks: HashMap<u64, (String, i32)>,
 }
 
 impl AraDoc {
@@ -286,6 +288,7 @@ impl Ara {
                     clips: HashMap::new(),
                     bound: Vec::new(),
                     selected: Vec::new(),
+                    tracks: HashMap::new(),
                 },
             );
         }
@@ -626,6 +629,9 @@ fn handle(
                                 audio.follows = true;
                                 info.ara = true;
                                 if let Some(d) = ara.docs.get_mut(&path) {
+                                    if let Some((name, order)) = d.tracks.get(&track) {
+                                        plugin.set_channel(&format!("af2-track-{track}"), name, *order as i64);
+                                    }
                                     d.bound.push(Binding {
                                         id,
                                         track,
@@ -662,6 +668,7 @@ fn handle(
         Request::AraTrack { path, id: t, name, order } => match ara.doc(modules, &PathBuf::from(path)) {
             Ok(d) => {
                 d.doc.track(t, &name, order);
+                d.tracks.insert(t, (name, order));
                 Message::Ok
             }
             Err(e) => err(&e),

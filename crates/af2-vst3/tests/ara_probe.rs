@@ -171,7 +171,15 @@ fn a_real_ara_plugin_plays_a_clip_from_its_document() {
     )
     .expect("loads");
     let bound = bound.expect("binds to the document");
-    bound.add_region(&doc, 2);
+    println!("{}", bound.describe());
+    if std::env::var_os("AF2_ARA_CHANNEL").is_some() {
+        plugin.set_channel("2", "Dub", 1);
+    }
+    if std::env::var_os("AF2_ARA_INACTIVE").is_some() {
+        audio.inactive(|| bound.add_region(&doc, 2));
+    } else {
+        bound.add_region(&doc, 2);
+    }
     println!("analyzeable types: {}", factory_types(&doc));
     if std::env::var_os("AF2_ARA_ANALYZE").is_some() {
         doc.analyze(2);
@@ -327,5 +335,5 @@ fn factory_types(doc: &af2_vst3::host::ara::Document) -> String {
     }
     let v: Vec<i32> = (0..n).map(|k| unsafe { std::ptr::read_unaligned(p.add(k)) }).collect();
     let f = i.supportedPlaybackTransformationFlags;
-    format!("{v:?}, transformations {f:#x}")
+    { let sz = i.structSize; format!("{v:?}, transformations {f:#x}, size {sz}") }
 }
