@@ -36,6 +36,9 @@ pub struct PitchEditorUi {
     flatten: Option<f32>,
     /// What the roll shows (None: fitted to the notes).
     view: Option<View>,
+    /// Where each note was drawn last frame, and pixels per semitone.
+    blobs: Vec<(usize, Rect)>,
+    px: f32,
 }
 
 /// The roll's view: seconds from the clip's start, and MIDI pitches.
@@ -289,8 +292,16 @@ fn body(ui: &mut egui::Ui, st: &mut State, d: &Loaded, clip: &af2_core::Clip, th
 
     // The roll.
     let size = ui.available_size().max(Vec2::new(300.0, 200.0));
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
+    let (all, _) = ui.allocate_exact_size(size, Sense::hover());
+    // A time ruler along the top, in the session's own time format:
+    // clicking or dragging on it moves the session's playhead.
+    let ruler_h = 20.0;
+    let ruler = Rect::from_min_max(all.min, Pos2::new(all.right(), all.top() + ruler_h));
+    let rect = Rect::from_min_max(Pos2::new(all.left(), all.top() + ruler_h), all.max);
+    let rresp = ui.interact(ruler, ui.id().with("pitch-ruler"), Sense::click_and_drag());
+    let resp = ui.interact(rect, ui.id().with("pitch-roll"), Sense::click_and_drag());
     let p = ui.painter_at(rect);
+    let pr = ui.painter_at(ruler);
     let keys_w = 44.0;
     let roll = Rect::from_min_max(Pos2::new(rect.left() + keys_w, rect.top()), rect.max);
     let len_tl = clip.length;
@@ -359,11 +370,20 @@ fn body(ui: &mut egui::Ui, st: &mut State, d: &Loaded, clip: &af2_core::Clip, th
     let span_p = v.hi - v.lo;
     v.lo = v.lo.clamp(12.0, 120.0 - span_p);
     v.hi = v.lo + span_p;
+    // Playing past the view's edge (zoomed in): it turns the page.
+    let rel = st.position() - clip.start;
+    if st.is_playing() && st.pitch_editor.view.is_some() && rel >= 0.0 && rel <= len_tl && (rel < v.t0 || rel > v.t1) {
+        let span = v.t1 - v.t0;
+        v.t0 = (rel - span * 0.05).clamp(0.0, (len_tl - span).max(0.0));
+        v.t1 = v.t0 + span;
+    }
     if st.pitch_editor.view.is_some() || v != fitted() {
         st.pitch_editor.view = Some(v);
     }
     let (lo, hi) = (v.lo, v.hi);
     let px = roll.height() / (hi - lo);
+    st.pitch_editor.px = px;
+    st.pitch_editor.blobs.clear();
     let y_of = |m: f32| roll.bottom() - (m - lo) * px;
     let x_of = |src: f64| roll.left() + ((((src - clip.offset) * ratio - v.t0) / (v.t1 - v.t0)) as f32) * roll.width();
 
@@ -388,7 +408,45 @@ fn body(ui: &mut egui::Ui, st: &mut State, d: &Loaded, clip: &af2_core::Clip, th
     }
     p.vline(roll.left(), rect.y_range(), Stroke::new(1.0f32, c(theme.border)));
 
-    // Live drag shifts.
+    // The ruler: session time over the clip's span.
+    pr.rect_filled(ruler, 0.0, c(theme.panel_raised));
+    pr.hline(ruler.x_range(), ruler.bottom() - 0.5, Stroke::new(1.0f32, c(theme.border)));
+    {
+        let tc = st.time_ctx();
+        let step = tc.ruler_step(v.t1 - v.t0, roll.width());
+        if step > 0.0 {
+            let (a, b) = (clip.start + v.t0, clip.start + v.t1);
+            let mut t = (a / step).ceil() * step;
+            let mut n = 0;
+            while t <= b + 1e-9 && n < 400 {
+                let x = roll.left() + ((t - a) / (b - a)) as f32 * roll.width();
+                pr.vline(x, (ruler.bottom() - 6.0)..=ruler.bottom(), Stroke::new(1.0f32, c(theme.text_dim)));
+                pr.text(
+                    Pos2::new(x + 3.0, ruler.top() + 2.0),
+                    egui::Align2::LEFT_TOP,
+                    tc.ruler_label(t, step),
+                    egui::FontId::proportional(10.0),
+                    c(theme.text_dim),
+                );
+                t += step;
+                n += 1;
+            }
+        }
+    }
+    if let Some(q) = rresp.interact_pointer_pos() {
+        if rresp.clicked() || rresp.dragged() {
+            let f = ((q.x - roll.left()) / roll.width()).clamp(0.0, 1.0) as f64;
+            st.jump_to(clip.start + v.t0 + f * (v.t1 - v.t0));
+        }
+    }
+    if rresp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+
+    // Live drag shifts, from where the pointer is now.
+    if let (Some(dr), Some(q)) = (&mut st.pitch_editor.drag, resp.interact_pointer_pos()) {
+        dr.delta = (dr.start_y - q.y) / px;
+    }
     let mut drag_shift: Vec<(usize, f32)> = Vec::new();
     if let Some(dr) = &st.pitch_editor.drag {
         let free = st.pitch_editor.free || ui.input(|i| i.modifiers.alt);
@@ -462,7 +520,8 @@ fn body(ui: &mut egui::Ui, st: &mut State, d: &Loaded, clip: &af2_core::Clip, th
         let fill = if sel { ca(theme.accent_alt, 150) } else { ca(theme.accent, 70) };
         p.rect_filled(r, 3.0, fill);
         p.rect_stroke(r, 3.0, Stroke::new(if sel { 1.5f32 } else { 1.0 }, c(if sel { theme.accent_alt } else { theme.accent })));
-        if pointer.is_some_and(|q| r.expand2(Vec2::new(0.0, 2.0)).contains(q)) {
+        st.pitch_editor.blobs.push((i, r));
+        if pointer.is_some_and(|q| grab(r).contains(q)) {
             hit = Some(i);
         }
     }
@@ -473,6 +532,12 @@ fn body(ui: &mut egui::Ui, st: &mut State, d: &Loaded, clip: &af2_core::Clip, th
         let x = roll.left() + ((pos - clip.start - v.t0) / (v.t1 - v.t0)) as f32 * roll.width();
         if x >= roll.left() && x <= roll.right() {
             p.vline(x, rect.y_range(), Stroke::new(1.0f32, c(theme.playhead)));
+            pr.vline(x, ruler.y_range(), Stroke::new(2.0f32, c(theme.playhead)));
+            pr.add(egui::Shape::convex_polygon(
+                vec![Pos2::new(x - 5.0, ruler.top()), Pos2::new(x + 5.0, ruler.top()), Pos2::new(x, ruler.top() + 7.0)],
+                c(theme.playhead),
+                Stroke::NONE,
+            ));
         }
     }
 
@@ -499,20 +564,23 @@ fn body(ui: &mut egui::Ui, st: &mut State, d: &Loaded, clip: &af2_core::Clip, th
             None => st.pitch_editor.selected.clear(),
         }
     }
+    // A drag only counts once the pointer has moved a little, by which
+    // time it may have left a thin note: it takes the note under where
+    // the button went down, and counts from there.
     if resp.drag_started_by(egui::PointerButton::Primary) {
-        if let Some(i) = hit {
+        let origin = ui.input(|i| i.pointer.press_origin());
+        let pressed = origin.and_then(|o| st.pitch_editor.blobs.iter().rev().find(|b| grab(b.1).contains(o)).map(|b| b.0));
+        if let (Some(i), Some(o)) = (pressed, origin) {
             if !st.pitch_editor.selected.contains(&i) {
                 st.pitch_editor.selected = vec![i];
             }
+            let delta = resp.interact_pointer_pos().map_or(0.0, |q| (o.y - q.y) / px);
             st.pitch_editor.drag = Some(Drag {
-                start_y: resp.interact_pointer_pos().map_or(0.0, |q| q.y),
+                start_y: o.y,
                 from: st.pitch_editor.selected.iter().map(|&k| (k, list[k].shift)).collect(),
-                delta: 0.0,
+                delta,
             });
         }
-    }
-    if let (Some(dr), Some(q)) = (&mut st.pitch_editor.drag, resp.interact_pointer_pos()) {
-        dr.delta = (dr.start_y - q.y) / px;
     }
     if resp.drag_stopped() {
         if st.pitch_editor.drag.take().is_some() {
@@ -530,9 +598,109 @@ fn body(ui: &mut egui::Ui, st: &mut State, d: &Loaded, clip: &af2_core::Clip, th
     }
 }
 
+/// Where a note can be grabbed: its blob, at least 12 px tall.
+fn grab(r: Rect) -> Rect {
+    let h = r.height().max(12.0);
+    Rect::from_center_size(r.center(), Vec2::new(r.width(), h + 4.0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn frame(ctx: &egui::Context, st: &mut State, t: &mut f64, events: Vec<egui::Event>) {
+        *t += 1.0 / 60.0;
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 900.0))),
+            events,
+            time: Some(*t),
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| show(ctx, st));
+    }
+
+    /// Drags note `i` by `dy` pixels, in small moves, as a hand would.
+    fn drag(ctx: &egui::Context, st: &mut State, t: &mut f64, i: usize, dy: f32) {
+        let r = st.pitch_editor.blobs.iter().find(|b| b.0 == i).unwrap().1;
+        let a = r.center();
+        let press = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame(ctx, st, t, vec![egui::Event::PointerMoved(a)]);
+        frame(ctx, st, t, vec![press(a, true)]);
+        for k in 1..=10 {
+            frame(ctx, st, t, vec![egui::Event::PointerMoved(a + Vec2::new(0.0, dy * k as f32 / 10.0))]);
+        }
+        frame(ctx, st, t, vec![press(a + Vec2::new(0.0, dy), false)]);
+        frame(ctx, st, t, vec![]);
+    }
+
+    #[test]
+    fn dragging_a_note_moves_it_by_semitones_with_snap_and_freely_without() {
+        let rate = 48_000u32;
+        let n = rate as usize * 2;
+        let mut buf = af2_core::AudioBuffer::new(rate, 1, n);
+        let mut ph = 0.0f64;
+        for (i, s) in buf.channels[0].iter_mut().enumerate() {
+            let tt = i as f64 / rate as f64;
+            let f = if tt < 1.0 { 220.0 } else { 261.63 };
+            ph += 2.0 * std::f64::consts::PI * f / rate as f64;
+            *s = (0.2 * (1..=8).map(|h| (ph * h as f64).sin() / h as f64).sum::<f64>()) as f32;
+        }
+        let mut st = State::new();
+        let doc = st.add_doc("v.wav".into(), None, buf);
+        st.session.tracks.clear();
+        let tr_id = st.add_track_kind(af2_core::TrackKind::Audio);
+        st.place_doc(doc, tr_id, 0.0);
+        st.mode = crate::state::Mode::Multitrack;
+        let clip = st.session.tracks[0].clips[0].id;
+        open(&mut st, clip);
+        let ctx = egui::Context::default();
+        let mut t = 0.0;
+        for _ in 0..600 {
+            frame(&ctx, &mut st, &mut t, vec![]);
+            if !st.pitch_editor.blobs.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(st.pitch_editor.blobs.len(), 2, "two notes shown");
+        let px = st.pitch_editor.px;
+        let shift = |st: &State, i: usize| {
+            let (ti, ci) = st.session.find_clip(clip).unwrap();
+            st.session.tracks[ti].clips[ci].props.notes.as_ref().map_or(0.0, |n| n.notes[i].shift)
+        };
+        // Snap: up three semitones lands on three, then on through two more.
+        drag(&ctx, &mut st, &mut t, 0, -3.2 * px);
+        assert!((shift(&st, 0) - 3.0).abs() < 0.05, "{}", shift(&st, 0));
+        drag(&ctx, &mut st, &mut t, 0, -2.1 * px);
+        assert!((shift(&st, 0) - 5.0).abs() < 0.05, "{}", shift(&st, 0));
+        drag(&ctx, &mut st, &mut t, 0, 4.0 * px);
+        assert!((shift(&st, 0) - 1.0).abs() < 0.05, "{}", shift(&st, 0));
+        // Free: half a semitone stays half.
+        st.pitch_editor.free = true;
+        drag(&ctx, &mut st, &mut t, 1, -0.5 * px);
+        assert!((shift(&st, 1) - 0.5).abs() < 0.1, "{}", shift(&st, 1));
+        // Zoomed right out (notes a few pixels tall), a quick drag straight
+        // up still takes the note along, snapped.
+        st.pitch_editor.free = false;
+        let v = st.pitch_editor.view.unwrap_or(View { t0: 0.0, t1: 2.0, lo: 0.0, hi: 0.0 });
+        st.pitch_editor.view = Some(View { lo: 30.0, hi: 96.0, ..v });
+        frame(&ctx, &mut st, &mut t, vec![]);
+        let px = st.pitch_editor.px;
+        assert!(px < 10.0, "{px}");
+        let before = shift(&st, 1);
+        let r = st.pitch_editor.blobs.iter().find(|b| b.0 == 1).unwrap().1;
+        let a = r.center();
+        let press = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame(&ctx, &mut st, &mut t, vec![egui::Event::PointerMoved(a)]);
+        frame(&ctx, &mut st, &mut t, vec![press(a, true)]);
+        frame(&ctx, &mut st, &mut t, vec![egui::Event::PointerMoved(a - Vec2::new(0.0, px))]);
+        frame(&ctx, &mut st, &mut t, vec![egui::Event::PointerMoved(a - Vec2::new(0.0, 2.0 * px))]);
+        frame(&ctx, &mut st, &mut t, vec![press(a - Vec2::new(0.0, 2.0 * px), false)]);
+        frame(&ctx, &mut st, &mut t, vec![]);
+        let after = shift(&st, 1);
+        let c1 = before.round();
+        assert!((after - (c1 + 2.0)).abs() < 0.6 && (after - before) > 1.0, "{before} -> {after}");
+    }
 
     #[test]
     fn a_written_note_move_lands_on_the_clip_and_undoes() {
