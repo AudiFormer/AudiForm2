@@ -366,42 +366,62 @@ pub fn targets(an: &Analysis, edits: &[Edit]) -> (Vec<f32>, Vec<f32>) {
     // each other; the evening-out is per hop and stays sharp.
     let mut step = vec![0.0f32; n];
     let mut even = vec![0.0f32; n];
-    for (k, &f) in an.f0.iter().enumerate() {
-        if f > 0.0 {
-            target[k] = midi(f);
-        }
-    }
+    // Which frames a note covers (its move holds right across it, voiced
+    // or not, so a breath inside a phrase doesn't dip back).
+    let mut owned = vec![false; n];
+    let mut spans: Vec<(usize, usize, f32)> = Vec::new();
     for e in edits {
         let c = centre(an, e.start, e.end);
-        if c.is_nan() {
-            continue;
-        }
         let a = (e.start / an.hop).round().max(0.0) as usize;
         let b = ((e.end / an.hop).round() as usize).min(n);
+        if a >= b {
+            continue;
+        }
+        spans.push((a, b, e.shift));
         let fl = e.flatten.clamp(0.0, 1.0);
         for k in a..b {
-            let f = an.f0[k];
-            if f <= 0.0 {
-                continue;
-            }
-            let m = midi(f);
-            even[k] = (c - m) * fl;
             step[k] = e.shift;
-            target[k] = m + even[k] + e.shift;
+            owned[k] = true;
+            let f = an.f0[k];
+            if f > 0.0 && !c.is_nan() {
+                even[k] = (c - midi(f)) * fl;
+            }
         }
     }
-    // Glide between notes instead of jumping: the moves smoothed over
-    // ±20 ms.
-    let r = (0.02 / an.hop).round() as usize;
-    let mut acc = vec![0.0f64; n + 1];
-    for k in 0..n {
-        acc[k + 1] = acc[k] + step[k] as f64;
+    // Between notes: a short gap carries the move across, eased from one
+    // note's move to the next; a long one (a rest) goes back to as sung.
+    spans.sort_by_key(|s| s.0);
+    let short = (0.15 / an.hop).round() as usize;
+    for w in spans.windows(2) {
+        let (_, b0, s0) = w[0];
+        let (a1, _, s1) = w[1];
+        if a1 > b0 && a1 - b0 <= short {
+            for k in b0..a1 {
+                if !owned[k] {
+                    let x = (k - b0) as f32 / (a1 - b0) as f32;
+                    step[k] = s0 + (s1 - s0) * x;
+                }
+            }
+        }
     }
+    // Glide between notes instead of jumping: the moves smoothed with a
+    // raised-cosine over ±45 ms (the inside of a note keeps its move).
+    let r = (0.045 / an.hop).round().max(1.0) as isize;
+    let w: Vec<f32> = (-r..=r).map(|d| 0.5 + 0.5 * (std::f32::consts::PI * d as f32 / (r + 1) as f32).cos()).collect();
     for k in 0..n {
-        let a = k.saturating_sub(r);
-        let b = (k + r + 1).min(n);
-        let st = ((acc[b] - acc[a]) / (b - a) as f64) as f32;
+        let (mut num, mut den) = (0.0f32, 0.0f32);
+        for (q, d) in (-r..=r).enumerate() {
+            let j = k as isize + d;
+            if j >= 0 && (j as usize) < n {
+                num += w[q] * step[j as usize];
+                den += w[q];
+            }
+        }
+        let st = if den > 0.0 { num / den } else { 0.0 };
         ratio[k] = 2f32.powf((st + even[k]) / 12.0);
+        if an.f0[k] > 0.0 {
+            target[k] = midi(an.f0[k]) + st + even[k];
+        }
     }
     (target, ratio)
 }
@@ -607,5 +627,37 @@ mod tests {
         let before = spread(&an);
         let after = spread(&ay);
         assert!(after < before * 0.35, "wobble {before} -> {after}");
+    }
+
+    #[test]
+    fn notes_moved_by_different_amounts_glide_into_each_other() {
+        let rate = 48_000;
+        // A held note with a short unvoiced gap in the middle.
+        let mut x = voice(rate, 1.2, |_| 220.0);
+        for s in &mut x[(0.55 * rate as f64) as usize..(0.62 * rate as f64) as usize] {
+            *s = 0.0;
+        }
+        let an = analyze(&x, rate, &|| false).unwrap();
+        let e = [
+            Edit { start: 0.0, end: 0.3, shift: 3.0, flatten: 0.0 },
+            Edit { start: 0.3, end: 0.55, shift: 0.0, flatten: 0.0 },
+            Edit { start: 0.62, end: 1.2, shift: 1.0, flatten: 0.0 },
+        ];
+        let (target, ratio) = targets(&an, &e);
+        // No step: a 3-semitone change spreads over ~90 ms, neighbouring
+        // frames (5 ms) under 0.3 semitone apart, line and sound alike.
+        for k in 1..target.len() {
+            if !target[k].is_nan() && !target[k - 1].is_nan() {
+                assert!((target[k] - target[k - 1]).abs() < 0.3, "jump at {k}: {} -> {}", target[k - 1], target[k]);
+            }
+            let st = |r: f32| 12.0 * r.log2();
+            assert!((st(ratio[k]) - st(ratio[k - 1])).abs() < 0.3, "ratio jump at {k}");
+        }
+        // The middles keep their moves.
+        let at = |t: f64| 12.0 * ratio[(t / an.hop) as usize].log2();
+        assert!((at(0.15) - 3.0).abs() < 0.01 && at(0.43).abs() < 0.01 && (at(0.9) - 1.0).abs() < 0.01);
+        // Across the short gap the move eases from 0 to 1, never back
+        // to as sung in between.
+        assert!(at(0.585) > 0.2 && at(0.585) < 0.8, "{}", at(0.585));
     }
 }
