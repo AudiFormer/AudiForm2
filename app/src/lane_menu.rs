@@ -336,6 +336,14 @@ fn clip_items(ui: &mut egui::Ui, st: &mut State, clip: ClipId) {
         st.want_properties = true;
         ui.close_menu();
     }
+    if ui
+        .button(tr("Edit Pitch..."))
+        .on_hover_text(tr("Nudge and even out the clip's notes on a piano roll (one voice or instrument at a time)."))
+        .clicked()
+    {
+        crate::pitch_editor::open(st, clip);
+        ui.close_menu();
+    }
     if ui.button(tr("Clip Effects...")).clicked() {
         st.selected_clip = Some(clip);
         st.rack_tab = crate::rack::RackTab::Clip;

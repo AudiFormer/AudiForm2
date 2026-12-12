@@ -470,6 +470,7 @@ pub struct State {
     pub marker_kind: af2_core::session::MarkerKind,
     /// Capture Noise Print / Reduce Noise with Print.
     pub noise_print: crate::noise_print::NoisePrintUi,
+    pub pitch_editor: crate::pitch_editor::PitchEditorUi,
     pub spatialize: crate::spatialize_ui::SpatializeUi,
     pub tool: Tool,
     pub show_about: bool,
@@ -888,6 +889,7 @@ impl State {
             podcast: Default::default(),
             marker_kind: Default::default(),
             noise_print: Default::default(),
+            pitch_editor: Default::default(),
             spatialize: Default::default(),
             tool: Tool::Move,
             show_about: false,

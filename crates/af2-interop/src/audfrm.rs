@@ -344,6 +344,10 @@ fn clip_fx_from(c: &Value, rate: f64, p: &mut ClipProps) {
     p.lanes = auto_lanes_from(&c["envelopes"], rate, &p.chain);
     p.lanes.extend(own_lanes_from(c));
     p.channel_map = channel_map_from(c);
+    // Pitch edits: an AudiForm 2 setting Audiform ignores.
+    p.notes = c
+        .get("af27_pitch_notes")
+        .and_then(|v| serde_json::from_value(v.clone()).ok());
 }
 
 /// Writes a clip's effects, rack, automation and Source Channels into
@@ -393,6 +397,14 @@ fn write_clip_fx_inner(
     }
     if base_env.as_ref() != Some(&envs) {
         co.insert("envelopes".into(), envs);
+    }
+    match &c.props.notes {
+        Some(n) => {
+            co.insert("af27_pitch_notes".into(), serde_json::to_value(n).unwrap_or(Value::Null));
+        }
+        None => {
+            co.shift_remove("af27_pitch_notes");
+        }
     }
     let had = channel_map_from(&Value::Object(co.clone()));
     if had != c.props.channel_map {
@@ -2675,6 +2687,18 @@ mod tests {
         s.tracks[0].clips[0].props.channel_map = None;
         let out = saved(&mut s, &base);
         assert_eq!(out["tracks"][0]["clips"][0]["channel_mix"], Value::Null);
+
+        // Pitch edits ride along as an AudiForm 2 setting.
+        let notes = af2_core::pitch_notes::PitchNotes {
+            notes: vec![af2_core::pitch_notes::PitchNote { start: 0.5, end: 1.25, shift: -0.3, flatten: 0.5 }],
+        };
+        s.tracks[0].clips[0].props.notes = Some(notes.clone());
+        let out = saved(&mut s, &base);
+        let (back, _) = reload(&out);
+        assert_eq!(back.tracks[0].clips[0].props.notes, Some(notes));
+        s.tracks[0].clips[0].props.notes = None;
+        let out = saved(&mut s, &base);
+        assert!(out["tracks"][0]["clips"][0].get("af27_pitch_notes").is_none());
     }
 
     #[test]

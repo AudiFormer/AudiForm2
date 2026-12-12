@@ -4078,6 +4078,7 @@ impl App {
         crate::podcast_tools::show(ctx, &mut self.st);
         crate::voice_denoise::show(ctx, &mut self.st);
         crate::noise_print::show(ctx, &mut self.st);
+        crate::pitch_editor::show(ctx, &mut self.st);
         crate::spatialize_ui::show(ctx, &mut self.st);
         crate::af1_import::window(ctx, &mut self.st);
         crate::plugins::windows(ctx, &mut self.st);

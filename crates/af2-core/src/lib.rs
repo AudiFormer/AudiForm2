@@ -13,6 +13,7 @@ pub mod history;
 pub mod midi;
 pub mod midi_live;
 pub mod noteops;
+pub mod pitch_notes;
 pub mod plugin;
 pub mod quantize;
 pub mod session;

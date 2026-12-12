@@ -17,6 +17,7 @@ pub mod instrument;
 pub mod live;
 pub mod loudness;
 pub mod noise;
+pub mod notes;
 pub mod peaks;
 pub mod phase;
 pub mod repair;

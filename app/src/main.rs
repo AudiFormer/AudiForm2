@@ -63,6 +63,7 @@ mod multitrack;
 mod native_plugins;
 mod new_dialogs;
 mod noise_print;
+mod pitch_editor;
 mod overlap;
 mod overview;
 mod panels;

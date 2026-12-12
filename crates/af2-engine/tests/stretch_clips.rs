@@ -259,3 +259,64 @@ fn many_stretched_clips_are_all_ready_after_an_offline_prepare_and_mix_as_before
         .fold(0f32, f32::max);
     assert!(err < 1e-5, "{err}");
 }
+
+/// A voice-like tone: `f` Hz with falling harmonics.
+fn hum(f: f64, secs: f64) -> AudioBuffer {
+    let n = (secs * RATE as f64) as usize;
+    let mut b = AudioBuffer::new(RATE, 1, n);
+    for (i, s) in b.channels[0].iter_mut().enumerate() {
+        let t = i as f64 / RATE as f64;
+        *s = (0.2 * (1..=8).map(|h| (2.0 * PI * f * h as f64 * t).sin() / h as f64).sum::<f64>()) as f32;
+    }
+    b
+}
+
+/// The repeat rate (Hz) of the middle of `x`, by autocorrelation: the
+/// pitch heard, where a formant-keeping shift leaves the strongest
+/// harmonic elsewhere.
+fn period_hz(x: &[f32]) -> f64 {
+    let s = x.len() / 4;
+    let seg = &x[s..s + x.len() / 2];
+    let n = seg.len() - 600;
+    let best = (100..600)
+        .map(|l| {
+            let c: f64 = (0..n).map(|i| (seg[i] * seg[i + l]) as f64).sum();
+            let e: f64 = (0..n).map(|i| (seg[i + l] * seg[i + l]) as f64).sum();
+            (l, c / e.sqrt())
+        })
+        .fold((0, f64::MIN), |m, x| if x.1 > m.1 { x } else { m });
+    RATE as f64 / best.0 as f64
+}
+
+#[test]
+fn a_nudged_note_plays_at_its_new_pitch_stretched_or_not() {
+    use af2_core::pitch_notes::{PitchNote, PitchNotes};
+    let buf = Arc::new(hum(220.0, 1.0));
+    let notes = |shift| PitchNotes {
+        notes: vec![PitchNote { start: 0.0, end: 1.0, shift, flatten: 0.0 }],
+    };
+    // Up a whole tone, as is.
+    let s = session(&buf, |c| c.props.notes = Some(notes(2.0)));
+    let y = mixdown(&s, &buf, 1.5);
+    let (a, b) = extent(&y);
+    assert!(((b + 1 - a) as i64 - 48_000).abs() <= BLOCK as i64);
+    let f = period_hz(&y[a..=b]);
+    assert!((f - 246.94).abs() < 1.5, "{f} Hz");
+    // Untouched notes leave the clip playing straight from its source.
+    let s = session(&buf, |c| c.props.notes = Some(notes(0.0)));
+    assert!(!af2_engine::stretch::needs(&s.tracks[0].clips[0]));
+    // Nudged down a whole tone, then stretched twice as long: the note
+    // keeps its new pitch.
+    let s = session(&buf, |c| {
+        c.props.notes = Some(notes(-2.0));
+        c.props.stretch.mode = StretchMode::Rendered;
+        c.props.stretch.kind = StretchKind::Monophonic;
+        c.props.stretch.ratio = 2.0;
+        c.length *= 2.0;
+    });
+    let y = mixdown(&s, &buf, 2.5);
+    let (a, b) = extent(&y);
+    let f = period_hz(&y[a..=b]);
+    assert!((f - 196.0).abs() < 1.0, "{f} Hz");
+}
+

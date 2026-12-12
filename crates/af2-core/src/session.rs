@@ -222,6 +222,9 @@ pub struct ClipProps {
     /// the left and the right. None plays the file as usual.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub channel_map: Option<Vec<ChannelSend>>,
+    /// Pitch edits: its notes, nudged and evened out (None: never edited).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes: Option<crate::pitch_notes::PitchNotes>,
 }
 
 fn default_bit_depth() -> u16 {

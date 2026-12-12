@@ -19,6 +19,10 @@
 //!
 //! The UI can poll [`version`] (bumped whenever a buffer finishes) to
 //! redraw waveforms, and [`pending`] to show that work is going on.
+//!
+//! A clip with pitch edits (nudged or evened-out notes) plays from a
+//! prepared buffer too: the notes are moved first, on the source, then
+//! the result is stretched if the clip's stretch is on.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -43,6 +47,8 @@ struct Key {
     formants: bool,
     precise: bool,
     reversed: bool,
+    /// The pitch edits' fingerprint (0: none).
+    notes: u64,
 }
 
 /// One clip's stretched audio, ready or on its way.
@@ -50,6 +56,9 @@ pub struct Prepared {
     key: Key,
     src: Arc<AudioBuffer>,
     params: Params,
+    stretched: bool,
+    /// The edited notes (source seconds).
+    notes: Vec<af2_core::pitch_notes::PitchNote>,
     /// Source frame where the span starts (fractional).
     in_start: f64,
     frames: usize,
@@ -83,15 +92,42 @@ impl Prepared {
         if let Some(b) = self.out.get() {
             return Some(b.clone());
         }
-        let chans: Vec<&[f32]> = self.src.channels.iter().map(|c| c.as_slice()).collect();
-        let mut out = render(
-            &chans,
-            self.src.rate,
-            &self.params,
-            self.in_start,
-            self.frames,
-            cancel,
-        )?;
+        let all: Vec<&[f32]> = self.src.channels.iter().map(|c| c.as_slice()).collect();
+        let edited;
+        let (chans, in_start): (Vec<&[f32]>, f64) = if self.notes.is_empty() {
+            (all, self.in_start)
+        } else {
+            // The notes moved first, on the span of source the clip reads.
+            let (a, b) = span_frames(&self.src, self.in_start, self.frames, &self.params, self.stretched);
+            let an = analysis(&self.src, a, b, cancel)?;
+            let t0 = a as f64 / self.src.rate as f64;
+            let edits: Vec<af2_dsp::notes::Edit> = self
+                .notes
+                .iter()
+                .map(|n| af2_dsp::notes::Edit {
+                    start: n.start - t0,
+                    end: n.end - t0,
+                    shift: n.shift,
+                    flatten: n.flatten,
+                })
+                .collect();
+            let span: Vec<&[f32]> = all.iter().map(|c| &c[a..b]).collect();
+            edited = af2_dsp::notes::render(&span, &an, &edits, cancel)?;
+            (edited.iter().map(|c| c.as_slice()).collect(), self.in_start - a as f64)
+        };
+        let mut out = if self.stretched {
+            render(&chans, self.src.rate, &self.params, in_start, self.frames, cancel)?
+        } else {
+            let s = in_start.round().max(0.0) as usize;
+            chans
+                .iter()
+                .map(|c| {
+                    let mut v = c[s.min(c.len())..(s + self.frames).min(c.len())].to_vec();
+                    v.resize(self.frames, 0.0);
+                    v
+                })
+                .collect()
+        };
         if self.reversed {
             out.iter_mut().for_each(|c| c.reverse());
         }
@@ -205,7 +241,62 @@ pub fn cache_bytes() -> (usize, usize) {
 
 /// Whether `clip` plays through a prepared buffer.
 pub fn needs(clip: &Clip) -> bool {
-    clip.props.stretch.is_on()
+    clip.props.stretch.is_on() || edited_notes(clip).is_some()
+}
+
+fn edited_notes(clip: &Clip) -> Option<&af2_core::pitch_notes::PitchNotes> {
+    clip.props.notes.as_ref().filter(|n| n.edited())
+}
+
+/// The source frames `[a, b)` a clip's pitch work covers: what it reads,
+/// plus a quarter second either side.
+fn span_frames(src: &AudioBuffer, in_start: f64, frames: usize, p: &Params, stretched: bool) -> (usize, usize) {
+    let rate = src.rate as f64;
+    let len = src.channels.first().map_or(0, |c| c.len());
+    let reads = if stretched { (frames as f64 / p.ratio.clamp(0.05, 20.0)).ceil() as usize } else { frames };
+    let margin = (0.25 * rate) as usize;
+    let a = (in_start.floor().max(0.0) as usize).saturating_sub(margin).min(len);
+    let b = (in_start.ceil().max(0.0) as usize + reads + margin).min(len);
+    (a, b.max(a))
+}
+
+/// The pitch of `clip`'s audio for the note editor: the same span (and
+/// cached analysis) its pitch edits are rendered from, and that span's
+/// start in source seconds. Not for the audio thread; may take a while
+/// the first time.
+pub fn clip_analysis(
+    src: &Arc<AudioBuffer>,
+    clip: &Clip,
+    cancel: &dyn Fn() -> bool,
+) -> Option<(Arc<af2_dsp::notes::Analysis>, f64)> {
+    let rate = src.rate as f64;
+    let stretched = clip.props.stretch.is_on();
+    let p = Params::from_clip(&clip.props.stretch);
+    let frames = (clip.length * rate).round().max(0.0) as usize;
+    let (a, b) = span_frames(src, clip.offset * rate, frames, &p, stretched);
+    Some((analysis(src, a, b, cancel)?, a as f64 / rate))
+}
+
+/// The analysis of source frames `[a, b)` of `src`, from a small cache.
+fn analysis(src: &Arc<AudioBuffer>, a: usize, b: usize, cancel: &dyn Fn() -> bool) -> Option<Arc<af2_dsp::notes::Analysis>> {
+    type Entry = (Arc<AudioBuffer>, usize, usize, Arc<af2_dsp::notes::Analysis>);
+    static CACHE: OnceLock<Mutex<VecDeque<Entry>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(VecDeque::new()));
+    {
+        let c = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(e) = c.iter().find(|e| Arc::ptr_eq(&e.0, src) && e.1 == a && e.2 == b) {
+            return Some(e.3.clone());
+        }
+    }
+    let n = src.num_channels().max(1);
+    let mono: Vec<f32> = (a..b)
+        .map(|i| src.channels.iter().map(|c| c.get(i).copied().unwrap_or(0.0)).sum::<f32>() / n as f32)
+        .collect();
+    let an = Arc::new(af2_dsp::notes::analyze(&mono, src.rate, cancel)?);
+    let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
+    c.push_front((src.clone(), a, b, an.clone()));
+    c.truncate(16);
+    Some(an)
 }
 
 fn key_of(src: &Arc<AudioBuffer>, clip: &Clip) -> Key {
@@ -225,6 +316,7 @@ fn key_of(src: &Arc<AudioBuffer>, clip: &Clip) -> Key {
         formants: !vari && s.preserve_formants && p.pitch != 0.0,
         precise: !vari && s.high_precision,
         reversed: clip.props.reversed,
+        notes: edited_notes(clip).map_or(0, |n| n.fingerprint()),
     }
 }
 
@@ -243,6 +335,8 @@ pub fn prepare(src: &Arc<AudioBuffer>, clip: &Clip) -> Arc<Prepared> {
                 key,
                 src: src.clone(),
                 params: Params::from_clip(&clip.props.stretch),
+                stretched: clip.props.stretch.is_on(),
+                notes: edited_notes(clip).map(|n| n.notes.iter().filter(|x| x.edited()).copied().collect()).unwrap_or_default(),
                 in_start: clip.offset * rate,
                 frames: (clip.length * rate).round().max(0.0) as usize,
                 reversed: clip.props.reversed,

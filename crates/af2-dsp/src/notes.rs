@@ -1,0 +1,603 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (c) The Audiform2 contributors.
+
+//! Note-based pitch editing of one voice (or one monophonic instrument).
+//!
+//! * [`analyze`] follows the pitch: the YIN difference function (de
+//!   Cheveigné & Kawahara, 2002), worked out through an FFT on a copy of
+//!   the audio brought down to about 16 kHz, with parabolic refinement,
+//!   then median smoothing and octave-jump repair.
+//! * [`find_notes`] cuts the voiced stretches into notes where the pitch
+//!   settles somewhere new.
+//! * [`render`] moves notes and evens out their wobble by pitch-synchronous
+//!   overlap-add (TD-PSOLA, Moulines & Charpentier, 1990): grains one pitch
+//!   period either side of each period mark are laid down closer together
+//!   or further apart. The grains keep their own shape, so the voice keeps
+//!   its formants, and where nothing changes the audio comes back exactly.
+
+use std::sync::Arc;
+
+use rustfft::{num_complex::Complex, FftPlanner};
+
+/// The pitch of a span of audio, one value per hop.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Analysis {
+    /// The audio's sample rate.
+    pub rate: u32,
+    /// Seconds between values.
+    pub hop: f64,
+    /// Pitch in Hz, 0 where there is none (silence, breath, consonants).
+    pub f0: Vec<f32>,
+    /// Loudness per hop (RMS), for drawing.
+    pub level: Vec<f32>,
+}
+
+impl Analysis {
+    /// The pitch at `t` seconds (0 unvoiced), interpolated between hops.
+    pub fn f0_at(&self, t: f64) -> f32 {
+        let x = t / self.hop;
+        if x < 0.0 {
+            return 0.0;
+        }
+        let i = x.floor() as usize;
+        let a = self.f0.get(i).copied().unwrap_or(0.0);
+        let b = self.f0.get(i + 1).copied().unwrap_or(0.0);
+        if a <= 0.0 || b <= 0.0 {
+            return if x - i as f64 <= 0.5 { a } else { b };
+        }
+        let f = (x - i as f64) as f32;
+        a * (b / a).powf(f)
+    }
+
+    pub fn len_secs(&self) -> f64 {
+        self.f0.len() as f64 * self.hop
+    }
+}
+
+/// MIDI note number of `hz`.
+pub fn midi(hz: f32) -> f32 {
+    69.0 + 12.0 * (hz / 440.0).log2()
+}
+
+const LOW_HZ: f64 = 55.0;
+const HIGH_HZ: f64 = 1100.0;
+/// Seconds between analysis values.
+pub const HOP: f64 = 0.005;
+
+/// Follows the pitch of `mono`. `cancel` is asked now and then.
+pub fn analyze(mono: &[f32], rate: u32, cancel: &dyn Fn() -> bool) -> Option<Analysis> {
+    let rate_f = rate as f64;
+    // Down to ~16 kHz: plenty for voices and much less work.
+    let d = ((rate_f / 16_000.0).floor() as usize).max(1);
+    let small = decimate(mono, d);
+    let ra = rate_f / d as f64;
+    let max_lag = (ra / LOW_HZ).ceil() as usize;
+    let min_lag = (ra / HIGH_HZ).floor().max(2.0) as usize;
+    let n = max_lag + 2; // the compared stretch
+    let w = 2 * n; // the window
+    let size = (w + n).next_power_of_two();
+    let mut planner = FftPlanner::<f64>::new();
+    let fwd = planner.plan_fft_forward(size);
+    let inv = planner.plan_fft_inverse(size);
+    let hop_a = HOP * ra;
+    let frames = (mono.len() as f64 / (HOP * rate_f)).ceil() as usize;
+    let mut f0 = vec![0.0f32; frames];
+    let mut level = vec![0.0f32; frames];
+    let mut a = vec![Complex::new(0.0, 0.0); size];
+    let mut b = vec![Complex::new(0.0, 0.0); size];
+    let mut dn = vec![0.0f64; n];
+    // The lag last found: the compared stretch spans n + lag samples, so
+    // it starts half that before the hop's time to be centred on it.
+    let mut lag = (min_lag + max_lag) / 4;
+    for k in 0..frames {
+        if k % 256 == 0 && cancel() {
+            return None;
+        }
+        // The compared stretch is centred on the hop's time.
+        let centre = (k as f64 * hop_a) as isize;
+        let s0 = centre - ((n + lag) / 2) as isize;
+        let at = |i: usize| -> f64 {
+            let j = s0 + i as isize;
+            if j < 0 || j as usize >= small.len() {
+                0.0
+            } else {
+                small[j as usize] as f64
+            }
+        };
+        let mut energy = 0.0;
+        for i in 0..size {
+            let x = if i < w { at(i) } else { 0.0 };
+            if i < w {
+                energy += x * x;
+            }
+            b[i] = Complex::new(x, 0.0);
+            a[i] = Complex::new(if i < n { x } else { 0.0 }, 0.0);
+        }
+        let rms = (energy / w as f64).sqrt();
+        level[k] = rms as f32;
+        if rms < 0.003 {
+            continue;
+        }
+        fwd.process(&mut a);
+        fwd.process(&mut b);
+        for i in 0..size {
+            a[i] = a[i].conj() * b[i];
+        }
+        inv.process(&mut a);
+        let scale = 1.0 / size as f64;
+        // d(t) = e0 + e_t - 2 r(t), with running window energies.
+        let e0: f64 = (0..n).map(|i| at(i).powi(2)).sum();
+        let mut et = e0;
+        dn[0] = 0.0;
+        let mut sum = 0.0;
+        for t in 1..n {
+            et += at(t + n - 1).powi(2) - at(t - 1).powi(2);
+            let r = a[t].re * scale;
+            let dt = (e0 + et - 2.0 * r).max(0.0);
+            sum += dt;
+            dn[t] = if sum > 0.0 { dt * t as f64 / sum } else { 1.0 };
+        }
+        // The first dip under the threshold, followed to its bottom.
+        let hi = max_lag.min(n - 2);
+        let mut pick = None;
+        let mut t = min_lag;
+        while t <= hi {
+            if dn[t] < 0.12 {
+                while t < hi && dn[t + 1] < dn[t] {
+                    t += 1;
+                }
+                pick = Some(t);
+                break;
+            }
+            t += 1;
+        }
+        let t = match pick {
+            Some(t) => t,
+            None => {
+                let (t, v) = (min_lag..=hi)
+                    .map(|t| (t, dn[t]))
+                    .fold((min_lag, f64::MAX), |m, x| if x.1 < m.1 { x } else { m });
+                if v > 0.3 {
+                    continue;
+                }
+                t
+            }
+        };
+        let (y0, y1, y2) = (dn[t - 1], dn[t], dn[(t + 1).min(n - 1)]);
+        let den = y0 - 2.0 * y1 + y2;
+        let off = if den.abs() > 1e-12 { (0.5 * (y0 - y2) / den).clamp(-0.5, 0.5) } else { 0.0 };
+        f0[k] = (ra / (t as f64 + off)) as f32;
+        lag = t;
+    }
+    tidy(&mut f0);
+    Some(Analysis { rate, hop: HOP, f0, level })
+}
+
+/// Low-passes and keeps every `d`th sample.
+fn decimate(x: &[f32], d: usize) -> Vec<f32> {
+    if d <= 1 {
+        return x.to_vec();
+    }
+    // Windowed sinc, cut at 0.45 of the new Nyquist band.
+    let taps = 16 * d + 1;
+    let fc = 0.45 / d as f64;
+    let mid = (taps / 2) as f64;
+    let h: Vec<f64> = (0..taps)
+        .map(|i| {
+            let m = i as f64 - mid;
+            let s = if m == 0.0 { 2.0 * fc } else { (2.0 * std::f64::consts::PI * fc * m).sin() / (std::f64::consts::PI * m) };
+            let w = 0.42 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / (taps - 1) as f64).cos()
+                + 0.08 * (4.0 * std::f64::consts::PI * i as f64 / (taps - 1) as f64).cos();
+            s * w
+        })
+        .collect();
+    let half = taps / 2;
+    (0..x.len() / d)
+        .map(|o| {
+            let c = o * d;
+            let mut acc = 0.0;
+            for (j, hv) in h.iter().enumerate() {
+                let i = c as isize + j as isize - half as isize;
+                if i >= 0 && (i as usize) < x.len() {
+                    acc += hv * x[i as usize] as f64;
+                }
+            }
+            acc as f32
+        })
+        .collect()
+}
+
+/// Median smoothing, octave-jump repair and dropping voiced blips.
+fn tidy(f0: &mut [f32]) {
+    let n = f0.len();
+    let m: Vec<f32> = f0.iter().map(|&f| if f > 0.0 { midi(f) } else { f32::NAN }).collect();
+    let mut out = f0.to_vec();
+    for i in 0..n {
+        if m[i].is_nan() {
+            continue;
+        }
+        let mut near: Vec<f32> = (i.saturating_sub(3)..(i + 4).min(n)).filter_map(|j| (!m[j].is_nan()).then_some(m[j])).collect();
+        if near.len() < 3 {
+            continue;
+        }
+        near.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let med = near[near.len() / 2];
+        let mut v = m[i];
+        // An octave out from its neighbours: an octave error.
+        for _ in 0..2 {
+            if v - med > 9.0 {
+                v -= 12.0;
+            } else if med - v > 9.0 {
+                v += 12.0;
+            }
+        }
+        if (v - med).abs() > 1.0 {
+            v = med;
+        }
+        out[i] = 440.0 * 2f32.powf((v - 69.0) / 12.0);
+    }
+    // Voiced runs under 30 ms are noise.
+    let mut i = 0;
+    while i < n {
+        if out[i] <= 0.0 {
+            i += 1;
+            continue;
+        }
+        let s = i;
+        while i < n && out[i] > 0.0 {
+            i += 1;
+        }
+        if ((i - s) as f64) * HOP < 0.03 {
+            out[s..i].fill(0.0);
+        }
+    }
+    f0.copy_from_slice(&out);
+}
+
+/// A note found in an analysis: hop indices `[a, b)`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Found {
+    pub a: usize,
+    pub b: usize,
+}
+
+/// Cuts the voiced stretches into notes: a new note where the pitch has
+/// moved more than ~3/4 semitone from where the note sits for 40 ms.
+pub fn find_notes(an: &Analysis) -> Vec<Found> {
+    let n = an.f0.len();
+    let m: Vec<f32> = an.f0.iter().map(|&f| if f > 0.0 { midi(f) } else { f32::NAN }).collect();
+    let hold = (0.04 / an.hop).round() as usize;
+    let min_len = (0.06 / an.hop).round() as usize;
+    let mut out: Vec<Found> = Vec::new();
+    let mut i = 0;
+    while i < n {
+        if m[i].is_nan() {
+            i += 1;
+            continue;
+        }
+        let run_start = i;
+        while i < n && !m[i].is_nan() {
+            i += 1;
+        }
+        let run_end = i;
+        // Within the run.
+        let mut a = run_start;
+        let mut j = run_start;
+        while j < run_end {
+            let centre = centre_of(&m[a..=j.max(a)]);
+            if (m[j] - centre).abs() > 0.75 && j - a >= min_len {
+                let k_end = (j + hold).min(run_end);
+                let away = m[j..k_end].iter().all(|v| (v - centre).abs() > 0.75);
+                if away && k_end - j >= hold.min(run_end - j) {
+                    out.push(Found { a, b: j });
+                    a = j;
+                }
+            }
+            j += 1;
+        }
+        out.push(Found { a, b: run_end });
+    }
+    // Too short: joined to the note before (if it touches), else dropped.
+    let mut merged: Vec<Found> = Vec::new();
+    for f in out {
+        if f.b - f.a < min_len {
+            if let Some(p) = merged.last_mut() {
+                if p.b == f.a {
+                    p.b = f.b;
+                    continue;
+                }
+            }
+            if f.b - f.a < min_len / 2 {
+                continue;
+            }
+        }
+        merged.push(f);
+    }
+    merged
+}
+
+/// The note's pitch centre (MIDI): the median of its voiced values.
+fn centre_of(m: &[f32]) -> f32 {
+    let mut v: Vec<f32> = m.iter().copied().filter(|x| !x.is_nan()).collect();
+    if v.is_empty() {
+        return f32::NAN;
+    }
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    v[v.len() / 2]
+}
+
+/// The centre (MIDI) of the voiced analysis between `t0` and `t1` seconds.
+pub fn centre(an: &Analysis, t0: f64, t1: f64) -> f32 {
+    let a = (t0 / an.hop).floor().max(0.0) as usize;
+    let b = ((t1 / an.hop).ceil() as usize).min(an.f0.len());
+    if a >= b {
+        return f32::NAN;
+    }
+    let m: Vec<f32> = an.f0[a..b].iter().map(|&f| if f > 0.0 { midi(f) } else { f32::NAN }).collect();
+    centre_of(&m)
+}
+
+/// A note to change, in seconds from the start of the rendered span.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Edit {
+    pub start: f64,
+    pub end: f64,
+    /// Semitones.
+    pub shift: f32,
+    /// 0..1 of the wobble pulled to the centre.
+    pub flatten: f32,
+}
+
+/// The pitch (MIDI) each hop is moved to, NaN where unvoiced; and the
+/// ratio (new over old frequency) per hop.
+pub fn targets(an: &Analysis, edits: &[Edit]) -> (Vec<f32>, Vec<f32>) {
+    let n = an.f0.len();
+    let mut target = vec![f32::NAN; n];
+    let mut ratio = vec![1.0f32; n];
+    // The notes' moves (semitones), smoothed below so notes glide into
+    // each other; the evening-out is per hop and stays sharp.
+    let mut step = vec![0.0f32; n];
+    let mut even = vec![0.0f32; n];
+    for (k, &f) in an.f0.iter().enumerate() {
+        if f > 0.0 {
+            target[k] = midi(f);
+        }
+    }
+    for e in edits {
+        let c = centre(an, e.start, e.end);
+        if c.is_nan() {
+            continue;
+        }
+        let a = (e.start / an.hop).round().max(0.0) as usize;
+        let b = ((e.end / an.hop).round() as usize).min(n);
+        let fl = e.flatten.clamp(0.0, 1.0);
+        for k in a..b {
+            let f = an.f0[k];
+            if f <= 0.0 {
+                continue;
+            }
+            let m = midi(f);
+            even[k] = (c - m) * fl;
+            step[k] = e.shift;
+            target[k] = m + even[k] + e.shift;
+        }
+    }
+    // Glide between notes instead of jumping: the moves smoothed over
+    // ±20 ms.
+    let r = (0.02 / an.hop).round() as usize;
+    let mut acc = vec![0.0f64; n + 1];
+    for k in 0..n {
+        acc[k + 1] = acc[k] + step[k] as f64;
+    }
+    for k in 0..n {
+        let a = k.saturating_sub(r);
+        let b = (k + r + 1).min(n);
+        let st = ((acc[b] - acc[a]) / (b - a) as f64) as f32;
+        ratio[k] = 2f32.powf((st + even[k]) / 12.0);
+    }
+    (target, ratio)
+}
+
+/// Moves the notes of `src` (one buffer per channel, `rate`) as `edits`
+/// say, following `an` (the pitch of the same span). Returns the new
+/// audio, as long as `src`. None if cancelled.
+pub fn render(src: &[&[f32]], an: &Analysis, edits: &[Edit], cancel: &dyn Fn() -> bool) -> Option<Vec<Vec<f32>>> {
+    let len = src.first().map_or(0, |c| c.len());
+    if len == 0 || edits.is_empty() {
+        return Some(src.iter().map(|c| c.to_vec()).collect());
+    }
+    let rate = an.rate as f64;
+    let (_, ratio) = targets(an, edits);
+    let ratio_at = |s: f64| -> f64 {
+        let k = (s / rate / an.hop) as usize;
+        ratio.get(k).copied().unwrap_or(1.0) as f64
+    };
+    // Period marks (samples) on the mono mix, on waveform peaks where
+    // voiced, every 5 ms where not.
+    let mono: Vec<f32> = (0..len)
+        .map(|i| src.iter().map(|c| c[i]).sum::<f32>() / src.len() as f32)
+        .collect();
+    let mut marks: Vec<usize> = Vec::new();
+    let unvoiced = (0.005 * rate) as usize;
+    let mut t = 0usize;
+    let mut was_voiced = false;
+    while t < len {
+        if marks.len() % 4096 == 0 && cancel() {
+            return None;
+        }
+        let f = an.f0_at(t as f64 / rate);
+        let p = if f > 0.0 { (rate / f as f64).round() as usize } else { unvoiced };
+        let p = p.max(8);
+        if f > 0.0 {
+            // On the strongest peak near where the mark falls.
+            let (lo, hi) = if was_voiced {
+                (t.saturating_sub(p / 6), (t + p / 6).min(len - 1))
+            } else {
+                (t, (t + p).min(len - 1))
+            };
+            let mut best = t.min(len - 1);
+            for i in lo..=hi {
+                if mono[i].abs() > mono[best].abs() {
+                    best = i;
+                }
+            }
+            if let Some(&last) = marks.last() {
+                if best <= last + p / 2 {
+                    best = last + p;
+                }
+            }
+            if best >= len {
+                break;
+            }
+            marks.push(best);
+            t = best + p;
+        } else {
+            marks.push(t);
+            t += p;
+        }
+        was_voiced = f > 0.0;
+    }
+    if marks.len() < 2 {
+        return Some(src.iter().map(|c| c.to_vec()).collect());
+    }
+    let period = |i: usize| -> f64 {
+        if i + 1 < marks.len() {
+            (marks[i + 1] - marks[i]) as f64
+        } else {
+            (marks[i] - marks[i - 1]) as f64
+        }
+    };
+    let mut out: Vec<Vec<f64>> = vec![vec![0.0; len]; src.len()];
+    let mut wsum = vec![0.0f64; len];
+    // Synthesis marks: from the first mark, each the local period over
+    // the ratio after the last, each taking the nearest analysis grain.
+    let mut s = marks[0] as f64;
+    let mut i = 0usize; // nearest analysis mark
+    let mut steps = 0usize;
+    while s < len as f64 {
+        steps += 1;
+        if steps % 4096 == 0 && cancel() {
+            return None;
+        }
+        while i + 1 < marks.len() && (marks[i + 1] as f64 - s).abs() <= (marks[i] as f64 - s).abs() {
+            i += 1;
+        }
+        let pa = period(i);
+        let rho = ratio_at(s).clamp(0.25, 4.0);
+        let ps = pa / rho;
+        let h = pa.max(ps).max(4.0);
+        let a = marks[i] as f64;
+        let lo = (s - h).ceil().max(0.0) as isize;
+        let hi = (s + h).floor().min(len as f64 - 1.0) as isize;
+        for o in lo..=hi {
+            let x = (o as f64 - s) / h;
+            let w = 0.5 + 0.5 * (std::f64::consts::PI * x).cos();
+            let si = a + (o as f64 - s);
+            if si < 0.0 || si >= (len - 1) as f64 {
+                continue;
+            }
+            let j = si.floor() as usize;
+            let fr = si - j as f64;
+            for (c, ch) in src.iter().enumerate() {
+                let v = ch[j] as f64 * (1.0 - fr) + ch[j + 1] as f64 * fr;
+                out[c][o as usize] += w * v;
+            }
+            wsum[o as usize] += w;
+        }
+        s += ps.max(1.0);
+    }
+    Some(
+        out.into_iter()
+            .enumerate()
+            .map(|(c, ch)| {
+                ch.into_iter()
+                    .enumerate()
+                    .map(|(k, v)| if wsum[k] > 1e-3 { (v / wsum[k]) as f32 } else { src[c][k] })
+                    .collect()
+            })
+            .collect(),
+    )
+}
+
+/// Shares an analysis between threads.
+pub type Shared = Arc<Analysis>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A voice-like tone (harmonics falling off) at `hz(t)`.
+    fn voice(rate: u32, secs: f64, hz: impl Fn(f64) -> f64) -> Vec<f32> {
+        let n = (rate as f64 * secs) as usize;
+        let mut ph = 0.0f64;
+        (0..n)
+            .map(|i| {
+                let t = i as f64 / rate as f64;
+                ph += 2.0 * std::f64::consts::PI * hz(t) / rate as f64;
+                let s: f64 = (1..=10).map(|h| (ph * h as f64).sin() / h as f64).sum();
+                (0.2 * s) as f32
+            })
+            .collect()
+    }
+
+    fn mean_pitch(an: &Analysis, t0: f64, t1: f64) -> f32 {
+        let v: Vec<f32> = (0..an.f0.len())
+            .filter(|&k| {
+                let t = k as f64 * an.hop;
+                t >= t0 && t < t1 && an.f0[k] > 0.0
+            })
+            .map(|k| midi(an.f0[k]))
+            .collect();
+        v.iter().sum::<f32>() / v.len() as f32
+    }
+
+    #[test]
+    fn follows_a_tone_and_cuts_two_notes_where_the_pitch_steps() {
+        let rate = 48_000;
+        let x = voice(rate, 1.2, |t| if t < 0.6 { 220.0 } else { 246.94 });
+        let an = analyze(&x, rate, &|| false).unwrap();
+        assert!((mean_pitch(&an, 0.1, 0.5) - 57.0).abs() < 0.05, "{}", mean_pitch(&an, 0.1, 0.5));
+        assert!((mean_pitch(&an, 0.7, 1.1) - 59.0).abs() < 0.05);
+        let notes = find_notes(&an);
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        let cut = notes[1].a as f64 * an.hop;
+        assert!((cut - 0.6).abs() < 0.05, "{cut}");
+    }
+
+    #[test]
+    fn untouched_audio_comes_back_as_it_was() {
+        let rate = 48_000;
+        let x = voice(rate, 0.8, |_| 196.0);
+        let an = analyze(&x, rate, &|| false).unwrap();
+        let e = [Edit { start: 0.1, end: 0.7, shift: 0.0, flatten: 0.0 }];
+        let y = render(&[&x], &an, &e, &|| false).unwrap();
+        let err = x.iter().zip(&y[0]).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert!(err < 1e-4, "{err}");
+    }
+
+    #[test]
+    fn a_nudged_note_lands_on_its_new_pitch_and_a_flattened_one_holds_still() {
+        let rate = 48_000;
+        // 220 Hz with a wide vibrato (±40 cents).
+        let x = voice(rate, 1.0, |t| 220.0 * 2f64.powf(0.4 / 12.0 * (2.0 * std::f64::consts::PI * 5.5 * t).sin()));
+        let an = analyze(&x, rate, &|| false).unwrap();
+        // Up a whole tone.
+        let e = [Edit { start: 0.0, end: 1.0, shift: 2.0, flatten: 0.0 }];
+        let y = render(&[&x], &an, &e, &|| false).unwrap();
+        let ay = analyze(&y[0], rate, &|| false).unwrap();
+        let moved = mean_pitch(&ay, 0.2, 0.8);
+        assert!((moved - 59.0).abs() < 0.1, "{moved}");
+        // Flattened: the wobble mostly gone.
+        let e = [Edit { start: 0.0, end: 1.0, shift: 0.0, flatten: 1.0 }];
+        let y = render(&[&x], &an, &e, &|| false).unwrap();
+        let ay = analyze(&y[0], rate, &|| false).unwrap();
+        let spread = |a: &Analysis| {
+            let v: Vec<f32> = (40..160).filter(|&k| a.f0[k] > 0.0).map(|k| midi(a.f0[k])).collect();
+            let m = v.iter().sum::<f32>() / v.len() as f32;
+            (v.iter().map(|x| (x - m).powi(2)).sum::<f32>() / v.len() as f32).sqrt()
+        };
+        let before = spread(&an);
+        let after = spread(&ay);
+        assert!(after < before * 0.35, "wobble {before} -> {after}");
+    }
+}
