@@ -759,7 +759,7 @@ pub fn slot_menu(ui: &mut egui::Ui, st: &mut State, target: u16, i: usize) {
         if ui
             .checkbox(&mut on, tr("Use ARA"))
             .on_hover_text(tr(
-                "The plug-in reads this track's clips itself and plays them in place of the track's sound (VocAlign captures at once, without playing). For VocAlign, put it on the guide's track too.",
+                "The plug-in reads this track's clips itself and plays them in place of the track's sound (VocAlign captures at once, without playing). It sees the clips of every track with it on (VocAlign: put it on the guide's track too).",
             ))
             .clicked()
         {

@@ -150,9 +150,14 @@ fn a_real_ara_plugin_plays_a_clip_from_its_document() {
     let dub = voice(1440);
     doc.source(1, "Guide", Arc::new(Samples { rate, channels: vec![guide.clone(), guide] }));
     doc.source(2, "Dub", Arc::new(Samples { rate, channels: vec![dub.clone(), dub] }));
-    doc.clip(1, 1, 1, 0.0, 2.0, 0.0);
+    if std::env::var_os("AF2_ARA_ONE_CLIP").is_none() {
+        doc.clip(1, 1, 1, 0.0, 2.0, 0.0);
+    }
     doc.clip(2, 2, 2, 0.0, 2.0, 0.0);
 
+    if std::env::var_os("AF2_ARA_STORE_EARLY").is_some() {
+        println!("early store, no plug-in bound: {:?}", doc.store().map(|a| a.len()));
+    }
     let cid = module.audio_classes()[0].cid;
     let mut bound = None;
     let (plugin, mut audio, _loaded) = Plugin::load_bound(
@@ -167,11 +172,18 @@ fn a_real_ara_plugin_plays_a_clip_from_its_document() {
     .expect("loads");
     let bound = bound.expect("binds to the document");
     bound.add_region(&doc, 2);
-    for _ in 0..100 {
+    println!("analyzeable types: {}", factory_types(&doc));
+    if std::env::var_os("AF2_ARA_ANALYZE").is_some() {
+        doc.analyze(2);
+    }
+    let wait = std::env::var("AF2_ARA_WAIT").ok().and_then(|v| v.parse().ok()).unwrap_or(100);
+    for _ in 0..wait {
         doc.idle();
+        af2_vst3::host::editor::pump_messages();
         std::thread::sleep(Duration::from_millis(20));
     }
     println!("analysis {:?}", doc.host.progress.lock().unwrap());
+    println!("samples read {}", af2_vst3::host::ara::READS.load(std::sync::atomic::Ordering::Relaxed));
 
     let block = 512;
     // Loud noise in: an ARA playback renderer plays its regions in place
@@ -196,12 +208,17 @@ fn a_real_ara_plugin_plays_a_clip_from_its_document() {
     }
     let rms = (energy / (n * 2) as f64).sqrt();
     println!("ARA playback RMS {rms:.4} (the dub alone is about 0.16)");
+    println!("samples read {}", af2_vst3::host::ara::READS.load(std::sync::atomic::Ordering::Relaxed));
     let archive = doc.store();
     println!("archive: {:?} bytes", archive.as_ref().map(|a| a.len()));
     bound.remove_region(&doc, 2);
+    println!("region removed");
     drop(audio);
+    println!("audio dropped");
     drop(plugin);
+    println!("plug-in dropped");
     drop(doc);
+    println!("document dropped");
     assert!(rms > 0.01, "nothing played through ARA");
 }
 
@@ -291,4 +308,15 @@ fn a_real_ara_plugin_plays_its_track_through_a_host_process() {
     assert!((playing - 0.16).abs() < 0.03, "the dub plays: {playing}");
     // Stopped, it plays no clips: its input passes, as when monitoring.
     assert!((stopped - 0.8).abs() < 0.05, "no clip while stopped: {stopped}");
+}
+
+fn factory_types(doc: &af2_vst3::host::ara::Document) -> String {
+    let i = &doc.factory.info;
+    let (n, p) = (i.analyzeableContentTypesCount, i.analyzeableContentTypes);
+    if p.is_null() {
+        return "none".into();
+    }
+    let v: Vec<i32> = (0..n).map(|k| unsafe { std::ptr::read_unaligned(p.add(k)) }).collect();
+    let f = i.supportedPlaybackTransformationFlags;
+    format!("{v:?}, transformations {f:#x}")
 }

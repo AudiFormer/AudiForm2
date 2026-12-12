@@ -84,13 +84,18 @@ pub fn sync(st: &mut State) {
         .collect();
     let mut models: HashMap<PathBuf, Model> = HashMap::new();
     if !found.is_empty() {
-        let base = model(st);
+        // Each maker's document holds only the tracks its plug-ins are on,
+        // as DAWs do (VocAlign wants itself on the guide's track too, and
+        // Auto-Tune Pro fails storing clips that none of its copies play).
         for s in &found {
-            models.entry(s.bundle.clone()).or_insert_with(|| {
-                let mut m = base.clone();
-                m.archive = s.slot.plugin_data().ara_doc;
-                m
-            });
+            if models.contains_key(&s.bundle) {
+                continue;
+            }
+            let tracks: Vec<u64> =
+                found.iter().filter(|o| o.bundle == s.bundle).map(|o| o.track).collect();
+            let mut m = model(st, &tracks);
+            m.archive = s.slot.plugin_data().ara_doc;
+            models.insert(s.bundle.clone(), m);
         }
         // The first slot with a saved document gives it, if another came
         // first without one.
@@ -141,8 +146,8 @@ thread_local! {
     static SEL: std::cell::RefCell<(Vec<u64>, Vec<PathBuf>)> = const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
 }
 
-/// Every audio track and clip, as the documents hold them.
-fn model(st: &State) -> Model {
+/// The audio tracks `on` and their clips, as a document holds them.
+fn model(st: &State, on: &[u64]) -> Model {
     let mut m = Model::default();
     let mut used = Vec::new();
     for (order, t) in st
@@ -152,6 +157,9 @@ fn model(st: &State) -> Model {
         .filter(|t| t.kind == TrackKind::Audio)
         .enumerate()
     {
+        if !on.contains(&t.id) {
+            continue;
+        }
         m.tracks.push((t.id, t.name.clone(), order as i32));
         for c in t.clips.iter().filter(|c| !c.muted) {
             if !used.contains(&c.media) {
@@ -258,11 +266,14 @@ mod tests {
         assert_eq!(found[0].track, t2);
         let key = af2_vst3::live::slot_key(found[0].slot);
         drop(found);
-        let m = model(&st);
+        let m = model(&st, &[t1, t2, bus]);
         let tracks: Vec<u64> = m.tracks.iter().map(|t| t.0).collect();
-        assert_eq!(tracks, vec![t1, t2], "every audio track, no bus");
+        assert_eq!(tracks, vec![t1, t2], "audio tracks only, no bus");
         assert_eq!(m.sources.len(), 2, "one source per media");
         assert_eq!(m.clips.len(), 2, "the muted clip stays out");
+        let only = model(&st, &[t2]);
+        assert_eq!(only.tracks.len(), 1, "only the tracks the plug-in is on");
+        assert_eq!(only.clips.len(), 1);
         let dub_clip = m.clips.iter().find(|c| c.track == t2).unwrap();
         assert_eq!((dub_clip.start, dub_clip.offset), (0.5, 0.0));
 

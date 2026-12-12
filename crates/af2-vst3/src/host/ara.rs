@@ -101,6 +101,9 @@ unsafe extern "C" fn create_reader(
     }
 }
 
+/// Samples read by plug-ins so far (for diagnosis).
+pub static READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 unsafe extern "C" fn read_samples(
     _c: ARAAudioAccessControllerHostRef,
     r: ARAAudioReaderHostRef,
@@ -115,6 +118,7 @@ unsafe extern "C" fn read_samples(
         return 0;
     }
     let n = count as usize;
+    READS.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
     let len = r.samples.frames() as i64;
     let ok = pos >= 0 && pos + count <= len;
     for (ch, data) in r.samples.channels.iter().enumerate() {
@@ -586,6 +590,8 @@ impl Bound {
     }
 }
 
+static CLIP_COLOR: ARAColor = ARAColor { r: 0.35, g: 0.6, b: 0.9 };
+
 /// One maker's ARA document: everything its plug-ins can see.
 pub struct Document {
     pub host: Arc<HostSide>,
@@ -666,7 +672,7 @@ impl Document {
                     structSize: std::mem::size_of::<ARAMusicalContextProperties>(),
                     name: c"Session".as_ptr(),
                     orderIndex: 0,
-                    color: null(),
+                    color: &CLIP_COLOR,
                 };
                 d.context = dc!(d, createMusicalContext, 1 as ARAMusicalContextHostRef, &props)
                     .unwrap_or(null_mut());
@@ -712,7 +718,7 @@ impl Document {
             name: name.as_ptr(),
             orderIndex: order,
             musicalContextRef: self.context,
-            color: null(),
+            color: &CLIP_COLOR,
         };
         self.edit(|d| unsafe {
             if let Some(&s) = d.sequences.get(&id) {
@@ -732,6 +738,8 @@ impl Document {
         let frames = samples.frames() as i64;
         let props_name = CString::new(name).unwrap_or_default();
         let pid = CString::new(format!("af2-source-{id}")).unwrap_or_default();
+        // A VST3 speaker arrangement: mono, or stereo (left and right).
+        let arrangement: u64 = if samples.channels.len() == 1 { 1 << 19 } else { 3 };
         let props = ARAAudioSourceProperties {
             structSize: std::mem::size_of::<ARAAudioSourceProperties>(),
             name: props_name.as_ptr(),
@@ -740,8 +748,8 @@ impl Document {
             sampleRate: samples.rate,
             channelCount: samples.channels.len() as ARAChannelCount,
             merits64BitSamples: 0,
-            channelArrangementDataType: kARAChannelArrangementUndefined,
-            channelArrangement: null(),
+            channelArrangementDataType: kARAChannelArrangementVST3SpeakerArrangement,
+            channelArrangement: (&arrangement as *const u64).cast(),
         };
         lock(&self.host.sources).insert(id, samples);
         let made = self.edit(|d| unsafe {
@@ -766,6 +774,9 @@ impl Document {
             return;
         };
         let seq = self.sequences.get(&track).copied().unwrap_or(null_mut());
+        // Named and coloured: ARA allows neither, but some plug-ins
+        // (Auto-Tune Pro) read both when storing the document.
+        let clip_name = CString::new(format!("Clip {id}")).unwrap_or_default();
         let props = ARAPlaybackRegionProperties {
             structSize: std::mem::size_of::<ARAPlaybackRegionProperties>(),
             transformationFlags: kARAPlaybackTransformationNoChanges,
@@ -775,8 +786,8 @@ impl Document {
             durationInPlaybackTime: duration,
             musicalContextRef: self.context,
             regionSequenceRef: seq,
-            name: null(),
-            color: null(),
+            name: clip_name.as_ptr(),
+            color: &CLIP_COLOR,
         };
         self.edit(|d| unsafe {
             if let Some(&(_, r)) = d.regions.get(&id) {
@@ -786,7 +797,7 @@ impl Document {
             let pid = CString::new(format!("af2-clip-{id}")).unwrap_or_default();
             let mprops = ARAAudioModificationProperties {
                 structSize: std::mem::size_of::<ARAAudioModificationProperties>(),
-                name: null(),
+                name: clip_name.as_ptr(),
                 persistentID: pid.as_ptr(),
             };
             let Some(m) = dc!(d, createAudioModification, src, id as usize as ARAAudioModificationHostRef, &mprops)
@@ -805,6 +816,22 @@ impl Document {
                 }
             }
         });
+    }
+
+    /// Asks the plug-in to analyze source `id` for everything it can
+    /// (Auto-Tune's pitch tracking, Melodyne's notes), as hosts do when a
+    /// source comes in.
+    pub fn analyze(&mut self, id: u64) {
+        let Some(&src) = self.sources.get(&id) else {
+            return;
+        };
+        let (n, types) = (self.factory.info.analyzeableContentTypesCount, self.factory.info.analyzeableContentTypes);
+        if n == 0 || types.is_null() {
+            return;
+        }
+        unsafe {
+            dc!(self, requestAudioSourceContentAnalysis, src, n, types);
+        }
     }
 
     /// Whether clip `id` is in the document.
