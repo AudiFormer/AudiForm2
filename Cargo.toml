@@ -23,6 +23,7 @@ af2-dts = { path = "crates/af2-dts" }
 af2-osdecode = { path = "crates/af2-osdecode" }
 af2-space = { path = "crates/af2-space" }
 af2-enhance = { path = "crates/af2-enhance" }
+af2-ara = { path = "crates/af2-ara" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 symphonia = { version = "0.5.4", features = ["all"] }

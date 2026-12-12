@@ -173,6 +173,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "af2-ara"
+version = "2.5.2"
+dependencies = [
+ "vst3",
+]
+
+[[package]]
 name = "af2-clap-testplug"
 version = "2.5.2"
 dependencies = [
@@ -339,6 +346,7 @@ dependencies = [
 name = "af2-vst3"
 version = "2.5.2"
 dependencies = [
+ "af2-ara",
  "af2-core",
  "af2-dsp",
  "af2-engine",

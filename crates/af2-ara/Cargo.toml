@@ -1,0 +1,15 @@
+[package]
+name = "af2-ara"
+description = "AudiForm 2 ARA 2 hosting: raw FFI bindings to the host side of Celemony's ARA 2 API (headers 2.3.0)"
+version.workspace = true
+edition.workspace = true
+license-file = "../../LICENSE"
+authors.workspace = true
+
+# No dependencies: the ARA C API and the two VST3 COM interfaces it adds are
+# written out by hand in src/sys.rs.
+
+[dev-dependencies]
+# MIT or Apache-2.0: only used by the tests, to check that this crate lays
+# out VST3 interface IDs exactly as the vst3 crate (and the VST 3 SDK) do.
+vst3 = "0.3"

@@ -16,6 +16,8 @@ test = false
 [dependencies]
 af2-core.workspace = true
 af2-dsp.workspace = true
+# ARA 2 host bindings (Celemony ARA API, Apache-2.0).
+af2-ara.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 rtrb.workspace = true
