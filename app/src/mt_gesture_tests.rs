@@ -1188,13 +1188,6 @@ fn a_header_value_double_clicked_takes_a_typed_value() {
     w.frame(
         &mut st,
         vec![
-            Event::Key {
-                key: egui::Key::A,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: egui::Modifiers::COMMAND,
-            },
             Event::Text("-6.5 dB".into()),
         ],
     );
@@ -1228,13 +1221,6 @@ fn a_header_value_double_clicked_takes_a_typed_value() {
     w.frame(
         &mut st,
         vec![
-            Event::Key {
-                key: egui::Key::A,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: egui::Modifiers::COMMAND,
-            },
             Event::Text("L30".into()),
         ],
     );
@@ -1253,6 +1239,35 @@ fn a_header_value_double_clicked_takes_a_typed_value() {
     // Undo takes it back.
     st.undo();
     assert_eq!(st.session.tracks[0].pan, 0.0);
+    // Clicking away keeps a typed value; Escape drops one.
+    let type_in = |w: &mut Win, st: &mut State, at: Pos2, text: &str| {
+        for _ in 0..40 {
+            w.frame(st, vec![]);
+        }
+        click(w, st, at);
+        click(w, st, at);
+        w.frame(st, vec![]);
+        w.frame(st, vec![Event::Text(text.into())]);
+    };
+    let vol = w.texts.iter().find(|x| x.0 == "-6.5").expect("volume shows").1.center();
+    type_in(&mut w, &mut st, vol, "-3");
+    click(&mut w, &mut st, pos2(vol.x + 500.0, vol.y + 300.0));
+    w.frame(&mut st, vec![]);
+    assert_eq!(st.session.tracks[0].volume_db, -3.0);
+    let vol = w.texts.iter().find(|x| x.0 == "-3.0" || x.0 == "-3").expect("volume shows").1.center();
+    type_in(&mut w, &mut st, vol, "-9");
+    w.frame(
+        &mut st,
+        vec![Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }],
+    );
+    w.frame(&mut st, vec![]);
+    assert_eq!(st.session.tracks[0].volume_db, -3.0);
 }
 
 /// A click away from a time selection clears it, on a clip too, and a

@@ -116,8 +116,8 @@ pub fn dial_sized(
     let (rect, mut resp) =
         ui.allocate_exact_size(vec2(w, d.max(14.0) + 2.0), Sense::click_and_drag());
     let knob = Rect::from_center_size(pos2(rect.left() + d / 2.0, rect.center().y), vec2(d, d));
-    // Double-click the value beside the knob to type one in (Enter keeps
-    // it, Escape or clicking away leaves it); on the knob, the default.
+    // Double-click the value beside the knob to type one in (Enter or
+    // clicking away keeps it, Escape leaves it); on the knob, the default.
     let typing_id = resp.id.with("typed");
     let mut typing = ui.ctx().data(|m| m.get_temp::<String>(typing_id));
     let on_text = text
@@ -129,6 +129,14 @@ pub fn dial_sized(
         typing = Some(t.trim_start_matches('+').to_string());
         ui.ctx().data_mut(|m| m.insert_temp(typing_id, typing.clone().unwrap()));
         ui.ctx().memory_mut(|m| m.request_focus(typing_id));
+        // The whole value starts selected, so typing replaces it.
+        let n = typing.as_ref().map_or(0, |t| t.chars().count());
+        let mut state = egui::text_edit::TextEditState::load(ui.ctx(), typing_id).unwrap_or_default();
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+            egui::text::CCursor::new(0),
+            egui::text::CCursor::new(n),
+        )));
+        state.store(ui.ctx(), typing_id);
     } else if resp.double_clicked() {
         *value = default;
         resp.mark_changed();
@@ -215,10 +223,11 @@ pub fn dial_sized(
                 .font(FontId::proportional(11.0))
                 .margin(vec2(2.0, 0.0)),
         );
-        let (enter, escape) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+        let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
         if te.lost_focus() || escape {
             ui.ctx().data_mut(|m| m.remove::<String>(typing_id));
-            if enter && !escape {
+            // Enter or clicking away keeps what was typed; Escape drops it.
+            if !escape {
                 if let Some(v) = typed_value(&t) {
                     let v = v.clamp(lo, hi);
                     if v != *value {
