@@ -34,6 +34,17 @@ pub struct PitchEditorUi {
     pub free: bool,
     /// The flatten slider's value while it is held.
     flatten: Option<f32>,
+    /// What the roll shows (None: fitted to the notes).
+    view: Option<View>,
+}
+
+/// The roll's view: seconds from the clip's start, and MIDI pitches.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct View {
+    t0: f64,
+    t1: f64,
+    lo: f32,
+    hi: f32,
 }
 
 struct Loaded {
@@ -61,6 +72,7 @@ pub fn open(st: &mut State, clip: ClipId) {
     st.pitch_editor.clip = Some(clip);
     st.pitch_editor.selected.clear();
     st.pitch_editor.drag = None;
+    st.pitch_editor.view = None;
     if st.pitch_editor.data.as_ref().is_none_or(|d| d.clip != clip) {
         st.pitch_editor.data = None;
     }
@@ -218,6 +230,7 @@ fn body(ui: &mut egui::Ui, st: &mut State, d: &Loaded, clip: &af2_core::Clip, th
             changed = Some("Reset Notes");
         }
         ui.separator();
+        ui.spacing_mut().slider_width = 120.0;
         ui.label(tr("Flatten"));
         let now = targets.first().map_or(0.0, |&i| list[i].flatten);
         let mut v = st.pitch_editor.flatten.unwrap_or(now) * 100.0;
@@ -237,6 +250,13 @@ fn body(ui: &mut egui::Ui, st: &mut State, d: &Loaded, clip: &af2_core::Clip, th
         ui.separator();
         if ui.button(tr("Select All")).clicked() {
             st.pitch_editor.selected = shown.clone();
+        }
+        if ui
+            .button(tr("Fit"))
+            .on_hover_text(tr("Shows the whole clip and all its notes. Wheel: scroll up and down; Shift+wheel: scroll along; Ctrl+wheel: zoom in time; Alt+wheel: zoom in pitch; middle-drag: move around."))
+            .clicked()
+        {
+            st.pitch_editor.view = None;
         }
         let mut snap = !st.pitch_editor.free;
         if ui.checkbox(&mut snap, tr("Snap")).on_hover_text(tr("Moved notes land on semitones (hold Alt to move freely)")).changed() {
@@ -273,29 +293,82 @@ fn body(ui: &mut egui::Ui, st: &mut State, d: &Loaded, clip: &af2_core::Clip, th
     let p = ui.painter_at(rect);
     let keys_w = 44.0;
     let roll = Rect::from_min_max(Pos2::new(rect.left() + keys_w, rect.top()), rect.max);
-    // Pitch range: the shown notes (as moved) with room around.
-    let (mut lo, mut hi) = (f32::MAX, f32::MIN);
-    for &i in &shown {
-        let c = centre(&list[i]);
-        if !c.is_nan() {
-            lo = lo.min(c + list[i].shift.min(0.0));
-            hi = hi.max(c + list[i].shift.max(0.0));
+    let len_tl = clip.length;
+    // Fitted: the whole clip, and the notes' pitches (the middle 90% of
+    // them, so a stray one doesn't squash the rest) with room around.
+    let fitted = || {
+        let mut cs: Vec<f32> = shown.iter().map(|&i| centre(&list[i]) + list[i].shift).filter(|c| !c.is_nan()).collect();
+        cs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let (lo, hi) = if cs.is_empty() {
+            (48.0, 72.0)
+        } else {
+            (cs[cs.len() / 20], cs[(cs.len() * 19 / 20).min(cs.len() - 1)])
+        };
+        let mid = (lo + hi) / 2.0;
+        let half = ((hi - lo) / 2.0 + 4.0).max(7.0);
+        View { t0: 0.0, t1: len_tl, lo: (mid - half).floor(), hi: (mid + half).ceil() }
+    };
+    let mut v = st.pitch_editor.view.unwrap_or_else(fitted);
+    // Scrolling and zooming over the roll.
+    if resp.hovered() {
+        let (delta, zoom, m) = ui.input(|i| (i.raw_scroll_delta, i.zoom_delta(), i.modifiers));
+        let at = resp.hover_pos().unwrap_or(roll.center());
+        let fx = ((at.x - roll.left()) / roll.width()).clamp(0.0, 1.0) as f64;
+        let fy = ((roll.bottom() - at.y) / roll.height()).clamp(0.0, 1.0);
+        let span_t = v.t1 - v.t0;
+        let span_p = v.hi - v.lo;
+        if m.ctrl || m.command || zoom != 1.0 {
+            let k = if zoom != 1.0 { 1.0 / zoom as f64 } else { (-delta.y as f64 * 0.003).exp() };
+            let new = (span_t * k).clamp(0.05, len_tl.max(0.05));
+            let anchor = v.t0 + span_t * fx;
+            v.t0 = anchor - new * fx;
+            v.t1 = v.t0 + new;
+        } else if m.alt {
+            let d = if delta.y != 0.0 { delta.y } else { delta.x };
+            let new = (span_p * (-d * 0.003).exp()).clamp(4.0, 96.0);
+            let anchor = v.lo + span_p * fy;
+            v.lo = anchor - new * fy;
+            v.hi = v.lo + new;
+        } else if m.shift {
+            let d = if delta.x != 0.0 { delta.x } else { delta.y };
+            let dt = -(d as f64) / roll.width() as f64 * span_t;
+            v.t0 += dt;
+            v.t1 += dt;
+        } else if delta != Vec2::ZERO {
+            let dt = -(delta.x as f64) / roll.width() as f64 * span_t;
+            v.t0 += dt;
+            v.t1 += dt;
+            let dp = delta.y / roll.height() * span_p;
+            v.lo += dp;
+            v.hi += dp;
         }
     }
-    if lo > hi {
-        lo = 48.0;
-        hi = 72.0;
+    if resp.dragged_by(egui::PointerButton::Middle) {
+        let d = resp.drag_delta();
+        let dt = -(d.x as f64) / roll.width() as f64 * (v.t1 - v.t0);
+        v.t0 += dt;
+        v.t1 += dt;
+        let dp = d.y / roll.height() * (v.hi - v.lo);
+        v.lo += dp;
+        v.hi += dp;
     }
-    let mid = (lo + hi) / 2.0;
-    let half = ((hi - lo) / 2.0 + 3.0).max(7.0);
-    let (lo, hi) = ((mid - half).floor(), (mid + half).ceil());
+    // Kept on the clip and in a sensible pitch range.
+    let span_t = (v.t1 - v.t0).min(len_tl);
+    v.t0 = v.t0.clamp(0.0, (len_tl - span_t).max(0.0));
+    v.t1 = v.t0 + span_t;
+    let span_p = v.hi - v.lo;
+    v.lo = v.lo.clamp(12.0, 120.0 - span_p);
+    v.hi = v.lo + span_p;
+    if st.pitch_editor.view.is_some() || v != fitted() {
+        st.pitch_editor.view = Some(v);
+    }
+    let (lo, hi) = (v.lo, v.hi);
     let px = roll.height() / (hi - lo);
     let y_of = |m: f32| roll.bottom() - (m - lo) * px;
-    let len_tl = clip.length;
-    let x_of = |src: f64| roll.left() + (((src - clip.offset) * ratio / len_tl) as f32) * roll.width();
+    let x_of = |src: f64| roll.left() + ((((src - clip.offset) * ratio - v.t0) / (v.t1 - v.t0)) as f32) * roll.width();
 
     p.rect_filled(rect, 0.0, c(theme.wave_background));
-    for m in lo as i32..hi as i32 {
+    for m in lo.floor() as i32..hi.ceil() as i32 {
         let black = matches!(m.rem_euclid(12), 1 | 3 | 6 | 8 | 10);
         let r = Rect::from_min_max(Pos2::new(rect.left(), y_of(m as f32 + 1.0)), Pos2::new(rect.right(), y_of(m as f32)));
         if black {
@@ -352,12 +425,18 @@ fn body(ui: &mut egui::Ui, st: &mut State, d: &Loaded, clip: &af2_core::Clip, th
         }
         pts.clear();
     };
+    let mut last = f32::NAN;
     for (k, &f) in d.an.f0.iter().enumerate() {
         let t = d.t0 + k as f64 * d.an.hop;
         let x = x_of(t);
-        if f <= 0.0 || x < roll.left() || x > roll.right() {
+        let m = if f > 0.0 { notes::midi(f) } else { f32::NAN };
+        // Unvoiced, off screen, or a leap: the line breaks.
+        if m.is_nan() || x < roll.left() - 2.0 || x > roll.right() + 2.0 || (m - last).abs() > 2.0 {
             flush(&mut sung, ca(theme.text_dim, 150), 1.0);
             flush(&mut moved, c(theme.accent), 1.6);
+        }
+        last = m;
+        if m.is_nan() || x < roll.left() - 2.0 || x > roll.right() + 2.0 {
             continue;
         }
         sung.push(Pos2::new(x, y_of(notes::midi(f))));
@@ -391,8 +470,10 @@ fn body(ui: &mut egui::Ui, st: &mut State, d: &Loaded, clip: &af2_core::Clip, th
     // Playhead.
     let pos = st.position();
     if pos >= clip.start && pos <= clip.start + clip.length {
-        let x = roll.left() + ((pos - clip.start) / len_tl) as f32 * roll.width();
-        p.vline(x, rect.y_range(), Stroke::new(1.0f32, c(theme.playhead)));
+        let x = roll.left() + ((pos - clip.start - v.t0) / (v.t1 - v.t0)) as f32 * roll.width();
+        if x >= roll.left() && x <= roll.right() {
+            p.vline(x, rect.y_range(), Stroke::new(1.0f32, c(theme.playhead)));
+        }
     }
 
     // Mouse.
@@ -418,7 +499,7 @@ fn body(ui: &mut egui::Ui, st: &mut State, d: &Loaded, clip: &af2_core::Clip, th
             None => st.pitch_editor.selected.clear(),
         }
     }
-    if resp.drag_started() {
+    if resp.drag_started_by(egui::PointerButton::Primary) {
         if let Some(i) = hit {
             if !st.pitch_editor.selected.contains(&i) {
                 st.pitch_editor.selected = vec![i];

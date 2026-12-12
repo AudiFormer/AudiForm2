@@ -2385,3 +2385,5 @@ Puts the notes back as sung = Возвращает ноты к спетому
 Flatten = Выровнять
 Pulls the notes' wobble (vibrato, drift) towards their centres = Подтягивает колебания нот (вибрато, дрейф) к их центру
 Moved notes land on semitones (hold Alt to move freely) = Сдвинутые ноты встают на полутона (удерживайте Alt для свободного сдвига)
+Fit = Вместить
+Shows the whole clip and all its notes. Wheel: scroll up and down; Shift+wheel: scroll along; Ctrl+wheel: zoom in time; Alt+wheel: zoom in pitch; middle-drag: move around. = Показывает весь клип и все ноты. Колесо: прокрутка вверх и вниз; Shift+колесо: прокрутка вдоль; Ctrl+колесо: масштаб по времени; Alt+колесо: масштаб по высоте; перетаскивание средней кнопкой: перемещение.

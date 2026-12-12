@@ -2385,3 +2385,5 @@ Puts the notes back as sung = Setzt die Noten auf das Gesungene zurück
 Flatten = Glätten
 Pulls the notes' wobble (vibrato, drift) towards their centres = Zieht das Schwanken der Noten (Vibrato, Drift) zu ihrer Mitte
 Moved notes land on semitones (hold Alt to move freely) = Verschobene Noten landen auf Halbtönen (Alt halten für freies Verschieben)
+Fit = Einpassen
+Shows the whole clip and all its notes. Wheel: scroll up and down; Shift+wheel: scroll along; Ctrl+wheel: zoom in time; Alt+wheel: zoom in pitch; middle-drag: move around. = Zeigt den ganzen Clip mit allen Noten. Mausrad: auf und ab blättern; Umschalt+Rad: seitlich blättern; Strg+Rad: zeitlich zoomen; Alt+Rad: in der Tonhöhe zoomen; mit der mittleren Taste ziehen: verschieben.

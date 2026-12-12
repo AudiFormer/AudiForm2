@@ -2385,3 +2385,5 @@ Puts the notes back as sung = Devuelve las notas a como se cantaron
 Flatten = Aplanar
 Pulls the notes' wobble (vibrato, drift) towards their centres = Lleva la oscilación de las notas (vibrato, deriva) hacia su centro
 Moved notes land on semitones (hold Alt to move freely) = Las notas movidas caen en semitonos (mantén Alt para moverlas libremente)
+Fit = Ajustar
+Shows the whole clip and all its notes. Wheel: scroll up and down; Shift+wheel: scroll along; Ctrl+wheel: zoom in time; Alt+wheel: zoom in pitch; middle-drag: move around. = Muestra todo el clip y sus notas. Rueda: desplazar arriba y abajo; Mayús+rueda: desplazar a lo largo; Ctrl+rueda: zoom en el tiempo; Alt+rueda: zoom en la afinación; arrastrar con el botón central: moverse.

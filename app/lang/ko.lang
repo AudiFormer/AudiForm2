@@ -2385,3 +2385,5 @@ Puts the notes back as sung = 노트를 부른 그대로 되돌립니다
 Flatten = 평탄화
 Pulls the notes' wobble (vibrato, drift) towards their centres = 노트의 흔들림(비브라토, 드리프트)을 중심으로 당깁니다
 Moved notes land on semitones (hold Alt to move freely) = 옮긴 노트는 반음에 맞춰집니다(Alt를 누르면 자유롭게 이동)
+Fit = 맞춤
+Shows the whole clip and all its notes. Wheel: scroll up and down; Shift+wheel: scroll along; Ctrl+wheel: zoom in time; Alt+wheel: zoom in pitch; middle-drag: move around. = 클립 전체와 모든 노트를 보여 줍니다. 휠: 위아래 스크롤, Shift+휠: 가로 스크롤, Ctrl+휠: 시간 확대, Alt+휠: 음높이 확대, 가운데 버튼 드래그: 이동.

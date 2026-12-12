@@ -216,8 +216,11 @@ fn tidy(f0: &mut [f32]) {
         if m[i].is_nan() {
             continue;
         }
-        let mut near: Vec<f32> = (i.saturating_sub(3)..(i + 4).min(n)).filter_map(|j| (!m[j].is_nan()).then_some(m[j])).collect();
-        if near.len() < 3 {
+        let mut near: Vec<f32> = (i.saturating_sub(4)..(i + 5).min(n)).filter_map(|j| (!m[j].is_nan()).then_some(m[j])).collect();
+        if near.len() < 4 {
+            // Too little voiced around it to trust (the ragged edge of a
+            // breath or consonant).
+            out[i] = 0.0;
             continue;
         }
         near.sort_by(|a, b| a.partial_cmp(b).unwrap());
@@ -230,6 +233,11 @@ fn tidy(f0: &mut [f32]) {
             } else if med - v > 9.0 {
                 v += 12.0;
             }
+        }
+        if (v - med).abs() > 3.0 {
+            // A leap its neighbours don't share: not a pitch.
+            out[i] = 0.0;
+            continue;
         }
         if (v - med).abs() > 1.0 {
             v = med;

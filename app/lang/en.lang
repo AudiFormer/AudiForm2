@@ -2370,3 +2370,5 @@ Puts the notes back as sung =
 Flatten = 
 Pulls the notes' wobble (vibrato, drift) towards their centres = 
 Moved notes land on semitones (hold Alt to move freely) = 
+Fit = 
+Shows the whole clip and all its notes. Wheel: scroll up and down; Shift+wheel: scroll along; Ctrl+wheel: zoom in time; Alt+wheel: zoom in pitch; middle-drag: move around. = 

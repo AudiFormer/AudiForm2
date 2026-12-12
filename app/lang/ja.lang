@@ -2385,3 +2385,5 @@ Puts the notes back as sung = ノートを歌ったとおりに戻します
 Flatten = フラット化
 Pulls the notes' wobble (vibrato, drift) towards their centres = ノートの揺れ(ビブラート、ドリフト)を中心に寄せます
 Moved notes land on semitones (hold Alt to move freely) = 動かしたノートは半音に揃います(Altを押すと自由に動かせます)
+Fit = 全体表示
+Shows the whole clip and all its notes. Wheel: scroll up and down; Shift+wheel: scroll along; Ctrl+wheel: zoom in time; Alt+wheel: zoom in pitch; middle-drag: move around. = クリップ全体とすべてのノートを表示します。ホイール:上下にスクロール、Shift+ホイール:横にスクロール、Ctrl+ホイール:時間方向にズーム、Alt+ホイール:ピッチ方向にズーム、中ボタンでドラッグ:移動。
