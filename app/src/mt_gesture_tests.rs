@@ -1270,10 +1270,11 @@ fn a_header_value_double_clicked_takes_a_typed_value() {
     assert_eq!(st.session.tracks[0].volume_db, -3.0);
 }
 
-/// Typing a header value, Shift-click other tracks' knobs of the same
-/// kind: Enter sets them all, in one undo step.
+/// Double-click one header's volume, Shift-double-click another's: both
+/// are typed into at once (same text, both highlighted at first), and
+/// Enter sets them all in one undo step.
 #[test]
-fn shift_clicked_knobs_take_the_typed_value_too() {
+fn shift_double_clicked_values_are_typed_into_together() {
     let mut st = mt_state();
     let a = st.add_track_kind(af2_core::TrackKind::Audio);
     let b = st.add_track_kind(af2_core::TrackKind::Audio);
@@ -1282,20 +1283,51 @@ fn shift_clicked_knobs_take_the_typed_value_too() {
     for t in &mut st.session.tracks {
         t.height = 120.0;
     }
+    st.session.tracks[2].volume_db = -2.0;
     let mut w = Win::new(false);
     for _ in 0..3 {
         w.frame(&mut st, vec![]);
     }
-    let mut vols: Vec<Pos2> = w.texts.iter().filter(|x| x.0 == "+0").map(|x| x.1.center()).collect();
+    let mut vols: Vec<Pos2> = w
+        .texts
+        .iter()
+        .filter(|x| x.0 == "+0" || x.0 == "-2.0" || x.0 == "-2")
+        .map(|x| x.1.center())
+        .collect();
     vols.sort_by(|p, q| p.y.total_cmp(&q.y));
     assert_eq!(vols.len(), 3, "three volume values");
     click(&mut w, &mut st, vols[0]);
     click(&mut w, &mut st, vols[0]);
     w.frame(&mut st, vec![]);
-    w.frame(&mut st, vec![Event::Text("-4".into())]);
-    // Shift-click the third track's knob (its number would do too).
-    let knob = vols[2] - vec2(16.0, 0.0);
-    click_with(&mut w, &mut st, knob, egui::Modifiers::SHIFT);
+    for _ in 0..40 {
+        w.frame(&mut st, vec![]);
+    }
+    // Shift-double-click the third track's value.
+    w.mods = egui::Modifiers::SHIFT;
+    click(&mut w, &mut st, vols[2]);
+    click(&mut w, &mut st, vols[2]);
+    w.mods = Default::default();
+    w.frame(&mut st, vec![]);
+    w.frame(&mut st, vec![]);
+    // Both show the first one's text, highlighted, ready to be replaced.
+    let col = vols[0].x;
+    let shown = |w: &Win, t: &str| {
+        w.texts.iter().filter(|x| x.0 == t && (x.1.center().x - col).abs() < 20.0).count()
+    };
+    assert_eq!(shown(&w, "0"), 2, "both show the value being typed");
+    w.frame(&mut st, vec![Event::Text("-45".into())]);
+    w.frame(
+        &mut st,
+        vec![Event::Key {
+            key: egui::Key::Backspace,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }],
+    );
+    w.frame(&mut st, vec![]);
+    assert_eq!(shown(&w, "-4"), 2, "typing and Backspace show in both");
     w.frame(
         &mut st,
         vec![Event::Key {
@@ -1311,7 +1343,7 @@ fn shift_clicked_knobs_take_the_typed_value_too() {
     let v = |st: &State| st.session.tracks.iter().map(|t| t.volume_db).collect::<Vec<_>>();
     assert_eq!(v(&st), [-4.0, 0.0, -4.0]);
     st.undo();
-    assert_eq!(v(&st), [0.0, 0.0, 0.0]);
+    assert_eq!(v(&st), [0.0, 0.0, -2.0]);
 }
 
 /// A click away from a time selection clears it, on a clip too, and a

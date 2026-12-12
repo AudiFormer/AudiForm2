@@ -107,14 +107,19 @@ pub fn dial_sized(
 }
 
 /// Several tracks' volume (kind 0) or pan (kind 1) typed at once: while one
-/// header's value is being typed, Shift-click other tracks' knobs of the
-/// same kind to add (or take out) them; Enter sets them all in one step.
+/// header's value is being typed, Shift-double-click other tracks' values
+/// of the same kind to type into them too (again to take one out); they
+/// show the same text, and Enter sets them all in one step.
 #[derive(Clone)]
 struct TypeGroup {
     kind: u8,
     /// The dial being typed into.
     owner: egui::Id,
     tracks: Vec<TrackId>,
+    /// What is typed so far, shown in every member.
+    text: String,
+    /// All of it selected (as when typing starts): shown highlighted.
+    selected: bool,
     /// The typed value, once entered, for [`apply_type_group`].
     done: Option<f32>,
 }
@@ -183,11 +188,14 @@ fn dial_in(
         .ctx()
         .data(|m| m.get_temp::<TypeGroup>(type_group_id()))
         .filter(|g| g.done.is_none());
-    // In the group being typed into: ringed.
-    let mut member = false;
+    // Shift-double-clicked while another track's value of this kind is
+    // being typed: typed into too (or taken out again).
+    let mut joined = false;
+    let mut mirror: Option<(String, bool)> = None;
     if let (Some((kind, me)), Some(mut g)) = (group, open_group.clone()) {
-        if g.kind == kind {
-            if resp.clicked() && shift && g.owner != resp.id {
+        if g.kind == kind && g.owner != resp.id {
+            if resp.double_clicked() && shift {
+                joined = true;
                 if let Some(i) = g.tracks.iter().position(|t| *t == me) {
                     g.tracks.remove(i);
                 } else {
@@ -195,14 +203,17 @@ fn dial_in(
                 }
                 ui.ctx().data_mut(|m| m.insert_temp(type_group_id(), g.clone()));
             }
-            member = g.tracks.len() > 1 && g.tracks.contains(&me);
+            if g.tracks.contains(&me) {
+                mirror = Some((g.text.clone(), g.selected));
+            }
         }
     }
     let on_text = text
         && resp
             .interact_pointer_pos()
             .is_some_and(|p| p.x > knob.right() + 1.0);
-    if resp.double_clicked() && on_text {
+    if joined {
+    } else if resp.double_clicked() && on_text {
         let t = fmt(*value);
         typing = Some(t.trim_start_matches('+').to_string());
         ui.ctx().data_mut(|m| m.insert_temp(typing_id, typing.clone().unwrap()));
@@ -220,6 +231,8 @@ fn dial_in(
                 kind,
                 owner: resp.id,
                 tracks: vec![me],
+                text: typing.clone().unwrap_or_default(),
+                selected: true,
                 done: None,
             };
             ui.ctx().data_mut(|m| m.insert_temp(type_group_id(), g));
@@ -301,10 +314,30 @@ fn dial_in(
             Stroke::new(2.0_f32, ca(th.accent, (40.0 * th.glow) as u8)),
         );
     }
-    if member {
+    if mirror.is_some() {
         p.circle_stroke(ctr, rad + 2.5, Stroke::new(1.5_f32, c(th.accent)));
     }
-    if let Some(mut t) = typing {
+    if let (Some((t, selected)), true, None) = (&mirror, text, &typing) {
+        // Typed into along with another track: its text, as in a box.
+        let box_r = Rect::from_min_max(pos2(knob.right() + 2.0, rect.top()), rect.max);
+        let vis = ui.visuals();
+        p.rect(
+            box_r,
+            vis.widgets.inactive.rounding,
+            vis.extreme_bg_color,
+            vis.selection.stroke,
+        );
+        let g = p.layout_no_wrap(t.clone(), FontId::proportional(11.0), vis.text_color());
+        let at = pos2(box_r.left() + 2.0, box_r.center().y - g.size().y / 2.0);
+        if *selected {
+            p.rect_filled(
+                Rect::from_min_size(at, g.size()),
+                Rounding::ZERO,
+                vis.selection.bg_fill,
+            );
+        }
+        p.galley(at, g, vis.text_color());
+    } else if let Some(mut t) = typing {
         let box_r = Rect::from_min_max(pos2(knob.right() + 2.0, rect.top()), rect.max);
         let te = ui.put(
             box_r,
@@ -342,6 +375,16 @@ fn dial_in(
                 }
             }
         } else {
+            // The other tracks typed into show the same text.
+            if let Some(mut g) = ours {
+                let n = t.chars().count();
+                g.selected = n > 0
+                    && egui::text_edit::TextEditState::load(ui.ctx(), typing_id)
+                        .and_then(|s| s.cursor.char_range())
+                        .is_some_and(|r| r.primary.index.abs_diff(r.secondary.index) == n);
+                g.text = t.clone();
+                ui.ctx().data_mut(|m| m.insert_temp(type_group_id(), g));
+            }
             ui.ctx().data_mut(|m| m.insert_temp(typing_id, t));
         }
     } else if text {
@@ -1213,11 +1256,11 @@ impl HeaderFit {
 }
 
 fn tr_volume_tip() -> String {
-    tr("Volume (dB). Double-click the knob for 0 dB, or the number to type one; while typing, Shift-click other tracks' knobs to set them too.").to_string()
+    tr("Volume (dB). Double-click the knob for 0 dB, or the number to type one; while typing, Shift-double-click other tracks' values to type into them too.").to_string()
 }
 
 fn tr_pan_tip() -> String {
-    tr("Pan. Double-click the knob for centre, or the number to type one (L30, R30, C); while typing, Shift-click other tracks' knobs to set them too.").to_string()
+    tr("Pan. Double-click the knob for centre, or the number to type one (L30, R30, C); while typing, Shift-double-click other tracks' values to type into them too.").to_string()
 }
 
 /// A pan of -100..100 as the header shows it.
