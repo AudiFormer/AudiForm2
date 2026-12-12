@@ -1150,6 +1150,7 @@ impl ClapPlugin {
         let sidechain = ports.key_in.is_some();
         let latency = core.latency.load(Ordering::Relaxed);
         let info = Loaded {
+            ara: false,
             latency,
             keyed_latency: sidechain.then_some(latency),
             tail: tail.min(u32::MAX - 1),

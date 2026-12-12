@@ -130,7 +130,7 @@ fn real_instruments_load_and_play() {
                     _ => vec![],
                 };
                 let input = vec![0.0f32; 512 * 2];
-                let ok = p.process_events(512, Some(&input), None, &[], &ev, &mut out, &mut bytes, Duration::from_secs(10));
+                let ok = p.process_events(512, Some(&input), None, &[], &ev, &mut out, &mut bytes, Duration::from_secs(10), None);
                 assert!(matches!(ok, Ok(true)), "{} block {k}: {:?}", c.name, ok.map_err(|e| format!("{e:?}")));
                 energy += out.iter().map(|v| (*v as f64).powi(2)).sum::<f64>();
             }
@@ -144,7 +144,7 @@ fn real_instruments_load_and_play() {
                 // Playing with the window open.
                 for _ in 0..20 {
                     let input = vec![0.0f32; 512 * 2];
-                    let ok = p.process_events(512, Some(&input), None, &[], &[], &mut out, &mut bytes, Duration::from_secs(10));
+                    let ok = p.process_events(512, Some(&input), None, &[], &[], &mut out, &mut bytes, Duration::from_secs(10), None);
                     assert!(matches!(ok, Ok(true)), "{} with its window: {:?}", c.name, ok.map_err(|e| format!("{e:?}")));
                 }
                 eprintln!("closing: {:?}", p.request(&Request::CloseEditor).map(|_| ()));

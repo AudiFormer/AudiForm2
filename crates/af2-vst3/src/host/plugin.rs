@@ -100,6 +100,10 @@ pub struct Audio {
     ctx: Box<ProcessContext>,
     rate: f64,
     time: i64,
+    /// It follows the session's transport (an ARA copy): `time` is the
+    /// timeline position the app sends, and `playing` whether it runs.
+    pub follows: bool,
+    playing: bool,
     pub sidechain: bool,
     key_on: bool,
     last_key: Option<Instant>,
@@ -392,6 +396,8 @@ impl Plugin {
             ctx: Box::new(std::mem::zeroed()),
             rate,
             time: 0,
+            follows: false,
+            playing: true,
             sidechain,
             key_on: false,
             last_key: None,
@@ -429,6 +435,7 @@ impl Plugin {
             plugin,
             audio,
             Loaded {
+                ara: false,
                 latency,
                 keyed_latency,
                 tail,
@@ -726,6 +733,15 @@ impl Audio {
         self.time = samples;
     }
 
+    /// The session's transport for the next block, for a copy that
+    /// follows it (others keep their own running clock).
+    pub fn transport(&mut self, seconds: f64, playing: bool) {
+        if self.follows {
+            self.time = (seconds * self.rate).round() as i64;
+            self.playing = playing;
+        }
+    }
+
     /// Runs `input` (interleaved stereo) through the plug-in into `out`
     /// (the same length), with note and controller `events` placed in it.
     /// `key` is the sidechain, when one feeds it. Returns false when the
@@ -865,7 +881,8 @@ impl Audio {
     fn fill_context(&mut self) {
         use vst3::Steinberg::Vst::ProcessContext_::StatesAndFlags_::*;
         let c = &mut *self.ctx;
-        c.state = (kPlaying | kTempoValid | kTimeSigValid | kProjectTimeMusicValid | kContTimeValid)
+        let playing = if self.playing { kPlaying } else { 0 };
+        c.state = (playing | kTempoValid | kTimeSigValid | kProjectTimeMusicValid | kContTimeValid)
             as u32;
         c.sampleRate = self.rate;
         c.projectTimeSamples = self.time;

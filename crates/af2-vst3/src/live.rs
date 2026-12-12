@@ -84,6 +84,8 @@ struct InMeta {
     params: u32,
     /// The input is silence (an instrument): not sent to the host.
     silent: bool,
+    /// The block's timeline position and whether it plays, when known.
+    time: Option<(f64, bool)>,
 }
 
 #[derive(Clone, Copy)]
@@ -195,6 +197,7 @@ impl AudioSide {
         events: &[Timed],
         params: &[(u32, f64)],
         silent: bool,
+        time: Option<(f64, bool)>,
     ) -> bool {
         let n = l.len().min(r.len());
         let now = Instant::now();
@@ -247,6 +250,7 @@ impl AudioSide {
                     events: events.len() as u32,
                     params: params.len() as u32,
                     silent,
+                    time,
                 });
                 true
             } else {
@@ -394,6 +398,9 @@ pub struct Instance {
     pub rate: u32,
     pub offline: bool,
     pub sidechain: bool,
+    /// An ARA plug-in on this track (its copy is bound to its maker's
+    /// document and plays the track's clips itself).
+    pub ara: Option<u64>,
     bundle: PathBuf,
     plug: Mutex<Option<Arc<Plug>>>,
     status: Mutex<Status>,
@@ -470,6 +477,11 @@ impl Instance {
 
     pub fn running(&self) -> bool {
         self.status() == Status::Running
+    }
+
+    /// The plug-in's bundle.
+    pub fn bundle(&self) -> &PathBuf {
+        &self.bundle
     }
 
     pub fn plug(&self) -> Option<Arc<Plug>> {
@@ -986,6 +998,7 @@ fn pump(me: Weak<Instance>, mut side: PumpSide) {
                     &mut out,
                     &mut bytes,
                     PROCESS_TIMEOUT,
+                    m.time,
                 ) {
                     Ok(ok) => {
                         dry = !ok;
@@ -1176,6 +1189,7 @@ impl Manager {
         d: &PluginData,
         rate: u32,
         offline: bool,
+        ara: Option<u64>,
     ) -> Arc<Instance> {
         let pipeline = if offline {
             0
@@ -1193,6 +1207,7 @@ impl Manager {
             rate,
             offline,
             sidechain: found.info.sidechain,
+            ara,
             bundle: found.bundle.clone(),
             plug: Mutex::new(None),
             status: Mutex::new(Status::Starting),
@@ -1232,15 +1247,21 @@ impl Manager {
 
     /// Starts `inst` (waits for it).
     fn start(&self, inst: &Arc<Instance>, d: &PluginData) {
-        let scope = if inst.offline { OFFLINE } else { LIVE };
+        // An ARA copy plays in the process holding its document, an
+        // offline render's too.
+        let scope = if inst.offline && inst.ara.is_none() { OFFLINE } else { LIVE };
         let r = self.conn_for(&inst.vendor, inst.rate, scope).and_then(|c| {
-            Plug::load(
+            if inst.ara.is_some() {
+                crate::ara::sync(&c, &inst.bundle)?;
+            }
+            Plug::load_ara(
                 &c,
                 &inst.bundle,
                 &inst.cid,
                 inst.rate,
                 d.state.clone(),
                 d.pairs(),
+                inst.ara,
             )
         });
         match r {
@@ -1311,7 +1332,8 @@ impl Manager {
             // of its own, so playback's copy never restarts for it.
             pooled = Arc::strong_count(i) == 1;
         }
-        let inst = self.new_instance(&key, &found, &d, rate, false);
+        let ara = if suffix.is_empty() { crate::ara::track_of(&key) } else { None };
+        let inst = self.new_instance(&key, &found, &d, rate, false, ara);
         if pooled {
             map.insert(key, inst.clone());
         }
@@ -1340,7 +1362,8 @@ impl Manager {
             }
         }
         let n = self.serial.fetch_add(1, Ordering::SeqCst);
-        let inst = self.new_instance(&format!("offline-{n}"), &found, &d, rate, true);
+        let ara = crate::ara::track_of(&playback);
+        let inst = self.new_instance(&format!("offline-{n}"), &found, &d, rate, true, ara);
         self.start(&inst, &d);
         Some(inst)
     }
@@ -1362,6 +1385,12 @@ impl Manager {
     }
 
     /// Forgets a stopped copy so it starts again with the next build.
+    /// Lets go of a live copy (it stops once nothing plays it), so the
+    /// next chain starts a fresh one.
+    pub fn forget(&self, key: &str) {
+        self.instances.lock().unwrap().remove(key);
+    }
+
     pub fn restart(&self, key: &str) {
         let mut map = self.instances.lock().unwrap();
         if map.get(key).is_some_and(|i| !i.running()) {
@@ -1400,6 +1429,12 @@ pub struct VstEffect {
     keyed: bool,
     /// Automated values for the next block.
     auto: Vec<(u32, f64)>,
+    /// The timeline position of the next block, and whether it plays
+    /// (from the chain's transport, moved on by each block run).
+    time: Option<(f64, bool)>,
+    /// The position the transport last gave (a chain runs a block in
+    /// pieces with one transport).
+    given: f64,
 }
 
 /// Gathers an automated value for the next block (the latest per
@@ -1426,9 +1461,12 @@ impl VstEffect {
         let pump = inst.pump.get();
         if let Ok(mut side) = inst.audio.try_lock() {
             let auto = &self.auto[..];
-            if side.process(l, r, key, lat, self.offline, pump, &inst.gen, &[], auto, false) {
+            if side.process(l, r, key, lat, self.offline, pump, &inst.gen, &[], auto, false, self.time) {
                 self.auto.clear();
             }
+        }
+        if let Some((t, _)) = &mut self.time {
+            *t += l.len() as f64 / self.rate.max(1) as f64;
         }
     }
 }
@@ -1436,6 +1474,15 @@ impl VstEffect {
 impl Live for VstEffect {
     fn process(&mut self, l: &mut [f32], r: &mut [f32]) {
         self.run(l, r, None);
+    }
+
+    fn set_transport(&mut self, t: &af2_dsp::live::Transport) {
+        let at = match self.time {
+            Some((now, _)) if t.seconds == self.given => now,
+            _ => t.seconds,
+        };
+        self.given = t.seconds;
+        self.time = Some((at, t.playing));
     }
 
     fn process_sidechain(&mut self, l: &mut [f32], r: &mut [f32], kl: &[f32], kr: &[f32]) {
@@ -1499,6 +1546,8 @@ impl VstEffect {
             rate,
             offline: false,
             auto: Vec::with_capacity(MAX_AUTO),
+            time: None,
+            given: f64::NAN,
         })
     }
 }
@@ -1553,7 +1602,7 @@ impl Instrument for VstInstrument {
         let pump = inst.pump.get();
         if let Ok(mut side) = inst.audio.try_lock() {
             let auto = &self.auto[..];
-            if side.process(l, r, None, lat, self.offline, pump, &inst.gen, events, auto, true) {
+            if side.process(l, r, None, lat, self.offline, pump, &inst.gen, events, auto, true, None) {
                 self.auto.clear();
             }
         }

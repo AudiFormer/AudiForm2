@@ -16,6 +16,7 @@
 //! - [`live`]: plug-ins as effects in a chain, without ever blocking the
 //!   audio thread, and the pool of running plug-ins.
 
+pub mod ara;
 pub mod clap;
 pub mod client;
 pub mod host;

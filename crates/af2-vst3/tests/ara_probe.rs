@@ -174,7 +174,17 @@ fn a_real_ara_plugin_plays_a_clip_from_its_document() {
     println!("analysis {:?}", doc.host.progress.lock().unwrap());
 
     let block = 512;
-    let silence = vec![0.0f32; block * 2];
+    // Loud noise in: an ARA playback renderer plays its regions in place
+    // of its input, so this must not come out.
+    let mut seed = 9u32;
+    let silence: Vec<f32> = (0..block * 2)
+        .map(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            (seed as f32 / u32::MAX as f32 - 0.5) * 1.6
+        })
+        .collect();
     let mut out = vec![0.0f32; block * 2];
     let mut energy = 0.0f64;
     let mut t = 0i64;
@@ -193,4 +203,89 @@ fn a_real_ara_plugin_plays_a_clip_from_its_document() {
     drop(plugin);
     drop(doc);
     assert!(rms > 0.01, "nothing played through ARA");
+}
+
+/// The app's way: through a host process, the document described over
+/// the pipe and the plug-in loaded on the dub's track, played by the
+/// timeline position sent with each block.
+#[test]
+#[ignore]
+fn a_real_ara_plugin_plays_its_track_through_a_host_process() {
+    use af2_vst3::client::{Conn, Plug};
+    use af2_vst3::protocol::{Message, Request};
+    use std::time::Duration;
+
+    let Some(b) = std::env::var_os("AF2_ARA_VST3") else {
+        return;
+    };
+    let bundle = PathBuf::from(b);
+    let cid = {
+        let m = Module::open(&bundle).expect("opens");
+        m.audio_classes()[0].hex()
+    };
+    let path = bundle.to_string_lossy().into_owned();
+    let host = PathBuf::from(env!("CARGO_BIN_EXE_af2-plughost"));
+    let conn = Conn::spawn(&host).expect("host starts");
+    let rate = 48_000.0;
+    let n = 96_000usize;
+    let voice = |delay: usize| -> Vec<f32> {
+        (0..n)
+            .map(|i: usize| {
+                let t = i as f64 / rate;
+                let j = i.saturating_sub(delay) as f64 / rate;
+                let on = i >= delay && (j * 2.0).fract() < 0.6;
+                if on { (0.3 * (2.0 * std::f64::consts::PI * 220.0 * t).sin()) as f32 } else { 0.0 }
+            })
+            .collect()
+    };
+    let (g, d) = (voice(0), voice(1440));
+    for (id, name) in [(1, "Guide"), (2, "Dub")] {
+        conn.ara(&Request::AraTrack { path: path.clone(), id, name: name.into(), order: id as i32 })
+            .expect("track");
+    }
+    conn.send_samples(&path, 1, rate, &[g.clone(), g]).expect("guide audio");
+    conn.ara(&Request::AraSource { path: path.clone(), id: 1, name: "Guide".into() }).expect("guide");
+    conn.send_samples(&path, 2, rate, &[d.clone(), d]).expect("dub audio");
+    conn.ara(&Request::AraSource { path: path.clone(), id: 2, name: "Dub".into() }).expect("dub");
+    for (id, track) in [(10, 1), (20, 2)] {
+        conn.ara(&Request::AraClip {
+            path: path.clone(),
+            id,
+            source: track,
+            track,
+            offset: 0.0,
+            duration: 2.0,
+            start: 0.0,
+        })
+        .expect("clip");
+    }
+    let p = Plug::load_ara(&conn, &bundle, &cid, rate as u32, None, vec![], Some(2)).expect("loads");
+    assert!(p.info.ara, "bound to the document");
+
+    let block = 512;
+    let noise: Vec<f32> = (0..block * 2).map(|i| if i % 2 == 0 { 0.8 } else { -0.8 }).collect();
+    let mut out = Vec::new();
+    let mut bytes = Vec::new();
+    let mut run = |playing: bool| -> f64 {
+        let mut energy = 0.0;
+        let mut t = 0usize;
+        while t < n {
+            let at = t as f64 / rate;
+            p.process_events(block, Some(&noise), None, &[], &[], &mut out, &mut bytes, Duration::from_secs(10), Some((at, playing)))
+                .expect("plays");
+            energy += out.iter().map(|&v| (v as f64) * (v as f64)).sum::<f64>();
+            t += block;
+        }
+        (energy / (n * 2) as f64).sqrt()
+    };
+    let playing = run(true);
+    let stopped = run(false);
+    println!("through the host: playing RMS {playing:.4}, stopped RMS {stopped:.4}");
+    match conn.ara(&Request::AraStore { path: path.clone() }) {
+        Ok(Message::State { data }) => println!("archive {} base64 chars", data.len()),
+        other => println!("archive: {other:?}"),
+    }
+    assert!((playing - 0.16).abs() < 0.03, "the dub plays: {playing}");
+    // Stopped, it plays no clips: its input passes, as when monitoring.
+    assert!((stopped - 0.8).abs() < 0.05, "no clip while stopped: {stopped}");
 }

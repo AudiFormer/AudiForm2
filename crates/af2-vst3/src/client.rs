@@ -280,6 +280,36 @@ impl Conn {
         }
     }
 
+    /// An ARA document request (the documents belong to the process, not
+    /// to one plug-in).
+    pub fn ara(&self, req: &Request) -> Result<Message, String> {
+        self.request(0, req, LOAD_TIMEOUT)
+    }
+
+    /// Sends an ARA source's audio, in pieces, ahead of its description.
+    pub fn send_samples(&self, path: &str, source: u64, rate: f64, channels: &[Vec<f32>]) -> Result<(), String> {
+        let total = channels.first().map_or(0, |c| c.len());
+        let mut bytes = Vec::new();
+        let mut offset = 0;
+        loop {
+            let end = (offset + SAMPLES_PIECE).min(total);
+            let piece = SamplesIn {
+                path: path.to_string(),
+                source,
+                rate,
+                total: total as u64,
+                offset: offset as u64,
+                channels: channels.iter().map(|c| c[offset.min(c.len())..end.min(c.len())].to_vec()).collect(),
+            };
+            encode_samples(&mut bytes, &piece);
+            self.write(SAMPLES, 0, &bytes)?;
+            offset = end;
+            if offset >= total {
+                return Ok(());
+            }
+        }
+    }
+
     /// Plug-ins currently in this process.
     pub fn count(&self) -> usize {
         self.routes.lock().map_or(0, |r| r.len())
@@ -325,6 +355,20 @@ impl Plug {
         state: Option<String>,
         params: Vec<(u32, f64)>,
     ) -> Result<Plug, String> {
+        Self::load_ara(conn, path, cid, rate, state, params, None)
+    }
+
+    /// As [`Plug::load`], bound to its maker's ARA document as track
+    /// `ara`'s plug-in when that is given.
+    pub fn load_ara(
+        conn: &Arc<Conn>,
+        path: &Path,
+        cid: &str,
+        rate: u32,
+        state: Option<String>,
+        params: Vec<(u32, f64)>,
+        ara: Option<u64>,
+    ) -> Result<Plug, String> {
         let id = conn.next_id.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = mpsc::channel();
         let events: Events = Arc::default();
@@ -341,6 +385,7 @@ impl Plug {
             rate: rate as f64,
             state,
             params,
+            ara,
         };
         let info = match conn.request(id, &req, LOAD_TIMEOUT) {
             Ok(Message::Loaded(info)) => info,
@@ -430,6 +475,7 @@ impl Plug {
             out,
             bytes,
             timeout,
+            None,
         )
     }
 
@@ -447,13 +493,14 @@ impl Plug {
         out: &mut Vec<f32>,
         bytes: &mut Vec<u8>,
         timeout: Duration,
+        time: Option<(f64, bool)>,
     ) -> Result<bool, Late> {
         if !self.alive() {
             return Err(Late::Stopped);
         }
         let frames = input.map_or(frames, |i| i.len() / 2);
         let seq = self.seq.fetch_add(1, Ordering::SeqCst);
-        encode_audio(bytes, seq, frames, input, key, changes, events);
+        encode_audio(bytes, seq, frames, input, key, changes, events, time);
         if self.conn.write(AUDIO, self.id, bytes).is_err() {
             return Err(Late::Stopped);
         }

@@ -577,6 +577,8 @@ pub struct Document {
     /// Per clip: its audio modification and playback region.
     regions: HashMap<u64, (ARAAudioModificationRef, ARAPlaybackRegionRef)>,
     editing: u32,
+    /// The archive being restored from, until the restore ends.
+    restoring: Option<Box<ArchiveIn>>,
 }
 
 /// Calls a document controller function, when the plug-in has it.
@@ -635,6 +637,7 @@ impl Document {
                 sources: HashMap::new(),
                 regions: HashMap::new(),
                 editing: 0,
+                restoring: None,
             };
             doc.edit(|d| {
                 let props = ARAMusicalContextProperties {
@@ -782,6 +785,11 @@ impl Document {
         });
     }
 
+    /// Whether clip `id` is in the document.
+    pub fn has_clip(&self, id: u64) -> bool {
+        self.regions.contains_key(&id)
+    }
+
     /// Removes clip `id` (take it off every bound instance first).
     pub fn remove_clip(&mut self, id: u64) {
         let Some((m, r)) = self.regions.remove(&id) else {
@@ -813,6 +821,47 @@ impl Document {
         let mut out: Vec<u8> = Vec::new();
         let ok = unsafe { dc!(self, storeDocumentToArchive, (&mut out as *mut Vec<u8>).cast()) };
         (ok == Some(1)).then_some(out)
+    }
+
+    /// Starts rebuilding the document stored in `bytes`: the tracks,
+    /// sources and clips described until [`Document::end_restore`] take
+    /// back what the plug-in kept for them (by their persistent IDs).
+    pub fn begin_restore(&mut self, bytes: Vec<u8>) -> bool {
+        if self.restoring.is_some() {
+            return false;
+        }
+        let a = Box::new(ArchiveIn {
+            bytes,
+            id: CString::new(self.factory.archive_id()).unwrap_or_default(),
+        });
+        if self.editing == 0 {
+            unsafe {
+                dc!(self, beginEditing);
+            }
+        }
+        self.editing += 1;
+        let r = &*a as *const ArchiveIn as *mut c_void;
+        let ok = unsafe { dc!(self, beginRestoringDocumentFromArchive, r.cast()) } == Some(1);
+        self.restoring = Some(a);
+        ok
+    }
+
+    /// Ends a restore begun with [`Document::begin_restore`].
+    pub fn end_restore(&mut self) -> bool {
+        let Some(a) = self.restoring.take() else {
+            return false;
+        };
+        let r = &*a as *const ArchiveIn as *mut c_void;
+        let ok = unsafe { dc!(self, endRestoringDocumentFromArchive, r.cast()) } == Some(1);
+        self.editing = self.editing.saturating_sub(1);
+        if self.editing == 0 {
+            unsafe {
+                dc!(self, endEditing);
+                dc!(self, notifyModelUpdates);
+            }
+        }
+        drop(a);
+        ok
     }
 
     /// Binds a freshly started plug-in instance to this document. Call it

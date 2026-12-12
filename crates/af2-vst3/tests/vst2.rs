@@ -121,6 +121,7 @@ fn a_vst2_drum_instrument_plays_a_kick_and_keeps_its_settings() {
                 &mut out,
                 &mut bytes,
                 Duration::from_secs(10),
+                None,
             )
             .expect("an answer");
         assert!(ok, "it ran");
@@ -326,7 +327,7 @@ fn time_to_kick(p: &Plug, limit: Duration) -> Option<Duration> {
             }],
             _ => Vec::new(),
         };
-        p.process_events(512, None, None, &[], &events, &mut out, &mut bytes, Duration::from_secs(10))
+        p.process_events(512, None, None, &[], &events, &mut out, &mut bytes, Duration::from_secs(10), None)
             .ok()?;
         if peak(&out) > 1e-3 {
             return Some(start.elapsed());

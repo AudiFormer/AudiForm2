@@ -15,27 +15,37 @@
 //!
 //! `AUDIO` to the host: `seq u32`, `frames u32`, `flags u8` ([`KEYED`]:
 //! a sidechain key follows; [`SILENT`]: no input samples, the input is
-//! silence, as for an instrument), `n u32` parameter changes (`u32` id,
+//! silence, as for an instrument; [`TIMED`]: the timeline position, `f64`
+//! seconds, follows the flags, and [`PLAYING`] says the transport runs),
+//! `n u32` parameter changes (`u32` id,
 //! `f64` normalized value), `m u32` note and controller events (16 bytes
 //! each, see [`encode_audio`]), then `frames * 2` interleaved stereo `f32`
 //! samples (unless silent), then (when keyed) as many sidechain key
 //! samples. Back: `seq u32`, `frames u32`, `ok u8` (0: the plug-in did not
 //! run and the samples are the input), then the processed samples.
+//!
+//! `SAMPLES` to the host: a piece of an ARA audio source's audio (see
+//! [`encode_samples`]), sent before the source is described.
 
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
 /// Bumped whenever a frame or message changes shape.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 pub const HELLO: u8 = 0;
 pub const CONTROL: u8 = 1;
 pub const AUDIO: u8 = 2;
+pub const SAMPLES: u8 = 3;
 
 /// AUDIO flags: a sidechain key follows the input.
 pub const KEYED: u8 = 1;
 /// AUDIO flags: no input samples are sent; the input is silence.
 pub const SILENT: u8 = 2;
+/// AUDIO flags: the block's timeline position follows the flags.
+pub const TIMED: u8 = 4;
+/// AUDIO flags: the transport is playing.
+pub const PLAYING: u8 = 8;
 
 pub use af2_dsp::instrument::{NoteEvent, Timed};
 
@@ -181,6 +191,10 @@ pub struct Loaded {
     /// It words its values ([`Request::ParamText`] answers).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub texts: bool,
+    /// It was bound to its maker's ARA document (it plays its track's
+    /// clips itself).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ara: bool,
 }
 
 /// To the host.
@@ -197,6 +211,9 @@ pub enum Request {
         state: Option<String>,
         #[serde(default)]
         params: Vec<(u32, f64)>,
+        /// Bind it to its maker's ARA document as track `ara`'s plug-in.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ara: Option<u64>,
     },
     Unload,
     /// Clears tails (playback jumped).
@@ -226,6 +243,53 @@ pub enum Request {
     /// with [`Message::Texts`], one per value (empty: it has none).
     ParamText {
         values: Vec<(u32, f64)>,
+    },
+    /// ARA (the frame's plug-in id is unused): adds or renames track `id`
+    /// in the document of the plug-ins in bundle `path`.
+    AraTrack {
+        path: String,
+        id: u64,
+        name: String,
+        order: i32,
+    },
+    /// ARA: describes audio source `id`, whose audio came in SAMPLES
+    /// frames.
+    AraSource {
+        path: String,
+        id: u64,
+        name: String,
+    },
+    /// ARA: places (or moves) clip `id`: `duration` seconds of source
+    /// `source` from `offset` into it, at `start` on track `track`.
+    AraClip {
+        path: String,
+        id: u64,
+        source: u64,
+        track: u64,
+        offset: f64,
+        duration: f64,
+        start: f64,
+    },
+    AraRemoveClip {
+        path: String,
+        id: u64,
+    },
+    AraRemoveSource {
+        path: String,
+        id: u64,
+    },
+    /// ARA: the document's archive, answered with [`Message::State`].
+    AraStore {
+        path: String,
+    },
+    /// ARA: what follows (until [`Request::AraRestoreDone`]) rebuilds the
+    /// document stored in `data` (base64).
+    AraRestore {
+        path: String,
+        data: String,
+    },
+    AraRestoreDone {
+        path: String,
     },
 }
 
@@ -349,6 +413,7 @@ fn get_event(b: &mut &[u8]) -> Option<Timed> {
 /// block of `frames` frames, with `input` (interleaved stereo) or, when
 /// None, silence, and the note and controller `events` in it.
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 pub fn encode_audio(
     out: &mut Vec<u8>,
     seq: u32,
@@ -357,6 +422,7 @@ pub fn encode_audio(
     key: Option<&[f32]>,
     changes: &[(u32, f64)],
     events: &[Timed],
+    time: Option<(f64, bool)>,
 ) {
     let frames = input.map_or(frames, |i| (i.len() / 2).min(frames));
     out.clear();
@@ -369,7 +435,16 @@ pub fn encode_audio(
     if input.is_none() {
         flags |= SILENT;
     }
+    if let Some((_, playing)) = time {
+        flags |= TIMED;
+        if playing {
+            flags |= PLAYING;
+        }
+    }
     out.push(flags);
+    if let Some((seconds, _)) = time {
+        out.extend_from_slice(&seconds.to_le_bytes());
+    }
     out.extend_from_slice(&(changes.len() as u32).to_le_bytes());
     for (id, v) in changes {
         out.extend_from_slice(&id.to_le_bytes());
@@ -400,6 +475,8 @@ pub struct AudioIn {
     pub events: Vec<Timed>,
     pub samples: Vec<f32>,
     pub key: Option<Vec<f32>>,
+    /// The block's timeline position (seconds) and whether it plays.
+    pub time: Option<(f64, bool)>,
 }
 
 fn take<'a>(b: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
@@ -437,6 +514,12 @@ pub fn decode_audio(payload: &[u8], a: &mut AudioIn) -> Option<()> {
     }
     let flags = take(&mut b, 1)?[0];
     let keyed = flags & KEYED != 0;
+    a.time = if flags & TIMED != 0 {
+        let t = f64::from_le_bytes(take(&mut b, 8)?.try_into().ok()?);
+        Some((t, flags & PLAYING != 0))
+    } else {
+        None
+    };
     let n = u32_at(&mut b)? as usize;
     a.changes.clear();
     for _ in 0..n {
@@ -468,6 +551,70 @@ pub fn decode_audio(payload: &[u8], a: &mut AudioIn) -> Option<()> {
         a.key = None;
     }
     Some(())
+}
+
+/// A piece of an ARA source's audio, as a SAMPLES payload.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SamplesIn {
+    pub path: String,
+    pub source: u64,
+    pub rate: f64,
+    /// The source's whole length (frames).
+    pub total: u64,
+    /// Where this piece starts (frames).
+    pub offset: u64,
+    /// One buffer per channel, all as long.
+    pub channels: Vec<Vec<f32>>,
+}
+
+/// Frames of audio one SAMPLES frame carries at most per channel.
+pub const SAMPLES_PIECE: usize = 1 << 18;
+
+/// Writes a SAMPLES payload: `path` (u32 length, UTF-8), `source u64`,
+/// `rate f64`, `total u64`, `offset u64`, `channels u32`, `frames u32`,
+/// then each channel's `frames` f32 in turn.
+pub fn encode_samples(out: &mut Vec<u8>, s: &SamplesIn) {
+    out.clear();
+    out.extend_from_slice(&(s.path.len() as u32).to_le_bytes());
+    out.extend_from_slice(s.path.as_bytes());
+    out.extend_from_slice(&s.source.to_le_bytes());
+    out.extend_from_slice(&s.rate.to_le_bytes());
+    out.extend_from_slice(&s.total.to_le_bytes());
+    out.extend_from_slice(&s.offset.to_le_bytes());
+    let frames = s.channels.first().map_or(0, |c| c.len());
+    out.extend_from_slice(&(s.channels.len() as u32).to_le_bytes());
+    out.extend_from_slice(&(frames as u32).to_le_bytes());
+    for c in &s.channels {
+        for v in &c[..frames.min(c.len())] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        for _ in c.len()..frames {
+            out.extend_from_slice(&0f32.to_le_bytes());
+        }
+    }
+}
+
+pub fn decode_samples(payload: &[u8]) -> Option<SamplesIn> {
+    let mut b = payload;
+    let n = u32_at(&mut b)? as usize;
+    let path = String::from_utf8(take(&mut b, n)?.to_vec()).ok()?;
+    let u64_at = |b: &mut &[u8]| -> Option<u64> { Some(u64::from_le_bytes(take(b, 8)?.try_into().ok()?)) };
+    let source = u64_at(&mut b)?;
+    let rate = f64::from_le_bytes(take(&mut b, 8)?.try_into().ok()?);
+    let total = u64_at(&mut b)?;
+    let offset = u64_at(&mut b)?;
+    let channels = u32_at(&mut b)? as usize;
+    let frames = u32_at(&mut b)? as usize;
+    if channels > 64 || frames > SAMPLES_PIECE {
+        return None;
+    }
+    let mut out = Vec::with_capacity(channels);
+    for _ in 0..channels {
+        let mut c = Vec::new();
+        f32s(&mut b, frames, &mut c)?;
+        out.push(c);
+    }
+    Some(SamplesIn { path, source, rate, total, offset, channels: out })
 }
 
 /// Writes the host's AUDIO answer.
@@ -778,20 +925,22 @@ mod tests {
             Some(&key),
             &[(3, 0.5), (u32::MAX, 1.0)],
             &events,
+            Some((12.5, true)),
         );
         decode_audio(&out, &mut a).unwrap();
         assert_eq!((a.seq, a.frames), (9, 10));
+        assert_eq!(a.time, Some((12.5, true)));
         assert_eq!(a.changes, vec![(3, 0.5), (u32::MAX, 1.0)]);
         assert_eq!(a.events, events);
         assert_eq!(a.samples, input);
         assert_eq!(a.key.as_deref(), Some(&key[..]));
         // An instrument's block: no input samples on the wire.
-        encode_audio(&mut out, 11, 10, None, None, &[], &events[..1]);
+        encode_audio(&mut out, 11, 10, None, None, &[], &events[..1], None);
         assert_eq!(out.len(), 4 + 4 + 1 + 4 + 4 + 16);
         decode_audio(&out, &mut a).unwrap();
         assert_eq!(a.samples, vec![0.0; 20]);
         assert_eq!(a.events, events[..1]);
-        encode_audio(&mut out, 10, 10, Some(&input), None, &[], &[]);
+        encode_audio(&mut out, 10, 10, Some(&input), None, &[], &[], None);
         decode_audio(&out, &mut a).unwrap();
         assert!(a.key.is_none());
         let mut back = Vec::new();
@@ -919,4 +1068,21 @@ mod tests {
         assert!(!named_instrument("Fx|Instrument"));
         assert!(!named_instrument("Fx|Dynamics"));
     }
+
+    #[test]
+    fn ara_samples_survive_the_trip() {
+        let s = SamplesIn {
+            path: "C:/VST3/A.vst3".into(),
+            source: 42,
+            rate: 44_100.0,
+            total: 1000,
+            offset: 300,
+            channels: vec![vec![0.25, -0.5, 1.0], vec![0.0, 0.125, -1.0]],
+        };
+        let mut out = Vec::new();
+        encode_samples(&mut out, &s);
+        assert_eq!(decode_samples(&out), Some(s));
+        assert_eq!(decode_samples(&out[..out.len() - 1]), None);
+    }
+
 }

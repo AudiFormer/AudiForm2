@@ -378,6 +378,7 @@ impl Effect {
             instrument || self.can_do("receiveVstMidiEvent") || self.can_do("receiveVstEvents");
         let tail = self.dispatch(eff::GET_TAIL_SIZE, 0, 0, std::ptr::null_mut(), 0.0);
         Loaded {
+            ara: false,
             latency: self.fx().initial_delay.max(0) as u32,
             keyed_latency: None,
             tail: tail.clamp(0, u32::MAX as isize) as u32,

@@ -10,13 +10,14 @@
 //! messages. A load on the main thread never holds up the audio of the
 //! other plug-ins in the process.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, BufWriter};
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use super::ara::{Bound, Document, Factory, Samples};
 use super::clap::{ClapAudio, ClapPlugin};
 use super::com::Edit;
 use super::editor;
@@ -204,7 +205,119 @@ enum ToMain {
         id: u32,
         changes: Vec<(u32, f64)>,
     },
+    /// A piece of an ARA source's audio.
+    Samples(SamplesIn),
     Quit,
+}
+
+/// A plug-in copy bound to an ARA document, and the clips it was given.
+struct Binding {
+    id: u32,
+    track: u64,
+    bound: Bound,
+    regions: HashSet<u64>,
+}
+
+/// One bundle's ARA document and who plays what in it.
+struct AraDoc {
+    doc: Document,
+    /// Clip to its track.
+    clips: HashMap<u64, u64>,
+    bound: Vec<Binding>,
+}
+
+impl AraDoc {
+    /// Gives each bound copy its track's clips, and takes back others.
+    fn refresh(&mut self) {
+        let AraDoc { doc, clips, bound } = self;
+        for b in bound.iter_mut() {
+            let want: HashSet<u64> = clips
+                .iter()
+                .filter(|(c, t)| **t == b.track && doc.has_clip(**c))
+                .map(|(c, _)| *c)
+                .collect();
+            for c in b.regions.difference(&want).copied().collect::<Vec<_>>() {
+                b.bound.remove_region(doc, c);
+                b.regions.remove(&c);
+            }
+            for c in want.difference(&b.regions).copied().collect::<Vec<_>>() {
+                b.bound.add_region(doc, c);
+                b.regions.insert(c);
+            }
+        }
+    }
+}
+
+/// The process's ARA documents, and source audio still coming in.
+#[derive(Default)]
+struct Ara {
+    docs: HashMap<PathBuf, AraDoc>,
+    incoming: HashMap<(PathBuf, u64), (f64, Vec<Vec<f32>>)>,
+}
+
+impl Ara {
+    fn doc(&mut self, modules: &mut HashMap<PathBuf, Arc<Module>>, path: &PathBuf) -> Result<&mut AraDoc, String> {
+        if !self.docs.contains_key(path) {
+            let m = module(modules, path)?;
+            let doc = Document::new(Factory::of(&m)?, "AudiForm 2")?;
+            self.docs.insert(
+                path.clone(),
+                AraDoc {
+                    doc,
+                    clips: HashMap::new(),
+                    bound: Vec::new(),
+                },
+            );
+        }
+        Ok(self.docs.get_mut(path).unwrap())
+    }
+
+    fn samples(&mut self, s: SamplesIn) {
+        let key = (PathBuf::from(&s.path), s.source);
+        let total = s.total as usize;
+        let e = self
+            .incoming
+            .entry(key)
+            .or_insert_with(|| (s.rate, vec![vec![0.0; total]; s.channels.len()]));
+        e.0 = s.rate;
+        for (dst, src) in e.1.iter_mut().zip(&s.channels) {
+            if dst.len() != total {
+                dst.resize(total, 0.0);
+            }
+            let at = (s.offset as usize).min(total);
+            let n = src.len().min(total - at);
+            dst[at..at + n].copy_from_slice(&src[..n]);
+        }
+    }
+
+    /// Lets go of plug-in `id`'s binding, taking its clips off it first.
+    fn unbind(&mut self, id: u32) {
+        for d in self.docs.values_mut() {
+            if let Some(k) = d.bound.iter().position(|b| b.id == id) {
+                let b = d.bound.remove(k);
+                for c in &b.regions {
+                    b.bound.remove_region(&d.doc, *c);
+                }
+            }
+        }
+    }
+
+    fn idle(&mut self) {
+        for d in self.docs.values_mut() {
+            d.doc.idle();
+        }
+    }
+}
+
+fn module(modules: &mut HashMap<PathBuf, Arc<Module>>, path: &PathBuf) -> Result<Arc<Module>, String> {
+    match modules.get(path) {
+        Some(m) => Ok(m.clone()),
+        None => Module::open(path).map(|m| {
+            let m = Arc::new(m);
+            modules.insert(path.clone(), m.clone());
+            m
+        }),
+    }
 }
 
 pub fn serve() -> i32 {
@@ -246,6 +359,9 @@ fn audio_loop(out: Out, to_main: mpsc::Sender<ToMain>, new_audio: mpsc::Receiver
                 processed.resize(a.frames * 2, 0.0);
                 let ok = match audios.get_mut(&id) {
                     Some(au) => {
+                        if let (Some((t, playing)), AnyAudio::V3(v)) = (a.time, &mut *au) {
+                            v.transport(t, playing);
+                        }
                         if !a.changes.is_empty() {
                             let _ = to_main.send(ToMain::Follow {
                                 id,
@@ -267,6 +383,11 @@ fn audio_loop(out: Out, to_main: mpsc::Sender<ToMain>, new_audio: mpsc::Receiver
                 };
                 encode_audio_reply(&mut bytes, a.seq, ok, &processed);
                 send(&out, AUDIO, id, &bytes);
+            }
+            SAMPLES => {
+                if let Some(s) = decode_samples(&frame.payload) {
+                    let _ = to_main.send(ToMain::Samples(s));
+                }
             }
             CONTROL => {
                 let Some((rid, req)) = decode_control::<Request>(&frame.payload) else {
@@ -319,6 +440,7 @@ const KEEP_HIDDEN: Duration = Duration::from_secs(60);
 fn main_loop(out: Out, rx: mpsc::Receiver<ToMain>, audio_tx: mpsc::Sender<(u32, AnyAudio)>) {
     let mut modules: HashMap<PathBuf, Arc<Module>> = HashMap::new();
     let mut plugins: HashMap<u32, Loaded> = HashMap::new();
+    let mut ara = Ara::default();
     loop {
         let wait = if plugins
             .values()
@@ -334,8 +456,9 @@ fn main_loop(out: Out, rx: mpsc::Receiver<ToMain>, audio_tx: mpsc::Sender<(u32, 
         loop {
             match next {
                 Ok(ToMain::Control { id, rid, req }) => {
-                    handle(&out, &mut modules, &mut plugins, &audio_tx, id, rid, req)
+                    handle(&out, &mut modules, &mut plugins, &mut ara, &audio_tx, id, rid, req)
                 }
+                Ok(ToMain::Samples(s)) => ara.samples(s),
                 Ok(ToMain::Follow { id, changes }) => {
                     if let Some(l) = plugins.get(&id) {
                         l.plugin.follow(&changes);
@@ -383,16 +506,19 @@ fn main_loop(out: Out, rx: mpsc::Receiver<ToMain>, audio_tx: mpsc::Sender<(u32, 
             }
             l.plugin.idle();
         }
+        ara.idle();
         if !plugins.is_empty() {
             editor::pump_messages();
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle(
     out: &Out,
     modules: &mut HashMap<PathBuf, Arc<Module>>,
     plugins: &mut HashMap<u32, Loaded>,
+    ara: &mut Ara,
     audio_tx: &mpsc::Sender<(u32, AnyAudio)>,
     id: u32,
     rid: u32,
@@ -408,6 +534,7 @@ fn handle(
             rate,
             state,
             params,
+            ara: ara_track,
         } => {
             let path = PathBuf::from(path);
             if crate::clap::is_clap_path(&path) {
@@ -455,20 +582,39 @@ fn handle(
                 reply(out, id, rid, &answer);
                 return;
             }
-            let module = match modules.get(&path) {
-                Some(m) => Ok(m.clone()),
-                None => Module::open(&path).map(|m| {
-                    let m = Arc::new(m);
-                    modules.insert(path.clone(), m.clone());
-                    m
-                }),
-            };
+            let module = module(modules, &path);
             let cid = cid_from_hex(&cid).ok_or_else(|| "The plug-in id is damaged.".to_string());
             let blob = state.as_deref().and_then(base64_decode);
+            // An ARA plug-in on a track: bound to its maker's document. One
+            // whose document cannot start plays as a plain effect.
+            let doc = match ara_track {
+                Some(_) => ara.doc(modules, &path).ok(),
+                None => None,
+            };
             match (module, cid) {
                 (Ok(m), Ok(cid)) => {
-                    match Plugin::load(&m, &cid, rate, blob.as_deref(), &params, &|_| {}) {
-                        Ok((plugin, audio, info)) => {
+                    let mut bound = None;
+                    let loaded = match &doc {
+                        Some(d) => Plugin::load_bound(&m, &cid, rate, blob.as_deref(), &params, &|_| {}, &mut |c| {
+                            bound = d.doc.bind(c)
+                        }),
+                        None => Plugin::load(&m, &cid, rate, blob.as_deref(), &params, &|_| {}),
+                    };
+                    match loaded {
+                        Ok((plugin, mut audio, mut info)) => {
+                            if let (Some(b), Some(track)) = (bound, ara_track) {
+                                audio.follows = true;
+                                info.ara = true;
+                                if let Some(d) = ara.docs.get_mut(&path) {
+                                    d.bound.push(Binding {
+                                        id,
+                                        track,
+                                        bound: b,
+                                        regions: HashSet::new(),
+                                    });
+                                    d.refresh();
+                                }
+                            }
                             // The audio half first: the app may send audio as
                             // soon as it hears back.
                             let _ = audio_tx.send((id, AnyAudio::V3(audio)));
@@ -489,7 +635,84 @@ fn handle(
             }
         }
         Request::Unload => {
+            ara.unbind(id);
             plugins.remove(&id);
+            Message::Ok
+        }
+        Request::AraTrack { path, id: t, name, order } => match ara.doc(modules, &PathBuf::from(path)) {
+            Ok(d) => {
+                d.doc.track(t, &name, order);
+                Message::Ok
+            }
+            Err(e) => err(&e),
+        },
+        Request::AraSource { path, id: src, name } => {
+            let path = PathBuf::from(path);
+            let incoming = ara.incoming.remove(&(path.clone(), src));
+            match (ara.doc(modules, &path), incoming) {
+                (Ok(d), Some((rate, channels))) => {
+                    d.doc.source(src, &name, Arc::new(Samples { rate, channels }));
+                    d.refresh();
+                    Message::Ok
+                }
+                (Err(e), _) => err(&e),
+                (_, None) => err("The source's audio did not come."),
+            }
+        }
+        Request::AraClip {
+            path,
+            id: c,
+            source,
+            track,
+            offset,
+            duration,
+            start,
+        } => match ara.doc(modules, &PathBuf::from(path)) {
+            Ok(d) => {
+                d.doc.clip(c, source, track, offset, duration, start);
+                d.clips.insert(c, track);
+                d.refresh();
+                Message::Ok
+            }
+            Err(e) => err(&e),
+        },
+        Request::AraRemoveClip { path, id: c } => {
+            if let Some(d) = ara.docs.get_mut(&PathBuf::from(path)) {
+                d.clips.remove(&c);
+                d.refresh();
+                d.doc.remove_clip(c);
+            }
+            Message::Ok
+        }
+        Request::AraRemoveSource { path, id: src } => {
+            if let Some(d) = ara.docs.get_mut(&PathBuf::from(path)) {
+                d.doc.remove_source(src);
+            }
+            Message::Ok
+        }
+        Request::AraStore { path } => match ara.docs.get_mut(&PathBuf::from(path)) {
+            Some(d) => match d.doc.store() {
+                Some(b) => Message::State { data: base64_encode(&b) },
+                None => err("It would not store its document."),
+            },
+            None => Message::State { data: String::new() },
+        },
+        Request::AraRestore { path, data } => match (ara.doc(modules, &PathBuf::from(path)), base64_decode(&data)) {
+            (Ok(d), Some(bytes)) => {
+                if d.doc.begin_restore(bytes) {
+                    Message::Ok
+                } else {
+                    err("It could not read its saved document.")
+                }
+            }
+            (Err(e), _) => err(&e),
+            (_, None) => err("The saved document is damaged."),
+        },
+        Request::AraRestoreDone { path } => {
+            if let Some(d) = ara.docs.get_mut(&PathBuf::from(path)) {
+                d.doc.end_restore();
+                d.refresh();
+            }
             Message::Ok
         }
         Request::GetState => match plugins.get(&id) {
