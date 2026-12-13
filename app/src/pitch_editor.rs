@@ -36,6 +36,10 @@ pub struct PitchEditorUi {
     flatten: Option<f32>,
     /// What the roll shows (None: fitted to the notes).
     view: Option<View>,
+    /// A right-drag changing the notes' variety.
+    vary: Option<Vary>,
+    /// Clicks cut notes in two.
+    razor: bool,
     /// Where each note was drawn last frame, and pixels per semitone.
     blobs: Vec<(usize, Rect)>,
     px: f32,
@@ -63,6 +67,23 @@ struct Loaded {
     failed: bool,
 }
 
+/// A right-drag on notes: up widens their wobble, down evens it out.
+struct Vary {
+    start_y: f32,
+    /// Flatten at the start, per note.
+    from: Vec<(usize, f32)>,
+    delta: f32,
+}
+
+/// Pixels of right-drag per 100% of variety.
+const VARY_PX: f32 = 120.0;
+
+impl Vary {
+    fn flatten(&self, f0: f32) -> f32 {
+        (f0 - self.delta).clamp(-2.0, 1.0)
+    }
+}
+
 struct Drag {
     start_y: f32,
     /// Shifts at the start, per selected note.
@@ -75,6 +96,7 @@ pub fn open(st: &mut State, clip: ClipId) {
     st.pitch_editor.clip = Some(clip);
     st.pitch_editor.selected.clear();
     st.pitch_editor.drag = None;
+    st.pitch_editor.vary = None;
     st.pitch_editor.view = None;
     if st.pitch_editor.data.as_ref().is_none_or(|d| d.clip != clip) {
         st.pitch_editor.data = None;
@@ -193,6 +215,7 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
     if !open {
         st.pitch_editor.clip = None;
         st.pitch_editor.drag = None;
+        st.pitch_editor.vary = None;
     }
 }
 
@@ -251,6 +274,8 @@ fn body(ui: &mut egui::Ui, st: &mut State, d: &Loaded, clip: &af2_core::Clip, th
             changed = Some("Flatten Notes");
         }
         ui.separator();
+        ui.toggle_value(&mut st.pitch_editor.razor, format!("✂ {}", tr("Razor")))
+            .on_hover_text(tr("Click a note to cut it in two there"));
         if ui.button(tr("Select All")).clicked() {
             st.pitch_editor.selected = shown.clone();
         }
@@ -262,7 +287,7 @@ fn body(ui: &mut egui::Ui, st: &mut State, d: &Loaded, clip: &af2_core::Clip, th
             st.pitch_editor.view = None;
         }
         let mut snap = !st.pitch_editor.free;
-        if ui.checkbox(&mut snap, tr("Snap")).on_hover_text(tr("Moved notes land on semitones (hold Alt to move freely)")).changed() {
+        if ui.checkbox(&mut snap, tr("Snap")).on_hover_text(tr("Moved notes land on semitones (hold Alt to move freely). Right-drag a note up or down for more or less variety (vibrato, drift).")).changed() {
             st.pitch_editor.free = !snap;
         }
         if let [i] = st.pitch_editor.selected[..] {
@@ -460,9 +485,19 @@ fn body(ui: &mut egui::Ui, st: &mut State, d: &Loaded, clip: &af2_core::Clip, th
         }
     }
     let shift_of = |i: usize, list: &[PitchNote]| drag_shift.iter().find(|x| x.0 == i).map_or(list[i].shift, |x| x.1);
-    let flat_of = |i: usize, list: &[PitchNote]| match (st.pitch_editor.flatten, targets.contains(&i)) {
-        (Some(f), true) => f,
-        _ => list[i].flatten,
+    if let (Some(v), Some(q)) = (&mut st.pitch_editor.vary, resp.interact_pointer_pos()) {
+        v.delta = (v.start_y - q.y) / VARY_PX;
+    }
+    let flat_of = |i: usize, list: &[PitchNote]| {
+        if let Some(v) = &st.pitch_editor.vary {
+            if let Some(f0) = v.from.iter().find(|x| x.0 == i).map(|x| x.1) {
+                return v.flatten(f0);
+            }
+        }
+        match (st.pitch_editor.flatten, targets.contains(&i)) {
+            (Some(f), true) => f,
+            _ => list[i].flatten,
+        }
     };
 
     // The sung pitch (dim) and where it goes (bright).
@@ -543,7 +578,32 @@ fn body(ui: &mut egui::Ui, st: &mut State, d: &Loaded, clip: &af2_core::Clip, th
 
     // Mouse.
     let shift_key = ui.input(|i| i.modifiers.shift);
-    if resp.double_clicked() {
+    // Session-source seconds under a point on the roll.
+    let src_at = |x: f32| clip.offset + (v.t0 + ((x - roll.left()) / roll.width()) as f64 * (v.t1 - v.t0)) / ratio;
+    let razor = st.pitch_editor.razor;
+    if razor {
+        if let (Some(i), Some(q)) = (hit, resp.hover_pos()) {
+            let r = st.pitch_editor.blobs.iter().find(|b| b.0 == i).map(|b| b.1);
+            if let Some(r) = r {
+                p.vline(q.x, r.expand(4.0).y_range(), Stroke::new(1.5f32, c(theme.playhead)));
+            }
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+        }
+    }
+    if razor && resp.clicked() {
+        if let (Some(i), Some(q)) = (hit, resp.interact_pointer_pos()) {
+            let t = src_at(q.x);
+            // Each side at least 20 ms.
+            if t > list[i].start + 0.02 && t < list[i].end - 0.02 {
+                let mut b = list[i].clone();
+                b.start = t;
+                list[i].end = t;
+                list.insert(i + 1, b);
+                st.pitch_editor.selected.clear();
+                changed = Some("Split Note");
+            }
+        }
+    } else if resp.double_clicked() {
         if let Some(i) = hit {
             let c = centre(&list[i]);
             if !c.is_nan() {
@@ -567,7 +627,44 @@ fn body(ui: &mut egui::Ui, st: &mut State, d: &Loaded, clip: &af2_core::Clip, th
     // A drag only counts once the pointer has moved a little, by which
     // time it may have left a thin note: it takes the note under where
     // the button went down, and counts from there.
-    if resp.drag_started_by(egui::PointerButton::Primary) {
+    if resp.drag_started_by(egui::PointerButton::Secondary) {
+        let origin = ui.input(|i| i.pointer.press_origin());
+        let pressed = origin.and_then(|o| st.pitch_editor.blobs.iter().rev().find(|b| grab(b.1).contains(o)).map(|b| b.0));
+        if let (Some(i), Some(o)) = (pressed, origin) {
+            if !st.pitch_editor.selected.contains(&i) {
+                st.pitch_editor.selected = vec![i];
+            }
+            st.pitch_editor.vary = Some(Vary {
+                start_y: o.y,
+                from: st.pitch_editor.selected.iter().map(|&k| (k, list[k].flatten)).collect(),
+                delta: 0.0,
+            });
+        }
+    }
+    if let Some(v) = &st.pitch_editor.vary {
+        if let (Some(q), Some(&(_, f0))) = (resp.interact_pointer_pos(), v.from.first()) {
+            let pct = (1.0 - v.flatten(f0)) * 100.0;
+            p.text(
+                q + Vec2::new(14.0, -14.0),
+                egui::Align2::LEFT_BOTTOM,
+                format!("{} {pct:.0}%", tr("Variety")),
+                egui::FontId::proportional(12.0),
+                c(theme.text),
+            );
+        }
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+    }
+    if resp.drag_stopped_by(egui::PointerButton::Secondary) {
+        if let Some(v) = st.pitch_editor.vary.take() {
+            for &(i, f0) in &v.from {
+                if i < list.len() {
+                    list[i].flatten = v.flatten(f0);
+                }
+            }
+            changed = Some("Note Variety");
+        }
+    }
+    if !razor && resp.drag_started_by(egui::PointerButton::Primary) {
         let origin = ui.input(|i| i.pointer.press_origin());
         let pressed = origin.and_then(|o| st.pitch_editor.blobs.iter().rev().find(|b| grab(b.1).contains(o)).map(|b| b.0));
         if let (Some(i), Some(o)) = (pressed, origin) {
@@ -700,6 +797,46 @@ mod tests {
         let after = shift(&st, 1);
         let c1 = before.round();
         assert!((after - (c1 + 2.0)).abs() < 0.6 && (after - before) > 1.0, "{before} -> {after}");
+
+        // Right-drag up a note: more variety (flatten below 0); down: less.
+        let flat = |st: &State, i: usize| {
+            let (ti, ci) = st.session.find_clip(clip).unwrap();
+            st.session.tracks[ti].clips[ci].props.notes.as_ref().unwrap().notes[i].flatten
+        };
+        let rdrag = |st: &mut State, t: &mut f64, i: usize, dy: f32| {
+            let a = st.pitch_editor.blobs.iter().find(|b| b.0 == i).unwrap().1.center();
+            let press = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers: Default::default() };
+            frame(&ctx, st, t, vec![egui::Event::PointerMoved(a)]);
+            frame(&ctx, st, t, vec![press(a, true)]);
+            for k in 1..=6 {
+                frame(&ctx, st, t, vec![egui::Event::PointerMoved(a + Vec2::new(0.0, dy * k as f32 / 6.0))]);
+            }
+            frame(&ctx, st, t, vec![press(a + Vec2::new(0.0, dy), false)]);
+            frame(&ctx, st, t, vec![]);
+        };
+        st.pitch_editor.selected.clear();
+        rdrag(&mut st, &mut t, 0, -VARY_PX);
+        assert!((flat(&st, 0) + 1.0).abs() < 0.05, "{}", flat(&st, 0));
+        rdrag(&mut st, &mut t, 0, 1.5 * VARY_PX);
+        assert!((flat(&st, 0) - 0.5).abs() < 0.05, "{}", flat(&st, 0));
+
+        // The razor cuts a note in two where it's clicked, both keeping
+        // the move.
+        st.pitch_editor.razor = true;
+        let count = |st: &State| {
+            let (ti, ci) = st.session.find_clip(clip).unwrap();
+            st.session.tracks[ti].clips[ci].props.notes.as_ref().unwrap().notes.len()
+        };
+        let n0 = count(&st);
+        let s1 = shift(&st, 1);
+        let a = st.pitch_editor.blobs.iter().find(|b| b.0 == 1).unwrap().1.center();
+        let press = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame(&ctx, &mut st, &mut t, vec![egui::Event::PointerMoved(a)]);
+        frame(&ctx, &mut st, &mut t, vec![press(a, true)]);
+        frame(&ctx, &mut st, &mut t, vec![press(a, false)]);
+        frame(&ctx, &mut st, &mut t, vec![]);
+        assert_eq!(count(&st), n0 + 1);
+        assert!((shift(&st, 1) - s1).abs() < 1e-6 && (shift(&st, 2) - s1).abs() < 1e-6);
     }
 
     #[test]

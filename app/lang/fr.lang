@@ -2387,3 +2387,7 @@ Pulls the notes' wobble (vibrato, drift) towards their centres = Ramène l'oscil
 Moved notes land on semitones (hold Alt to move freely) = Les notes déplacées tombent sur des demi-tons (maintenez Alt pour un déplacement libre)
 Fit = Ajuster
 Shows the whole clip and all its notes. Wheel: scroll up and down; Shift+wheel: scroll along; Ctrl+wheel: zoom in time; Alt+wheel: zoom in pitch; middle-drag: move around. = Affiche tout le clip et toutes ses notes. Molette : défiler haut et bas ; Maj+molette : défiler en largeur ; Ctrl+molette : zoom dans le temps ; Alt+molette : zoom en hauteur ; glisser avec le bouton du milieu : se déplacer.
+Razor = Ciseaux
+Click a note to cut it in two there = Cliquez sur une note pour la couper en deux à cet endroit
+Variety = Variété
+Moved notes land on semitones (hold Alt to move freely). Right-drag a note up or down for more or less variety (vibrato, drift). = Les notes déplacées tombent sur des demi-tons (maintenez Alt pour un déplacement libre). Glissez une note avec le bouton droit vers le haut ou le bas pour plus ou moins de variété (vibrato, dérive).

@@ -378,7 +378,9 @@ pub fn targets(an: &Analysis, edits: &[Edit]) -> (Vec<f32>, Vec<f32>) {
             continue;
         }
         spans.push((a, b, e.shift));
-        let fl = e.flatten.clamp(0.0, 1.0);
+        // 1 flattens the wobble to the note's centre; below 0 widens it
+        // (-1: twice as wide).
+        let fl = e.flatten.clamp(-2.0, 1.0);
         for k in a..b {
             step[k] = e.shift;
             owned[k] = true;
@@ -627,6 +629,11 @@ mod tests {
         let before = spread(&an);
         let after = spread(&ay);
         assert!(after < before * 0.35, "wobble {before} -> {after}");
+        // Below 0: the wobble widens (-1: about twice as wide).
+        let e = [Edit { start: 0.0, end: 1.0, shift: 0.0, flatten: -1.0 }];
+        let y = render(&[&x], &an, &e, &|| false).unwrap();
+        let wide = spread(&analyze(&y[0], rate, &|| false).unwrap());
+        assert!(wide > before * 1.6 && wide < before * 2.4, "wobble {before} -> {wide}");
     }
 
     #[test]

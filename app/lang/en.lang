@@ -2372,3 +2372,7 @@ Pulls the notes' wobble (vibrato, drift) towards their centres =
 Moved notes land on semitones (hold Alt to move freely) = 
 Fit = 
 Shows the whole clip and all its notes. Wheel: scroll up and down; Shift+wheel: scroll along; Ctrl+wheel: zoom in time; Alt+wheel: zoom in pitch; middle-drag: move around. = 
+Razor = 
+Click a note to cut it in two there = 
+Variety = 
+Moved notes land on semitones (hold Alt to move freely). Right-drag a note up or down for more or less variety (vibrato, drift). = 

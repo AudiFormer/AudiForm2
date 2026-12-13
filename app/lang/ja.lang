@@ -2387,3 +2387,7 @@ Pulls the notes' wobble (vibrato, drift) towards their centres = ノートの揺
 Moved notes land on semitones (hold Alt to move freely) = 動かしたノートは半音に揃います(Altを押すと自由に動かせます)
 Fit = 全体表示
 Shows the whole clip and all its notes. Wheel: scroll up and down; Shift+wheel: scroll along; Ctrl+wheel: zoom in time; Alt+wheel: zoom in pitch; middle-drag: move around. = クリップ全体とすべてのノートを表示します。ホイール:上下にスクロール、Shift+ホイール:横にスクロール、Ctrl+ホイール:時間方向にズーム、Alt+ホイール:ピッチ方向にズーム、中ボタンでドラッグ:移動。
+Razor = カット
+Click a note to cut it in two there = ノートをクリックすると、その位置で二つに分割します
+Variety = 揺れ幅
+Moved notes land on semitones (hold Alt to move freely). Right-drag a note up or down for more or less variety (vibrato, drift). = 動かしたノートは半音に揃います(Altを押すと自由に動かせます)。ノートを右ドラッグで上下すると揺れ幅(ビブラート、ドリフト)を増減します。

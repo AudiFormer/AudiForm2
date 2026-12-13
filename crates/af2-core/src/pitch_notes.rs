@@ -26,7 +26,7 @@ pub struct PitchNote {
 impl PitchNote {
     /// Whether it changes the sound at all.
     pub fn edited(&self) -> bool {
-        self.shift.abs() > 1e-4 || self.flatten > 1e-4
+        self.shift.abs() > 1e-4 || self.flatten.abs() > 1e-4
     }
 }
 
