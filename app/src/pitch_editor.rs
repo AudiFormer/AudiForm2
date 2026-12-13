@@ -40,6 +40,14 @@ pub struct PitchEditorUi {
     vary: Option<Vary>,
     /// Clicks cut notes in two.
     razor: bool,
+    /// The Edit Pitch panel is in the layout (set by the app each frame):
+    /// the editor shows there instead of in a window.
+    pub docked: bool,
+    /// Asks the app to put the panel in the layout, take it out, or
+    /// bring it to the front.
+    pub want_dock: bool,
+    pub want_undock: bool,
+    pub want_focus: bool,
     /// Where each note was drawn last frame, and pixels per semitone.
     blobs: Vec<(usize, Rect)>,
     px: f32,
@@ -94,6 +102,7 @@ struct Drag {
 /// Opens the editor on `clip`.
 pub fn open(st: &mut State, clip: ClipId) {
     st.pitch_editor.clip = Some(clip);
+    st.pitch_editor.want_focus = st.pitch_editor.docked;
     st.pitch_editor.selected.clear();
     st.pitch_editor.drag = None;
     st.pitch_editor.vary = None;
@@ -185,38 +194,68 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
         }
     }
 
+    if st.pitch_editor.docked {
+        // Drawn by the layout's Edit Pitch panel.
+        return;
+    }
     let mut open = true;
-    let theme = st.theme.clone();
     egui::Window::new(format!("{} - {}", tr("Edit Pitch"), clip.name))
         .id(egui::Id::new("pitch-editor"))
         .open(&mut open)
         .default_size([900.0, 460.0])
         .resizable(true)
-        .show(ctx, |ui| {
-            if clip.props.reversed {
-                ui.label(tr("Pitch editing works on clips that play forwards."));
-                return;
-            }
-            let Some(d) = st.pitch_editor.data.take() else {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(tr("Finding the notes..."));
-                });
-                return;
-            };
-            if d.failed || d.an.f0.is_empty() {
-                ui.label(tr("No notes found in this clip."));
-                st.pitch_editor.data = Some(d);
-                return;
-            }
-            body(ui, st, &d, &clip, &theme);
-            st.pitch_editor.data = Some(d);
-        });
+        .show(ctx, |ui| contents(ui, st, &clip));
     if !open {
         st.pitch_editor.clip = None;
         st.pitch_editor.drag = None;
         st.pitch_editor.vary = None;
     }
+}
+
+/// The Edit Pitch panel in the layout.
+pub fn panel(ui: &mut egui::Ui, st: &mut State) {
+    let clip = st
+        .pitch_editor
+        .clip
+        .and_then(|id| st.session.find_clip(id))
+        .map(|(t, i)| st.session.tracks[t].clips[i].clone());
+    match clip {
+        Some(clip) => {
+            ui.label(egui::RichText::new(&clip.name).strong());
+            contents(ui, st, &clip);
+        }
+        None => {
+            ui.horizontal(|ui| {
+                ui.label(tr("Right-click a clip and choose Edit Pitch... to edit its notes here."));
+                if ui.button(tr("Pop Out")).on_hover_text(tr("Takes Edit Pitch out of the layout; it opens in its own window again")).clicked() {
+                    st.pitch_editor.want_undock = true;
+                }
+            });
+        }
+    }
+}
+
+/// The editor for `clip`: waiting for its analysis, or the roll.
+fn contents(ui: &mut egui::Ui, st: &mut State, clip: &af2_core::Clip) {
+    if clip.props.reversed {
+        ui.label(tr("Pitch editing works on clips that play forwards."));
+        return;
+    }
+    let Some(d) = st.pitch_editor.data.take() else {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(tr("Finding the notes..."));
+        });
+        return;
+    };
+    if d.failed || d.an.f0.is_empty() {
+        ui.label(tr("No notes found in this clip."));
+        st.pitch_editor.data = Some(d);
+        return;
+    }
+    let theme = st.theme.clone();
+    body(ui, st, &d, clip, &theme);
+    st.pitch_editor.data = Some(d);
 }
 
 fn body(ui: &mut egui::Ui, st: &mut State, d: &Loaded, clip: &af2_core::Clip, theme: &crate::theme::Theme) {
@@ -285,6 +324,13 @@ fn body(ui: &mut egui::Ui, st: &mut State, d: &Loaded, clip: &af2_core::Clip, th
             .clicked()
         {
             st.pitch_editor.view = None;
+        }
+        if st.pitch_editor.docked {
+            if ui.button(tr("Pop Out")).on_hover_text(tr("Takes Edit Pitch out of the layout; it opens in its own window again")).clicked() {
+                st.pitch_editor.want_undock = true;
+            }
+        } else if ui.button(tr("Dock")).on_hover_text(tr("Puts Edit Pitch in the layout beside the session; drag its tab anywhere, and it stays there")).clicked() {
+            st.pitch_editor.want_dock = true;
         }
         let mut snap = !st.pitch_editor.free;
         if ui.checkbox(&mut snap, tr("Snap")).on_hover_text(tr("Moved notes land on semitones (hold Alt to move freely). Right-drag a note up or down for more or less variety (vibrato, drift).")).changed() {

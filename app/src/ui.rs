@@ -39,10 +39,11 @@ pub enum Tab {
     Loudness,
     Video,
     Favorites,
+    Pitch,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 21] = [
+    pub const ALL: [Tab; 22] = [
         Tab::Properties,
         Tab::Visualizer,
         Tab::Inspector,
@@ -64,6 +65,7 @@ impl Tab {
         Tab::Loudness,
         Tab::Video,
         Tab::Favorites,
+        Tab::Pitch,
     ];
     /// The title for a crowded tab bar.
     pub fn short_title(self) -> &'static str {
@@ -102,6 +104,7 @@ impl Tab {
             Tab::Loudness => "Loudness",
             Tab::Video => "Video",
             Tab::Favorites => "Favorites",
+            Tab::Pitch => "Edit Pitch",
         }
     }
 }
@@ -201,6 +204,36 @@ pub struct Caches {
 /// Each workspace keeps its own arrangement, as the user left it.
 fn layout_path(w: crate::workspace::Workspace) -> std::path::PathBuf {
     data_dir().join(crate::workspace::layout_file(w, w.version()))
+}
+
+/// Puts the Edit Pitch panel beside the session (the Editor), taking a
+/// third of its width. False when the Editor isn't in the main area.
+fn dock_pitch(dock: &mut DockState<Tab>) -> bool {
+    match dock.find_tab(&Tab::Editor) {
+        Some((s, n, _)) if s == egui_dock::SurfaceIndex::main() => {
+            dock.main_surface_mut().split_right(n, 0.62, vec![Tab::Pitch]);
+            true
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod pitch_dock_tests {
+    use super::*;
+
+    #[test]
+    fn edit_pitch_is_a_window_until_docked_and_then_sits_beside_the_session() {
+        use crate::workspace::Workspace::*;
+        for w in [Music, Mixing, FocusedEdit, Mastering, SpokenWord] {
+            let mut d = w.build();
+            assert!(d.find_tab(&Tab::Pitch).is_none(), "{w:?} starts without it");
+            assert!(dock_pitch(&mut d), "{w:?}");
+            let (s, _, _) = d.find_tab(&Tab::Pitch).unwrap();
+            assert_eq!(s, egui_dock::SurfaceIndex::main());
+            assert!(d.find_tab(&Tab::Editor).is_some());
+        }
+    }
 }
 
 fn load_layout(w: crate::workspace::Workspace) -> DockState<Tab> {
@@ -444,6 +477,7 @@ impl TabViewer for Viewer<'_> {
             | Tab::PianoRoll
             | Tab::Visualizer
             | Tab::Space
+            | Tab::Pitch
             // The rack fills the panel's height exactly and scrolls its own
             // rows; an outer bar would come and go every frame on the
             // rounding (Grey Desktop '95's solid bars made it shake).
@@ -488,6 +522,7 @@ impl Viewer<'_> {
             Tab::Loudness => crate::loudness_meter::panel(ui, self.st),
             Tab::Video => crate::video::panel(ui, self.st),
             Tab::Favorites => crate::favorites::panel(ui, self.st, self.open_tab),
+            Tab::Pitch => crate::pitch_editor::panel(ui, self.st),
         }
     }
 }
@@ -4078,6 +4113,22 @@ impl App {
         crate::podcast_tools::show(ctx, &mut self.st);
         crate::voice_denoise::show(ctx, &mut self.st);
         crate::noise_print::show(ctx, &mut self.st);
+        self.st.pitch_editor.docked = self.dock.find_tab(&Tab::Pitch).is_some();
+        if std::mem::take(&mut self.st.pitch_editor.want_dock) && !self.st.pitch_editor.docked {
+            if !dock_pitch(&mut self.dock) {
+                self.show_tab(Tab::Pitch);
+            }
+            self.st.pitch_editor.docked = true;
+        }
+        if std::mem::take(&mut self.st.pitch_editor.want_undock) {
+            if let Some(found) = self.dock.find_tab(&Tab::Pitch) {
+                self.dock.remove_tab(found);
+            }
+            self.st.pitch_editor.docked = false;
+        }
+        if std::mem::take(&mut self.st.pitch_editor.want_focus) && self.st.pitch_editor.docked {
+            self.show_tab(Tab::Pitch);
+        }
         crate::pitch_editor::show(ctx, &mut self.st);
         crate::spatialize_ui::show(ctx, &mut self.st);
         crate::af1_import::window(ctx, &mut self.st);
