@@ -4113,7 +4113,13 @@ impl App {
         crate::podcast_tools::show(ctx, &mut self.st);
         crate::voice_denoise::show(ctx, &mut self.st);
         crate::noise_print::show(ctx, &mut self.st);
-        self.st.pitch_editor.docked = self.dock.find_tab(&Tab::Pitch).is_some();
+        let docked_now = self.dock.find_tab(&Tab::Pitch).is_some();
+        if self.st.pitch_editor.docked && !docked_now && !self.st.pitch_editor.want_undock {
+            // The panel's tab was closed: the editor closes too (it doesn't
+            // pop back up as a window).
+            self.st.pitch_editor.clip = None;
+        }
+        self.st.pitch_editor.docked = docked_now;
         if std::mem::take(&mut self.st.pitch_editor.want_dock) && !self.st.pitch_editor.docked {
             if !dock_pitch(&mut self.dock) {
                 self.show_tab(Tab::Pitch);
