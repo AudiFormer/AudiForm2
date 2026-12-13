@@ -439,89 +439,117 @@ pub fn render(src: &[&[f32]], an: &Analysis, edits: &[Edit], cancel: &dyn Fn() -
     let rate = an.rate as f64;
     let (_, ratio) = targets(an, edits);
     let ratio_at = |s: f64| -> f64 {
-        let k = (s / rate / an.hop) as usize;
-        ratio.get(k).copied().unwrap_or(1.0) as f64
+        let x = s / rate / an.hop;
+        let k = x.floor().max(0.0) as usize;
+        let a = ratio.get(k).copied().unwrap_or(1.0) as f64;
+        let b = ratio.get(k + 1).copied().unwrap_or(a as f32) as f64;
+        a + (b - a) * (x - k as f64).clamp(0.0, 1.0)
     };
-    // Period marks (samples) on the mono mix, on waveform peaks where
-    // voiced, every 5 ms where not.
+    // The smoothed period (samples) at a sample, or 0 where unvoiced.
+    let unvoiced = 0.005 * rate;
+    let period_at = |t: f64| -> f64 {
+        let f = an.f0_at(t / rate);
+        if f > 0.0 { rate / f as f64 } else { 0.0 }
+    };
+    // The mono mix, low-passed both ways (no delay) so each period has one
+    // clear crest to put a mark on.
     let mono: Vec<f32> = (0..len)
         .map(|i| src.iter().map(|c| c[i]).sum::<f32>() / src.len() as f32)
         .collect();
-    let mut marks: Vec<usize> = Vec::new();
-    let unvoiced = (0.005 * rate) as usize;
-    let mut t = 0usize;
-    let mut was_voiced = false;
-    while t < len {
-        if marks.len() % 4096 == 0 && cancel() {
-            return None;
-        }
-        let f = an.f0_at(t as f64 / rate);
-        let p = if f > 0.0 { (rate / f as f64).round() as usize } else { unvoiced };
-        let p = p.max(8);
-        if f > 0.0 {
-            // On the strongest peak near where the mark falls.
-            let (lo, hi) = if was_voiced {
-                (t.saturating_sub(p / 6), (t + p / 6).min(len - 1))
-            } else {
-                (t, (t + p).min(len - 1))
-            };
-            let mut best = t.min(len - 1);
-            for i in lo..=hi {
-                if mono[i].abs() > mono[best].abs() {
-                    best = i;
-                }
+    let lp = {
+        let k = (-std::f64::consts::TAU * 900.0 / rate).exp();
+        let mut y = vec![0.0f64; len];
+        let mut z = 0.0f64;
+        for _ in 0..2 {
+            for i in 0..len {
+                z = (1.0 - k) * mono[i] as f64 + k * z;
+                y[i] = z;
             }
-            if let Some(&last) = marks.last() {
-                if best <= last + p / 2 {
-                    best = last + p;
-                }
-            }
-            if best >= len {
-                break;
-            }
-            marks.push(best);
-            t = best + p;
-        } else {
-            marks.push(t);
-            t += p;
         }
-        was_voiced = f > 0.0;
-    }
-    if marks.len() < 2 {
-        return Some(src.iter().map(|c| c.to_vec()).collect());
-    }
-    let period = |i: usize| -> f64 {
-        if i + 1 < marks.len() {
-            (marks[i + 1] - marks[i]) as f64
-        } else {
-            (marks[i] - marks[i - 1]) as f64
+        z = 0.0;
+        for _ in 0..2 {
+            for i in (0..len).rev() {
+                z = (1.0 - k) * y[i] + k * z;
+                y[i] = z;
+            }
         }
+        y
     };
-    let mut out: Vec<Vec<f64>> = vec![vec![0.0; len]; src.len()];
-    let mut wsum = vec![0.0f64; len];
-    // Synthesis marks: from the first mark, each the local period over
-    // the ratio after the last, each taking the nearest analysis grain.
-    let mut s = marks[0] as f64;
-    let mut i = 0usize; // nearest analysis mark
+    // Analysis marks: one per period, each where the last one plus a
+    // period says, nudged halfway towards the crest found near there
+    // (always the same polarity within a voiced run), so the marks follow
+    // the sung pitch smoothly instead of hopping between crests.
+    let mut marks: Vec<f64> = Vec::new();
+    let mut t = 0.0f64;
+    let mut sign = 0.0f64;
     let mut steps = 0usize;
-    while s < len as f64 {
+    while (t as usize) < len {
         steps += 1;
         if steps % 4096 == 0 && cancel() {
             return None;
         }
-        while i + 1 < marks.len() && (marks[i + 1] as f64 - s).abs() <= (marks[i] as f64 - s).abs() {
-            i += 1;
+        let p = period_at(t);
+        if p <= 0.0 {
+            sign = 0.0;
+            marks.push(t);
+            t += unvoiced;
+            continue;
         }
-        let pa = period(i);
-        let rho = ratio_at(s).clamp(0.25, 4.0);
-        let ps = pa / rho;
-        let h = pa.max(ps).max(4.0);
-        let a = marks[i] as f64;
+        if sign == 0.0 {
+            // The start of a voiced run: its biggest crest in one period
+            // sets the polarity and the first mark.
+            let a = t as usize;
+            let b = ((t + p) as usize).min(len - 1);
+            let best = (a..=b).max_by(|&x, &y| lp[x].abs().partial_cmp(&lp[y].abs()).unwrap()).unwrap_or(a);
+            sign = if lp[best] < 0.0 { -1.0 } else { 1.0 };
+            let m = best as f64;
+            if marks.last().is_some_and(|&l| m - l < 0.5 * p) {
+                t = marks.last().unwrap() + p;
+                continue;
+            }
+            marks.push(m);
+            t = m + p;
+            continue;
+        }
+        let r = (p / 8.0).max(1.0);
+        let a = (t - r).max(0.0) as usize;
+        let b = ((t + r) as usize).min(len - 1);
+        let best = (a..=b).max_by(|&x, &y| (sign * lp[x]).partial_cmp(&(sign * lp[y])).unwrap()).unwrap_or(a);
+        // Between samples: the crest of a parabola through the three
+        // around it.
+        let crest = if best > 0 && best + 1 < len {
+            let (y0, y1, y2) = (lp[best - 1], lp[best], lp[best + 1]);
+            let d = y0 - 2.0 * y1 + y2;
+            if d.abs() > 1e-12 { best as f64 + (0.5 * (y0 - y2) / d).clamp(-0.5, 0.5) } else { best as f64 }
+        } else {
+            best as f64
+        };
+        let m = 0.5 * t + 0.5 * crest;
+        if m >= len as f64 {
+            break;
+        }
+        marks.push(m);
+        t = m + period_at(m).max(1.0);
+    }
+    if marks.len() < 3 {
+        return Some(src.iter().map(|c| c.to_vec()).collect());
+    }
+    // A grain's length either side: the period there (or the unvoiced
+    // step).
+    let span = |i: usize| -> f64 {
+        let p = period_at(marks[i]);
+        if p > 0.0 { p } else { unvoiced }
+    };
+    let mut out: Vec<Vec<f64>> = vec![vec![0.0; len]; src.len()];
+    let mut wsum = vec![0.0f64; len];
+    // Adds the grain around analysis mark `a`, laid at `s`, weighted `g`,
+    // with a Hann window `h` either side.
+    let add = |a: f64, s: f64, h: f64, g: f64, out: &mut Vec<Vec<f64>>, wsum: &mut Vec<f64>| {
         let lo = (s - h).ceil().max(0.0) as isize;
         let hi = (s + h).floor().min(len as f64 - 1.0) as isize;
         for o in lo..=hi {
             let x = (o as f64 - s) / h;
-            let w = 0.5 + 0.5 * (std::f64::consts::PI * x).cos();
+            let w = g * (0.5 + 0.5 * (std::f64::consts::PI * x).cos());
             let si = a + (o as f64 - s);
             if si < 0.0 || si >= (len - 1) as f64 {
                 continue;
@@ -533,6 +561,45 @@ pub fn render(src: &[&[f32]], an: &Analysis, edits: &[Edit], cancel: &dyn Fn() -
                 out[c][o as usize] += w * v;
             }
             wsum[o as usize] += w;
+        }
+    };
+    // Synthesis marks: each the smoothed period over the ratio after the
+    // last. Each takes the two analysis grains either side of where it
+    // falls, blended by how near each is, so moving through the take
+    // never jumps from one grain to the next.
+    let mut s = marks[0];
+    let mut i = 0usize;
+    steps = 0;
+    while s < len as f64 {
+        steps += 1;
+        if steps % 4096 == 0 && cancel() {
+            return None;
+        }
+        let rho = ratio_at(s).clamp(0.25, 4.0);
+        if (rho - 1.0).abs() < 1e-4 {
+            // Untouched here: back onto the take's own marks, so it comes
+            // out exactly as it went in.
+            while i + 1 < marks.len() && marks[i] < s - 0.5 {
+                i += 1;
+            }
+            if i + 1 >= marks.len() {
+                break;
+            }
+            s = marks[i];
+        }
+        while i + 2 < marks.len() && marks[i + 1] <= s {
+            i += 1;
+        }
+        let (m0, m1) = (marks[i], marks[i + 1]);
+        let fr = ((s - m0) / (m1 - m0)).clamp(0.0, 1.0);
+        let pa = { let p = period_at(s); if p > 0.0 { p } else { unvoiced } };
+        // Unvoiced stretches keep their own spacing (nothing to shift).
+        let ps = if period_at(s) > 0.0 { pa / rho } else { pa };
+        for (k, g) in [(i, 1.0 - fr), (i + 1, fr)] {
+            if g > 1e-3 {
+                let h = span(k).max(ps).max(4.0);
+                add(marks[k], s, h, g, &mut out, &mut wsum);
+            }
         }
         s += ps.max(1.0);
     }
@@ -568,6 +635,81 @@ mod tests {
                 (0.2 * s) as f32
             })
             .collect()
+    }
+
+    /// A sung-vowel stand-in: harmonics shaped by three formants, each
+    /// with its own phase, and a little breath.
+    fn vowel(rate: u32, secs: f64, hz: impl Fn(f64) -> f64) -> Vec<f32> {
+        let n = (rate as f64 * secs) as usize;
+        let mut ph = 0.0f64;
+        let mut seed = 12345u32;
+        let phases: Vec<f64> = (0..60).map(|h| (h as f64 * 2.399963).rem_euclid(std::f64::consts::TAU)).collect();
+        (0..n)
+            .map(|i| {
+                let t = i as f64 / rate as f64;
+                let f = hz(t);
+                ph += std::f64::consts::TAU * f / rate as f64;
+                let mut s = 0.0;
+                for h in 1..60 {
+                    let fh = f * h as f64;
+                    if fh > 7000.0 {
+                        break;
+                    }
+                    let g = |c: f64, bw: f64| 1.0 / (1.0 + ((fh - c) / bw).powi(2));
+                    let a = g(700.0, 130.0) + 0.6 * g(1220.0, 150.0) + 0.3 * g(2600.0, 250.0) + 0.05;
+                    s += a * (ph * h as f64 + phases[h]).sin();
+                }
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let noise = (seed >> 9) as f64 / (1u32 << 23) as f64 - 0.5;
+                (0.12 * s + 0.004 * noise) as f32
+            })
+            .collect()
+    }
+
+    /// Frame-to-frame pitch wobble (semitones, mean) and level wobble
+    /// (dB, mean) over a steady stretch.
+    fn roughness(x: &[f32], rate: u32, t0: f64, t1: f64) -> (f32, f32) {
+        let an = analyze(x, rate, &|| false).unwrap();
+        let ks: Vec<usize> = (0..an.f0.len()).filter(|&k| {
+            let t = k as f64 * an.hop;
+            t >= t0 && t < t1 && an.f0[k] > 0.0 && an.f0[k - 1] > 0.0
+        }).collect();
+        let dp = ks.iter().map(|&k| (midi(an.f0[k]) - midi(an.f0[k - 1])).abs()).sum::<f32>() / ks.len() as f32;
+        // Level over whole periods (3), so a steady tone reads steady.
+        let mut fs: Vec<f32> = ks.iter().map(|&k| an.f0[k]).collect();
+        fs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let w = (3.0 * rate as f64 / fs[fs.len() / 2] as f64).round() as usize;
+        let lv: Vec<f32> = (((t0 * rate as f64) as usize)..((t1 * rate as f64) as usize)).step_by(w)
+            .map(|a| {
+                let e = x[a..a + w].iter().map(|v| v * v).sum::<f32>() / w as f32;
+                10.0 * (e + 1e-12).log10()
+            })
+            .collect();
+        let dl = lv.windows(2).map(|p| (p[1] - p[0]).abs()).sum::<f32>() / (lv.len() - 1) as f32;
+        (dp, dl)
+    }
+
+    #[test]
+    fn moved_vowels_come_out_steady_without_flutter_or_pumping() {
+        let rate = 48_000;
+        for (name, x) in [
+            ("flat 196", vowel(rate, 1.5, |_| 196.0)),
+            ("vibrato 220", vowel(rate, 1.5, |t| 220.0 * 2f64.powf(0.3 / 12.0 * (std::f64::consts::TAU * 5.5 * t).sin()))),
+            ("high 523", vowel(rate, 1.5, |_| 523.25)),
+        ] {
+            let an = analyze(&x, rate, &|| false).unwrap();
+            let base = roughness(&x, rate, 0.2, 1.3);
+            for sh in [0.3f32, 2.0, -3.0, 7.0] {
+                let e = [Edit { start: 0.0, end: 1.5, shift: sh, flatten: 0.0 }];
+                let y = render(&[&x], &an, &e, &|| false).unwrap();
+                let r = roughness(&y[0], rate, 0.2, 1.3);
+                eprintln!("{name} shift {sh:+}: pitch wobble {:.4} (in {:.4})  level wobble {:.3} dB (in {:.3})", r.0, base.0, r.1, base.1);
+                // No flutter or pumping added (the old render added up to
+                // 1.4 semitones and 0.23 dB here).
+                assert!(r.0 < base.0 + 0.01, "{name} {sh}: pitch wobble {} vs {}", r.0, base.0);
+                assert!(r.1 < 0.08, "{name} {sh}: level wobble {}", r.1);
+            }
+        }
     }
 
     fn mean_pitch(an: &Analysis, t0: f64, t1: f64) -> f32 {

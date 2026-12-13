@@ -278,14 +278,23 @@ fn period_hz(x: &[f32]) -> f64 {
     let s = x.len() / 4;
     let seg = &x[s..s + x.len() / 2];
     let n = seg.len() - 600;
-    let best = (100..600)
+    let r: Vec<f64> = (100..600)
         .map(|l| {
             let c: f64 = (0..n).map(|i| (seg[i] * seg[i + l]) as f64).sum();
             let e: f64 = (0..n).map(|i| (seg[i + l] * seg[i + l]) as f64).sum();
-            (l, c / e.sqrt())
+            c / e.sqrt()
         })
-        .fold((0, f64::MIN), |m, x| if x.1 > m.1 { x } else { m });
-    RATE as f64 / best.0 as f64
+        .collect();
+    // The first peak nearly as strong as the strongest (a multiple of the
+    // period can land nearer a whole sample and score a hair higher).
+    let top = r.iter().cloned().fold(f64::MIN, f64::max);
+    let k = (1..r.len() - 1)
+        .find(|&k| r[k] >= r[k - 1] && r[k] >= r[k + 1] && r[k] > top * 0.99)
+        .unwrap_or(0);
+    // Between whole lags: the crest of a parabola through the three.
+    let d = r[k - 1] - 2.0 * r[k] + r[k + 1];
+    let fine = k as f64 + if d.abs() > 1e-12 { (0.5 * (r[k - 1] - r[k + 1]) / d).clamp(-0.5, 0.5) } else { 0.0 };
+    RATE as f64 / (100.0 + fine)
 }
 
 #[test]
