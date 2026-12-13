@@ -110,10 +110,28 @@ fn load(path: &Path) -> Result<(Session, HashMap<MediaId, Arc<AudioBuffer>>, Vec
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
+    // A one-file session: its audio is unpacked to a folder of its own
+    // for the render and the folder removed again once the audio is read.
+    let mut unpacked: Option<PathBuf> = None;
     let session = if ext == "af2" || ext == "af27" {
         let t = std::fs::read_to_string(path)
             .map_err(|e| format!("Could not read {}: {e}", path.display()))?;
         Session::from_json(&t)?
+    } else if crate::sessions::pack::is_pack_path(path) {
+        let dir = std::env::temp_dir().join(format!(
+            "af2-linked-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos())
+        ));
+        let r = crate::sessions::pack::read(path, &dir).and_then(|t| af2_interop::audfrm::import(&t, &dir));
+        unpacked = Some(dir.clone());
+        match r {
+            Ok(i) => i.session,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&dir);
+                return Err(e);
+            }
+        }
     } else {
         af2_interop::import_with(path, af2_interop::sesx::Surrounds::Behind)?.session
     };
@@ -131,6 +149,9 @@ fn load(path: &Path) -> Result<(Session, HashMap<MediaId, Arc<AudioBuffer>>, Vec
             }
             _ => missing.push(m.name.clone()),
         }
+    }
+    if let Some(dir) = unpacked {
+        let _ = std::fs::remove_dir_all(dir);
     }
     let notes = if missing.is_empty() {
         Vec::new()

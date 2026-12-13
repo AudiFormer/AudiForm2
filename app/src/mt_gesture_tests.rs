@@ -1525,3 +1525,30 @@ fn delete_removes_the_picked_rack_effect() {
     st.undo();
     assert_eq!(st.session.tracks[0].chain.len(), 2);
 }
+
+/// A long session clip zoomed right in: its hatching, striped title and
+/// dashed frame are drawn only where they show (a whole six-minute clip
+/// dashed every 10 px at this zoom is millions of shapes a frame).
+#[test]
+fn a_long_session_clip_zoomed_in_draws_only_what_shows() {
+    let mut st = mt_state();
+    let doc = add_file(&mut st, "drums.wav", 360);
+    let t = st.session.tracks[0].id;
+    st.place_doc(doc, t, 0.0);
+    let m = st.session.tracks[0].clips[0].media;
+    st.session.linked.insert(
+        m,
+        af2_core::session::LinkedSession {
+            path: "C:/nowhere/drums.af2".into(),
+            stamp: String::new(),
+        },
+    );
+    st.session_view = View {
+        start: 120.0,
+        len: 0.05,
+    };
+    let mut w = Win::new(false);
+    w.frame(&mut st, vec![]);
+    w.frame(&mut st, vec![]);
+    assert!(w.shapes.len() < 20_000, "{} shapes", w.shapes.len());
+}

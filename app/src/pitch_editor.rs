@@ -906,3 +906,92 @@ mod tests {
         assert!(st.session.tracks[ti].clips[ci].props.notes.is_none());
     }
 }
+
+#[cfg(test)]
+mod real_vocal_probe {
+    /// `AF2_VOCAL=<wav>` and `AF2_VOCAL_NOTES=<json>`: renders the take's
+    /// edits and lists where the output's top end (above 8 kHz) jumps far
+    /// over the input's at the same moment (a click), and the largest
+    /// sample jumps in the output where nothing moved.
+    #[test]
+    #[ignore]
+    fn probe_real_vocal_clicks() {
+        let (Some(w), Some(n)) = (std::env::var_os("AF2_VOCAL"), std::env::var_os("AF2_VOCAL_NOTES")) else { return };
+        let buf = af2_io::decode_file(std::path::Path::new(&w)).unwrap();
+        let notes: af2_core::pitch_notes::PitchNotes = serde_json::from_str(&std::fs::read_to_string(n).unwrap()).unwrap();
+        let rate = buf.rate;
+        let chans: Vec<&[f32]> = buf.channels.iter().map(|c| c.as_slice()).collect();
+        let mono: Vec<f32> = (0..chans[0].len()).map(|i| chans.iter().map(|c| c[i]).sum::<f32>() / chans.len() as f32).collect();
+        let t = std::time::Instant::now();
+        let an = af2_dsp::notes::analyze(&mono, rate, &|| false).unwrap();
+        let edits: Vec<af2_dsp::notes::Edit> = notes.notes.iter().filter(|x| x.edited()).map(|x| af2_dsp::notes::Edit { start: x.start, end: x.end, shift: x.shift, flatten: x.flatten }).collect();
+        let out = af2_dsp::notes::render(&chans, &an, &edits, &|| false).unwrap();
+        eprintln!("{} edits, rendered in {:.1} s", edits.len(), t.elapsed().as_secs_f64());
+        let hp = |x: &[f32]| -> Vec<f32> {
+            let w0 = std::f64::consts::TAU * 8000.0 / rate as f64;
+            let al = w0.sin() / (2.0 * std::f64::consts::FRAC_1_SQRT_2);
+            let cw = w0.cos();
+            let (b0, b1, b2, a0, a1, a2) = ((1.0 + cw) / 2.0, -(1.0 + cw), (1.0 + cw) / 2.0, 1.0 + al, -2.0 * cw, 1.0 - al);
+            let mut y: Vec<f64> = x.iter().map(|&v| v as f64).collect();
+            for _ in 0..3 {
+                let (mut x1, mut x2, mut y1, mut y2) = (0.0, 0.0, 0.0, 0.0);
+                for v in y.iter_mut() {
+                    let x0 = *v;
+                    let o = (b0 * x0 + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2) / a0;
+                    x2 = x1;
+                    x1 = x0;
+                    y2 = y1;
+                    y1 = o;
+                    *v = o;
+                }
+            }
+            let w = (rate / 1000) as usize;
+            y.chunks(w).map(|c| (c.iter().map(|v| v * v).sum::<f64>() / c.len() as f64).sqrt() as f32).collect()
+        };
+        let hi = hp(&chans[0]);
+        let ho = hp(&out[0]);
+        let floor = {
+            let mut v = hi.clone();
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            v[v.len() / 2].max(1e-5)
+        };
+        let mut found = Vec::new();
+        for k in 1..hi.len().min(ho.len()) - 1 {
+            let base = hi[k - 1].max(hi[k]).max(hi[k + 1]);
+            if ho[k] > 4.0 * base && ho[k] > 3.0 * floor {
+                found.push((k, ho[k] / base.max(1e-6)));
+            }
+        }
+        eprintln!("{} click ms (top end 4x over the input's)", found.len());
+        let edited_at = |t: f64| edits.iter().find(|e| t >= e.start - 0.05 && t <= e.end + 0.05).map(|e| (e.start, e.end, e.shift, e.flatten));
+        let w = (rate / 1000) as f64 / rate as f64;
+        for (k, r) in found.iter().take(30) {
+            let t = *k as f64 * w;
+            eprintln!("  {:.3} s x{r:.1}  f0 {:.0} prev {:.0} next {:.0}  note {:?}", t, an.f0_at(t), an.f0_at(t - 0.005), an.f0_at(t + 0.005), edited_at(t));
+        }
+        for &(k, _) in found.iter().take(4) {
+            let c = k * (rate as usize / 1000);
+            let (a, b) = (c - 960, c + 960);
+            let best = (-200i64..=200)
+                .map(|lag| {
+                    let v: f64 = (a..b).map(|i| (out[0][i] as f64) * (chans[0][(i as i64 + lag) as usize] as f64)).sum();
+                    (lag, v)
+                })
+                .fold((0, f64::MIN), |m, x| if x.1 > m.1 { x } else { m });
+            let diff: f64 = (a..b).map(|i| ((out[0][i] - chans[0][i]) as f64).powi(2)).sum::<f64>().sqrt();
+            let en: f64 = (a..b).map(|i| (chans[0][i] as f64).powi(2)).sum::<f64>().sqrt();
+            eprintln!("  at {:.3} s (corrected): output lags input by {} samples; difference {:.3} of the input", k as f64 * w, -best.0, diff / en.max(1e-9));
+        }
+        for (a, b) in [(272.85, 272.95), (273.2, 273.3), (100.0, 100.1)] {
+            let (a, b) = ((a * rate as f64) as usize, (b * rate as f64) as usize);
+            let m = (a..b).map(|i| (out[0][i] - chans[0][i]).abs()).fold(0.0f32, f32::max);
+            let pk = (a..b).map(|i| chans[0][i].abs()).fold(0.0f32, f32::max);
+            eprintln!("  exact? {:.2}-{:.2} s: largest difference {m:.6} (input peak {pk:.4})", a as f64 / rate as f64, b as f64 / rate as f64);
+        }
+        eprintln!("  rate {rate} channels {} len {}", chans.len(), chans[0].len());
+        if let Ok(p) = std::env::var("AF2_VOCAL_OUT") {
+            let b = af2_core::AudioBuffer { rate, channels: out };
+            af2_io::write_wav(std::path::Path::new(&p), &b, af2_io::WavFormat::Float32).unwrap();
+        }
+    }
+}

@@ -569,6 +569,7 @@ pub fn render(src: &[&[f32]], an: &Analysis, edits: &[Edit], cancel: &dyn Fn() -
     // never jumps from one grain to the next.
     let mut s = marks[0];
     let mut i = 0usize;
+    let mut locked = false;
     steps = 0;
     while s < len as f64 {
         steps += 1;
@@ -578,14 +579,30 @@ pub fn render(src: &[&[f32]], an: &Analysis, edits: &[Edit], cancel: &dyn Fn() -
         let rho = ratio_at(s).clamp(0.25, 4.0);
         if (rho - 1.0).abs() < 1e-4 {
             // Untouched here: back onto the take's own marks, so it comes
-            // out exactly as it went in.
-            while i + 1 < marks.len() && marks[i] < s - 0.5 {
+            // out exactly as it went in. Not in one jump (that's a splice
+            // you hear): it slides there by a few percent of a period a
+            // step, and locks on once within half a sample.
+            while i + 1 < marks.len() && marks[i + 1] <= s {
                 i += 1;
             }
             if i + 1 >= marks.len() {
                 break;
             }
-            s = marks[i];
+            let near = if (marks[i + 1] - s).abs() < (s - marks[i]).abs() { marks[i + 1] } else { marks[i] };
+            let d = near - s;
+            if d.abs() <= 0.5 {
+                s = near;
+                locked = true;
+            } else {
+                // Gently where there's a pitch to bend (1.5% of a period
+                // a step, about a quarter of a semitone), quicker through
+                // breath and consonants.
+                let v = period_at(s);
+                let step = if v > 0.0 { 0.015 * v } else { 0.1 * unvoiced };
+                s += d.clamp(-step, step);
+            }
+        } else {
+            locked = false;
         }
         while i + 2 < marks.len() && marks[i + 1] <= s {
             i += 1;
@@ -601,7 +618,16 @@ pub fn render(src: &[&[f32]], an: &Analysis, edits: &[Edit], cancel: &dyn Fn() -
                 add(marks[k], s, h, g, &mut out, &mut wsum);
             }
         }
-        s += ps.max(1.0);
+        // Locked on: on to the take's next mark, so untouched audio is
+        // laid exactly where it was.
+        if locked {
+            match marks[i..].iter().find(|&&m| m > s + 0.5) {
+                Some(&m) => s = m,
+                None => break,
+            }
+        } else {
+            s += ps.max(1.0);
+        }
     }
     Some(
         out.into_iter()
@@ -709,6 +735,93 @@ mod tests {
                 assert!(r.0 < base.0 + 0.01, "{name} {sh}: pitch wobble {} vs {}", r.0, base.0);
                 assert!(r.1 < 0.08, "{name} {sh}: level wobble {}", r.1);
             }
+        }
+    }
+
+    /// Clicks: the vowels here have nothing above 7 kHz, so a click shows
+    /// as a burst above 9 kHz. Returns 1 ms windows with that band over
+    /// `floor` (RMS), and the loudest window's RMS, with their times.
+    fn clicks(x: &[f32], rate: u32, floor: f32) -> (usize, f32, Vec<f64>) {
+        // Four 2-pole high-passes at 9 kHz.
+        let w0 = std::f64::consts::TAU * 9000.0 / rate as f64;
+        let al = w0.sin() / (2.0 * std::f64::consts::FRAC_1_SQRT_2);
+        let cw = w0.cos();
+        let (b0, b1, b2, a0, a1, a2) = ((1.0 + cw) / 2.0, -(1.0 + cw), (1.0 + cw) / 2.0, 1.0 + al, -2.0 * cw, 1.0 - al);
+        let mut y: Vec<f64> = x.iter().map(|&v| v as f64).collect();
+        for _ in 0..4 {
+            let (mut x1, mut x2, mut y1, mut y2) = (0.0, 0.0, 0.0, 0.0);
+            for v in y.iter_mut() {
+                let x0 = *v;
+                let o = (b0 * x0 + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2) / a0;
+                x2 = x1;
+                x1 = x0;
+                y2 = y1;
+                y1 = o;
+                *v = o;
+            }
+        }
+        let w = (rate / 1000) as usize;
+        let (mut n, mut worst, mut at) = (0, 0.0f32, Vec::new());
+        for (k, c) in y.chunks(w).enumerate().skip(2) {
+            let r = (c.iter().map(|v| v * v).sum::<f64>() / c.len() as f64).sqrt() as f32;
+            worst = worst.max(r);
+            if r > floor {
+                n += 1;
+                if at.len() < 10 {
+                    at.push(k as f64 / 1000.0);
+                }
+            }
+        }
+        (n, worst, at)
+    }
+
+    /// A sung line: notes stepping about, with short unvoiced gaps.
+    fn line(rate: u32) -> (Vec<f32>, Vec<(f64, f64)>) {
+        let notes = [(0.0, 0.4, 196.0), (0.4, 0.75, 220.0), (0.82, 1.2, 246.94), (1.2, 1.5, 233.08), (1.58, 2.1, 196.0), (2.1, 2.4, 261.63)];
+        let total = 2.4;
+        let hz = move |t: f64| {
+            for &(a, b, f) in &notes {
+                if t >= a && t < b {
+                    // A little scoop into each note.
+                    let k = ((t - a) / 0.04).min(1.0);
+                    return f * 2f64.powf(-0.3 * (1.0 - k) / 12.0);
+                }
+            }
+            0.0
+        };
+        let v = vowel(rate, total, move |t| { let f = hz(t); if f > 0.0 { f } else { 200.0 } });
+        let x: Vec<f32> = v
+            .iter()
+            .enumerate()
+            .map(|(i, &s)| {
+                let t = i as f64 / rate as f64;
+                // Silence in the gaps, eased in and out over 10 ms.
+                let g = notes.iter().map(|&(a, b, _)| ((t - a) / 0.01).clamp(0.0, 1.0).min(((b - t) / 0.01).clamp(0.0, 1.0))).fold(0.0, f64::max);
+                (s as f64 * g) as f32
+            })
+            .collect();
+        (x, notes.iter().map(|&(a, b, _)| (a, b)).collect())
+    }
+
+    #[test]
+    fn moved_notes_render_without_clicks_at_note_changes_gaps_or_glides() {
+        let rate = 48_000;
+        let (x, spans) = line(rate);
+        let an = analyze(&x, rate, &|| false).unwrap();
+        let (_, floor, _) = clicks(&x, rate, 1.0);
+        let floor = floor * 3.0;
+        eprintln!("input's loudest 1 ms above 9 kHz: {:.5} (counting over {floor:.5})", floor / 3.0);
+        for (name, moves, fl) in [
+            ("small moves", [0.7f32, -0.4, 1.0, 0.0, -2.0, 0.5], 0.3f32),
+            ("big moves", [3.0, -4.0, 5.0, 0.0, -7.0, 2.0], 0.0),
+            ("flattened", [0.0; 6], 1.0),
+        ] {
+            let e: Vec<Edit> = spans.iter().zip(moves).map(|(&(a, b), sh)| Edit { start: a, end: b, shift: sh, flatten: fl }).collect();
+            let y = render(&[&x], &an, &e, &|| false).unwrap();
+            let r = clicks(&y[0], rate, floor);
+            eprintln!("{name}: {} click ms, loudest {:.5}, at {:?}", r.0, r.1, r.2);
+            // (The very start can't glide in: the take starts on a moved note.)
+            assert!(r.2.iter().all(|&t| t < 0.01), "{name}: clicks at {:?}", r.2);
         }
     }
 

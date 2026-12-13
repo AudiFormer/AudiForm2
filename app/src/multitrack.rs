@@ -2334,9 +2334,12 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                 let tp = lane_p.with_clip_rect(title.intersect(lane_p.clip_rect()));
                 // Striped title bar.
                 let dark = Color32::from_black_alpha((alpha as f32 * 0.28) as u8);
-                let mut x = title.left() - title.height();
+                // Only across the part on screen (a long clip zoomed in is
+                // millions of pixels wide), on the lanes' 10 px grid.
+                let mut x = (title.left() - title.height()).max(lanes.left() - title.height() - 10.0);
                 x = x - (x - lanes.left()).rem_euclid(10.0);
-                while x < title.right() {
+                let end = title.right().min(lanes.right() + 10.0);
+                while x < end {
                     tp.add(egui::Shape::convex_polygon(
                         vec![
                             pos2(x, title.bottom()),
@@ -2385,7 +2388,19 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
             if linked {
                 // A black and white dashed frame (like a marquee), clear on
                 // any clip colour and theme: a whole session stands here.
-                let r = cr.shrink(1.0);
+                // Only the part on screen: zoomed in, a long session clip
+                // is millions of pixels wide, and dashing all of it each
+                // frame stalled drawing (and could ask for gigabytes).
+                // The dashes start on a 10 px grid from the clip's left, so
+                // they stay put as the view scrolls.
+                let full = cr.shrink(1.0);
+                let left = if full.left() < lanes.left() - 10.0 {
+                    full.left() + ((lanes.left() - 10.0 - full.left()) / 10.0).floor() * 10.0
+                } else {
+                    full.left()
+                };
+                let right = full.right().min(lanes.right() + 10.0);
+                let r = Rect::from_min_max(pos2(left, full.top()), pos2(right.max(left), full.bottom()));
                 let dark = egui::Stroke::new(
                     2.0_f32,
                     Color32::from_black_alpha((alpha as f32 * 0.85) as u8),
@@ -2394,12 +2409,14 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                     2.0_f32,
                     Color32::WHITE.gamma_multiply(alpha as f32 / 255.0 * 0.9),
                 );
-                let sides = [
-                    (r.left_top(), r.right_top()),
-                    (r.right_top(), r.right_bottom()),
-                    (r.right_bottom(), r.left_bottom()),
-                    (r.left_bottom(), r.left_top()),
-                ];
+                // Ends that are off screen get no side.
+                let mut sides = vec![(r.left_top(), r.right_top()), (r.left_bottom(), r.right_bottom())];
+                if full.right() <= r.right() {
+                    sides.push((r.right_top(), r.right_bottom()));
+                }
+                if full.left() >= r.left() {
+                    sides.push((r.left_top(), r.left_bottom()));
+                }
                 for (a, b) in sides {
                     lane_p.line_segment([a, b], dark);
                     lane_p.extend(egui::Shape::dashed_line(&[a, b], light, 5.0, 5.0));
