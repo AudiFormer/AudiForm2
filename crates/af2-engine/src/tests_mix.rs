@@ -648,3 +648,40 @@ fn a_mixdown_tail_rings_past_the_clip_and_ends_when_silent() {
         "audible half a second on"
     );
 }
+
+/// A track routed into a bus while playing (the new mix takes over the
+/// old one's running state) lands in step at once, as after a fresh
+/// start: its old route's hold-back does not carry over.
+#[test]
+fn a_track_routed_into_a_bus_while_playing_stays_in_step() {
+    let mut f = Fx::new();
+    let at = 9000;
+    let slow = f.impulse(0.1, at, 12000);
+    let moved = f.impulse(0.1, at, 12000);
+    let bus = f.bus();
+    f.t(slow).chain.push(limiter(5.0));
+    f.t(bus).chain.push(limiter(1.0));
+    let dt = 1.0 / RATE as f64;
+    let n = 256usize;
+    let run = |m: &mut mix::Mix, from: usize, blocks: usize, out: &mut Vec<f32>| {
+        let mut buf = vec![0.0f32; n * 2];
+        for b in 0..blocks {
+            m.render((from + b * n) as f64 * dt, dt, n, &mut buf, false);
+            out.extend(buf.chunks(2).map(|c| c[0]));
+        }
+    };
+    let mut first = f.mix();
+    first.start(0.0);
+    let mut got = Vec::new();
+    run(&mut first, 0, 8, &mut got);
+    f.t(moved).output = Some(bus);
+    let mut second = f.mix();
+    assert_eq!(second.lead, first.lead, "the slow track sets the lead either way");
+    assert!(second.adopt(&mut first));
+    run(&mut second, 8 * n, 40, &mut got);
+    // Both clicks on the frame they sit at, nothing anywhere else.
+    assert_eq!(peak_at(&got), at);
+    assert!(near(got[at], 0.2), "{}", got[at]);
+    let rest: f32 = got.iter().enumerate().filter(|(i, _)| *i != at).map(|(_, v)| v.abs()).sum();
+    assert!(rest < 1e-4, "{rest}");
+}

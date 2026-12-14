@@ -2169,10 +2169,13 @@ impl Mix {
             if let (Some(p), Some(q)) = (t.plug.as_deref_mut(), o.plug.as_deref_mut()) {
                 p.adopt(q);
             }
-            if o.in_t == t.in_t {
+            // A delay line carries over only at the same length: a track
+            // moved to another destination (master to a bus) keeps its own
+            // times but needs a different hold-back to land in step.
+            if o.in_t == t.in_t && o.in_delay.frames() == t.in_delay.frames() {
                 std::mem::swap(&mut t.in_delay, &mut o.in_delay);
             }
-            if o.out_t == t.out_t {
+            if o.out_t == t.out_t && o.out_delay.frames() == t.out_delay.frames() {
                 std::mem::swap(&mut t.out_delay, &mut o.out_delay);
             }
             t.main_cur = o.main_cur;

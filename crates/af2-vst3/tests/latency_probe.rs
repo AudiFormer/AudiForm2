@@ -17,7 +17,16 @@ fn a_plugin_delays_by_what_it_reports() {
     let module = Arc::new(Module::open(&PathBuf::from(b)).expect("opens"));
     let cid = module.audio_classes()[0].cid;
     let rate = 48_000.0;
-    let (plugin, mut audio, _loaded) = Plugin::load(&module, &cid, rate, None, &[], &|s| println!("  {s}")).expect("loads");
+    // AF2_LAT_PARAMS="1=0.98,2=0.42": controls set before it plays.
+    let params: Vec<(u32, f64)> = std::env::var("AF2_LAT_PARAMS")
+        .unwrap_or_default()
+        .split(',')
+        .filter_map(|kv| {
+            let (k, v) = kv.split_once('=')?;
+            Some((k.trim().parse().ok()?, v.trim().parse().ok()?))
+        })
+        .collect();
+    let (plugin, mut audio, _loaded) = Plugin::load(&module, &cid, rate, None, &params, &|s| println!("  {s}")).expect("loads");
     let reported = plugin.latency();
     let block = 512usize;
     // Clicks every 0.5 s (a short burst, so a de-esser leaves them be),
@@ -54,4 +63,12 @@ fn a_plugin_delays_by_what_it_reports() {
         }
     }
     println!("reported latency {reported} samples; measured delay {at} samples");
+    // Where the energy after the first click lands, in 1 ms steps.
+    let start = 6000;
+    let e: Vec<f64> = (0..40)
+        .map(|k| (start + k * 48..start + (k + 1) * 48).map(|i| (output[i] as f64).powi(2)).sum::<f64>())
+        .collect();
+    let tot: f64 = e.iter().sum();
+    let line: Vec<String> = e.iter().map(|v| format!("{:.0}", 100.0 * v / tot.max(1e-12))).collect();
+    println!("energy per ms after the click (%): {}", line.join(" "));
 }
