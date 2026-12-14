@@ -8,7 +8,7 @@
 use crate::session::{ClipId, Session, TrackId, TrackKind};
 
 /// The height a track shrunk under its bus takes (the smallest there is).
-pub const SHRUNK_TRACK_H: f32 = 40.0;
+pub const SHRUNK_TRACK_H: f32 = 24.0;
 
 impl Session {
     /// Removes a track. Whatever went to it (a bus) goes to the master
@@ -697,5 +697,25 @@ mod tests {
         assert_ne!(s.tracks[1].clips[0].id, s.tracks[0].clips[0].id);
         assert_eq!(s.delete_empty_tracks(), 1);
         assert_eq!(s.tracks.len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod shrunk_zoom_tests {
+
+
+    /// A zoom on a shrunk track changes only the height it goes back to.
+    #[test]
+    fn a_zoom_keeps_a_shrunk_track_thin() {
+        let mut s = crate::Session::new("s", 44_100, 1);
+        let t = &mut s.tracks[0];
+        t.height = 120.0;
+        t.zoom_height(200.0);
+        assert_eq!(t.height, 200.0);
+        t.unshrunk_height = Some(t.height);
+        t.height = super::SHRUNK_TRACK_H;
+        t.zoom_height(300.0);
+        assert_eq!(t.height, super::SHRUNK_TRACK_H);
+        assert_eq!(t.unshrunk_height, Some(300.0));
     }
 }

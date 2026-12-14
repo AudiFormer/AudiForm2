@@ -212,6 +212,14 @@ fn stretch_handle(cr: Rect, left: bool) -> Rect {
     }
 }
 
+/// The lanes' height left for full-size tracks once shrunk ones take
+/// their thin rows, and how many full-size tracks there are.
+pub fn fit_room(st: &State, lanes_h: f32) -> (f32, usize) {
+    let shrunk: f32 = st.session.tracks.iter().filter(|t| t.is_shrunk()).map(|t| t.height).sum();
+    let full = st.session.tracks.iter().filter(|t| !t.is_shrunk()).count();
+    ((lanes_h - shrunk).max(crate::zoom::TRACK_MIN_H), full.max(1))
+}
+
 /// The uniform track height at which `share` (0..1] of the session's
 /// height fits in a view `view_h` tall with `n` tracks.
 pub fn height_for_share(share: f32, view_h: f32, n: usize) -> f32 {
@@ -3030,9 +3038,12 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                 Stroke::new(2.0_f32, c(tr.color)),
             );
         }
+        // A thin (shrunk) row keeps almost all its height for the one row
+        // of controls.
+        let pad = if head.height() < 34.0 { 1.0 } else { 4.0 };
         let inner = Rect::from_min_max(
-            pos2(head.left() + 12.0 + depth as f32 * 5.0, head.top() + 4.0),
-            pos2(head.right() - 15.0, head.bottom() - 4.0),
+            pos2(head.left() + 12.0 + depth as f32 * 5.0, head.top() + pad),
+            pos2(head.right() - 15.0, head.bottom() - pad),
         );
         // Clipped to the header column, so a track scrolled up under the
         // header toolbar does not draw (or take clicks) over it.
@@ -3809,7 +3820,8 @@ fn wheel(st: &mut State, drag: &mut Drag, a: &Areas, hp: egui::Pos2, w: crate::z
         WheelAction::ScrollTracks => drag.scroll_y -= w.scroll[1] * TRACK_SCROLL,
         WheelAction::ZoomTracksEven | WheelAction::ScaleAllTracks | WheelAction::ResizeOneTrack => {
             let old: Vec<f32> = st.session.tracks.iter().map(|t| t.height).collect();
-            let Some(&first) = old.first() else { return };
+            // Shrunk tracks stay thin; the first full one sets the even zoom.
+            let Some(first) = st.session.tracks.iter().find(|t| !t.is_shrunk()).map(|t| t.height) else { return };
             let new: Vec<f32> = match crate::zoom::wheel_action(region, w.mods, w.sideways, true) {
                 WheelAction::ZoomTracksEven => {
                     // Every track takes the first one's height, stepped.
@@ -3845,7 +3857,7 @@ fn wheel(st: &mut State, drag: &mut Drag, a: &Areas, hp: egui::Pos2, w: crate::z
                 drag.scroll_y = (drag.scroll_y + (y - to)).max(0.0);
             }
             for (t, h) in st.session.tracks.iter_mut().zip(new) {
-                t.height = h;
+                t.zoom_height(h);
             }
         }
         WheelAction::ZoomAmp => {
@@ -3885,9 +3897,10 @@ fn vzoom_bar(
     if resp.double_clicked() {
         // Fit every track in view at one height.
         let before = st.session.clone();
-        let h = crate::zoom::fit_height(lanes.height(), TAIL_H, n);
+        let (room, full) = fit_room(st, lanes.height());
+        let h = crate::zoom::fit_height(room, TAIL_H, full);
         for t in &mut st.session.tracks {
-            t.height = h;
+            t.zoom_height(h);
         }
         drag.scroll_y = 0.0;
         if before != st.session {
@@ -3936,7 +3949,7 @@ fn vzoom_bar(
                     let share = (b - t) / bh;
                     let h = height_for_share(share, lanes.height(), n);
                     for tr in &mut st.session.tracks {
-                        tr.height = h;
+                        tr.zoom_height(h);
                     }
                     let new_content = (h * n as f32 + TAIL_H).max(lanes.height());
                     drag.scroll_y = match g {

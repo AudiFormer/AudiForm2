@@ -481,3 +481,43 @@ fn a_rebuilt_chain_keeps_a_running_copy_but_not_a_replaced_one() {
     drop((old, new, b));
     manager().retain(&Default::default());
 }
+
+/// Playing live, a click comes out exactly the reported latency later
+/// (the buffer to the plug-in's process plus the plug-in's own), so the
+/// mix's delay compensation lines a plug-in's track up with the rest.
+#[test]
+fn live_a_click_comes_out_exactly_the_reported_latency_later() {
+    let _g = serial();
+    let r = setup();
+    let gain = class(&r, "AF2 Test Gain");
+    let s = slot(&gain.cid);
+    let mut fx = build_live(&s, 48_000).unwrap();
+    let key = s.plugin_data().inst;
+    let inst = manager().get(&key).unwrap();
+    let t = Instant::now();
+    while !inst.running() && t.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(inst.running());
+    let total = fx.latency();
+    let n = 256;
+    let block = Duration::from_secs_f64(n as f64 / 48_000.0);
+    let blocks = 80;
+    let click = 40 * n + 17;
+    let mut out = Vec::with_capacity(blocks * n);
+    for b in 0..blocks {
+        let mut l: Vec<f32> = (0..n).map(|i| if b * n + i == click { 0.5 } else { 0.0 }).collect();
+        let mut r = l.clone();
+        fx.process(&mut l, &mut r);
+        out.extend_from_slice(&l);
+        std::thread::sleep(block);
+    }
+    let (at, v) = out
+        .iter()
+        .enumerate()
+        .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
+        .map(|(i, v)| (i, *v))
+        .unwrap();
+    assert!(v.abs() > 0.1, "no click came out");
+    assert_eq!(at - click, total, "came out {} late, reported {total}", at - click);
+}

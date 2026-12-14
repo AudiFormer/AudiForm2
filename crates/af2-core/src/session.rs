@@ -688,6 +688,20 @@ pub fn fader_gain(db: f32) -> f32 {
 }
 
 impl Track {
+    /// Sets the track's height from a zoom or fit. A track shrunk under
+    /// its bus stays thin: the zoom changes the height it goes back to.
+    pub fn zoom_height(&mut self, h: f32) {
+        match &mut self.unshrunk_height {
+            Some(back) => *back = h,
+            None => self.height = h,
+        }
+    }
+
+    /// True while the track is shrunk under its bus.
+    pub fn is_shrunk(&self) -> bool {
+        self.unshrunk_height.is_some()
+    }
+
     /// Fader and balance-pan gains (left, right).
     pub fn gains(&self) -> (f32, f32) {
         let v = fader_gain(self.volume_db);

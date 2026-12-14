@@ -1082,10 +1082,11 @@ pub fn zoom_out_full(st: &mut State) {
     if st.mode == Mode::Multitrack {
         let n = st.session.tracks.len();
         if n > 0 {
-            let h = crate::zoom::fit_height(st.session_lanes_h, crate::multitrack::TAIL_H, n);
+            let (room, full) = crate::multitrack::fit_room(st, st.session_lanes_h);
+            let h = crate::zoom::fit_height(room, crate::multitrack::TAIL_H, full);
             let before = st.session.clone();
             for t in &mut st.session.tracks {
-                t.height = h;
+                t.zoom_height(h);
             }
             if before != st.session {
                 st.commit_session("Track Height", before);
@@ -1100,7 +1101,8 @@ pub fn zoom_out_full(st: &mut State) {
 pub fn zoom_tracks(st: &mut State, f: f32) {
     let before = st.session.clone();
     for t in &mut st.session.tracks {
-        t.height = (t.height * f).clamp(crate::zoom::TRACK_MIN_H, crate::zoom::TRACK_MAX_H);
+        let h = t.unshrunk_height.unwrap_or(t.height);
+        t.zoom_height((h * f).clamp(crate::zoom::TRACK_MIN_H, crate::zoom::TRACK_MAX_H));
     }
     if before != st.session {
         st.commit_session("Track Height", before);
