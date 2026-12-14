@@ -634,9 +634,8 @@ impl Voice {
                 if let Some(m) = mix {
                     if track == MASTER {
                         m.set_master_param(slot as usize, &vals[..n as usize]);
-                    } else if let Some(t) = m.tracks.get_mut(track as usize) {
-                        t.chain.set(slot as usize, &vals[..n as usize]);
-                        m.space_param(track as usize, slot as usize, &vals[..n as usize]);
+                    } else {
+                        m.set_track_param(track as usize, slot as usize, &vals[..n as usize]);
                     }
                 }
             }

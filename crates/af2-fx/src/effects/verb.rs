@@ -1027,3 +1027,29 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod live_level_tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn params(over: &[(&str, f64)]) -> Params {
+        let saved: BTreeMap<String, f64> = over.iter().map(|(k, v)| ((*k).to_string(), *v)).collect();
+        Params::resolve(&verb_info(), &saved)
+    }
+
+    /// Dry and Wet move while it plays, in every kind.
+    #[test]
+    fn dry_and_wet_follow_a_live_change_in_every_kind() {
+        for kind in 0..KINDS.len() {
+            let mut v = Reverb::new(&params(&[("kind", kind as f64), ("dry", 100.0), ("wet", 0.0)]), 48_000);
+            let mut buf = vec![0.25f32; 512 * 2];
+            v.process(&mut buf);
+            assert!((buf[1000] - 0.25).abs() < 1e-4, "kind {kind}: dry at 100 passes ({})", buf[1000]);
+            assert!(v.update(&params(&[("kind", kind as f64), ("dry", 0.0), ("wet", 0.0)])), "kind {kind}: updates in place");
+            let mut buf = vec![0.25f32; 512 * 2];
+            v.process(&mut buf);
+            assert!(buf[1000].abs() < 1e-4, "kind {kind}: dry at 0 is silent ({})", buf[1000]);
+        }
+    }
+}

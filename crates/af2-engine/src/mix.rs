@@ -225,13 +225,7 @@ impl ClipFx {
     /// own value). No allocation.
     pub fn set(&mut self, slot: usize, vals: &[f32]) {
         self.chain.set(slot, vals);
-        for f in self.lanes.iter_mut().filter(|f| f.slot == slot) {
-            for (k, (d, v)) in f.vals.iter_mut().zip(vals).enumerate() {
-                if k != f.param {
-                    *d = *v;
-                }
-            }
-        }
+        fx_lanes_take(&mut self.lanes, slot, vals);
     }
 }
 
@@ -485,6 +479,40 @@ impl RackLanes {
         }
         if let Some(on) = value_at(&self.power, t) {
             chain.bypass = on < 0.5;
+        }
+    }
+}
+
+/// Moves each playing effect lane's control to its value at `at`. Every
+/// lane on a slot holds the slot's whole settings: a value one lane moves
+/// goes into the others on that slot too, so two automated controls of
+/// one effect (Dry and Wet) do not put each other back. No allocation.
+fn apply_fx_lanes(lanes: &mut [FxLane], chain: &mut Chain, at: f64) {
+    for i in 0..lanes.len() {
+        if lanes[i].live {
+            continue;
+        }
+        let Some(v) = af2_core::automation::value_at(&lanes[i].points, at) else {
+            continue;
+        };
+        let (slot, param, v) = (lanes[i].slot, lanes[i].param, v as f32);
+        for f in lanes.iter_mut().filter(|f| f.slot == slot) {
+            if let Some(x) = f.vals.get_mut(param) {
+                *x = v;
+            }
+        }
+        chain.set(slot, &lanes[i].vals);
+    }
+}
+
+/// New settings for a slot from its controls while it plays: the slot's
+/// lanes take every value but the one each moves.
+fn fx_lanes_take(lanes: &mut [FxLane], slot: usize, vals: &[f32]) {
+    for f in lanes.iter_mut().filter(|f| f.slot == slot) {
+        for (k, (d, v)) in f.vals.iter_mut().zip(vals).enumerate() {
+            if k != f.param {
+                *d = *v;
+            }
         }
     }
 }
@@ -1068,15 +1096,7 @@ fn run_chain(t: &mut MixTrack, tracks: TrackPtr, n: usize, tin: f64, dt: f64) {
         if let Some(au) = fx.as_deref_mut() {
             let at = tin + dt * a as f64;
             au.rack.apply(chain, at);
-            for f in au.fx.iter_mut().filter(|f| !f.live) {
-                if let (Some(v), Some(slot)) = (
-                    af2_core::automation::value_at(&f.points, at),
-                    f.vals.get_mut(f.param),
-                ) {
-                    *slot = v as f32;
-                    chain.set(f.slot, &f.vals);
-                }
-            }
+            apply_fx_lanes(&mut au.fx, chain, at);
         }
         chain.process_keyed(&mut l[a..b], &mut r[a..b], |slot| {
             let tap = taps.get(slot)?.as_ref()?;
@@ -1247,15 +1267,7 @@ fn clip_through_fx(
         let b = (a + step).min(n);
         let local = ts + lead + dt * a as f64 - c.start;
         rack.apply(chain, local);
-        for f in lanes.iter_mut() {
-            if let (Some(v), Some(slot)) = (
-                af2_core::automation::value_at(&f.points, local),
-                f.vals.get_mut(f.param),
-            ) {
-                *slot = v as f32;
-                chain.set(f.slot, &f.vals);
-            }
-        }
+        apply_fx_lanes(lanes, chain, local);
         chain.process(&mut fl[a..b], &mut fr[a..b]);
         a = b;
     }
@@ -2316,6 +2328,20 @@ impl Mix {
                 }
             }
         }
+    }
+
+    /// New settings for a track chain slot from its controls, while it
+    /// plays: automation lanes on the slot keep moving their own control
+    /// and take the rest. No allocation.
+    pub fn set_track_param(&mut self, track: usize, slot: usize, vals: &[f32]) {
+        let Some(t) = self.tracks.get_mut(track) else {
+            return;
+        };
+        t.chain.set(slot, vals);
+        if let Some(a) = t.auto.as_deref_mut() {
+            fx_lanes_take(&mut a.fx, slot, vals);
+        }
+        self.space_param(track, slot, vals);
     }
 
     /// New settings for a master chain slot (on the speakers in 3D).

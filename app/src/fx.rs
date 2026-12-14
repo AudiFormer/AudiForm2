@@ -551,3 +551,44 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod live_set_tests {
+    use super::*;
+
+    /// A Reverb of every kind and size takes Dry and Wet while it plays.
+    #[test]
+    fn a_playing_reverb_takes_dry_and_wet() {
+        register();
+        let id = af2_fx::effects::verb::ID;
+        let keys: Vec<&str> = af2_fx::info(id).unwrap().params.iter().map(|p| p.key).collect();
+        let at = |k: &str| keys.iter().position(|x| *x == k).unwrap();
+        for kind in 0..6 {
+            for size in [0.0f32, 37.0, 50.0, 83.0, 100.0] {
+                let mut vals = defaults(id);
+                vals[at("kind")] = kind as f32;
+                vals[at("size")] = size;
+                vals[at("dry")] = 100.0;
+                vals[at("wet")] = 0.0;
+                let slot = EffectSlot {
+                    effect: id.into(),
+                    values: vals.clone(),
+                    bypass: false,
+                    position: None,
+                    sidechain: None,
+                    data: None,
+                    ext_id: None,
+                };
+                let mut fx = factory(&slot, 48_000).unwrap();
+                let (mut l, mut r) = (vec![0.25f32; 256], vec![0.25f32; 256]);
+                fx.process(&mut l, &mut r);
+                assert!((l[255] - 0.25).abs() < 1e-4, "kind {kind} size {size}: dry passes ({})", l[255]);
+                vals[at("dry")] = 0.0;
+                fx.set(&vals);
+                let (mut l, mut r) = (vec![0.25f32; 256], vec![0.25f32; 256]);
+                fx.process(&mut l, &mut r);
+                assert!(l[255].abs() < 1e-4, "kind {kind} size {size}: Dry 0 still plays {}", l[255]);
+            }
+        }
+    }
+}

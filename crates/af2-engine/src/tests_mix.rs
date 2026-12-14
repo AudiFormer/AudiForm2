@@ -685,3 +685,58 @@ fn a_track_routed_into_a_bus_while_playing_stays_in_step() {
     let rest: f32 = got.iter().enumerate().filter(|(i, _)| *i != at).map(|(_, v)| v.abs()).sum();
     assert!(rest < 1e-4, "{rest}");
 }
+
+/// An echo, wet only, a second late: anything heard in its first second is
+/// the dry sound, which only plays once Mix comes down.
+fn wet_echo() -> EffectSlot {
+    EffectSlot {
+        effect: "echo".into(),
+        values: vec![1000.0, 0.0, 1.0, 20_000.0],
+        bypass: false,
+        position: None,
+        sidechain: None,
+        data: None,
+        ext_id: Some("slot".into()),
+    }
+}
+
+/// Two automated controls of one effect both hold (each lane used to send
+/// the slot's settings as built, putting the other's control back).
+#[test]
+fn two_lanes_on_one_effect_both_hold() {
+    let mut f = Fx::new();
+    let t = f.steady(0.25, 1.0);
+    f.t(t).chain.push(wet_echo());
+    let on = |param| LaneTarget::Effect { slot: "slot".into(), param, key: None };
+    f.t(t).lanes.push(lane(on(2), &[(0.0, 0.0)]));
+    f.t(t).lanes.push(lane(on(1), &[(0.0, 0.0)]));
+    let out = f.render(0.15);
+    let x = &out.channels[0];
+    assert!(near(x[800], 0.25), "the Mix lane holds: {}", x[800]);
+}
+
+/// A control turned while the effect plays takes, though another control
+/// of it is automated (the lane used to put it back every block).
+#[test]
+fn a_control_turned_on_an_automated_effect_takes() {
+    let mut f = Fx::new();
+    let t = f.steady(0.25, 1.0);
+    f.t(t).chain.push(wet_echo());
+    f.t(t).lanes.push(lane(
+        LaneTarget::Effect { slot: "slot".into(), param: 1, key: None },
+        &[(0.0, 0.0)],
+    ));
+    let mut m = f.mix();
+    let dt = 1.0 / RATE as f64;
+    let mut o = vec![0.0; BLOCK * 2];
+    m.start(0.0);
+    m.render(0.0, dt, BLOCK, &mut o, false);
+    assert!(o[(BLOCK - 1) * 2].abs() < 1e-4, "wet only, nothing yet: {}", o[(BLOCK - 1) * 2]);
+    m.set_track_param(0, 0, &[1000.0, 0.0, 0.0, 20_000.0]);
+    let mut t0 = BLOCK as f64 * dt;
+    for _ in 0..2 {
+        m.render(t0, dt, BLOCK, &mut o, false);
+        t0 += BLOCK as f64 * dt;
+    }
+    assert!(near(o[(BLOCK - 1) * 2], 0.25), "Mix turned down: the dry plays ({})", o[(BLOCK - 1) * 2]);
+}
