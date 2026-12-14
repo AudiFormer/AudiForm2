@@ -48,16 +48,25 @@ fn slots(st: &State) -> Vec<Slot<'_>> {
 /// Builds the chains again when a plug-in copy has to start afresh (it
 /// was put on another track, or became or stopped being ARA's).
 pub fn sync(st: &mut State) {
-    let found = slots(st);
-    if found.is_empty() && !af2_vst3::ara::active() {
+    if slots(st).is_empty() && !af2_vst3::ara::active() {
         return;
     }
+    name_for_files(st);
+    let found = slots(st);
     // The selected clips, for capturing (VocAlign takes what is selected).
     let mut sel: Vec<u64> = if st.clip_sel.is_empty() {
         st.selected_clip.into_iter().collect()
     } else {
         st.clip_sel.clone()
     };
+    let sel_ids: HashMap<u64, u64> = st
+        .session
+        .tracks
+        .iter()
+        .flat_map(|t| t.clips.iter())
+        .map(|c| (c.id, ara_id(c.ext_id.as_deref(), c.id)))
+        .collect();
+    let mut sel: Vec<u64> = sel.drain(..).map(|id| sel_ids.get(&id).copied().unwrap_or(id)).collect();
     sel.sort_unstable();
     let bundles: Vec<PathBuf> = {
         let mut b: Vec<PathBuf> = found.iter().map(|s| s.bundle.clone()).collect();
@@ -141,6 +150,48 @@ pub fn sync(st: &mut State) {
     }
 }
 
+/// The id an ARA plug-in knows a clip or audio file by, kept in its saved
+/// document: from the object's id in the session file when it has one
+/// (an `.audfrm` file numbers clips afresh each time it is opened), else
+/// the session's own id. The top bit keeps the two kinds apart.
+fn ara_id(ext: Option<&str>, id: u64) -> u64 {
+    match ext {
+        Some(e) => {
+            let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+            for b in e.bytes() {
+                h ^= b as u64;
+                h = h.wrapping_mul(0x0100_0000_01b3);
+            }
+            (h >> 1) | (1 << 63)
+        }
+        None => id,
+    }
+}
+
+/// Gives every clip and audio file on an ARA track its id in the session
+/// file now, so the ids a saved document holds are the ones it is
+/// opened with.
+fn name_for_files(st: &mut State) {
+    let on: Vec<u64> = slots(st).iter().map(|s| s.track).collect();
+    if on.is_empty() {
+        return;
+    }
+    let mut media = Vec::new();
+    for t in st.session.tracks.iter_mut().filter(|t| t.kind == TrackKind::Audio) {
+        for c in &mut t.clips {
+            if c.ext_id.is_none() {
+                c.ext_id = Some(af2_interop::audfrm::new_uuid());
+            }
+            media.push(c.media);
+        }
+    }
+    for m in st.session.media.iter_mut().filter(|m| media.contains(&m.id)) {
+        if m.ext_id.is_none() {
+            m.ext_id = Some(af2_interop::audfrm::new_uuid());
+        }
+    }
+}
+
 thread_local! {
     static LAST: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
     static SEL: std::cell::RefCell<(Vec<u64>, Vec<PathBuf>)> = const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
@@ -162,17 +213,19 @@ fn model(st: &State, on: &[u64]) -> Model {
         }
         m.tracks.push((t.id, t.name.clone(), order as i32));
         for c in t.clips.iter().filter(|c| !c.muted) {
+            let item = st.session.media(c.media);
+            let source = ara_id(item.and_then(|x| x.ext_id.as_deref()), c.media);
             if !used.contains(&c.media) {
                 let Some(buf) = st.media_buffer(c.media) else {
                     continue;
                 };
-                let name = st.session.media(c.media).map(|x| x.name.clone()).unwrap_or_default();
-                m.sources.push((c.media, name, buf));
+                let name = item.map(|x| x.name.clone()).unwrap_or_default();
+                m.sources.push((source, name, buf));
                 used.push(c.media);
             }
             m.clips.push(Clip {
-                id: c.id,
-                source: c.media,
+                id: ara_id(c.ext_id.as_deref(), c.id),
+                source,
                 track: t.id,
                 offset: c.offset,
                 duration: c.length,

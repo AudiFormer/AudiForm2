@@ -556,6 +556,8 @@ fn slot_from_inner(v: &Value) -> EffectSlot {
     if af2_core::plugin::is_plugin(&effect) {
         let mut d = plugin_data_from(v, ext_id.as_deref());
         d.keep_original = v[KEEP_ORIGINAL].as_bool().unwrap_or(false);
+        d.use_ara = v[USE_ARA].as_bool().unwrap_or(false);
+        d.ara_doc = v[ARA_DOC].as_str().map(str::to_string);
         let mut slot = EffectSlot {
             position: None,
             sidechain: None,
@@ -610,6 +612,10 @@ const STAND_IN: &str = "af2_stand_in";
 /// A slot key Audiform2 adds to a plug-in slot the user switched back from
 /// its stand-in: `true`.
 const KEEP_ORIGINAL: &str = "af2_keep_original";
+/// Slot keys Audiform2 adds to an ARA plug-in switched to ARA: `true`, and
+/// its maker's ARA document (base64), what it did to the clips.
+const USE_ARA: &str = "af2_use_ara";
+const ARA_DOC: &str = "af2_ara_doc";
 
 /// A plug-in slot's controls and settings as the file has them. Its
 /// running copy is named after the slot's id in the file.
@@ -652,6 +658,21 @@ fn write_plugin(o: &mut Map<String, Value>, slot: &EffectSlot) {
         o.insert(KEEP_ORIGINAL.into(), json!(true));
     } else {
         o.shift_remove(KEEP_ORIGINAL);
+    }
+    let ara = s.plugin_data();
+    if ara.use_ara {
+        o.insert(USE_ARA.into(), json!(true));
+    } else {
+        o.shift_remove(USE_ARA);
+    }
+    match &ara.ara_doc {
+        Some(doc) if o.get(ARA_DOC).and_then(Value::as_str) != Some(doc.as_str()) => {
+            o.insert(ARA_DOC.into(), json!(doc));
+        }
+        Some(_) => {}
+        None => {
+            o.shift_remove(ARA_DOC);
+        }
     }
     if o.get("effect").and_then(Value::as_str) != Some(s.effect.as_str()) {
         o.insert("effect".into(), json!(s.effect));
@@ -2473,6 +2494,52 @@ mod tests {
         }
         let out2 = export(&mut s2, back.base.as_ref());
         assert!(!out2.to_string().contains("af27_record_from"));
+    }
+
+    #[test]
+    fn an_ara_slot_keeps_its_switch_and_document_through_a_save() {
+        let text = r##"{"format": "altaudio.session", "schema_version": 1, "id": "s", "name": "Bare",
+            "sample_rate": 48000, "bit_depth": 24, "created": "2026-01-01T00:00:00Z", "modified": "2026-01-01T00:00:00Z",
+            "media": [], "tracks": [], "buses": [],
+            "master": {"channels": "stereo", "height": 64, "volume_db": 0.0,
+              "effects": {"enabled": true, "input_gain_db": 0.0, "output_gain_db": 0.0, "mix": 1.0, "slots": []}, "envelopes": []},
+            "markers": [], "view": {"samples_per_pixel": 512.0, "scroll": 0, "scroll_y": 0, "playhead": 0, "selection": null},
+            "modes": {"podcast": false, "voiceover": false}, "libraries": [], "metadata": {}}"##;
+        let imp = import(text, Path::new(".")).unwrap();
+        let mut s = imp.session;
+        let id = s.add_track_of(TrackKind::Audio);
+        let mut slot = EffectSlot {
+            effect: "vst3:00112233445566778899AABBCCDDEEFF".into(),
+            values: Vec::new(),
+            bypass: false,
+            position: None,
+            sidechain: None,
+            data: None,
+            ext_id: None,
+        };
+        let mut d = slot.plugin_data();
+        d.use_ara = true;
+        d.ara_doc = Some("QVJBIGRvYw==".into());
+        slot.set_plugin_data(&d);
+        s.track_mut(id).unwrap().chain.push(slot);
+        let out = export(&mut s, imp.base.as_ref());
+        let back = import(&out.to_string(), Path::new(".")).unwrap();
+        let t = back.session.tracks.iter().find(|t| t.kind == TrackKind::Audio).unwrap();
+        let d = t.chain[0].plugin_data();
+        assert!(d.use_ara, "Use ARA kept");
+        assert_eq!(d.ara_doc.as_deref(), Some("QVJBIGRvYw=="), "the plug-in's document kept");
+        // Switched off: both keys go.
+        let mut s2 = back.session;
+        for t in s2.tracks.iter_mut() {
+            for sl in t.chain.iter_mut() {
+                let mut d = sl.plugin_data();
+                d.use_ara = false;
+                d.ara_doc = None;
+                sl.set_plugin_data(&d);
+            }
+        }
+        let out2 = export(&mut s2, back.base.as_ref()).to_string();
+        assert!(!out2.contains("af2_use_ara") && !out2.contains("af2_ara_doc"));
     }
 
     #[test]
