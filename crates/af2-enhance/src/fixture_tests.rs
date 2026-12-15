@@ -610,3 +610,48 @@ fn mdx23c_matches_the_original() {
         }
     }
 }
+
+/// Where a drum-splitter chunk's time goes: the spectrum in, the network,
+/// the stems' way back out.
+#[test]
+#[ignore]
+fn mdx23c_profile() {
+    let Some(dir) = refdir() else { return };
+    let gpu = std::env::var_os("AF2_TEST_GPU").is_some();
+    let m = crate::mdx23c::Mdx23c::load(&dir.join("drumsep5.ckpt"), gpu).unwrap();
+    let f = candle_core::safetensors::load(dir.join("mdx23c_fixture.safetensors"), &Device::Cpu).unwrap();
+    let x: Vec<Vec<f32>> = f["input"].to_vec2().unwrap();
+    let _ = m.chunk(&x[0], &x[1]).unwrap();
+    let t = std::time::Instant::now();
+    let mix = crate::mdx23c::input_for_test(&m, &x[0], &x[1]).unwrap();
+    eprintln!("spectrum in: {:?}", t.elapsed());
+    let t = std::time::Instant::now();
+    let _ = m.chunk(&x[0], &x[1]).unwrap();
+    eprintln!("whole chunk: {:?} (gpu {})", t.elapsed(), m.on_gpu());
+    drop(mix);
+    let t = std::time::Instant::now();
+    let _ = m.run(&x[0][..200_000], &x[1][..200_000], &|_| true).unwrap();
+    eprintln!("run on 4.5 s: {:?}", t.elapsed());
+}
+
+/// Apollo on the card at several chunk sizes: the time each takes for a
+/// minute, and how far its output is from the usual size's.
+#[test]
+#[ignore]
+fn apollo_chunk_sizes() {
+    let Some(dir) = refdir() else { return };
+    let m = crate::apollo::Apollo::load(&dir.join("apollo.bin")).unwrap();
+    let f = candle_core::safetensors::load(dir.join("apollo_fixture.safetensors"), &Device::Cpu).unwrap();
+    let x: Vec<f32> = f["input"].to_vec1().unwrap();
+    let long: Vec<f32> = x.iter().cycle().take(x.len() * 60).cloned().collect();
+    let base = m.run_in(&long, 1500, &|_| true).unwrap();
+    let s2: f32 = base.iter().map(|b| b * b).sum();
+    for chunk in [3000, 1500, 3000] {
+        let t = std::time::Instant::now();
+        let y = m.run_in(&long, chunk, &|_| true).unwrap();
+        let e2: f32 = y.iter().zip(&base).map(|(a, b)| (a - b) * (a - b)).sum();
+        let db = 10.0 * (e2 / s2).log10();
+        eprintln!("chunk {chunk}: {:?}, {db:.1} dB from 1500", t.elapsed());
+        assert!(e2 == 0.0 || db < -90.0, "chunk {chunk} changes the output");
+    }
+}
