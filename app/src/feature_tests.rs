@@ -182,6 +182,37 @@ mod wave {
     use super::*;
 
     #[test]
+    fn paste_goes_to_the_playhead_once_it_is_moved_off_the_selection() {
+        let orig = ramp(8_000, 1, 8_000);
+        let (mut st, _) = wave_state(orig.clone());
+        // Select and copy 0.25..0.5 s (the cursor goes to its start).
+        {
+            let d = st.doc_mut().unwrap();
+            d.sel = Some((0.25, 0.5));
+            d.cursor = 0.25;
+        }
+        st.edit_copy();
+        // The ruler moves the playhead to 0.75 s and keeps the selection.
+        st.doc_mut().unwrap().cursor = 0.75;
+        st.edit_paste();
+        let b = &doc(&st).buf;
+        assert_eq!(b.frames(), 10_000, "inserted, not pasted over the selection");
+        assert_eq!(b.channels[0][..6_000], orig.channels[0][..6_000]);
+        assert_eq!(b.channels[0][6_000..8_000], orig.channels[0][2_000..4_000]);
+        assert_eq!(doc(&st).sel, Some((0.75, 1.0)));
+        // With the playhead in the selection, paste still replaces it.
+        let (mut st, _) = wave_state(orig.clone());
+        {
+            let d = st.doc_mut().unwrap();
+            d.sel = Some((0.25, 0.5));
+            d.cursor = 0.25;
+        }
+        st.edit_copy();
+        st.edit_paste();
+        assert_eq!(doc(&st).buf.frames(), 8_000);
+    }
+
+    #[test]
     fn undo_and_redo_walk_through_cut_paste_delete_and_an_effect() {
         let orig = ramp(8_000, 2, 8_000);
         let (mut st, _) = wave_state(orig.clone());

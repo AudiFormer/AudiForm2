@@ -2747,6 +2747,15 @@ impl State {
             return;
         };
         let Some(d) = self.doc_mut() else { return };
+        // The playhead moved away from the selection (a click on the
+        // ruler keeps it): paste at the playhead, as a fresh insert,
+        // rather than over the selection somewhere else.
+        if let Some((a, b)) = d.sel {
+            let eps = 0.5 / d.buf.rate.max(1) as f64;
+            if d.cursor < a - eps || d.cursor > b + eps {
+                d.sel = None;
+            }
+        }
         let mut c = af2_dsp::resample::resample(&clip, d.buf.rate);
         if d.chans.some_off() {
             // Over the channels switched on, from the selection's start
