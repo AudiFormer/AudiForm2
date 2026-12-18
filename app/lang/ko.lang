@@ -2419,3 +2419,6 @@ Measuring… = 측정 중…
 Pick a clip to measure its file. = 클립을 선택하면 그 파일을 측정합니다.
 Short-term (last 3 s) and integrated loudness of what is playing. Click for the Loudness panel = 재생 중인 소리의 단기(최근 3초) 및 통합 라우드니스. 클릭하면 라우드니스 패널
 Show LUFS = LUFS 표시
+Lit while any track is soloed. Click to unsolo them all (or, with none soloed, solo every track) = 트랙이 하나라도 솔로일 때 켜집니다. 클릭하면 모든 솔로를 해제합니다(솔로가 없으면 모든 트랙을 솔로로)
+Remove effect = 이펙트 제거
+Show or hide the Master's automation lanes (right-click to add one). Drag the row's top edge to make it taller. = 마스터의 오토메이션 레인을 표시하거나 숨깁니다(오른쪽 클릭으로 추가). 행의 위쪽 가장자리를 끌어 높이를 늘립니다.

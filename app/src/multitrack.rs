@@ -231,6 +231,34 @@ pub fn height_for_share(share: f32, view_h: f32, n: usize) -> f32 {
 
 /// The razor at `t` on clip `id`: cuts it, and every other selected clip
 /// that `t` falls inside when `id` is one of the selection. One undo step.
+/// The razor's pointer: a craft-knife blade with its tip on the point,
+/// and the line it would cut down the clip under it.
+fn draw_razor(ui: &egui::Ui, st: &State, at: egui::Pos2, clip: Option<egui::Rect>) {
+    use egui::{pos2, Stroke};
+    let th = &st.theme;
+    let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("razor-pointer"));
+    let p = ui.ctx().layer_painter(layer);
+    if let Some(r) = clip {
+        p.line_segment(
+            [pos2(at.x, r.top()), pos2(at.x, r.bottom())],
+            Stroke::new(1.5_f32, crate::theme::ca(th.accent, 220)),
+        );
+    }
+    let (x, y) = (at.x, at.y);
+    let blade = vec![
+        pos2(x, y),
+        pos2(x + 4.5, y - 7.0),
+        pos2(x + 4.5, y - 17.0),
+        pos2(x - 4.5, y - 17.0),
+        pos2(x - 4.5, y - 7.0),
+    ];
+    let edge = Stroke::new(1.0_f32, egui::Color32::from_black_alpha(200));
+    p.add(egui::Shape::convex_polygon(blade, egui::Color32::from_gray(225), edge));
+    let grip = egui::Rect::from_min_max(pos2(x - 3.5, y - 27.0), pos2(x + 3.5, y - 17.0));
+    p.rect_filled(grip, 1.5, crate::theme::c(th.accent));
+    p.rect_stroke(grip, 1.5, edge);
+}
+
 fn razor_cut(st: &mut State, id: ClipId, t: f64) {
     let sel = crate::clip_ops::selected(st);
     let ids = if sel.len() > 1 && sel.contains(&id) { sel } else { vec![id] };
@@ -1085,9 +1113,17 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
         pos2(rect.left(), metro.bottom()),
         pos2(ruler.right(), metro.bottom() + video_h),
     );
-    // The Master row is pinned to the bottom of the editor.
+    // The Master row is pinned to the bottom of the editor; its top edge
+    // drags to make it taller (for its lanes).
+    let master_h = if st.session.master_height > 0.0 {
+        st.session
+            .master_height
+            .clamp(crate::track_views::MASTER_H, (rect.height() * 0.6).max(crate::track_views::MASTER_H))
+    } else {
+        crate::track_views::MASTER_H
+    };
     let master_band = Rect::from_min_max(
-        pos2(rect.left(), rect.bottom() - crate::track_views::MASTER_H),
+        pos2(rect.left(), rect.bottom() - master_h),
         pos2(ruler.right(), rect.bottom()),
     );
     let lanes = Rect::from_min_max(
@@ -1318,14 +1354,6 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
         let cr = clip_rect(b.top(), b.height(), time_to_x(&v, lanes, c.start), time_to_x(&v, lanes, c.end()));
         pp.y < cr.top() + 15.0
     };
-    // The tool a press at `pp` works as.
-    let tool_at = |st: &State, pp: egui::Pos2| -> Tool {
-        if st.tool == Tool::Razor && on_title(st, pp) {
-            Tool::Move
-        } else {
-            st.tool
-        }
-    };
 
     // A handle on the clip under a point (only on clips wide and tall
     // enough to show them).
@@ -1376,6 +1404,20 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
             }
         }
         None
+    };
+    // The tool a press at `pp` works as. The razor cuts only in a clip's
+    // body: on its title bar, an edge, or a fade, gain or stretch handle
+    // it picks, trims and drags as the Move tool does.
+    let tool_at = |st: &State, pp: egui::Pos2| -> Tool {
+        if st.tool != Tool::Razor {
+            return st.tool;
+        }
+        let on_edge = matches!(hit(st, pp), Some((_, _, true, _)) | Some((_, _, _, true)));
+        if on_title(st, pp) || on_edge || handle_at(st, pp).is_some() {
+            Tool::Move
+        } else {
+            Tool::Razor
+        }
     };
 
     // A hidden edge (a lower clip's end or start under a clip on top)
@@ -2184,7 +2226,7 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                 Handle::Gain => egui::CursorIcon::ResizeVertical,
                 Handle::Stretch(_) => egui::CursorIcon::ResizeHorizontal,
             },
-            (Tool::Razor, _) => egui::CursorIcon::Crosshair,
+            (Tool::Razor, _) => egui::CursorIcon::None,
             _ if on_edge.is_some() => egui::CursorIcon::ResizeHorizontal,
             _ if hidden_at(st, hp).is_some() => egui::CursorIcon::ResizeHorizontal,
             (Tool::Move, Some((_, _, true, _))) | (Tool::Move, Some((_, _, _, true))) => {
@@ -2196,6 +2238,19 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
         };
         if lanes.contains(hp) {
             ui.ctx().set_cursor_icon(icon);
+            if icon == egui::CursorIcon::None {
+                draw_razor(ui, st, hp, hit(st, hp).and_then(|(ti, id, _, _)| {
+                    let (_, ci) = st.session.find_clip(id)?;
+                    let c = &st.session.tracks[ti].clips[ci];
+                    let b = bands.row(row_of(st, ti), id);
+                    Some(clip_rect(
+                        b.top(),
+                        b.height(),
+                        time_to_x(&v, lanes, c.start),
+                        time_to_x(&v, lanes, c.end()),
+                    ))
+                }));
+            }
         }
     }
     // The clip-gain readout while it is dragged.
@@ -3390,6 +3445,25 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
             Stroke::new(1.0_f32, c(th.border)),
         );
         crate::track_views::master_header(ui, st, master_row.shrink2(vec2(8.0, 4.0)));
+        // The Master's shown lane, over its row as a track's is.
+        let span = Rect::from_min_max(lanes.min, pos2(lanes.right(), master_band.bottom()));
+        crate::mixing::master_lane_overlay(ui, st, mlane, &v, span);
+        // Its top edge: drag up for a taller row, double-click for the
+        // standard height.
+        let edge = Rect::from_center_size(
+            pos2(master_band.center().x, master_band.top()),
+            vec2(master_band.width(), 6.0),
+        );
+        let er = ui.interact(edge, ui.id().with("master-row-edge"), Sense::click_and_drag());
+        if er.hovered() || er.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+        }
+        if er.dragged() {
+            st.session.master_height = (master_h - er.drag_delta().y).max(crate::track_views::MASTER_H);
+        }
+        if er.double_clicked() {
+            st.session.master_height = 0.0;
+        }
     }
     // Selection, markers, playhead.
     if let Some((a, b)) = st.session_sel {

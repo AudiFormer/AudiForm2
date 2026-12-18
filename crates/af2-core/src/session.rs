@@ -828,6 +828,12 @@ pub struct Session {
     /// The master's automation lanes (its volume lane plays).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub master_lanes: Vec<crate::automation::Lane>,
+    /// The Master's lanes shown over its row.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub master_show_lanes: bool,
+    /// The Master row's height in points (0: the standard height).
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub master_height: f32,
     /// Some(layout) makes this a 3D Space session.
     #[serde(default)]
     pub space: Option<crate::space::SpaceLayout>,
@@ -923,6 +929,8 @@ impl Session {
             master_chain: Vec::new(),
             master_rack: Default::default(),
             master_lanes: Vec::new(),
+            master_show_lanes: false,
+            master_height: 0.0,
             space: None,
             monitor: Default::default(),
             tempo: Default::default(),

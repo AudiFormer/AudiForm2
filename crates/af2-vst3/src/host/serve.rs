@@ -546,6 +546,11 @@ fn main_loop(out: Out, rx: mpsc::Receiver<ToMain>, audio_tx: mpsc::Sender<(u32, 
                 let m = match e {
                     Edit::Param(pid, v) => {
                         l.plugin.edited(pid, v);
+                        if let AnyPlugin::V3(p) = &l.plugin {
+                            if let (Some(w), Some(t)) = (&p.window, p.readout(pid, v)) {
+                                w.set_readout(&t);
+                            }
+                        }
                         Message::ParamEdited { id: pid, value: v }
                     }
                     Edit::Begin(pid) => Message::BeginEdit { id: pid },
@@ -571,6 +576,9 @@ fn main_loop(out: Out, rx: mpsc::Receiver<ToMain>, audio_tx: mpsc::Sender<(u32, 
             if l.hidden.is_some_and(|t| t.elapsed() > KEEP_HIDDEN) {
                 l.hidden = None;
                 *l.plugin.window_mut() = None;
+            }
+            if let Some(w) = l.plugin.window() {
+                w.tick();
             }
             l.plugin.idle();
         }

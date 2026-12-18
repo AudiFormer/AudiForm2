@@ -2419,3 +2419,6 @@ Measuring… = Измерение…
 Pick a clip to measure its file. = Выберите клип, чтобы измерить его файл.
 Short-term (last 3 s) and integrated loudness of what is playing. Click for the Loudness panel = Краткосрочная (последние 3 с) и интегральная громкость воспроизводимого. Щелкните для панели громкости
 Show LUFS = Показывать LUFS
+Lit while any track is soloed. Click to unsolo them all (or, with none soloed, solo every track) = Горит, пока какая-либо дорожка в соло. Щелчок снимает все соло (а если их нет — включает соло всех дорожек)
+Remove effect = Удалить эффект
+Show or hide the Master's automation lanes (right-click to add one). Drag the row's top edge to make it taller. = Показать или скрыть дорожки автоматизации мастера (правый щелчок — добавить). Потяните верхний край строки, чтобы сделать её выше.

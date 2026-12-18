@@ -1481,21 +1481,25 @@ mod multi {
     }
 
     #[test]
-    fn master_solo_solos_every_track_then_none() {
+    fn master_solo_lights_for_any_solo_and_clears_them_then_solos_all() {
         let mut st = empty_session();
         st.add_track_kind(TrackKind::Audio);
         st.add_track_kind(TrackKind::Audio);
         st.add_track_kind(TrackKind::Bus);
+        assert!(!st.any_soloed());
+        // One track soloed: the master's S is lit, and a click clears it.
         st.session.tracks[0].solo = true;
-        assert!(!st.all_soloed());
-        st.click_master_solo();
-        assert!(st.session.tracks.iter().all(|t| t.solo));
-        assert!(st.all_soloed());
+        assert!(st.any_soloed());
         st.click_master_solo();
         assert!(st.session.tracks.iter().all(|t| !t.solo));
+        // None soloed: a click solos every track.
+        st.click_master_solo();
+        assert!(st.all_soloed());
         // One undo step each.
         st.undo();
-        assert!(st.all_soloed());
+        assert!(!st.any_soloed());
+        st.undo();
+        assert_eq!(solos(&st), vec![true, false, false]);
     }
 
     #[test]

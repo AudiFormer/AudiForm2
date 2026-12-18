@@ -628,10 +628,16 @@ impl Cmd {
                 shift: true,
                 ..c(K::S)
             }],
-            Cmd::RepeatEffect => vec![Binding {
-                shift: true,
-                ..p(K::R)
-            }],
+            Cmd::RepeatEffect => vec![
+                Binding {
+                    shift: true,
+                    ..p(K::R)
+                },
+                Binding {
+                    shift: true,
+                    ..c(K::R)
+                },
+            ],
             Cmd::RepeatEffectAdjust => vec![c(K::R)],
             Cmd::SaveSelectionAs => vec![Binding {
                 alt: true,
@@ -792,7 +798,7 @@ impl Cmd {
             Cmd::AddMarker => vec![p(K::M)],
             Cmd::KeyboardShortcuts => vec![a(K::K)],
             Cmd::Preferences => vec![c(K::Comma), p(K::F4)],
-            Cmd::RepeatEffect => vec![s(K::R), p(K::F3)],
+            Cmd::RepeatEffect => vec![s(K::R), cs(K::R), p(K::F3)],
             Cmd::RepeatEffectAdjust => vec![c(K::R), p(K::F2)],
             Cmd::SelStartLeft => vec![s(K::H)],
             Cmd::SelStartRight => vec![s(K::J)],

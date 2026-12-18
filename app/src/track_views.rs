@@ -1601,7 +1601,7 @@ pub fn header(ui: &mut egui::Ui, st: &mut State, ti: usize, rect: Rect) {
                 structural |= key_rows(ui, st, ti, &th);
             }
             HeaderView::Effects => {
-                rack_rows(ui, st, ti, h, &th);
+                rack_rows(ui, st, ti as u16, h, &th);
             }
         }
     });
@@ -2509,12 +2509,17 @@ fn key_rows(ui: &mut egui::Ui, st: &mut State, ti: usize, th: &Theme) -> bool {
 /// to bypass, double-click a name to open it, drag a name onto another
 /// track's header or into the Effects rack to copy the effect there
 /// (Alt-drag within this list: a copy here).
-fn rack_rows(ui: &mut egui::Ui, st: &mut State, ti: usize, h: f32, th: &Theme) {
-    let target = ti as u16;
-    let me = st.session.tracks[ti].id;
+fn rack_rows(ui: &mut egui::Ui, st: &mut State, target: u16, h: f32, th: &Theme) {
+    // Tracks key their ids by track id (stable while rows move), the
+    // master by its target number.
+    let me = if target == af2_engine::MASTER {
+        u64::MAX
+    } else {
+        st.session.tracks[target as usize].id as u64
+    };
     let before = crate::state::Before::take(ui, st);
     let area = ui.available_rect_before_wrap();
-    let list = st.session.tracks[ti].chain.clone();
+    let list = st.chain_mut(target).map(|c| c.clone()).unwrap_or_default();
     let filled: Vec<(usize, usize)> = crate::rack::rows(&list)
         .iter()
         .enumerate()
@@ -2533,6 +2538,7 @@ fn rack_rows(ui: &mut egui::Ui, st: &mut State, ti: usize, h: f32, th: &Theme) {
     let room = if n > fit { fit - 1 } else { fit };
     let mut toggle = None;
     let mut open = None;
+    let mut removed = None;
     let mut add = None;
     ui.spacing_mut().item_spacing.y = 0.0;
     let w = ui.available_width();
@@ -2628,6 +2634,11 @@ fn rack_rows(ui: &mut egui::Ui, st: &mut State, ti: usize, h: f32, th: &Theme) {
                 );
             }
         }
+        // The Effects rack's own right-click menu: power, presets, ARA,
+        // Fast Capture, remove and the rest.
+        r.context_menu(|ui| {
+            crate::rack::slot_actions(ui, st, target, i, &mut toggle, &mut open, &mut removed);
+        });
         if r.double_clicked() {
             open = Some(i);
         }
@@ -2715,28 +2726,43 @@ fn rack_rows(ui: &mut egui::Ui, st: &mut State, ti: usize, h: f32, th: &Theme) {
         }
     }
     if let Some(i) = toggle {
-        let s = &mut st.session.tracks[ti].chain[i];
+        let s = &mut crate::rack::chain_of(st, target).expect("rack target")[i];
         s.bypass = !s.bypass;
         st.live_slot(target, i);
         st.commit_live("Bypass", before.get(st));
+    }
+    if let Some(i) = removed {
+        let b = st.session.clone();
+        let gone = crate::rack::chain_of(st, target).is_some_and(|c| {
+            if i < c.len() {
+                c.remove(i);
+                true
+            } else {
+                false
+            }
+        });
+        if gone {
+            crate::rack::remap_windows(st, target, i, None);
+            st.commit_session("Remove effect", b);
+        }
     }
     if let Some(i) = open {
         crate::rack::open_window(st, target, i);
     }
     if let Some(id) = add {
-        st.session.tracks[ti].chain.push(crate::rack::new_slot(&id));
-        let at = st.session.tracks[ti].chain.len() - 1;
+        crate::rack::chain_of(st, target).expect("rack target").push(crate::rack::new_slot(&id));
+        let at = crate::rack::chain_of(st, target).expect("rack target").len() - 1;
         crate::rack::open_window(st, target, at);
         st.commit_session("Add effect", before.get(st));
     }
     if let Some(p) = copied {
         // A plug-in's settings as they are now, not as last saved.
         if let Some(slot) = crate::rack::slot_copy(st, p) {
-            if st.session.tracks[ti].chain.len() >= af2_core::session::CHAIN_SLOTS {
+            if crate::rack::chain_of(st, target).expect("rack target").len() >= af2_core::session::CHAIN_SLOTS {
                 st.toast(tr("That track's rack is full"));
             } else {
                 let b = st.session.clone();
-                st.session.tracks[ti].chain.push(slot);
+                crate::rack::chain_of(st, target).expect("rack target").push(slot);
                 st.commit_session("Copy effect", b);
             }
         }
@@ -2769,8 +2795,37 @@ pub fn master_header(ui: &mut egui::Ui, st: &mut State, rect: Rect) {
                     st.rack_tab = crate::rack::RackTab::Master;
                     st.want_effects = true;
                 }
+                // The Master's automation lanes, over its row.
+                let on = st.shown_master_lane().is_some();
+                let r = ui
+                    .add(
+                        egui::Button::new(RichText::new(tr("Lanes")).size(10.5))
+                            .selected(on)
+                            .min_size(vec2(36.0, 17.0)),
+                    )
+                    .on_hover_text(tr("Show or hide the Master's automation lanes (right-click to add one). Drag the row's top edge to make it taller."));
+                if r.clicked() {
+                    st.toggle_master_lanes();
+                }
+                r.context_menu(|ui| {
+                    for (label, target) in [
+                        (tr("Volume"), af2_core::automation::LaneTarget::Volume),
+                        (tr("Pan"), af2_core::automation::LaneTarget::Pan),
+                    ] {
+                        if ui.button(label).clicked() {
+                            st.add_master_lane(target);
+                            ui.close_menu();
+                        }
+                    }
+                });
             });
         });
+        // The FX view shows the master's rack as the tracks show theirs.
+        if st.prefs.header_view == HeaderView::Effects {
+            let h = ui.available_height();
+            rack_rows(ui, st, af2_engine::MASTER, h, &th);
+            return;
+        }
         ui.horizontal(|ui| {
             ui.label(RichText::new(tr("Vol")).size(9.5).color(c(th.text_dim)));
             changed |= dial(
@@ -2831,10 +2886,10 @@ pub fn master_header(ui: &mut egui::Ui, st: &mut State, rect: Rect) {
             }
             if letter(
                 ui,
-                st.all_soloed(),
+                st.any_soloed(),
                 "S",
                 th.solo_key(),
-                mark("Solo every track, or unsolo them all"),
+                mark("Lit while any track is soloed. Click to unsolo them all (or, with none soloed, solo every track)"),
                 &th,
             ) {
                 solo_all = true;

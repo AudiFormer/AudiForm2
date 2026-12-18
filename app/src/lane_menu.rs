@@ -185,15 +185,31 @@ fn fade_menu(ui: &mut egui::Ui, st: &mut State, clip: ClipId, fade_in: bool) {
     let crate::overlap::FadeLook { skew, bell } =
         crate::overlap::FadeLook::of(&st.session.tracks[ti].clips[ci], fade_in);
     // A shape (and, with Link crossfades on, the partner's mirrored
-    // shape), as one undoable step.
+    // shape), as one undoable step. With several clips selected, every
+    // selected clip that has this fade takes the shape too.
     let linked = st.prefs.link_crossfades;
+    let sel = crate::clip_ops::selected(st);
+    let clips: Vec<ClipId> = if sel.len() > 1 && sel.contains(&clip) {
+        sel
+    } else {
+        vec![clip]
+    };
     let shape = |st: &mut State, look: crate::overlap::FadeLook| {
         edit(st, "Fade", |s| {
-            let Some((ti, _)) = s.find_clip(clip) else {
-                return false;
-            };
-            crate::overlap::link_fade(&mut s.tracks[ti].clips, clip, fade_in, look, linked);
-            true
+            let mut any = false;
+            for &id in &clips {
+                let Some((ti, ci)) = s.find_clip(id) else {
+                    continue;
+                };
+                let c = &s.tracks[ti].clips[ci];
+                let has = if fade_in { c.fade_in > 0.0 } else { c.fade_out > 0.0 };
+                if !has && id != clip {
+                    continue;
+                }
+                crate::overlap::link_fade(&mut s.tracks[ti].clips, id, fade_in, look, linked);
+                any = true;
+            }
+            any
         })
     };
     let remove = |st: &mut State| {
@@ -621,9 +637,14 @@ fn track_items(ui: &mut egui::Ui, st: &mut State, ti: usize, below: bool) {
         ),
     ];
     for (label, on, field, tip) in toggles {
-        if (label == "Invert Polarity" || label == "Pre-render") && t.kind == TrackKind::Bus {
+        if label == "Invert Polarity" && t.kind == TrackKind::Bus {
             continue;
         }
+        let tip = if label == "Pre-render" && t.kind == TrackKind::Bus {
+            "Render the bus with every track feeding it, ahead in the background; playback uses the render so the bus's and its tracks' plug-ins rest. The bus's fader, pan, sends and output stay live. Plays live while another track is soloed."
+        } else {
+            tip
+        };
         if label == "Gather Routed Tracks" && t.kind != TrackKind::Bus {
             continue;
         }

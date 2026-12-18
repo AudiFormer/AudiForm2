@@ -157,6 +157,10 @@ mod win {
         /// The plug-in's window that had the keyboard when ours was last
         /// switched away from (a value box being typed in), given it back.
         last_focus: Cell<HWND>,
+        /// The control last turned and its value ("Input: +3.0 dB"),
+        /// shown in the strip until a moment after it stops moving.
+        readout: std::cell::RefCell<String>,
+        readout_at: Cell<Option<std::time::Instant>>,
     }
 
     /// The plug-in's frame: it asks here to be resized.
@@ -446,6 +450,26 @@ mod win {
             right: strip.right - m * 2,
             ..strip
         };
+        // The control being turned, in the middle of the strip.
+        let shown = st.readout.borrow();
+        if !shown.is_empty() {
+            SetTextColor(dc, 0x00ff_ffff);
+            let mut mid = RECT {
+                left: strip.left + st.strip * 4,
+                right: strip.right - st.strip * 4,
+                ..strip
+            };
+            let mut t = wide(&shown);
+            DrawTextW(
+                dc,
+                t.as_mut_ptr(),
+                -1,
+                &mut mid,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+            SetTextColor(dc, 0x00a0_a0a0);
+        }
+        drop(shown);
         let mut brand = wide("AudiForm 2");
         DrawTextW(
             dc,
@@ -605,6 +629,8 @@ mod win {
                 edits,
                 following: Cell::new(false),
                 last_focus: Cell::new(std::ptr::null_mut()),
+                readout: Default::default(),
+                readout_at: Cell::new(None),
             }));
             SetWindowLongPtrW(top, GWLP_USERDATA, state as isize);
             let frame = ComWrapper::new(Frame {
@@ -726,6 +752,8 @@ mod win {
                     edits,
                     following: Cell::new(false),
                     last_focus: Cell::new(std::ptr::null_mut()),
+                    readout: Default::default(),
+                    readout_at: Cell::new(None),
                 }));
                 SetWindowLongPtrW(top, GWLP_USERDATA, state as isize);
                 let opened = attach(child);
@@ -800,6 +828,40 @@ mod win {
         /// Whether the window is showing (not hidden or minimised).
         pub fn visible(&self) -> bool {
             unsafe { IsWindowVisible(self.top) != 0 && IsIconic(self.top) == 0 }
+        }
+
+        /// Shows the control being turned and its value in the strip.
+        pub fn set_readout(&self, text: &str) {
+            unsafe {
+                let st = &*self.state;
+                *st.readout.borrow_mut() = text.to_string();
+                st.readout_at.set(Some(std::time::Instant::now()));
+                self.redraw_strip();
+            }
+        }
+
+        /// Clears the readout once the control has been still a while.
+        pub fn tick(&self) {
+            unsafe {
+                let st = &*self.state;
+                if st
+                    .readout_at
+                    .get()
+                    .is_some_and(|t| t.elapsed() > std::time::Duration::from_millis(1500))
+                {
+                    st.readout_at.set(None);
+                    st.readout.borrow_mut().clear();
+                    self.redraw_strip();
+                }
+            }
+        }
+
+        unsafe fn redraw_strip(&self) {
+            let st = &*self.state;
+            let mut rc: RECT = std::mem::zeroed();
+            GetClientRect(self.top, &mut rc);
+            rc.top = rc.bottom - st.strip;
+            InvalidateRect(self.top, &rc, 0);
         }
 
         pub fn set_bypassed(&self, b: bool) {

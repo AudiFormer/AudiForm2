@@ -2419,3 +2419,6 @@ Measuring… = 測定中…
 Pick a clip to measure its file. = クリップを選ぶとそのファイルを測定します。
 Short-term (last 3 s) and integrated loudness of what is playing. Click for the Loudness panel = 再生中の音のショートターム(直近3秒)とインテグレーテッドのラウドネス。クリックでラウドネスパネル
 Show LUFS = LUFSを表示
+Lit while any track is soloed. Click to unsolo them all (or, with none soloed, solo every track) = いずれかのトラックがソロのとき点灯します。クリックで全ソロを解除(ソロがなければ全トラックをソロ)
+Remove effect = エフェクトを削除
+Show or hide the Master's automation lanes (right-click to add one). Drag the row's top edge to make it taller. = マスターのオートメーションレーンを表示/非表示(右クリックで追加)。行の上端をドラッグすると高くなります。

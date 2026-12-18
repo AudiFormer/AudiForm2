@@ -55,6 +55,10 @@ pub enum SelLane {
     Clip(af2_core::ClipId, usize),
 }
 
+/// The id the Master's lanes go by where a track's would (shown lane,
+/// picked points): never a real track's.
+pub const MASTER_LANES: TrackId = u64::MAX;
+
 /// The picked points of one lane (indexes into its points, in order).
 /// A click on a point picks it; Shift+click picks every point from the
 /// last one clicked to this one; Ctrl+click adds or takes away one. A
@@ -242,13 +246,21 @@ pub fn delete_picked_points(st: &mut State) -> bool {
     let before = st.session.clone();
     let label = match lane {
         SelLane::Track(tid, k) => {
-            let Some(ti) = st.session.track_index(tid) else {
-                return false;
+            let l = if tid == MASTER_LANES {
+                if st.shown_master_lane() != Some(k) {
+                    return false;
+                }
+                st.session.master_lanes.get_mut(k)
+            } else {
+                let Some(ti) = st.session.track_index(tid) else {
+                    return false;
+                };
+                if st.shown_lane(ti) != Some(k) {
+                    return false;
+                }
+                st.session.tracks[ti].lanes.get_mut(k)
             };
-            if st.shown_lane(ti) != Some(k) {
-                return false;
-            }
-            let Some(l) = st.session.tracks[ti].lanes.get_mut(k) else {
+            let Some(l) = l else {
                 return false;
             };
             if l.points.len() != n {
@@ -341,19 +353,24 @@ impl State {
         self.live_all_tracks();
     }
 
-    /// The Master row's S: solos every track, or, when every track is
-    /// already soloed, unsolos them all.
+    /// The Master row's S: unsolos every track when any is soloed (its
+    /// light is on), else solos them all.
     pub fn click_master_solo(&mut self) {
         if self.session.tracks.is_empty() {
             return;
         }
-        let on = !self.all_soloed();
+        let on = !self.any_soloed();
         let before = self.session.clone();
         for t in &mut self.session.tracks {
             t.solo = on;
         }
         self.commit_live("Solo", before);
         self.live_all_tracks();
+    }
+
+    /// At least one track is soloed.
+    pub fn any_soloed(&self) -> bool {
+        self.session.tracks.iter().any(|t| t.solo)
     }
 
     /// Every track is soloed (and there is at least one).
@@ -569,6 +586,53 @@ impl State {
         }
         let k = self.mixing.shown.get(&t.id).copied().unwrap_or(0);
         Some(k.min(t.lanes.len() - 1))
+    }
+
+    /// The lane the Master row shows, if any.
+    pub fn shown_master_lane(&self) -> Option<usize> {
+        let s = &self.session;
+        if !s.master_show_lanes || s.master_lanes.is_empty() {
+            return None;
+        }
+        let k = self.mixing.shown.get(&MASTER_LANES).copied().unwrap_or(0);
+        Some(k.min(s.master_lanes.len() - 1))
+    }
+
+    /// Shows or hides the Master's lanes (a volume lane first when it has
+    /// none). Showing them makes a standard-height Master row taller.
+    pub fn toggle_master_lanes(&mut self) {
+        let before = self.session.clone();
+        let s = &mut self.session;
+        if s.master_lanes.is_empty() {
+            s.master_lanes.push(Lane::new(LaneTarget::Volume));
+            s.master_show_lanes = true;
+        } else {
+            s.master_show_lanes = !s.master_show_lanes;
+        }
+        if s.master_show_lanes && s.master_height <= 0.0 {
+            s.master_height = 150.0;
+        }
+        let on = s.master_show_lanes;
+        self.commit_session(if on { "Show Lanes" } else { "Hide Lanes" }, before);
+    }
+
+    /// Adds (or shows) a lane for `target` on the Master.
+    pub fn add_master_lane(&mut self, target: LaneTarget) {
+        let before = self.session.clone();
+        let s = &mut self.session;
+        let k = match s.master_lanes.iter().position(|l| l.target == target) {
+            Some(k) => k,
+            None => {
+                s.master_lanes.push(Lane::new(target));
+                s.master_lanes.len() - 1
+            }
+        };
+        s.master_show_lanes = true;
+        if s.master_height <= 0.0 {
+            s.master_height = 150.0;
+        }
+        self.mixing.shown.insert(MASTER_LANES, k);
+        self.commit_session("Add Automation Lane", before);
     }
 
     /// Adds (or shows) a lane for `target` on track `ti`.
@@ -1014,12 +1078,40 @@ pub fn lane_overlay(
     v: &View,
     lanes: Rect,
 ) {
-    let Some(k) = st.shown_lane(ti) else {
+    lane_overlay_on(ui, st, Some(ti), row, v, lanes);
+}
+
+/// The Master's shown lane over the Master row, edited as a track's is.
+pub fn master_lane_overlay(ui: &mut egui::Ui, st: &mut State, row: Rect, v: &View, lanes: Rect) {
+    lane_overlay_on(ui, st, None, row, v, lanes);
+}
+
+/// The lanes of track `host` (None: the Master's).
+fn host_lanes(st: &mut State, host: Option<usize>) -> &mut Vec<Lane> {
+    match host {
+        Some(ti) => &mut st.session.tracks[ti].lanes,
+        None => &mut st.session.master_lanes,
+    }
+}
+
+fn lane_overlay_on(
+    ui: &mut egui::Ui,
+    st: &mut State,
+    host: Option<usize>,
+    row: Rect,
+    v: &View,
+    lanes: Rect,
+) {
+    let shown = match host {
+        Some(ti) => st.shown_lane(ti),
+        None => st.shown_master_lane(),
+    };
+    let Some(k) = shown else {
         return;
     };
     let th = st.theme.clone();
     // What the lane needs of its track (never the clips themselves).
-    let (lane, slots, shown_value, (lo, hi), tid, auto_label, spans) = {
+    let (lane, slots, shown_value, (lo, hi), tid, auto_label, spans) = if let Some(ti) = host {
         let t = &st.session.tracks[ti];
         let tempo = &st.session.tempo;
         let spans: Vec<(f32, f32)> = t
@@ -1044,6 +1136,35 @@ pub fn lane_overlay(
             t.id,
             t.automation.label(),
             spans,
+        )
+    } else {
+        let s = &st.session;
+        let lane = s.master_lanes[k].clone();
+        let shown = match &lane.target {
+            LaneTarget::Volume => s.master_db as f64,
+            LaneTarget::Pan => s.master_pan as f64,
+            LaneTarget::Effect { slot, param, .. } => s
+                .master_chain
+                .iter()
+                .find(|x| x.ext_id.as_deref() == Some(slot.as_str()))
+                .map_or(0.0, |x| {
+                    if is_plugin(&x.effect) {
+                        plugin_value(x, *param as u32)
+                    } else {
+                        x.values.get(*param).map_or(0.0, |v| *v as f64)
+                    }
+                }),
+            _ => 0.0,
+        };
+        let range = lane_range_in(&s.master_chain, &lane.target);
+        (
+            lane,
+            s.master_chain.clone(),
+            shown,
+            range,
+            MASTER_LANES,
+            af2_core::automation::AutomationMode::Read.label(),
+            Vec::new(),
         )
     };
     let area = row.shrink2(vec2(0.0, 6.0));
@@ -1095,7 +1216,7 @@ pub fn lane_overlay(
         draw_point(&painter, point_at(p), p.curve, col);
     }
     // What is being written now.
-    let owner = Owner::Track(tid);
+    let owner = if host.is_some() { Owner::Track(tid) } else { Owner::Master };
     for (o, tg, draft) in st.mixing.writer.drafts() {
         if o == owner && *tg == lane.target && draft.len() >= 2 {
             let line = draft
@@ -1109,7 +1230,7 @@ pub fn lane_overlay(
     // click on the name goes to the track's next lane, the cross hides
     // the lanes.
     let chip = {
-        let n_lanes = st.session.tracks[ti].lanes.len();
+        let n_lanes = host_lanes(st, host).len();
         let name = format!("{} ({})", lane_label_in(&slots, &lane.target), auto_label);
         let g = ui.painter().layout_no_wrap(name, egui::FontId::proportional(10.5), col);
         let h = 16.0;
@@ -1143,7 +1264,10 @@ pub fn lane_overlay(
             st.mixing.shown.insert(tid, (k + 1) % n_lanes);
         }
         if xr.clicked() {
-            st.toggle_lanes(ti);
+            match host {
+                Some(ti) => st.toggle_lanes(ti),
+                None => st.toggle_master_lanes(),
+            }
             return;
         }
         chip
@@ -1246,7 +1370,7 @@ pub fn lane_overlay(
                         value: on_line(pos).unwrap_or_else(|| val_of(pos.y)),
                         curve: Curve::Linear,
                     };
-                    let lane = &mut st.session.tracks[ti].lanes[k];
+                    let lane = &mut host_lanes(st, host)[k];
                     lane.points.push(p);
                     lane.sort();
                     let i = lane
@@ -1272,7 +1396,9 @@ pub fn lane_overlay(
                     })
                 }
             };
-            st.selected_track = Some(tid);
+            if host.is_some() {
+                st.selected_track = Some(tid);
+            }
             if let Some(g) = g {
                 ui.data_mut(|d| {
                     d.insert_temp(before_key, before);
@@ -1310,7 +1436,7 @@ pub fn lane_overlay(
             let p = moved[g.cur];
             readout = Some((point_at(&p), p.value));
             let n = moved.len();
-            st.session.tracks[ti].lanes[k].points = moved;
+            host_lanes(st, host)[k].points = moved;
             let sel = g.sel.iter().map(|&i| map[i]).collect();
             let anchor = g.anchor.and_then(|a| map.get(a).copied());
             st.mixing.points.set(me, sel, anchor, n, now_t);
@@ -1322,11 +1448,15 @@ pub fn lane_overlay(
         ui.data_mut(|d| d.remove::<PointGrab>(grab_key));
         let before: Option<Session> = ui.data_mut(|d| d.remove_temp(before_key));
         if g.narrow && !g.moved {
-            let n = st.session.tracks[ti].lanes[k].points.len();
+            let n = host_lanes(st, host)[k].points.len();
             st.mixing.points.set(me, vec![g.i], Some(g.i), n, now_t);
         }
         if let Some(b) = before {
-            let changed = b.tracks.get(ti).map(|t| &t.lanes) != Some(&st.session.tracks[ti].lanes);
+            let was = match host {
+                Some(ti) => b.tracks.get(ti).map(|t| t.lanes.clone()),
+                None => Some(b.master_lanes.clone()),
+            };
+            let changed = was.as_ref() != Some(&*host_lanes(st, host));
             if g.added {
                 st.commit_session("Add Automation Point", b);
             } else if g.moved && changed {
@@ -1342,13 +1472,13 @@ pub fn lane_overlay(
         }
         grab = None;
     }
-    let now = st.session.tracks[ti].lanes[k].points.clone();
+    let now = host_lanes(st, host)[k].points.clone();
     let near_now = |pos: egui::Pos2| nearest_point(&now, point_at, pos);
     let mut removed = false;
     if grab.is_none() && resp.secondary_clicked() {
         if let Some(i) = resp.interact_pointer_pos().and_then(near_now) {
             let before = st.session.clone();
-            st.session.tracks[ti].lanes[k].points.remove(i);
+            host_lanes(st, host)[k].points.remove(i);
             st.commit_session("Remove Automation Point", before);
             removed = true;
         }
@@ -1359,7 +1489,7 @@ pub fn lane_overlay(
     if !removed && resp.double_clicked() && !just_added(ui, id) {
         if let Some(i) = resp.interact_pointer_pos().and_then(near_now) {
             let before = st.session.clone();
-            let p = &mut st.session.tracks[ti].lanes[k].points[i];
+            let p = &mut host_lanes(st, host)[k].points[i];
             p.curve = match p.curve {
                 Curve::Linear => Curve::Hold,
                 _ => Curve::Linear,

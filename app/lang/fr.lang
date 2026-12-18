@@ -2419,3 +2419,6 @@ Measuring… = Mesure…
 Pick a clip to measure its file. = Choisissez un clip pour mesurer son fichier.
 Short-term (last 3 s) and integrated loudness of what is playing. Click for the Loudness panel = Sonie court terme (3 dernières s) et intégrée de la lecture. Cliquez pour le panneau Sonie
 Show LUFS = Afficher les LUFS
+Lit while any track is soloed. Click to unsolo them all (or, with none soloed, solo every track) = Allumé tant qu'une piste est en solo. Cliquez pour retirer tous les solos (ou, s'il n'y en a aucun, mettre toutes les pistes en solo)
+Remove effect = Retirer l'effet
+Show or hide the Master's automation lanes (right-click to add one). Drag the row's top edge to make it taller. = Affiche ou masque les couloirs d'automation du Master (clic droit pour en ajouter). Faites glisser le bord supérieur de la rangée pour l'agrandir.

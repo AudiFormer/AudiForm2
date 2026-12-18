@@ -1452,6 +1452,33 @@ fn the_razor_cuts_below_the_title_bar_and_moves_by_it() {
     }
 }
 
+/// On a clip's edge the Razor trims as the Move tool does: a drag in
+/// from the right edge shortens the clip and nothing is cut.
+#[test]
+fn the_razor_trims_by_a_clip_edge_and_does_not_cut() {
+    let (mut st, id) = lane_state(false);
+    st.tool = crate::state::Tool::Razor;
+    st.selected_clip = None;
+    let mut w = ready(&mut st);
+    let (left, width, top) = w.lanes(&st);
+    // The clip runs 2..6 s of a 10 s view: its right edge, then 1 s in.
+    let at = pos2(left + width * 0.6 - 2.0, top + 60.0);
+    let to = pos2(left + width * 0.5, top + 60.0);
+    w.frame(&mut st, vec![Event::PointerMoved(at)]);
+    w.frame(&mut st, vec![press(at, true)]);
+    for k in 1..=6 {
+        w.frame(&mut st, vec![Event::PointerMoved(at + (to - at) * (k as f32 / 6.0))]);
+    }
+    w.frame(&mut st, vec![press(to, false)]);
+    for _ in 0..3 {
+        w.frame(&mut st, vec![]);
+    }
+    assert_eq!(st.session.tracks[0].clips.len(), 1, "not cut");
+    let c = &st.session.tracks[0].clips[0];
+    assert_eq!(c.id, id);
+    assert!((c.end() - 5.0).abs() < 0.1, "trimmed to about 5 s: {}", c.end());
+}
+
 /// A click away from a time selection clears it, on a clip too, and a
 /// click that moved a pixel leaves no sliver behind.
 #[test]

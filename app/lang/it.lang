@@ -2419,3 +2419,6 @@ Measuring… = Misurazione…
 Pick a clip to measure its file. = Scegli una clip per misurarne il file.
 Short-term (last 3 s) and integrated loudness of what is playing. Click for the Loudness panel = Loudness a breve termine (ultimi 3 s) e integrata di ciò che suona. Clic per il pannello Loudness
 Show LUFS = Mostra LUFS
+Lit while any track is soloed. Click to unsolo them all (or, with none soloed, solo every track) = Acceso finché una traccia è in solo. Fai clic per togliere tutti i solo (o, se nessuna è in solo, mettere in solo ogni traccia)
+Remove effect = Rimuovi effetto
+Show or hide the Master's automation lanes (right-click to add one). Drag the row's top edge to make it taller. = Mostra o nascondi le corsie di automazione del Master (clic destro per aggiungerne una). Trascina il bordo superiore della riga per renderla più alta.

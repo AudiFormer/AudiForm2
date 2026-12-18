@@ -545,6 +545,38 @@ impl Plugin {
     }
 
     /// Takes what the plug-in did since last time.
+    /// A control's name and its value as the plug-in writes it ("Input:
+    /// +3.0 dB"), for the readout in the window's strip.
+    pub fn readout(&self, id: u32, v: f64) -> Option<String> {
+        use vst3::Steinberg::Vst::{IEditControllerTrait, ParameterInfo, String128};
+        let c = self.controller.as_ref()?;
+        unsafe {
+            let mut title = None;
+            let mut units = String::new();
+            for i in 0..c.getParameterCount().max(0) {
+                let mut p: ParameterInfo = std::mem::zeroed();
+                if c.getParameterInfo(i, &mut p) == kResultOk && p.id == id {
+                    title = Some(wstr(&p.title));
+                    units = wstr(&p.units);
+                    break;
+                }
+            }
+            let title = title?;
+            let mut s: String128 = std::mem::zeroed();
+            let text = if c.getParamStringByValue(id, v, &mut s) == kResultOk {
+                wstr(&s)
+            } else {
+                format!("{:.0} %", v * 100.0)
+            };
+            let text = text.trim().to_string();
+            Some(if units.is_empty() || text.contains(units.trim()) {
+                format!("{title}: {text}")
+            } else {
+                format!("{title}: {text} {}", units.trim())
+            })
+        }
+    }
+
     pub fn take_edits(&self) -> Vec<Edit> {
         self.edits
             .lock()

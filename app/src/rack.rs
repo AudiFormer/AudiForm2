@@ -233,7 +233,7 @@ pub fn delete_picked(st: &mut State) -> bool {
 
 /// Window indexes follow a slot that moved from `from` to `to`, and close
 /// for a slot that went (`to` None).
-fn remap_windows(st: &mut State, target: u16, from: usize, to: Option<usize>) {
+pub(crate) fn remap_windows(st: &mut State, target: u16, from: usize, to: Option<usize>) {
     st.fx_windows.retain_mut(|(t, s)| {
         if *t != target {
             return true;
@@ -531,7 +531,7 @@ fn place(list: &mut Vec<EffectSlot>, placed: Option<(usize, usize)>) -> Vec<usiz
 /// A filled slot's menu items (its right-click menu and the end of its
 /// arrow menu): open, power, a plug-in's presets, remove. What is picked
 /// is passed back for `slots` to do.
-fn slot_actions(
+pub(crate) fn slot_actions(
     ui: &mut egui::Ui,
     st: &mut State,
     target: u16,

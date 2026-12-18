@@ -466,8 +466,8 @@ pub fn levels(ui: &mut egui::Ui, st: &mut State) {
     // L on top, the scale between, R below (clear of the panel's corners).
     let latch_w = if prefs.clip { 12.0 } else { 0.0 };
     // Room on the right for the loudness readout, when it fits.
-    let lufs_w = if prefs.lufs && rect.width() > 280.0 && rect.height() > 22.0 {
-        92.0
+    let lufs_w = if prefs.lufs && rect.width() > 300.0 && rect.height() > 22.0 {
+        118.0
     } else {
         0.0
     };
@@ -686,12 +686,15 @@ fn lufs_readout(ui: &mut egui::Ui, p: &egui::Painter, area: Rect, st: &mut State
     };
     let sz = if area.height() > 34.0 { big } else { small + 1.0 };
     p.text(pos2(x, y1), Align2::LEFT_CENTER, "S", FontId::proportional(small), c(th.text_dim));
-    p.text(pos2(x + 12.0, y1), Align2::LEFT_CENTER, show(sh), FontId::monospace(sz), col(sh));
+    // Numbers right-aligned in their own column, the unit in its own
+    // column after them: they never meet, however wide the number.
+    let num_x = area.right() - 40.0;
+    p.text(pos2(num_x, y1), Align2::RIGHT_CENTER, show(sh), FontId::monospace(sz), col(sh));
     p.text(pos2(x, y2), Align2::LEFT_CENTER, "I", FontId::proportional(small), c(th.text_dim));
-    p.text(pos2(x + 12.0, y2), Align2::LEFT_CENTER, show(int), FontId::monospace(sz), col(int));
+    p.text(pos2(num_x, y2), Align2::RIGHT_CENTER, show(int), FontId::monospace(sz), col(int));
     p.text(
-        pos2(area.right() - 5.0, area.bottom() - 3.0),
-        Align2::RIGHT_BOTTOM,
+        pos2(area.right() - 6.0, area.center().y),
+        Align2::RIGHT_CENTER,
         "LUFS",
         FontId::proportional(small),
         c(th.text_dim),

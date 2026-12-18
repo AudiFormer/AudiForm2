@@ -2419,3 +2419,6 @@ Measuring… = 正在测量…
 Pick a clip to measure its file. = 选择一个片段以测量其文件。
 Short-term (last 3 s) and integrated loudness of what is playing. Click for the Loudness panel = 正在播放内容的短期(最近 3 秒)与综合响度。单击打开响度面板
 Show LUFS = 显示 LUFS
+Lit while any track is soloed. Click to unsolo them all (or, with none soloed, solo every track) = 任一轨道独奏时亮起。点击取消所有独奏(若无独奏,则独奏所有轨道)
+Remove effect = 移除效果
+Show or hide the Master's automation lanes (right-click to add one). Drag the row's top edge to make it taller. = 显示或隐藏主控的自动化通道(右键添加)。拖动该行的上边缘可增高。

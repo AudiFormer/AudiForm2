@@ -740,3 +740,65 @@ fn a_control_turned_on_an_automated_effect_takes() {
     }
     assert!(near(o[(BLOCK - 1) * 2], 0.25), "Mix turned down: the dry plays ({})", o[(BLOCK - 1) * 2]);
 }
+
+/// A clip lying wholly under another stays silent under the top clip's
+/// fade-out (it came back in and stopped dead at its own end).
+#[test]
+fn a_wholly_covered_clip_stays_hidden_under_the_top_clips_fade() {
+    let mut fx = Fx::new();
+    let n = RATE as usize * 2;
+    let id = fx.track_lr(vec![0.5; n], vec![0.5; n]);
+    // A second clip on top of the first, the same length, fading out
+    // over its last second.
+    let mut top = fx.t(id).clips[0].clone();
+    top.id = fx.s.alloc_id();
+    top.length -= 0.1;
+    top.fade_out = 1.0;
+    let m = fx.s.alloc_id();
+    fx.s.media.push(MediaItem {
+        id: m,
+        name: "top".into(),
+        path: None,
+        duration: 2.0,
+        rate: RATE,
+        channels: 2,
+        ext_id: None,
+    });
+    fx.bufs.insert(
+        m,
+        Arc::new(AudioBuffer {
+            rate: RATE,
+            channels: vec![vec![0.0; n], vec![0.0; n]],
+        }),
+    );
+    top.media = m;
+    fx.t(id).clips.push(top);
+    let out = fx.render(2.0);
+    // Hidden while the top clip plays (its fade included)...
+    let end = (1.9 * RATE as f64) as usize - 2;
+    let peak = out.channels[0][..end].iter().fold(0.0f32, |a, x| a.max(x.abs()));
+    assert!(peak < 1e-4, "the clip under it is heard under the fade: {peak}");
+    // ...and heard where nothing lies over it.
+    let after = out.channels[0][(1.95 * RATE as f64) as usize];
+    assert!((after - 0.5).abs() < 0.01, "past the top clip: {after}");
+}
+
+/// A crossfade still works: the clip under the fade-in goes on before
+/// the top clip, so it fades out as the top one fades in.
+#[test]
+fn a_crossfade_still_brings_the_clip_under_it_through() {
+    let mut fx = Fx::new();
+    let n = RATE as usize * 2;
+    let id = fx.track_lr(vec![0.5; n], vec![0.5; n]);
+    let mut top = fx.t(id).clips[0].clone();
+    top.id = fx.s.alloc_id();
+    top.start = 1.0;
+    top.fade_in = 0.5;
+    top.offset = 0.0;
+    fx.t(id).clips.push(top);
+    let out = fx.render(2.0);
+    // Halfway through the fade-in both are heard; the sum stays near
+    // 0.5 (a linear crossfade of equal levels).
+    let mid = out.channels[0][(1.25 * RATE as f64) as usize];
+    assert!(mid > 0.3, "the crossfade: {mid}");
+}

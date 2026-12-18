@@ -328,6 +328,13 @@ impl Cover {
         }
     }
 
+    /// Whether it lies over all of `start..start + length` (to within a
+    /// millisecond).
+    fn hides(&self, start: f64, length: f64) -> bool {
+        const EPS: f64 = 1e-3;
+        self.start <= start + EPS && self.start + self.length >= start + length - EPS
+    }
+
     /// How much of the covering clip sounds at timeline `t` (its fades
     /// alone, 0..1), or None outside it.
     fn level(&self, t: f64) -> Option<f64> {
@@ -352,7 +359,11 @@ impl Cover {
 }
 
 /// For each of a track's clips (in list order, later on top), the clips
-/// above it that overlap it.
+/// above it that overlap it. A fade on the clip above brings the one
+/// under it back only where that one goes on past the edge being faded,
+/// as in a crossfade, by at least half the fade; otherwise it stays
+/// hidden, as in Audition (it came in under the fade-out and stopped dead
+/// at its own end). A clip wholly under another stays silent.
 pub fn covers_of(clips: &[&af2_core::Clip]) -> Vec<Vec<Cover>> {
     clips
         .iter()
@@ -361,7 +372,18 @@ pub fn covers_of(clips: &[&af2_core::Clip]) -> Vec<Vec<Cover>> {
             clips[i + 1..]
                 .iter()
                 .filter(|u| u.start < c.start + c.length && u.start + u.length > c.start)
-                .map(|u| Cover::of(u))
+                .map(|u| {
+                    let mut cv = Cover::of(u);
+                    let (c0, c1) = (c.start, c.start + c.length);
+                    let (u0, u1) = (u.start, u.start + u.length);
+                    if c0 > u0 - cv.fade_in * 0.5 {
+                        cv.fade_in = 0.0;
+                    }
+                    if c1 < u1 + cv.fade_out * 0.5 {
+                        cv.fade_out = 0.0;
+                    }
+                    cv
+                })
                 .collect()
         })
         .collect()
@@ -376,6 +398,13 @@ pub fn covers_of(clips: &[&af2_core::Clip]) -> Vec<Vec<Cover>> {
 fn cover_gain(c: &MixClip, local: f64) -> f64 {
     if c.covers.is_empty() {
         return 1.0;
+    }
+    // Wholly under a clip above: silent, its own fades too.
+    if c.covers
+        .iter()
+        .any(|cv| cv.fade_in == 0.0 && cv.fade_out == 0.0 && cv.hides(c.start, c.length))
+    {
+        return 0.0;
     }
     let own_fade = (c.fade_in > 0.0 && local < c.fade_in)
         || (c.fade_out > 0.0 && c.length - local < c.fade_out);

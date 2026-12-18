@@ -198,6 +198,187 @@ fn alone(s: &Session, id: TrackId) -> Session {
     out
 }
 
+/// The tracks whose sound reaches bus `id` through their outputs, directly
+/// or through other buses (not the bus itself).
+fn feeders(s: &Session, id: TrackId) -> Vec<TrackId> {
+    let mut inside = vec![id];
+    loop {
+        let n = inside.len();
+        for t in &s.tracks {
+            if !inside.contains(&t.id) && t.output.is_some_and(|o| inside.contains(&o)) {
+                inside.push(t.id);
+            }
+        }
+        if inside.len() == n {
+            break;
+        }
+    }
+    inside.remove(0);
+    inside
+}
+
+/// Bus `id` as its render hears it: every track feeding it, with their
+/// faders, pans, sends into it and automation, through the bus's effects,
+/// and nothing after them. A track outside that sends into the bus is kept
+/// for its send; its own output goes to a muted bus.
+fn alone_bus(s: &Session, id: TrackId) -> Session {
+    let fed = feeders(s, id);
+    let mut group = fed.clone();
+    group.push(id);
+    let senders: Vec<TrackId> = s
+        .tracks
+        .iter()
+        .filter(|t| !group.contains(&t.id) && t.sends.iter().any(|x| group.contains(&x.bus)))
+        .map(|t| t.id)
+        .collect();
+    let mut out = s.clone();
+    out.tracks
+        .retain(|t| group.contains(&t.id) || senders.contains(&t.id));
+    let sink = (!senders.is_empty()).then(|| {
+        let k = out.add_track_of(TrackKind::Bus);
+        out.track_mut(k).expect("just made").mute = true;
+        k
+    });
+    for t in &mut out.tracks {
+        t.solo = false;
+        t.prerender = false;
+        if t.id == id {
+            t.mute = false;
+            t.volume_db = 0.0;
+            t.pan = 0.0;
+            t.mono = false;
+            t.polarity = false;
+            t.output = None;
+            t.sends.clear();
+            t.lanes.retain(|l| l.target.in_rack());
+        } else if senders.contains(&t.id) {
+            t.output = sink;
+            t.sends.retain(|x| group.contains(&x.bus));
+        } else if Some(t.id) != sink {
+            t.sends.retain(|x| group.contains(&x.bus));
+        }
+        t.name.clear();
+    }
+    out.master_db = 0.0;
+    out.master_pan = 0.0;
+    out.master_mono = false;
+    out.master_invert = false;
+    out.master_chain.clear();
+    out.master_rack = Default::default();
+    out.master_lanes.clear();
+    out.space = None;
+    out
+}
+
+/// The fingerprint of what bus `id` and everything feeding it sound like
+/// before the bus's fader, or None when it cannot be rendered: an effect
+/// keyed by another track, a track keyed by one of its feeders, the 3D
+/// Space on, or audio still loading.
+fn fingerprint_bus(
+    s: &Session,
+    id: TrackId,
+    file: &dyn Fn(MediaId) -> Option<(u64, usize)>,
+) -> Option<u64> {
+    if s.space.is_some() {
+        return None;
+    }
+    let fed = feeders(s, id);
+    let keyed = s.tracks.iter().any(|t| {
+        t.chain.iter().any(|c| {
+            c.sidechain
+                .is_some_and(|k| fed.contains(&k) || t.id == id || fed.contains(&t.id))
+        })
+    });
+    if keyed {
+        return None;
+    }
+    let job = alone_bus(s, id);
+    let mut used = Vec::new();
+    for m in job
+        .media
+        .iter()
+        .filter(|m| job.tracks.iter().any(|t| t.clips.iter().any(|c| c.media == m.id)))
+    {
+        used.push((&m.path, m.duration, m.rate, m.channels, file(m.id)?));
+    }
+    let tracks: Vec<_> = job
+        .tracks
+        .iter()
+        .map(|t| {
+            (
+                &t.kind, &t.clips, &t.midi, &t.instrument, &t.soundfont, &t.chain, &t.rack,
+                &t.lanes, &t.automation, t.mute, t.volume_db, t.pan, t.mono, t.polarity,
+                t.output, &t.sends,
+            )
+        })
+        .collect();
+    let text = serde_json::to_string(&("bus", tracks, used, s.rate, &s.tempo)).ok()?;
+    let mut h = DefaultHasher::new();
+    text.hash(&mut h);
+    Some(h.finish())
+}
+
+/// What one ready bus render does to the session playback hears: the bus
+/// plays its render in place of its effects, and its feeders rest. A
+/// feeder that also sends outside the bus (or feeds one that does) stays
+/// live for that, its output going to a muted bus instead.
+fn stand_in_bus(out: &mut Session, id: TrackId, clip: Clip) {
+    let fed = feeders(out, id);
+    let mut group = fed.clone();
+    group.push(id);
+    let mut live: Vec<TrackId> = out
+        .tracks
+        .iter()
+        .filter(|t| fed.contains(&t.id) && t.sends.iter().any(|x| !group.contains(&x.bus)))
+        .map(|t| t.id)
+        .collect();
+    loop {
+        let n = live.len();
+        for t in &out.tracks {
+            if fed.contains(&t.id) && !live.contains(&t.id) && t.output.is_some_and(|o| live.contains(&o)) {
+                live.push(t.id);
+            }
+        }
+        if live.len() == n {
+            break;
+        }
+    }
+    let sink = (!fed.is_empty()).then(|| {
+        let k = out.add_track_of(TrackKind::Bus);
+        let t = out.track_mut(k).expect("just made");
+        t.mute = true;
+        t.name = "(pre-rendered bus sink)".into();
+        k
+    });
+    for t in &mut out.tracks {
+        if t.id == id {
+            t.clips = vec![clip.clone()];
+            t.midi.clear();
+            t.kind = TrackKind::Audio;
+            t.chain.clear();
+            t.rack = Default::default();
+            t.lanes.retain(|l| !l.target.in_rack());
+        } else if fed.contains(&t.id) {
+            t.sends.retain(|x| !group.contains(&x.bus));
+            if !live.contains(&t.id) || t.output == Some(id) {
+                t.output = sink;
+            }
+            if !live.contains(&t.id) {
+                t.clips.clear();
+                t.midi.clear();
+                t.chain.clear();
+                t.rack = Default::default();
+                t.lanes.clear();
+                if t.kind != TrackKind::Bus {
+                    t.kind = TrackKind::Audio;
+                }
+            }
+        } else {
+            t.sends.retain(|x| !group.contains(&x.bus));
+        }
+    }
+}
+
 /// The fingerprint of what shapes the track's sound before its fader, or
 /// None when it cannot be rendered alone (a bus, an effect keyed by
 /// another track) or `file` has no audio for one of its clips yet.
@@ -207,7 +388,10 @@ fn fingerprint(
     file: &dyn Fn(MediaId) -> Option<(u64, usize)>,
 ) -> Option<u64> {
     let t = s.tracks.iter().find(|t| t.id == id)?;
-    if t.kind == TrackKind::Bus || t.chain.iter().any(|c| c.sidechain.is_some()) {
+    if t.kind == TrackKind::Bus {
+        return fingerprint_bus(s, id, file);
+    }
+    if t.chain.iter().any(|c| c.sidechain.is_some()) {
         return None;
     }
     let mut used: Vec<(&MediaItem, (u64, usize))> = Vec::new();
@@ -261,10 +445,13 @@ impl State {
     /// effects.
     pub fn heard_session(&self) -> Cow<'_, Session> {
         let s = &self.session;
+        // A bus render plays only while nothing else is soloed (its
+        // feeders rest inside it, so a solo among them could not be heard).
+        let soloed = |id: TrackId| s.tracks.iter().any(|t| t.solo && t.id != id);
         let ready: Vec<(TrackId, u64)> = s
             .tracks
             .iter()
-            .filter(|t| t.prerender)
+            .filter(|t| t.prerender && !(t.kind == TrackKind::Bus && soloed(t.id)))
             .filter_map(|t| {
                 let e = self.prerender.entries.get(&t.id)?;
                 let (key, r) = e.ready.as_ref()?;
@@ -275,16 +462,27 @@ impl State {
             return Cow::Borrowed(s);
         }
         let mut out = s.clone();
+        let mut buses = Vec::new();
         for (id, frames) in ready {
             let media = render_media(id);
             let len = frames as f64 / s.rate as f64;
             let Some(t) = out.tracks.iter_mut().find(|t| t.id == id) else {
                 continue;
             };
-            t.clips = vec![Clip {
+            let name = format!("{} (pre-rendered)", t.name);
+            out.media.push(MediaItem {
+                id: media,
+                name: name.clone(),
+                path: None,
+                duration: len,
+                rate: s.rate,
+                channels: 2,
+                ext_id: None,
+            });
+            let clip = Clip {
                 id: (1 << 62) | id as ClipId,
                 media,
-                name: format!("{} (pre-rendered)", t.name),
+                name,
                 start: 0.0,
                 offset: 0.0,
                 length: len,
@@ -294,22 +492,28 @@ impl State {
                 muted: false,
                 props: Default::default(),
                 ext_id: None,
-            }];
+            };
+            if t.kind == TrackKind::Bus {
+                buses.push((id, clip));
+                continue;
+            }
+            t.clips = vec![clip];
             t.midi.clear();
             t.kind = TrackKind::Audio;
             t.chain.clear();
             t.rack = Default::default();
             t.lanes.retain(|l| !l.target.in_rack());
-            let name = format!("{} (pre-rendered)", t.name);
-            out.media.push(MediaItem {
-                id: media,
-                name,
-                path: None,
-                duration: len,
-                rate: s.rate,
-                channels: 2,
-                ext_id: None,
-            });
+        }
+        // Buses last, outer ones first: an inner bus's render is not used
+        // where an outer one already stands in for it.
+        buses.sort_by_key(|(id, _)| std::cmp::Reverse(feeders(&out, *id).len()));
+        let mut rested: Vec<TrackId> = Vec::new();
+        for (id, clip) in buses {
+            if rested.contains(&id) {
+                continue;
+            }
+            rested.extend(feeders(&out, id));
+            stand_in_bus(&mut out, id, clip);
         }
         Cow::Owned(out)
     }
@@ -424,7 +628,16 @@ impl State {
             e.rendering = Some(key);
             e.progress = Arc::new(AtomicU32::new(0));
             let progress = e.progress.clone();
-            let job = alone(&self.session, id);
+            let bus = self
+                .session
+                .tracks
+                .iter()
+                .any(|t| t.id == id && t.kind == TrackKind::Bus);
+            let job = if bus {
+                alone_bus(&self.session, id)
+            } else {
+                alone(&self.session, id)
+            };
             let media: HashMap<MediaId, Arc<AudioBuffer>> = job
                 .media
                 .iter()
@@ -959,11 +1172,76 @@ mod tests {
     }
 
     #[test]
-    fn a_keyed_effect_or_a_bus_is_not_rendered_alone() {
+    fn a_keyed_effect_is_not_rendered_alone() {
         let (mut s, id) = session();
         let mut slot = crate::rack::new_slot("compressor");
         slot.sidechain = Some(id);
         s.track_mut(id).unwrap().chain.push(slot);
         assert_eq!(fingerprint(&s, id, &|_| None), None);
+    }
+
+    /// A bus renders with what feeds it; playing the render, the feeders
+    /// rest, except one that also sends elsewhere, which stays live for
+    /// that send with its output going to a muted bus.
+    #[test]
+    fn a_bus_renders_with_its_feeders_and_they_rest() {
+        let mut s = Session::new("s", 48_000, 0);
+        let bus = s.add_track_of(TrackKind::Bus);
+        let verb = s.add_track_of(TrackKind::Bus);
+        let a = s.add_track_of(TrackKind::Audio);
+        let b = s.add_track_of(TrackKind::Audio);
+        let outside = s.add_track_of(TrackKind::Audio);
+        let send = |to: TrackId| af2_core::Send {
+            bus: to,
+            level_db: 0.0,
+            pre_fader: false,
+            pan: 0.0,
+            enabled: true,
+            ext_id: None,
+        };
+        s.track_mut(bus).unwrap().prerender = true;
+        s.track_mut(bus).unwrap().chain.push(crate::rack::new_slot("amplify"));
+        s.track_mut(a).unwrap().output = Some(bus);
+        s.track_mut(a).unwrap().chain.push(crate::rack::new_slot("amplify"));
+        s.track_mut(b).unwrap().output = Some(bus);
+        s.track_mut(b).unwrap().sends.push(send(verb));
+        assert_eq!(feeders(&s, bus), vec![a, b]);
+        let job = alone_bus(&s, bus);
+        let ids: Vec<TrackId> = job.tracks.iter().map(|t| t.id).collect();
+        assert_eq!(ids, vec![bus, a, b], "no reverb bus, no outside track");
+        assert!(job.tracks.iter().all(|t| t.sends.is_empty()), "only sends into the bus");
+        let none = |_: MediaId| None;
+        let key = fingerprint(&s, bus, &none).unwrap();
+        s.track_mut(bus).unwrap().volume_db = -4.0;
+        assert_eq!(fingerprint(&s, bus, &none), Some(key), "the bus fader stays live");
+        s.track_mut(a).unwrap().volume_db = -4.0;
+        assert_ne!(fingerprint(&s, bus, &none), Some(key), "a feeder's fader is in it");
+        let _ = outside;
+        let clip = Clip {
+            id: 1 << 62,
+            media: render_media(bus),
+            name: String::new(),
+            start: 0.0,
+            offset: 0.0,
+            length: 1.0,
+            gain_db: 0.0,
+            fade_in: 0.0,
+            fade_out: 0.0,
+            muted: false,
+            props: Default::default(),
+            ext_id: None,
+        };
+        let mut heard = s.clone();
+        stand_in_bus(&mut heard, bus, clip);
+        let t = |id: TrackId| heard.tracks.iter().find(|t| t.id == id).unwrap();
+        assert_eq!(t(bus).clips.len(), 1);
+        assert!(t(bus).chain.is_empty(), "the bus's effects rest");
+        assert!(t(a).chain.is_empty(), "a feeder rests");
+        assert!(!t(b).sends.is_empty(), "the reverb send stays live");
+        let sink = heard.tracks.last().unwrap();
+        assert!(sink.mute && sink.kind == TrackKind::Bus);
+        assert_eq!(t(a).output, Some(sink.id));
+        assert_eq!(t(b).output, Some(sink.id));
+        assert_eq!(heard.tracks.len(), s.tracks.len() + 1, "track rows keep their places");
     }
 }
