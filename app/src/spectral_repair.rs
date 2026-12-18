@@ -240,6 +240,7 @@ pub fn heal_with(st: &mut State, p: RepairPrefs, label: &str, clear_after: bool)
     };
     st.mode = View::Waveform;
     st.last_heal = Some(p);
+    st.last_chain = None;
     crate::spectral_select::start(st, regions, p.passes(), label, clear_after);
 }
 

@@ -2375,7 +2375,7 @@ Shows the whole clip and all its notes. Wheel: scroll up and down; Shift+wheel: 
 Razor = 
 Click a note to cut it in two there = 
 Variety = 
-Moved notes land on semitones (hold Alt to move freely). Right-drag a note up or down for more or less variety (vibrato, drift). = 
+Moved notes land on semitones (hold Shift to move freely). Right-drag a note up or down for more or less variety (vibrato, drift). = 
 Dock = 
 Pop Out = 
 Puts Edit Pitch in the layout beside the session; drag its tab anywhere, and it stays there = 
@@ -2445,3 +2445,4 @@ Spot Repair: paint over a sound; it is repaired when you let go, with the Spectr
 Surrounding region length [%] =
 The Spot Healing Brush and Auto Heal Selection use these settings. =
 Vertical =
+The rack holds the effects last applied: change them and press Apply. = 

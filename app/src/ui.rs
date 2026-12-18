@@ -1001,7 +1001,25 @@ pub fn repeat_effect_adjust(st: &mut State) {
             st.effect = e;
             st.effect_dialog = true;
         }
-        None => st.toast(tr("No effect to repeat yet")),
+        None => match st.last_chain.clone() {
+            // One effect from an effect window: that window, its settings in.
+            Some((chain, _, false)) if chain.len() == 1 => {
+                let slot = &chain[0];
+                st.fx_values.insert(slot.effect.clone(), slot.values.clone());
+                st.fx_pick = Some(slot.effect.clone());
+                st.effect_dialog = true;
+            }
+            // The file's rack: its effects back in the rack, as applied.
+            Some((chain, rack, _)) => {
+                st.file_chain = chain;
+                st.file_rack = rack;
+                if st.doc().is_some() {
+                    st.mode = Mode::Waveform;
+                }
+                st.toast(tr("The rack holds the effects last applied: change them and press Apply."));
+            }
+            None => st.toast(tr("No effect to repeat yet")),
+        },
     }
 }
 
@@ -1018,7 +1036,18 @@ pub fn repeat_effect(st: &mut State) {
             st.effect_values.insert(e, vals);
             apply_now(st, e);
         }
-        None => st.toast(tr("No effect to repeat yet")),
+        None => match st.last_chain.clone() {
+            Some((chain, rack, _)) => {
+                if st.doc().is_none() {
+                    st.error(tr("Open a file in the Waveform editor first."));
+                    return;
+                }
+                st.mode = Mode::Waveform;
+                let label = crate::rack::chain_label(&chain);
+                crate::rack::run_chain(st, &chain, rack, &label);
+            }
+            None => st.toast(tr("No effect to repeat yet")),
+        },
     }
 }
 
@@ -1957,10 +1986,14 @@ fn effects_menu(
     open_tab: &mut Option<Tab>,
 ) {
     let last = match st.last_heal {
-        Some(_) => Some(crate::spectral_repair::LABEL),
-        None => st.last_effect.as_ref().map(|(e, _)| e.name()),
+        Some(_) => Some(crate::spectral_repair::LABEL.to_string()),
+        None => st
+            .last_effect
+            .as_ref()
+            .map(|(e, _)| e.name().to_string())
+            .or_else(|| st.last_chain.as_ref().map(|(c, _, _)| crate::rack::chain_label(c))),
     };
-    let (repeat, adjust) = match last {
+    let (repeat, adjust) = match &last {
         Some(n) => (
             tr!("Repeat {0}", tr(n)),
             tr!("Repeat {0} with Changes...", tr(n)),

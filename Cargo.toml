@@ -49,6 +49,58 @@ codegen-units = 4
 # Published builds: the whole program optimised as one (fat LTO, one
 # codegen unit). Slower to build, a little faster to run; test builds
 # keep `release`. `cargo build --profile dist -p audiform2`.
+# Built for size: code that runs rarely and briefly (reading tags, importing
+# other editors' sessions, decoding the theme pictures at start, screen
+# readers, compiling the few shaders at start, listing MIDI ports). Nothing
+# on the audio path or in drawing.
+[profile.release.package.rusqlite]
+opt-level = "s"
+
+[profile.release.package.libsqlite3-sys]
+opt-level = "s"
+
+[profile.release.package.lofty]
+opt-level = "s"
+
+[profile.release.package.id3]
+opt-level = "s"
+
+[profile.release.package.encoding_rs]
+opt-level = "s"
+
+[profile.release.package.roxmltree]
+opt-level = "s"
+
+[profile.release.package.accesskit]
+opt-level = "s"
+
+[profile.release.package.accesskit_consumer]
+opt-level = "s"
+
+[profile.release.package.accesskit_windows]
+opt-level = "s"
+
+[profile.release.package.accesskit_winit]
+opt-level = "s"
+
+[profile.release.package.image]
+opt-level = "s"
+
+[profile.release.package.png]
+opt-level = "s"
+
+[profile.release.package.zune-core]
+opt-level = "s"
+
+[profile.release.package.zune-jpeg]
+opt-level = "s"
+
+[profile.release.package.naga]
+opt-level = "s"
+
+[profile.release.package.midir]
+opt-level = "s"
+
 [profile.dist]
 inherits = "release"
 lto = "fat"

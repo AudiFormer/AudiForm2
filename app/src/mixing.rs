@@ -374,6 +374,7 @@ impl State {
     }
 
     /// Every track is soloed (and there is at least one).
+    #[cfg(test)]
     pub fn all_soloed(&self) -> bool {
         !self.session.tracks.is_empty() && self.session.tracks.iter().all(|t| t.solo)
     }

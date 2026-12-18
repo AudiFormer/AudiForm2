@@ -2390,7 +2390,7 @@ Shows the whole clip and all its notes. Wheel: scroll up and down; Shift+wheel: 
 Razor = Cuchilla
 Click a note to cut it in two there = Haz clic en una nota para cortarla en dos ahí
 Variety = Variedad
-Moved notes land on semitones (hold Alt to move freely). Right-drag a note up or down for more or less variety (vibrato, drift). = Las notas movidas caen en semitonos (mantén Alt para moverlas libremente). Arrastra una nota con el botón derecho arriba o abajo para más o menos variedad (vibrato, deriva).
+Moved notes land on semitones (hold Shift to move freely). Right-drag a note up or down for more or less variety (vibrato, drift). = Las notas movidas caen en semitonos (mantén Shift para moverlas libremente). Arrastra una nota con el botón derecho arriba o abajo para más o menos variedad (vibrato, deriva).
 Dock = Acoplar
 Pop Out = Desacoplar
 Puts Edit Pitch in the layout beside the session; drag its tab anywhere, and it stays there = Coloca Editar afinación en el diseño junto a la sesión; arrastra su pestaña a donde quieras y se quedará ahí
@@ -2460,3 +2460,4 @@ Spot Repair: paint over a sound; it is repaired when you let go, with the Spectr
 Surrounding region length [%] = Longitud de la región circundante [%]
 The Spot Healing Brush and Auto Heal Selection use these settings. = El pincel de reparación puntual y la Reparación automática de la selección usan estos ajustes.
 Vertical = Vertical
+The rack holds the effects last applied: change them and press Apply. = El rack tiene los últimos efectos aplicados: cámbialos y pulsa Aplicar.

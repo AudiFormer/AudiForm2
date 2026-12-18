@@ -57,6 +57,44 @@ pub struct Ready {
     pub frames: usize,
     pub stand_in: Arc<AudioBuffer>,
     pub stream: Arc<af2_engine::disk::DiskStream>,
+    /// A rough picture of the render (low and high per
+    /// [`OVERVIEW_BLOCK`] frames), filled in the background once.
+    pub overview: Arc<std::sync::OnceLock<Vec<(f32, f32)>>>,
+}
+
+/// Frames per point of a render's overview.
+pub const OVERVIEW_BLOCK: usize = 1024;
+
+/// Reads a render's file once, in the background, for its overview.
+fn fill_overview(path: PathBuf, cell: Arc<std::sync::OnceLock<Vec<(f32, f32)>>>) {
+    std::thread::Builder::new()
+        .name("af2-prerender-overview".into())
+        .spawn(move || {
+            let Ok(c) = af2_io::chunked::Chunked::open(&path) else { return };
+            let Ok(mut f) = std::fs::File::open(&path) else { return };
+            let mut out = Vec::with_capacity(c.frames / OVERVIEW_BLOCK + 1);
+            let (mut lo, mut hi, mut n) = (0.0f32, 0.0f32, 0usize);
+            for k in 0..c.count() {
+                let Ok(chs) = c.read(&mut f, k) else { return };
+                let len = chs.first().map_or(0, |x| x.len());
+                for i in 0..len {
+                    for ch in &chs {
+                        lo = lo.min(ch[i]);
+                        hi = hi.max(ch[i]);
+                    }
+                    n += 1;
+                    if n == OVERVIEW_BLOCK {
+                        out.push((lo, hi));
+                        (lo, hi, n) = (0.0, 0.0, 0);
+                    }
+                }
+            }
+            if n > 0 {
+                out.push((lo, hi));
+            }
+            let _ = cell.set(out);
+        })
+        .ok();
 }
 
 /// Opens a render's cache file for streaming.
@@ -71,10 +109,13 @@ fn open_render(path: &Path) -> Result<Ready, String> {
         c.read(file.as_mut()?, k).ok()
     });
     let stream = af2_engine::disk::DiskStream::open(rate, channels, frames, chunk, load)?;
+    let overview = Arc::new(std::sync::OnceLock::new());
+    fill_overview(path.to_path_buf(), overview.clone());
     Ok(Ready {
         frames,
         stand_in: af2_engine::disk::stand_in(&stream),
         stream,
+        overview,
     })
 }
 
@@ -529,6 +570,17 @@ impl State {
                 .and_then(|e| e.ready.as_ref().map(|r| r.1.stand_in.clone()));
         }
         self.media_buffer(m)
+    }
+
+    /// A pre-rendered bus's render, as a rough picture to draw in its
+    /// lane: (low, high) per [`OVERVIEW_BLOCK`] frames. None until ready.
+    pub fn prerender_overview(&self, id: TrackId) -> Option<&[(f32, f32)]> {
+        let e = self.prerender.entries.get(&id)?;
+        let (key, r) = e.ready.as_ref()?;
+        if e.now != Some(*key) {
+            return None;
+        }
+        r.overview.get().map(|v| v.as_slice())
     }
 
     /// How far a pre-rendered track's render is (0 to 1), while it is

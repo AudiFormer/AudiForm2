@@ -565,6 +565,29 @@ mod wave {
     }
 
     #[test]
+    fn repeat_last_effect_runs_a_rack_effect_again() {
+        crate::fx::register();
+        let buf = AudioBuffer {
+            rate: 8_000,
+            channels: af2_core::chans(vec![vec![0.5; 800]]),
+        };
+        let (mut st, _) = wave_state(buf);
+        let mut slot = crate::rack::new_slot("af.gain");
+        slot.values = crate::fx::defaults("af.gain");
+        slot.values[0] = -6.0;
+        st.file_chain = vec![slot];
+        crate::rack::apply_file_rack(&mut st);
+        let once = doc(&st).buf.channels[0][400];
+        assert!((once - 0.5 * 0.501).abs() < 0.01, "applied once: {once}");
+        assert!(st.last_chain.is_some(), "the rack is remembered");
+        crate::ui::repeat_effect(&mut st);
+        let twice = doc(&st).buf.channels[0][400];
+        assert!((twice - once * 0.501).abs() < 0.01, "applied again: {twice}");
+        crate::ui::repeat_effect_adjust(&mut st);
+        assert_eq!(st.file_chain.len(), 1, "with changes: back in the rack");
+    }
+
+    #[test]
     fn effects_with_no_file_open_say_so() {
         let mut st = State::new();
         st.mode = Mode::Waveform;

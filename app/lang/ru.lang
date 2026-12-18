@@ -2390,7 +2390,7 @@ Shows the whole clip and all its notes. Wheel: scroll up and down; Shift+wheel: 
 Razor = Лезвие
 Click a note to cut it in two there = Щёлкните по ноте, чтобы разрезать её в этом месте
 Variety = Живость
-Moved notes land on semitones (hold Alt to move freely). Right-drag a note up or down for more or less variety (vibrato, drift). = Сдвинутые ноты встают на полутона (удерживайте Alt для свободного сдвига). Перетащите ноту правой кнопкой вверх или вниз, чтобы прибавить или убавить живость (вибрато, дрейф).
+Moved notes land on semitones (hold Shift to move freely). Right-drag a note up or down for more or less variety (vibrato, drift). = Сдвинутые ноты встают на полутона (удерживайте Shift для свободного сдвига). Перетащите ноту правой кнопкой вверх или вниз, чтобы прибавить или убавить живость (вибрато, дрейф).
 Dock = Закрепить
 Pop Out = Открепить
 Puts Edit Pitch in the layout beside the session; drag its tab anywhere, and it stays there = Помещает «Редактировать высоту» в раскладку рядом с сессией; перетащите вкладку куда угодно — она там и останется
@@ -2460,3 +2460,4 @@ Spot Repair: paint over a sound; it is repaired when you let go, with the Spectr
 Surrounding region length [%] = Длина окружающей области [%]
 The Spot Healing Brush and Auto Heal Selection use these settings. = Кисть точечного восстановления и Автовосстановление выделения используют эти настройки.
 Vertical = По вертикали
+The rack holds the effects last applied: change them and press Apply. = В рэке последние применённые эффекты: измените их и нажмите «Применить».

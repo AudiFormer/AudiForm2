@@ -339,24 +339,12 @@ fn audiform_effects(ui: &mut egui::Ui, st: &mut State) {
             data: None,
             ext_id: None,
         };
-        let fft = crate::spectral_select::edit_fft(st);
-        let mut longer = false;
-        if let Some(d) = st.doc_mut() {
-            // (With a spectral selection, only the sounds it covers.)
-            let r = d.fx_target(fft);
-            if !r.is_empty() {
-                let seg = d.buf.slice(r);
-                if let Some(out) = crate::fx::process_offline(&slot, &seg) {
-                    let out = d.chans.fit_len(out, seg.frames());
-                    match d.fx_merge(r, &out, fft) {
-                        Some(b) => d.set_buffer_on(&crate::fx::name(&id), b),
-                        None => longer = true,
-                    }
-                }
-            }
-        }
-        if longer {
-            st.toast(tr!("{0} changes the length, so it can't keep to a spectral selection.", crate::fx::name(&id)));
+        let chain = vec![slot];
+        let rack = af2_core::Rack::default();
+        if crate::rack::run_chain(st, &chain, rack, &crate::fx::name(&id)) {
+            st.last_chain = Some((chain, rack, false));
+            st.last_effect = None;
+            st.last_heal = None;
         }
         st.mode = Mode::Waveform;
     }

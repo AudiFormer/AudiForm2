@@ -449,6 +449,10 @@ pub struct State {
     /// Auto Heal or the window's Render), with its settings: Repeat Last
     /// Effect heals again with them. Cleared by any other effect.
     pub last_heal: Option<crate::spectral_repair::RepairPrefs>,
+    /// The last effects applied from an effect window or the file's
+    /// rack, for Repeat Last Effect: the chain, the rack's levels, and
+    /// whether it came from the rack (else an effect window).
+    pub last_chain: Option<(Vec<af2_core::EffectSlot>, af2_core::Rack, bool)>,
     /// The Spectral Repair window.
     pub repair_ui: crate::spectral_repair::RepairUi,
     pub effect: Effect,
@@ -882,6 +886,7 @@ impl State {
             archive: Default::default(),
             linked: Default::default(),
             video: Default::default(),
+            last_chain: None,
             last_effect: None,
             last_heal: None,
             repair_ui: Default::default(),
@@ -2667,6 +2672,7 @@ impl State {
         if self.doc().is_some() {
             self.last_effect = Some((e, vals.clone()));
             self.last_heal = None;
+            self.last_chain = None;
         }
         if self.doc().is_none() {
             self.error(tr("Open a file in the Waveform editor first."));

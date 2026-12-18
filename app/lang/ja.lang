@@ -2390,7 +2390,7 @@ Shows the whole clip and all its notes. Wheel: scroll up and down; Shift+wheel: 
 Razor = カット
 Click a note to cut it in two there = ノートをクリックすると、その位置で二つに分割します
 Variety = 揺れ幅
-Moved notes land on semitones (hold Alt to move freely). Right-drag a note up or down for more or less variety (vibrato, drift). = 動かしたノートは半音に揃います(Altを押すと自由に動かせます)。ノートを右ドラッグで上下すると揺れ幅(ビブラート、ドリフト)を増減します。
+Moved notes land on semitones (hold Shift to move freely). Right-drag a note up or down for more or less variety (vibrato, drift). = 動かしたノートは半音に揃います(Shiftを押すと自由に動かせます)。ノートを右ドラッグで上下すると揺れ幅(ビブラート、ドリフト)を増減します。
 Dock = ドッキング
 Pop Out = 切り離す
 Puts Edit Pitch in the layout beside the session; drag its tab anywhere, and it stays there = ピッチ編集をセッションの横のレイアウトに置きます。タブは好きな場所へドラッグでき、そこに残ります
@@ -2460,3 +2460,4 @@ Spot Repair: paint over a sound; it is repaired when you let go, with the Spectr
 Surrounding region length [%] = 周囲領域の長さ [%]
 The Spot Healing Brush and Auto Heal Selection use these settings. = スポット修復ブラシと選択範囲を自動修復はこの設定を使います。
 Vertical = 垂直
+The rack holds the effects last applied: change them and press Apply. = ラックに最後に適用したエフェクトが入っています。変更して「適用」を押してください。

@@ -5,7 +5,7 @@
 //! even out. The clip's audio is analysed once (in the background); its
 //! notes show as blobs at their pitch centres with the sung pitch drawn
 //! through them. Dragging a note moves it (snapping to semitones unless
-//! Alt is held); Flatten pulls the selected notes' wobble towards their
+//! Shift or Alt is held); Flatten pulls the selected notes' wobble towards their
 //! centres. Edits are kept on the clip (source time) and rendered by the
 //! engine's prepared-clip worker, so playback picks them up.
 
@@ -333,7 +333,7 @@ fn body(ui: &mut egui::Ui, st: &mut State, d: &Loaded, clip: &af2_core::Clip, th
             st.pitch_editor.want_dock = true;
         }
         let mut snap = !st.pitch_editor.free;
-        if ui.checkbox(&mut snap, tr("Snap")).on_hover_text(tr("Moved notes land on semitones (hold Alt to move freely). Right-drag a note up or down for more or less variety (vibrato, drift).")).changed() {
+        if ui.checkbox(&mut snap, tr("Snap")).on_hover_text(tr("Moved notes land on semitones (hold Shift to move freely). Right-drag a note up or down for more or less variety (vibrato, drift).")).changed() {
             st.pitch_editor.free = !snap;
         }
         if let [i] = st.pitch_editor.selected[..] {
@@ -520,7 +520,7 @@ fn body(ui: &mut egui::Ui, st: &mut State, d: &Loaded, clip: &af2_core::Clip, th
     }
     let mut drag_shift: Vec<(usize, f32)> = Vec::new();
     if let Some(dr) = &st.pitch_editor.drag {
-        let free = st.pitch_editor.free || ui.input(|i| i.modifiers.alt);
+        let free = st.pitch_editor.free || ui.input(|i| i.modifiers.shift || i.modifiers.alt);
         for &(i, s0) in &dr.from {
             let c = centre(&list[i]);
             let mut s = s0 + dr.delta;

@@ -2390,7 +2390,7 @@ Shows the whole clip and all its notes. Wheel: scroll up and down; Shift+wheel: 
 Razor = Schnitt
 Click a note to cut it in two there = Eine Note anklicken, um sie dort zu teilen
 Variety = Lebendigkeit
-Moved notes land on semitones (hold Alt to move freely). Right-drag a note up or down for more or less variety (vibrato, drift). = Verschobene Noten landen auf Halbtönen (Alt halten für freies Verschieben). Eine Note mit der rechten Maustaste nach oben oder unten ziehen für mehr oder weniger Lebendigkeit (Vibrato, Drift).
+Moved notes land on semitones (hold Shift to move freely). Right-drag a note up or down for more or less variety (vibrato, drift). = Verschobene Noten landen auf Halbtönen (Shift halten für freies Verschieben). Eine Note mit der rechten Maustaste nach oben oder unten ziehen für mehr oder weniger Lebendigkeit (Vibrato, Drift).
 Dock = Andocken
 Pop Out = Abdocken
 Puts Edit Pitch in the layout beside the session; drag its tab anywhere, and it stays there = Setzt „Tonhöhe bearbeiten“ ins Layout neben die Session; den Reiter beliebig verschieben, er bleibt dort
@@ -2460,3 +2460,4 @@ Spot Repair: paint over a sound; it is repaired when you let go, with the Spectr
 Surrounding region length [%] = Länge der Umgebung [%]
 The Spot Healing Brush and Auto Heal Selection use these settings. = Der Bereichsreparatur-Pinsel und Auswahl automatisch reparieren verwenden diese Einstellungen.
 Vertical = Vertikal
+The rack holds the effects last applied: change them and press Apply. = Das Rack enthält die zuletzt angewendeten Effekte: ändern und Anwenden drücken.

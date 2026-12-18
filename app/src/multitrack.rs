@@ -178,6 +178,48 @@ fn clips_in_box(st: &State, t0: f64, t1: f64, y0: f32, y1: f32) -> Vec<ClipId> {
 }
 
 /// The rectangle a clip fills in its row.
+/// A pre-rendered bus's render drawn as a soft outline across its lane
+/// (one column per pixel, from the overview's low/high points).
+#[allow(clippy::too_many_arguments)]
+fn draw_overview(
+    p: &egui::Painter,
+    row: Rect,
+    lanes: Rect,
+    v: &View,
+    rate: u32,
+    ov: &[(f32, f32)],
+    color: [u8; 3],
+) {
+    let block = crate::prerender::OVERVIEW_BLOCK as f64 / rate.max(1) as f64;
+    let mid = row.center().y;
+    let half = (row.height() * 0.42).max(1.0);
+    let x0 = row.left().max(lanes.left()).floor() as i32;
+    let x1 = row.right().min(lanes.right()).ceil() as i32;
+    let fill = ca(color, 70);
+    let mut mesh = egui::epaint::Mesh::default();
+    for x in x0..x1 {
+        let t0 = x_to_time(v, lanes, x as f32);
+        let t1 = x_to_time(v, lanes, x as f32 + 1.0);
+        let a = (t0 / block).floor().max(0.0) as usize;
+        let b = ((t1 / block).ceil().max(0.0) as usize).max(a + 1);
+        if a >= ov.len() {
+            break;
+        }
+        let (mut lo, mut hi) = (0.0f32, 0.0f32);
+        for &(l, h) in &ov[a..b.min(ov.len())] {
+            lo = lo.min(l);
+            hi = hi.max(h);
+        }
+        let yt = mid - hi.clamp(-1.0, 1.0) * half - 0.5;
+        let yb = mid - lo.clamp(-1.0, 1.0) * half + 0.5;
+        mesh.add_colored_rect(
+            Rect::from_min_max(pos2(x as f32, yt), pos2(x as f32 + 1.0, yb)),
+            fill,
+        );
+    }
+    p.add(mesh);
+}
+
 fn clip_rect(row_top: f32, row_h: f32, x0: f32, x1: f32) -> Rect {
     Rect::from_min_max(
         pos2(x0, row_top + 2.0),
@@ -2411,6 +2453,12 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
         let heard = heard_all.get(ti).copied().unwrap_or(true);
         if let Some(ps) = st.prerender_status(tr.id) {
             pre_rows.push((row, ps));
+        }
+        // A pre-rendered bus: its render's outline in the lane.
+        if tr.kind == af2_core::TrackKind::Bus {
+            if let Some(ov) = st.prerender_overview(tr.id) {
+                draw_overview(&lane_p, row, lanes, &v, st.session.rate, ov, tr.color);
+            }
         }
         // Unfolded: a band per layer, the top layer at the top.
         let unfolded = st.unfolded(ti);

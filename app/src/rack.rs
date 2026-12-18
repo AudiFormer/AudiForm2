@@ -1155,12 +1155,58 @@ pub fn apply_file_rack(st: &mut State) {
     if rack.bypass {
         return;
     }
+    if !run_chain(st, &chain, rack, APPLIED) {
+        return;
+    }
+    st.last_chain = Some((chain.clone(), rack, true));
+    st.last_effect = None;
+    st.last_heal = None;
+    let Some(d) = st.doc() else { return };
+    let doc = d.id;
+    // Applied, the effects leave the rack (they're in the file now); Undo
+    // puts them back with the sound as it was, Redo takes them out again.
+    st.file_rack_undo
+        .entry(doc)
+        .or_default()
+        .0
+        .push((chain, rack));
+    if let Some((_, redo)) = st.file_rack_undo.get_mut(&doc) {
+        redo.clear();
+    }
+    st.file_chain.clear();
+    st.file_rack = af2_core::Rack {
+        bypass: false,
+        ..rack
+    };
+    st.toast(tr(
+        "Applied: the effects are in the file and the rack is empty. Undo brings them back.",
+    ));
+}
+
+/// The name Repeat Last Effect gives a chain: its one effect's name, or
+/// "Effects Rack".
+pub fn chain_label(chain: &[af2_core::EffectSlot]) -> String {
+    match chain {
+        [one] => crate::fx::name(&one.effect).to_string(),
+        _ => APPLIED.to_string(),
+    }
+}
+
+/// Runs the open file's selection (or the whole file) through `chain`
+/// with the rack's levels, as one undo step named `label`. False if
+/// nothing was changed.
+pub fn run_chain(
+    st: &mut State,
+    chain: &[af2_core::EffectSlot],
+    rack: af2_core::Rack,
+    label: &str,
+) -> bool {
     let fft = crate::spectral_select::edit_fft(st);
-    let Some(d) = st.doc_mut() else { return };
+    let Some(d) = st.doc_mut() else { return false };
     // (With a spectral selection, only the sounds it covers.)
     let r = d.fx_target(fft);
     if r.is_empty() {
-        return;
+        return false;
     }
     let dry = d.buf.slice(r);
     let gin = af2_core::time::db_to_gain(rack.input_db);
@@ -1184,29 +1230,12 @@ pub fn apply_file_rack(st: &mut State) {
     }
     let seg = d.chans.fit_len(seg, r.len());
     let Some(b) = d.fx_merge(r, &seg, fft) else {
-        st.toast(tr!("{0} changes the length, so it can't keep to a spectral selection.", tr("The rack")));
-        return;
+        let who = chain_label(chain);
+        st.toast(tr!("{0} changes the length, so it can't keep to a spectral selection.", tr(&who)));
+        return false;
     };
-    d.set_buffer_on(APPLIED, b);
-    let doc = d.id;
-    // Applied, the effects leave the rack (they're in the file now); Undo
-    // puts them back with the sound as it was, Redo takes them out again.
-    st.file_rack_undo
-        .entry(doc)
-        .or_default()
-        .0
-        .push((chain, rack));
-    if let Some((_, redo)) = st.file_rack_undo.get_mut(&doc) {
-        redo.clear();
-    }
-    st.file_chain.clear();
-    st.file_rack = af2_core::Rack {
-        bypass: false,
-        ..rack
-    };
-    st.toast(tr(
-        "Applied: the effects are in the file and the rack is empty. Undo brings them back.",
-    ));
+    d.set_buffer_on(label, b);
+    true
 }
 
 /// The undo step Apply makes in the Waveform editor.
