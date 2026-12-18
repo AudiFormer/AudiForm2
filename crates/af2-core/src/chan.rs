@@ -20,6 +20,10 @@
 use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, OnceLock};
 
+/// How many packed channels were unpacked for a slice (for tests and
+/// diagnostics: playing and drawing should not need to).
+pub static UNPACKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// Frames per block; a block is silent, or one sample form.
 pub const BLOCK: usize = 4096;
 
@@ -153,7 +157,17 @@ impl Packed {
         v
     }
     fn plain(&self) -> &Vec<f32> {
-        self.plain.get_or_init(|| self.unpack())
+        self.plain.get_or_init(|| {
+            UNPACKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if std::env::var_os("AF2_UNPACK_TRACE").is_some() {
+                eprintln!(
+                    "AF2 unpacked {} frames at:\n{}",
+                    self.len,
+                    std::backtrace::Backtrace::force_capture()
+                );
+            }
+            self.unpack()
+        })
     }
 }
 
@@ -200,6 +214,31 @@ impl Chan {
                 out[b - a..].fill(0.0);
             }
             Repr::Packed(p) => p.read(start, out),
+        }
+    }
+    /// Sample `i`, without unpacking the channel; None past the end.
+    #[inline]
+    pub fn at(&self, i: usize) -> Option<f32> {
+        match &self.0 {
+            Repr::Plain(v) => v.get(i).copied(),
+            Repr::Packed(p) => {
+                if i >= p.len {
+                    return None;
+                }
+                if let Some(v) = p.plain.get() {
+                    return Some(v[i]);
+                }
+                let (k, a) = (i / BLOCK, i % BLOCK);
+                Some(match &p.blocks[k] {
+                    Block::Zero => 0.0,
+                    Block::I16(v) => v[a] as f32 / I16_SCALE,
+                    Block::I24(v) => {
+                        let j = a * 3;
+                        (i32::from_le_bytes([0, v[j], v[j + 1], v[j + 2]]) >> 8) as f32 / I24_SCALE
+                    }
+                    Block::F32(v) => v[a],
+                })
+            }
         }
     }
     /// The number of frames, without unpacking.
@@ -392,6 +431,9 @@ mod tests {
         }
         assert!(same(&got[..n], &x));
         assert!(got[n..].iter().all(|&v| v == 0.0));
+        for i in (0..n + 3).step_by(997) {
+            assert_eq!(c.at(i).map(f32::to_bits), x.get(i).map(|v| v.to_bits()));
+        }
         assert!(c.is_packed(), "reading does not unpack");
         assert!(same(&c, &x));
         assert!(!c.is_packed(), "a slice unpacks it");

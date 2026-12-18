@@ -93,7 +93,11 @@ impl Opened {
 /// Opens a file for editing: decodes it (see [`decode_file`]) and reads
 /// its markers, chapters and tags.
 pub fn open_file(path: &Path) -> Result<Opened, String> {
-    let d = decode_checked(path)?;
+    let mut d = decode_checked(path)?;
+    // 16- and 24-bit files and silence held compactly (exactly).
+    if std::env::var_os("AF2_NO_PACK").is_none() {
+        d.buf.pack();
+    }
     let info = meta::read_info(path, d.buf.rate);
     Ok(Opened {
         buf: d.buf,

@@ -155,6 +155,43 @@ impl AudioBuffer {
         }
     }
 
+    /// Holds the samples packed where that saves memory (16- and 24-bit
+    /// audio, digital silence), exactly: see [`crate::chan`].
+    pub fn pack(&mut self) {
+        for c in &mut self.channels {
+            if !c.is_packed() {
+                *c = crate::Chan::packed(std::mem::take(c).into_vec());
+            }
+        }
+    }
+
+    /// Whether any channel is held packed.
+    pub fn is_packed(&self) -> bool {
+        self.channels.iter().any(crate::Chan::is_packed)
+    }
+
+    /// A plain copy, for work that reads every sample once: it is let go
+    /// afterwards, and this buffer stays packed.
+    pub fn plain_copy(&self) -> AudioBuffer {
+        AudioBuffer {
+            rate: self.rate,
+            channels: self
+                .channels
+                .iter()
+                .map(|c| {
+                    let mut v = vec![0.0; c.frames()];
+                    c.read(0, &mut v);
+                    crate::Chan::from(v)
+                })
+                .collect(),
+        }
+    }
+
+    /// Bytes the samples take in memory.
+    pub fn bytes(&self) -> usize {
+        self.channels.iter().map(crate::Chan::bytes).sum()
+    }
+
     /// Peak absolute sample value over all channels.
     pub fn peak(&self) -> f32 {
         self.channels

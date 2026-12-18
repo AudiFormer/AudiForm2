@@ -81,7 +81,7 @@ pub fn x_to_time(v: &View, rect: Rect, x: f32) -> f64 {
 pub fn draw_channel(
     p: &egui::Painter,
     rect: Rect,
-    data: &[f32],
+    data: &af2_core::Chan,
     peaks: &Peaks,
     ch: usize,
     rate: u32,
@@ -101,7 +101,7 @@ pub fn draw_channel(
 pub fn draw_channel_gained(
     p: &egui::Painter,
     rect: Rect,
-    data: &[f32],
+    data: &af2_core::Chan,
     peaks: &Peaks,
     ch: usize,
     rate: u32,
@@ -136,12 +136,12 @@ pub fn draw_channel_gained(
     if spp <= 1.5 {
         // Zoomed in: a line through the samples, with dots when very close.
         let a = (v.start * rate as f64).floor().max(0.0) as usize;
-        let b = (((v.start + v.len) * rate as f64).ceil() as usize + 1).min(data.len());
+        let b = (((v.start + v.len) * rate as f64).ceil() as usize + 1).min(data.frames());
         let pts: Vec<Pos2> = (a..b)
             .map(|i| {
                 let t = i as f64 / rate as f64;
                 let x = time_to_x(v, rect, t);
-                let s = (data[i] * amp_at(x)).clamp(-1.08, 1.08);
+                let s = (data.at(i).unwrap_or(0.0) * amp_at(x)).clamp(-1.08, 1.08);
                 pos2(x, mid - s * half)
             })
             .collect();
@@ -212,7 +212,7 @@ pub fn draw_channel_gained(
         let t1 = v.start + v.len * (x + 1) as f64 / w as f64;
         let s0 = (t0 * rate as f64).max(0.0) as usize;
         let s1 = ((t1 * rate as f64) as usize).max(s0 + 1);
-        if s0 >= data.len() {
+        if s0 >= data.frames() {
             break;
         }
         let (lo, hi) = peaks.range(data, ch, s0, s1);

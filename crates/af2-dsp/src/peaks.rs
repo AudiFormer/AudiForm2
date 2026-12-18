@@ -20,13 +20,22 @@ impl Peaks {
             .channels
             .iter()
             .map(|ch| {
-                let mut lv: Vec<Vec<(f32, f32)>> = vec![ch
-                    .chunks(BLOCK)
-                    .map(|c| {
-                        c.iter()
-                            .fold((f32::MAX, f32::MIN), |(lo, hi), &s| (lo.min(s), hi.max(s)))
-                    })
-                    .collect()];
+                // Read in blocks (a packed channel stays packed).
+                let n = ch.frames();
+                let mut piece = [0.0f32; BLOCK];
+                let mut first = Vec::with_capacity(n.div_ceil(BLOCK));
+                let mut at = 0;
+                while at < n {
+                    let k = BLOCK.min(n - at);
+                    ch.read(at, &mut piece[..k]);
+                    first.push(
+                        piece[..k]
+                            .iter()
+                            .fold((f32::MAX, f32::MIN), |(lo, hi), &s| (lo.min(s), hi.max(s))),
+                    );
+                    at += k;
+                }
+                let mut lv: Vec<Vec<(f32, f32)>> = vec![first];
                 while lv.last().unwrap().len() > 1 {
                     let prev = lv.last().unwrap();
                     let next = prev
@@ -47,16 +56,23 @@ impl Peaks {
 
     /// (min, max) of `data[start..end]` for channel `ch`, using the raw
     /// samples for short spans and the pyramid for long ones.
-    pub fn range(&self, data: &[f32], ch: usize, start: usize, end: usize) -> (f32, f32) {
-        let end = end.min(data.len());
+    pub fn range(&self, data: &af2_core::Chan, ch: usize, start: usize, end: usize) -> (f32, f32) {
+        let end = end.min(data.frames());
         if start >= end {
             return (0.0, 0.0);
         }
         let span = end - start;
         if span <= BLOCK * 2 || ch >= self.levels.len() {
-            return data[start..end]
-                .iter()
-                .fold((f32::MAX, f32::MIN), |(lo, hi), &s| (lo.min(s), hi.max(s)));
+            let mut piece = [0.0f32; BLOCK * 2];
+            let mut lo_hi = (f32::MAX, f32::MIN);
+            let mut at = start;
+            while at < end {
+                let k = (BLOCK * 2).min(end - at);
+                data.read(at, &mut piece[..k]);
+                lo_hi = piece[..k].iter().fold(lo_hi, |(lo, hi), &s| (lo.min(s), hi.max(s)));
+                at += k;
+            }
+            return lo_hi;
         }
         let mut level = 0;
         let mut size = BLOCK;

@@ -92,7 +92,29 @@ impl Prepared {
         if let Some(b) = self.out.get() {
             return Some(b.clone());
         }
-        let all: Vec<&[f32]> = self.src.channels.iter().map(|c| c.as_slice()).collect();
+        // A packed file is read into a copy for this work only (dropped
+        // when it is done), so it stays packed in memory.
+        let read_span = |a: usize, b: usize| -> Vec<Vec<f32>> {
+            self.src
+                .channels
+                .iter()
+                .map(|c| {
+                    let mut v = vec![0.0; b.saturating_sub(a)];
+                    c.read(a, &mut v);
+                    v
+                })
+                .collect()
+        };
+        let packed = self.src.channels.iter().any(|c| c.is_packed());
+        let whole: Vec<Vec<f32>>;
+        let all: Vec<&[f32]> = if packed && self.notes.is_empty() {
+            whole = read_span(0, self.src.frames());
+            whole.iter().map(|c| c.as_slice()).collect()
+        } else if packed {
+            Vec::new()
+        } else {
+            self.src.channels.iter().map(|c| c.as_slice()).collect()
+        };
         let edited;
         let (chans, in_start): (Vec<&[f32]>, f64) = if self.notes.is_empty() {
             (all, self.in_start)
@@ -111,7 +133,12 @@ impl Prepared {
                     flatten: n.flatten,
                 })
                 .collect();
-            let span: Vec<&[f32]> = all.iter().map(|c| &c[a..b]).collect();
+            let part = if packed { read_span(a, b) } else { Vec::new() };
+            let span: Vec<&[f32]> = if packed {
+                part.iter().map(|c| c.as_slice()).collect()
+            } else {
+                all.iter().map(|c| &c[a..b]).collect()
+            };
             edited = af2_dsp::notes::render(&span, &an, &edits, cancel)?;
             (edited.iter().map(|c| c.as_slice()).collect(), self.in_start - a as f64)
         };
@@ -252,7 +279,7 @@ fn edited_notes(clip: &Clip) -> Option<&af2_core::pitch_notes::PitchNotes> {
 /// plus a quarter second either side.
 fn span_frames(src: &AudioBuffer, in_start: f64, frames: usize, p: &Params, stretched: bool) -> (usize, usize) {
     let rate = src.rate as f64;
-    let len = src.channels.first().map_or(0, |c| c.len());
+    let len = src.frames();
     let reads = if stretched { (frames as f64 / p.ratio.clamp(0.05, 20.0)).ceil() as usize } else { frames };
     let margin = (0.25 * rate) as usize;
     let a = (in_start.floor().max(0.0) as usize).saturating_sub(margin).min(len);
@@ -290,7 +317,7 @@ fn analysis(src: &Arc<AudioBuffer>, a: usize, b: usize, cancel: &dyn Fn() -> boo
     }
     let n = src.num_channels().max(1);
     let mono: Vec<f32> = (a..b)
-        .map(|i| src.channels.iter().map(|c| c.get(i).copied().unwrap_or(0.0)).sum::<f32>() / n as f32)
+        .map(|i| src.channels.iter().map(|c| c.at(i).unwrap_or(0.0)).sum::<f32>() / n as f32)
         .collect();
     let an = Arc::new(af2_dsp::notes::analyze(&mono, src.rate, cancel)?);
     let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());

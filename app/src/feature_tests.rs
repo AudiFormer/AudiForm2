@@ -82,6 +82,67 @@ fn open_and_wait(st: &mut State, path: &Path) -> DocId {
     id
 }
 
+/// Memory of a real session: `AF2_RAM_SESSION=<.audpack>`. Opens it as
+/// the app does, waits for every file, and prints the bytes its audio
+/// takes, packed against plain floats; then renders 20 s of the mix and
+/// counts the files unpacked to do so (AF2_UNPACK_TRACE=1 shows where).
+#[test]
+#[ignore]
+fn ram_probe_real_session() {
+    use std::sync::atomic::Ordering;
+    let Some(path) = std::env::var_os("AF2_RAM_SESSION") else {
+        return;
+    };
+    let mut st = State::new();
+    let t0 = std::time::Instant::now();
+    st.open_pack(std::path::Path::new(&path));
+    for _ in 0..400_000 {
+        st.poll_jobs();
+        if st.jobs.is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    eprintln!("opened in {:.1} s", t0.elapsed().as_secs_f64());
+    let after_open = af2_core::chan::UNPACKS.load(Ordering::Relaxed);
+    let mut seen = std::collections::HashSet::new();
+    let (mut packed, mut plain, mut n) = (0usize, 0usize, 0usize);
+    let ids: Vec<_> = st.media_docs.iter().map(|(m, d)| (*m, *d)).collect();
+    for (m, d) in ids {
+        if !seen.insert(d) {
+            continue;
+        }
+        if let Some(b) = st.media_buffer(m) {
+            packed += b.bytes();
+            plain += b.frames() * b.num_channels() * 4;
+            n += 1;
+        }
+    }
+    let gb = |b: usize| b as f64 / (1u64 << 30) as f64;
+    eprintln!(
+        "{n} files: {:.2} GB packed, {:.2} GB as plain floats; unpacked while opening: {after_open}",
+        gb(packed),
+        gb(plain)
+    );
+    let t1 = std::time::Instant::now();
+    let out = st.render_mix(60.0, 80.0, false);
+    let mut h: u64 = 1469598103934665603;
+    for c in &out.channels {
+        let mut v = vec![0.0f32; c.frames()];
+        c.read(0, &mut v);
+        for x in v {
+            h = (h ^ x.to_bits() as u64).wrapping_mul(1099511628211);
+        }
+    }
+    eprintln!("render fingerprint {h:016x}");
+    eprintln!(
+        "20 s of the mix rendered in {:.2} s (peak {:.3}); unpacked to render: {}",
+        t1.elapsed().as_secs_f64(),
+        out.peak(),
+        af2_core::chan::UNPACKS.load(Ordering::Relaxed) - after_open
+    );
+}
+
 /// Runs the export job (a save) to its end.
 fn finish_export(st: &mut State) {
     let ctx = egui::Context::default();

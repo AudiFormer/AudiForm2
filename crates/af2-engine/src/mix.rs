@@ -935,6 +935,21 @@ pub fn sample(c: &[f32], x: f64) -> f32 {
     }
 }
 
+/// [`sample`] from a channel that may be packed (without unpacking it).
+#[inline]
+pub fn sample_c(c: &af2_core::Chan, x: f64) -> f32 {
+    if x < 0.0 {
+        return 0.0;
+    }
+    let i = x as usize;
+    let f = (x - i as f64) as f32;
+    match (c.at(i), c.at(i + 1)) {
+        (Some(a), Some(b)) => a + (b - a) * f,
+        (Some(a), None) => a,
+        _ => 0.0,
+    }
+}
+
 /// One frame as stereo at fractional index `x`. Mono plays on both sides;
 /// more than two channels fold down in WAV order (L R C LFE, then surround
 /// pairs) with centre and surrounds at -3 dB, LFE left out, scaled so a
@@ -945,23 +960,23 @@ pub fn stereo_frame(buf: &AudioBuffer, x: f64) -> (f32, f32) {
     match ch.len() {
         0 => (0.0, 0.0),
         1 => {
-            let m = sample(&ch[0], x);
+            let m = sample_c(&ch[0], x);
             (m, m)
         }
-        2 => (sample(&ch[0], x), sample(&ch[1], x)),
+        2 => (sample_c(&ch[0], x), sample_c(&ch[1], x)),
         n => {
             const H: f32 = std::f32::consts::FRAC_1_SQRT_2;
-            let mut l = sample(&ch[0], x);
-            let mut r = sample(&ch[1], x);
-            let c = sample(&ch[2], x) * H;
+            let mut l = sample_c(&ch[0], x);
+            let mut r = sample_c(&ch[1], x);
+            let c = sample_c(&ch[2], x) * H;
             l += c;
             r += c;
             let mut pairs = 0.0f32;
             let mut k = 4;
             while k < n {
-                l += sample(&ch[k], x) * H;
+                l += sample_c(&ch[k], x) * H;
                 if k + 1 < n {
-                    r += sample(&ch[k + 1], x) * H;
+                    r += sample_c(&ch[k + 1], x) * H;
                 }
                 pairs += 1.0;
                 k += 2;
@@ -1409,7 +1424,7 @@ fn mapped_frame(buf: &AudioBuffer, map: &[[f32; 2]], x: f64) -> (f32, f32) {
         if m[0] == 0.0 && m[1] == 0.0 {
             continue;
         }
-        let v = sample(src, x);
+        let v = sample_c(src, x);
         l += v * m[0];
         r += v * m[1];
     }
@@ -1526,27 +1541,38 @@ fn read_span(
         2 if whole && plain => {
             let start = x0.round() as usize;
             let (a, b) = (&ch[0], &ch[1]);
-            let avail = a.len().min(b.len());
+            let avail = a.frames().min(b.frames());
             if start >= avail {
                 return;
             }
             let count = (last - first).min(avail - start);
-            let (sa, sb) = (&a[start..start + count], &b[start..start + count]);
-            let (dl, dr) = (&mut l[first..first + count], &mut r[first..first + count]);
-            if flat {
-                let g = c.gain;
-                for (((o, p), x), y) in dl.iter_mut().zip(dr.iter_mut()).zip(sa).zip(sb) {
-                    *o += x * g;
-                    *p += y * g;
+            // In pieces through stack buffers: a packed file is read
+            // without being unpacked (and nothing is allocated here).
+            const PIECE: usize = 256;
+            let (mut sa, mut sb) = ([0.0f32; PIECE], [0.0f32; PIECE]);
+            let mut done = 0;
+            while done < count {
+                let n = PIECE.min(count - done);
+                a.read(start + done, &mut sa[..n]);
+                b.read(start + done, &mut sb[..n]);
+                let at = first + done;
+                let (dl, dr) = (&mut l[at..at + n], &mut r[at..at + n]);
+                if flat {
+                    let g = c.gain;
+                    for (((o, p), x), y) in dl.iter_mut().zip(dr.iter_mut()).zip(&sa[..n]).zip(&sb[..n]) {
+                        *o += x * g;
+                        *p += y * g;
+                    }
+                } else {
+                    for (k, (((o, p), x), y)) in
+                        dl.iter_mut().zip(dr.iter_mut()).zip(&sa[..n]).zip(&sb[..n]).enumerate()
+                    {
+                        let g = clip_gain(c, local_first + dt * (done + k) as f64);
+                        *o += x * g;
+                        *p += y * g;
+                    }
                 }
-            } else {
-                for (k, (((o, p), x), y)) in
-                    dl.iter_mut().zip(dr.iter_mut()).zip(sa).zip(sb).enumerate()
-                {
-                    let g = clip_gain(c, local_first + dt * k as f64);
-                    *o += x * g;
-                    *p += y * g;
-                }
+                done += n;
             }
         }
         _ => {

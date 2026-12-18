@@ -435,7 +435,7 @@ fn read_clip_bed(fc: &FeedClip, t0: f64, dt: f64, n: usize, bed: &mut [f32], ch:
             let Some(src) = buf.channels.get(k) else {
                 break;
             };
-            let v = super::sample(src, x) * g;
+            let v = super::sample_c(src, x) * g;
             if v == 0.0 {
                 continue;
             }

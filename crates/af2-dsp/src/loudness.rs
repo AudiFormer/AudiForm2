@@ -168,6 +168,14 @@ fn db(x: f64) -> f64 {
 }
 
 pub fn analyze(buf: &AudioBuffer) -> Stats {
+    // A packed file is measured from a passing copy (it stays packed).
+    let copy;
+    let buf = if buf.is_packed() {
+        copy = buf.plain_copy();
+        &copy
+    } else {
+        buf
+    };
     let n = (buf.frames() * buf.num_channels()).max(1) as f64;
     let mut peak = 0.0f64;
     let mut sum_sq = 0.0f64;
