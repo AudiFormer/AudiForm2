@@ -314,7 +314,7 @@ fn click_track(s: &mut Session, at: f64) -> std::collections::HashMap<af2_core::
         m,
         std::sync::Arc::new(AudioBuffer {
             rate: RATE,
-            channels: vec![ch],
+            channels: vec![af2_core::Chan::from(ch)],
         }),
     );
     bufs
@@ -323,7 +323,7 @@ fn click_track(s: &mut Session, at: f64) -> std::collections::HashMap<af2_core::
 fn export(s: &Session, bufs: &std::collections::HashMap<af2_core::MediaId, std::sync::Arc<AudioBuffer>>, secs: f64) -> Vec<f32> {
     let bufs = bufs.clone();
     let p = af2_engine::mix_program(s, &move |m| bufs.get(&m).cloned(), RATE);
-    af2_engine::render(p, RATE, 0.0, secs).channels[0].clone()
+    af2_core::Chan::into_vec(af2_engine::render(p, RATE, 0.0, secs).channels[0].clone())
 }
 
 #[test]

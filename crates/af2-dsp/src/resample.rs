@@ -64,7 +64,7 @@ pub fn resample(buf: &AudioBuffer, rate: u32) -> AudioBuffer {
             .channels
             .iter()
             .map(|c| resample_channel(c, ratio))
-            .collect(),
+            .map(af2_core::Chan::from).collect(),
     }
 }
 
@@ -87,11 +87,11 @@ pub fn remix(buf: &AudioBuffer, channels: usize) -> AudioBuffer {
     } else {
         (0..channels)
             .map(|c| buf.channels[c.min(have - 1)].clone())
-            .collect()
+            .map(af2_core::Chan::into_vec).collect()
     };
     AudioBuffer {
         rate: buf.rate,
-        channels: out,
+        channels: af2_core::chans(out),
     }
 }
 

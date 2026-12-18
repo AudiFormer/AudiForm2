@@ -3061,7 +3061,7 @@ mod mixdown_focus_tests {
             });
             let buf = std::sync::Arc::new(AudioBuffer {
                 rate: RATE,
-                channels: vec![sig.clone(), sig],
+                channels: vec![af2_core::Chan::from(sig.clone()), af2_core::Chan::from(sig)],
             });
             let cid = s.alloc_id();
             s.track_mut(t).unwrap().clips.push(Clip {

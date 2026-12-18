@@ -147,7 +147,7 @@ impl DiskStream {
             scratch: AudioBuffer {
                 rate: self.rate,
                 channels: (0..self.channels)
-                    .map(|_| Vec::with_capacity(SCRATCH + 2))
+                    .map(|_| af2_core::Chan::from(Vec::with_capacity(SCRATCH + 2)))
                     .collect(),
             },
             blocking: false,
@@ -395,7 +395,7 @@ fn registry() -> &'static Mutex<Vec<(Weak<AudioBuffer>, Arc<DiskStream>)>> {
 pub fn stand_in(s: &Arc<DiskStream>) -> Arc<AudioBuffer> {
     let buf = Arc::new(AudioBuffer {
         rate: s.rate,
-        channels: vec![Vec::new(); s.channels],
+        channels: vec![af2_core::Chan::from(Vec::new()); s.channels],
     });
     let mut r = registry().lock().unwrap_or_else(|e| e.into_inner());
     r.retain(|(w, _)| w.strong_count() > 0);

@@ -473,18 +473,18 @@ mod tests {
         let n = noise(fs, 4);
         // Noise on L of a 5.1 bed reads as noise on L of a stereo file.
         let mut st = AudioBuffer::new(fs, 2, n.len());
-        st.channels[0] = n.clone();
+        st.channels[0] = af2_core::Chan::from(n.clone());
         let mut bed = AudioBuffer::new(fs, 6, n.len());
-        bed.channels[0] = n.clone();
+        bed.channels[0] = af2_core::Chan::from(n.clone());
         let a = integrated_loudness(&st).unwrap();
         let b = integrated_loudness(&bed).unwrap();
         assert!((a - b).abs() < 0.01, "{a} {b}");
         // The LFE changes nothing.
-        bed.channels[3] = n.clone();
+        bed.channels[3] = af2_core::Chan::from(n.clone());
         assert!((integrated_loudness(&bed).unwrap() - b).abs() < 0.01);
         // A surround counts 1.5 dB more than a front speaker.
         let mut sur = AudioBuffer::new(fs, 6, n.len());
-        sur.channels[4] = n;
+        sur.channels[4] = af2_core::Chan::from(n);
         let c = integrated_loudness(&sur).unwrap();
         assert!((c - b - 1.49).abs() < 0.05, "{c} {b}");
         assert_eq!(channel_weight(12, 8), 1.41);

@@ -261,7 +261,7 @@ pub fn pick_channels(interleaved: &[f32], dev_ch: usize, rate: u32, pick: &[u16]
                 vec![0.0; frames]
             }
         })
-        .collect();
+        .map(af2_core::Chan::from).collect();
     AudioBuffer { rate, channels }
 }
 

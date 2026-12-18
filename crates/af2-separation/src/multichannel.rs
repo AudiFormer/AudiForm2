@@ -208,13 +208,13 @@ pub fn separate_grouped(
                 v
             };
             if g.channels.len() == 2 {
-                dest.channels[g.channels[0]] = fit(side(0));
-                dest.channels[g.channels[1]] = fit(side(1));
+                dest.channels[g.channels[0]] = af2_core::Chan::from(fit(side(0)));
+                dest.channels[g.channels[1]] = af2_core::Chan::from(fit(side(1)));
             } else {
                 // Folded back: the two sides of the copied channel.
                 let (l, rr) = (side(0), side(1));
                 let folded: Vec<f32> = l.iter().zip(rr).map(|(a, b)| 0.5 * (a + b)).collect();
-                dest.channels[g.channels[0]] = fit(&folded);
+                dest.channels[g.channels[0]] = af2_core::Chan::from(fit(&folded));
             }
         }
     }

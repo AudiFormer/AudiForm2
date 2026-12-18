@@ -392,7 +392,7 @@ fn session_playing(
         m,
         Arc::new(AudioBuffer {
             rate: RATE,
-            channels: vec![audio],
+            channels: vec![af2_core::Chan::from(audio)],
         }),
     );
     let cid = s.alloc_id();
@@ -418,7 +418,7 @@ fn session_playing(
 fn render(s: &Session, bufs: &HashMap<MediaId, Arc<AudioBuffer>>, to: f64) -> Vec<f32> {
     let bufs = bufs.clone();
     let p = af2_engine::mix_program(s, &move |m| bufs.get(&m).cloned(), RATE);
-    af2_engine::render(p, RATE, 0.0, to).channels[0].clone()
+    af2_core::Chan::into_vec(af2_engine::render(p, RATE, 0.0, to).channels[0].clone())
 }
 
 #[test]

@@ -337,7 +337,7 @@ pub fn with_ir(prev: Option<&str>, path: &std::path::Path) -> Result<Option<Stri
             .file_stem()
             .map_or_else(|| "Cabinet".into(), |n| n.to_string_lossy().into_owned()),
         rate,
-        samples,
+        samples: af2_core::Chan::into_vec(samples),
     });
     Ok(data_text(&d))
 }

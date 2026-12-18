@@ -49,7 +49,7 @@ impl Fixture {
             m,
             Arc::new(AudioBuffer {
                 rate: RATE,
-                channels: chans,
+                channels: af2_core::chans(chans),
             }),
         );
         let cid = self.s.alloc_id();

@@ -50,7 +50,7 @@ fn session(clip: f32, db: f32) -> (Session, TrackId, Option<Arc<AudioBuffer>>) {
     });
     let buf = Arc::new(AudioBuffer {
         rate: RATE,
-        channels: vec![vec![clip; n], vec![clip; n]],
+        channels: vec![af2_core::Chan::from(vec![clip; n]), af2_core::Chan::from(vec![clip; n])],
     });
     let cid = s.alloc_id();
     s.track_mut(id).unwrap().clips.push(Clip {

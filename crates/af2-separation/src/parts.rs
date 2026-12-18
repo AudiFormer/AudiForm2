@@ -204,7 +204,7 @@ mod tests {
                     + 0.25 * (6.0 * std::f32::consts::PI * hz * t).sin())
             })
             .collect();
-        AudioBuffer { rate: rate as u32, channels: vec![ch.clone(), ch] }
+        AudioBuffer { rate: rate as u32, channels: vec![af2_core::Chan::from(ch.clone()), af2_core::Chan::from(ch)] }
     }
 
     #[test]
@@ -213,7 +213,7 @@ mod tests {
             let got = median_pitch(&tone(midi, 0.3)).unwrap();
             assert!((got - midi).abs() < 0.5, "{midi}: {got}");
         }
-        let silent = AudioBuffer { rate: 44_100, channels: vec![vec![0.0; 44_100]; 2] };
+        let silent = AudioBuffer { rate: 44_100, channels: vec![af2_core::Chan::from(vec![0.0; 44_100]); 2] };
         assert_eq!(median_pitch(&silent), None);
     }
 

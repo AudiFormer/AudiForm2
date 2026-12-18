@@ -466,7 +466,7 @@ pub fn tones(rate: u32, channels: usize, secs: f64, spec: &ToneSpec) -> AudioBuf
             made.push((shift, v.clone()));
             v
         })
-        .collect();
+        .map(af2_core::Chan::from).collect();
     AudioBuffer {
         rate,
         channels: chans,
@@ -541,7 +541,7 @@ pub fn tone(
         .collect();
     AudioBuffer {
         rate,
-        channels: vec![data; channels.max(1)],
+        channels: vec![af2_core::Chan::from(data); channels.max(1)],
     }
 }
 

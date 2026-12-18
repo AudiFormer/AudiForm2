@@ -307,9 +307,10 @@ fn join(parts: Vec<Decoded>) -> Decoded {
         }
         for (c, dst) in first.buf.channels.iter_mut().enumerate() {
             let src = if pc == 1 { 0 } else { c };
+            let n = dst.len() + p.buf.frames();
             match p.buf.channels.get(src) {
                 Some(s) => dst.extend_from_slice(s),
-                None => dst.resize(dst.len() + p.buf.frames(), 0.0),
+                None => dst.resize(n, 0.0),
             }
         }
     }
@@ -616,7 +617,7 @@ mod tests {
                     d.buf.num_channels(),
                     d.buf.rate,
                     {
-                        let n = d.buf.channels.iter().map(Vec::len).sum::<usize>().max(1) as f64;
+                        let n = d.buf.channels.iter().map(|c| c.frames()).sum::<usize>().max(1) as f64;
                         let e: f64 = d.buf.channels.iter().flatten().map(|s| (*s as f64).powi(2)).sum();
                         10.0 * (e / n).max(1e-20).log10()
                     },

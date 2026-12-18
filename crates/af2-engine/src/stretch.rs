@@ -133,7 +133,7 @@ impl Prepared {
         }
         let buf = Arc::new(AudioBuffer {
             rate: self.src.rate,
-            channels: out,
+            channels: af2_core::chans(out),
         });
         let _ = self.out.set(buf.clone());
         VERSION.fetch_add(1, Ordering::Release);

@@ -119,7 +119,7 @@ pub fn read(path: &Path, rate: u32) -> Result<Response, String> {
             ch.truncate(frames);
             ch
         })
-        .collect();
+        .map(af2_core::Chan::into_vec).collect();
     // Trailing silence only costs work.
     let end = channels
         .iter()

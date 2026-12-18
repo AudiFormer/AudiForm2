@@ -118,7 +118,7 @@ pub fn layouts() -> impl Iterator<Item = SpaceLayout> {
 pub fn render(buf: &AudioBuffer, layout: SpaceLayout, pos: &SpacePos, up: &Upmix) -> AudioBuffer {
     AudioBuffer {
         rate: buf.rate,
-        channels: upmix::spatialize_with(layout, pos, up, buf.rate, &buf.channels),
+        channels: af2_core::chans(upmix::spatialize_with(layout, pos, up, buf.rate, &(&buf.channels).iter().map(|c| c.to_vec()).collect::<Vec<Vec<f32>>>())),
     }
 }
 
@@ -322,7 +322,7 @@ fn keep_meters(ctx: &egui::Context, st: &mut State) {
                 (10.0 * ms.max(1e-12).log10()).max(-90.0)
             })
             .collect();
-        let fold_db = upmix::fold_error_db(layout, &bed.channels, &seg.channels);
+        let fold_db = upmix::fold_error_db(layout, &bed.channels.iter().map(|c| c.to_vec()).collect::<Vec<_>>(), &seg.channels.iter().map(|c| c.to_vec()).collect::<Vec<_>>());
         if let Ok(mut a) = slot.lock() {
             *a = Some((k, Analysis { db, fold_db }));
         }
@@ -378,10 +378,10 @@ fn play_preview(st: &mut State, at: f64) {
             }
         }
         Hear::Fold => {
-            let (l, r) = upmix::downmix(layout, &bed.channels);
+            let (l, r) = upmix::downmix(layout, &(&bed.channels).iter().map(|c| c.to_vec()).collect::<Vec<Vec<f32>>>());
             AudioBuffer {
                 rate,
-                channels: vec![l, r],
+                channels: vec![af2_core::Chan::from(l), af2_core::Chan::from(r)],
             }
         }
         Hear::Upmix => {
@@ -785,7 +785,7 @@ mod tests {
         let n = 9600;
         let buf = AudioBuffer {
             rate: 48_000,
-            channels: vec![vec![0.25; n], vec![-0.25; n]],
+            channels: vec![af2_core::Chan::from(vec![0.25; n]), af2_core::Chan::from(vec![-0.25; n])],
         };
         for l in layouts() {
             let out = render(&buf, l, &start_pos(), &Upmix::default());

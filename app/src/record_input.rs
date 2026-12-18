@@ -439,9 +439,9 @@ pub fn fit_take(buf: AudioBuffer, rate: u32, channels: usize) -> AudioBuffer {
     } else {
         (0..channels)
             .map(|k| buf.channels[k.min(have - 1)].clone())
-            .collect()
+            .map(af2_core::Chan::into_vec).collect()
     };
-    buf.channels = chans;
+    buf.channels = af2_core::chans(chans);
     buf
 }
 
@@ -1475,7 +1475,7 @@ mod tests {
             }),
             buf: AudioBuffer {
                 rate: 48_000,
-                channels: vec![left.clone(), vec![0.0; n]],
+                channels: vec![af2_core::Chan::from(left.clone()), af2_core::Chan::from(vec![0.0; n])],
             },
             note: None,
         };
@@ -1530,7 +1530,7 @@ mod tests {
             .collect();
         let b = |l: &Vec<f32>, r: &Vec<f32>| AudioBuffer {
             rate: 48_000,
-            channels: vec![l.clone(), r.clone()],
+            channels: vec![af2_core::Chan::from(l.clone()), af2_core::Chan::from(r.clone())],
         };
         // Input 1 only (input 2 open, with a little hiss): the left, mono.
         assert_eq!(
@@ -1550,7 +1550,7 @@ mod tests {
         assert!(mono_if_one_sided(&b(&hiss, &hiss)).is_none());
         assert!(mono_if_one_sided(&AudioBuffer {
             rate: 48_000,
-            channels: vec![sig]
+            channels: vec![af2_core::Chan::from(sig)]
         })
         .is_none());
     }
@@ -1650,7 +1650,7 @@ mod tests {
     fn empty_takes_resample_safely() {
         let b = AudioBuffer {
             rate: 44_100,
-            channels: vec![vec![0.0; 441], vec![0.0; 441]],
+            channels: vec![af2_core::Chan::from(vec![0.0; 441]), af2_core::Chan::from(vec![0.0; 441])],
         };
         let r = af2_dsp::resample::resample(&b, 48_000);
         assert_eq!(r.rate, 48_000);

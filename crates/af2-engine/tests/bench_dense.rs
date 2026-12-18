@@ -61,7 +61,7 @@ fn music(rate: u32) -> AudioBuffer {
     }
     AudioBuffer {
         rate,
-        channels: vec![l, r],
+        channels: vec![af2_core::Chan::from(l), af2_core::Chan::from(r)],
     }
 }
 

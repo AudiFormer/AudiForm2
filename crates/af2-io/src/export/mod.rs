@@ -859,7 +859,7 @@ pub fn convert_channels(buf: &AudioBuffer, n: usize) -> AudioBuffer {
         }
         return AudioBuffer {
             rate: buf.rate,
-            channels: vec![l, r],
+            channels: vec![af2_core::Chan::from(l), af2_core::Chan::from(r)],
         };
     }
     af2_dsp::resample::remix(buf, n)
@@ -952,7 +952,7 @@ fn resample(buf: &AudioBuffer, rate: u32) -> AudioBuffer {
             .collect();
         hs.into_iter()
             .map(|h| h.join().expect("resampling a channel"))
-            .collect()
+            .map(af2_core::Chan::from).collect()
     });
     AudioBuffer { rate, channels }
 }

@@ -6,6 +6,7 @@
 
 pub mod automation;
 pub mod buffer;
+pub mod chan;
 pub mod drums;
 mod edit_ops;
 pub use edit_ops::SHRUNK_TRACK_H;
@@ -22,6 +23,7 @@ pub mod synth_model;
 pub mod time;
 
 pub use buffer::{AudioBuffer, Range};
+pub use chan::{chans, Chan};
 pub use history::History;
 pub use session::{
     Clip, ClipId, ClipProps, ClipStretch, EffectSlot, Marker, MediaId, MediaItem, Rack, Send,

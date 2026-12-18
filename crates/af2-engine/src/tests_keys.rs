@@ -50,7 +50,7 @@ impl Fixture {
             m,
             Arc::new(AudioBuffer {
                 rate: RATE,
-                channels: vec![vec![level; frames]],
+                channels: vec![af2_core::Chan::from(vec![level; frames])],
             }),
         );
         let cid = self.s.alloc_id();
@@ -87,7 +87,7 @@ impl Fixture {
 
     /// The left channel of a render from 0 to `to`.
     fn render(&self, to: f64) -> Vec<f32> {
-        render(self.program(), RATE, 0.0, to).channels[0].clone()
+        af2_core::Chan::into_vec(render(self.program(), RATE, 0.0, to).channels[0].clone())
     }
 }
 

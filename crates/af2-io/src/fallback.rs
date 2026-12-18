@@ -249,7 +249,7 @@ fn float_wav(b: &[u8]) -> Option<AudioBuffer> {
                     c.push(f32::from_le_bytes([s[0], s[1], s[2], s[3]]));
                 }
             }
-            return Some(AudioBuffer { rate, channels });
+            return Some(AudioBuffer { rate, channels: af2_core::chans(channels) });
         }
         at = body + size + (size & 1);
     }
@@ -268,7 +268,7 @@ pub fn decode(path: &Path, own: &str) -> Result<(AudioBuffer, String), String> {
                 return Ok((
                     AudioBuffer {
                         rate: d.rate,
-                        channels: d.channels,
+                        channels: af2_core::chans(d.channels),
                     },
                     format!("{} decoded by Windows", name.unwrap_or("Audio")),
                 ));
@@ -280,7 +280,7 @@ pub fn decode(path: &Path, own: &str) -> Result<(AudioBuffer, String), String> {
                 // fine, so the packets are taken out and given to it alone.
                 if let Some(Ok(d)) = dolby_from_matroska(path) {
                     return Ok((
-                        AudioBuffer { rate: d.rate, channels: d.channels },
+                        AudioBuffer { rate: d.rate, channels: af2_core::chans(d.channels )},
                         "Dolby Digital decoded by Windows".into(),
                     ));
                 }

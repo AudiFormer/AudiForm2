@@ -287,8 +287,8 @@ impl Conn {
     }
 
     /// Sends an ARA source's audio, in pieces, ahead of its description.
-    pub fn send_samples(&self, path: &str, source: u64, rate: f64, channels: &[Vec<f32>]) -> Result<(), String> {
-        let total = channels.first().map_or(0, |c| c.len());
+    pub fn send_samples<C: AsRef<[f32]>>(&self, path: &str, source: u64, rate: f64, channels: &[C]) -> Result<(), String> {
+        let total = channels.first().map_or(0, |c| c.as_ref().len());
         let mut bytes = Vec::new();
         let mut offset = 0;
         loop {
@@ -299,7 +299,13 @@ impl Conn {
                 rate,
                 total: total as u64,
                 offset: offset as u64,
-                channels: channels.iter().map(|c| c[offset.min(c.len())..end.min(c.len())].to_vec()).collect(),
+                channels: channels
+                    .iter()
+                    .map(|c| {
+                        let c = c.as_ref();
+                        c[offset.min(c.len())..end.min(c.len())].to_vec()
+                    })
+                    .collect(),
             };
             encode_samples(&mut bytes, &piece);
             self.write(SAMPLES, 0, &bytes)?;

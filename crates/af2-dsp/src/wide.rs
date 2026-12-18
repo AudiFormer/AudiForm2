@@ -871,7 +871,7 @@ mod tests {
         }
         let mono = af2_core::AudioBuffer {
             rate: 48_000,
-            channels: vec![vec![0.5; 100]],
+            channels: vec![af2_core::Chan::from(vec![0.5; 100])],
         };
         let out = process_buffer(&slot("amplify", &[(0, 6.0206)]), &mono, 256).unwrap();
         assert!((out.channels[0][50] - 1.0).abs() < 1e-3);

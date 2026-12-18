@@ -522,7 +522,7 @@ fn slice(buf: &AudioBuffer, a: f64, b: f64) -> AudioBuffer {
             .channels
             .iter()
             .map(|c| c[i..j.max(i)].to_vec())
-            .collect(),
+            .map(af2_core::Chan::from).collect(),
     }
 }
 
@@ -537,7 +537,7 @@ fn trim_silence(buf: AudioBuffer) -> Option<(usize, AudioBuffer)> {
         .channels
         .iter()
         .map(|c| c[first..=last].to_vec())
-        .collect();
+        .map(af2_core::Chan::from).collect();
     Some((
         first,
         AudioBuffer {
@@ -2051,7 +2051,7 @@ mod tests {
     #[test]
     fn pcm_audio_is_recognised_so_it_stays_bit_exact() {
         let mut b = AudioBuffer::new(48_000, 1, 3);
-        b.channels[0] = vec![0.5, -1.0, 12345.0 / 32768.0];
+        b.channels[0] = af2_core::Chan::from(vec![0.5, -1.0, 12345.0 / 32768.0]);
         assert_eq!(int_depth(&b), Some(16));
         b.channels[0][2] = 1234567.0 / 8_388_608.0;
         assert_eq!(int_depth(&b), Some(24));
@@ -2159,7 +2159,7 @@ mod tests {
     }
 
     fn rms_db(a: &AudioBuffer) -> f64 {
-        let n: usize = a.channels.iter().map(Vec::len).sum();
+        let n: usize = a.channels.iter().map(|c| c.frames()).sum();
         let e: f64 = a
             .channels
             .iter()

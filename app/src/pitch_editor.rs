@@ -990,7 +990,7 @@ mod real_vocal_probe {
         }
         eprintln!("  rate {rate} channels {} len {}", chans.len(), chans[0].len());
         if let Ok(p) = std::env::var("AF2_VOCAL_OUT") {
-            let b = af2_core::AudioBuffer { rate, channels: out };
+            let b = af2_core::AudioBuffer { rate, channels: af2_core::chans(out )};
             af2_io::write_wav(std::path::Path::new(&p), &b, af2_io::WavFormat::Float32).unwrap();
         }
     }

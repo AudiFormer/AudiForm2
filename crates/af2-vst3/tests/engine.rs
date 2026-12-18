@@ -129,7 +129,7 @@ impl Fixture {
             m,
             Arc::new(AudioBuffer {
                 rate: RATE,
-                channels: vec![ch],
+                channels: vec![af2_core::Chan::from(ch)],
             }),
         );
         let cid = self.s.alloc_id();
@@ -153,7 +153,7 @@ impl Fixture {
     fn render(&self) -> Vec<f32> {
         let bufs = self.bufs.clone();
         let p = af2_engine::mix_program(&self.s, &move |m| bufs.get(&m).cloned(), RATE);
-        af2_engine::render(p, RATE, 0.0, 1.0).channels[0].clone()
+        af2_core::Chan::into_vec(af2_engine::render(p, RATE, 0.0, 1.0).channels[0].clone())
     }
 }
 

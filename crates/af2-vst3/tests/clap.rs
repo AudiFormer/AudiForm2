@@ -446,7 +446,7 @@ fn session(cid: &str, notes: &[(u8, f64, f64)]) -> Session {
 
 fn export(s: &Session, secs: f64) -> Vec<f32> {
     let p = af2_engine::mix_program(s, &|_| None, RATE);
-    af2_engine::render(p, RATE, 0.0, secs).channels[0].clone()
+    af2_core::Chan::into_vec(af2_engine::render(p, RATE, 0.0, secs).channels[0].clone())
 }
 
 #[test]

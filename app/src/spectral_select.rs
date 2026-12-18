@@ -2138,7 +2138,7 @@ mod tests {
             .collect();
         let buf = AudioBuffer {
             rate,
-            channels: vec![ch.clone(), ch],
+            channels: vec![af2_core::Chan::from(ch.clone()), af2_core::Chan::from(ch)],
         };
         // A box 0.25..0.75 s around 3.5..7 kHz.
         let sel = [Region::Box {

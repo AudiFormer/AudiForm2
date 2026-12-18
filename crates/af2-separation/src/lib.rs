@@ -884,7 +884,7 @@ fn run_native(
         let (l, r) = (&input.channels[0], &input.channels[1]);
         let mid: Vec<f32> = l.iter().zip(r).map(|(a, b)| (a + b) * 0.5).collect();
         let side: Vec<f32> = l.iter().zip(r).map(|(a, b)| (a - b) * 0.5).collect();
-        input.channels = vec![mid, side];
+        input.channels = vec![af2_core::Chan::from(mid), af2_core::Chan::from(side)];
     }
     let mut out = input.clone();
     set(p, |g| {
@@ -897,20 +897,20 @@ fn run_native(
             Vec::new()
         };
     });
-    let parts: Vec<Vec<f32>> = on.iter().map(|&k| input.channels[k].clone()).collect();
+    let parts: Vec<Vec<f32>> = on.iter().map(|&k| input.channels[k].clone()).map(af2_core::Chan::into_vec).collect();
     let work = std::env::temp_dir().join("audiform2-enhance");
     let done = enhance_engine::run(&engine, &job, &parts, &work, cancel, &|f| set(p, |g| g.fraction = f));
     if cancel.load(Ordering::Relaxed) {
         return Err("Cancelled".into());
     }
     for (&k, c) in on.iter().zip(done?) {
-        out.channels[k] = c;
+        out.channels[k] = af2_core::Chan::from(c);
     }
     if mid_side {
         let (mid, side) = (&out.channels[0], &out.channels[1]);
         let l: Vec<f32> = mid.iter().zip(side).map(|(a, b)| a + b).collect();
         let r: Vec<f32> = mid.iter().zip(side).map(|(a, b)| a - b).collect();
-        out.channels = vec![l, r];
+        out.channels = vec![af2_core::Chan::from(l), af2_core::Chan::from(r)];
     }
     set(p, |g| {
         g.status = "Writing results".into();
@@ -979,8 +979,8 @@ fn run_native_split(
         let model_in = af2_dsp::resample::resample(input, rate);
         let pair: Vec<Vec<f32>> = match model_in.num_channels() {
             0 => return Err("Nothing to separate.".into()),
-            1 => vec![model_in.channels[0].clone(), model_in.channels[0].clone()],
-            _ => model_in.channels[..2].to_vec(),
+            1 => vec![af2_core::Chan::into_vec(model_in.channels[0].clone()), af2_core::Chan::into_vec(model_in.channels[0].clone())],
+            _ => model_in.channels[..2].iter().map(|c| c.to_vec()).collect(),
         };
         drop(model_in);
         let span = (k as f32 / total as f32, (k + 1) as f32 / total as f32);
@@ -993,7 +993,7 @@ fn run_native_split(
         let outs = done?;
         let mut stems = Vec::with_capacity(names.len());
         for lr in outs.chunks(2) {
-            let b = AudioBuffer { rate, channels: lr.to_vec() };
+            let b = AudioBuffer { rate, channels: af2_core::chans(lr.to_vec() )};
             let mut back = af2_dsp::resample::resample(&b, input.rate);
             for c in &mut back.channels {
                 c.resize(input.frames(), 0.0);
@@ -1621,7 +1621,7 @@ mod tests {
                 (0..30).map(|h| ((h + 1) as f32 * 2.0 * std::f32::consts::PI * 140.0 * t).sin() / (h + 1) as f32).sum::<f32>() * 0.1
             })
             .collect();
-        let src = Arc::new(AudioBuffer { rate, channels: vec![ch.clone(), ch] });
+        let src = Arc::new(AudioBuffer { rate, channels: vec![af2_core::Chan::from(ch.clone()), af2_core::Chan::from(ch)] });
         let mut runs = vec![("ap-bwe", Some(8_000.0)), ("apollo", None), ("apollo-uni", None)];
         if with_audiosr && std::env::var_os("AF2_SKIP_AUDIOSR").is_none() {
             runs.push(("audiosr", Some(8_000.0)));
@@ -1659,7 +1659,7 @@ mod tests {
         }
         // Cancelled partway: stops at once, and the next job still runs.
         let m = c.iter().find(|m| m.id == "apollo-uni").unwrap().clone();
-        let long = Arc::new(AudioBuffer { rate: 44_100, channels: vec![vec![0.1; 44_100 * 120]] });
+        let long = Arc::new(AudioBuffer { rate: 44_100, channels: vec![af2_core::Chan::from(vec![0.1; 44_100 * 120])] });
         let cancel = Arc::new(AtomicBool::new(false));
         let p = spawn_channels(
             dirs.clone(), m.clone(), long, "long".into(), own.join("out"), false, None,
@@ -2050,7 +2050,7 @@ mod tests {
             .unwrap_or_else(|| std::env::temp_dir().join("af2-try"));
         let src = Arc::new(af2_io::decode_file(&input).unwrap());
         let rms = |b: &AudioBuffer| {
-            let n: usize = b.channels.iter().map(Vec::len).sum();
+            let n: usize = b.channels.iter().map(|c| c.frames()).sum();
             (b.channels.iter().flatten().map(|s| (*s as f64).powi(2)).sum::<f64>() / n.max(1) as f64).sqrt()
         };
         let db = |x: f64| 20.0 * x.max(1e-12).log10();

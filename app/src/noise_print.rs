@@ -58,7 +58,7 @@ pub fn capture(st: &mut State) {
 /// Reduces the noise in `ch` (one channel per print; extra channels use
 /// the first print).
 pub fn reduce_all(
-    channels: &mut [Vec<f32>],
+    channels: &mut [af2_core::Chan],
     prints: &[NoisePrint],
     reduction: f32,
     sensitivity: f32,
@@ -151,7 +151,7 @@ mod tests {
         };
         let hiss: Vec<f32> = (0..48_000).map(|_| rng() * 0.02).collect();
         let prints = vec![noise::learn(&hiss)];
-        let mut chans = vec![hiss.clone(), hiss.clone(), hiss.clone()];
+        let mut chans = af2_core::chans(vec![hiss.clone(), hiss.clone(), hiss.clone()]);
         reduce_all(&mut chans, &prints, 20.0, 1.5);
         let rms = |v: &[f32]| (v.iter().map(|x| x * x).sum::<f32>() / v.len() as f32).sqrt();
         for ch in &chans {

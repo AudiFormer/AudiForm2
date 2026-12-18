@@ -125,7 +125,7 @@ fn tone(secs: f64, hz: f64) -> AudioBuffer {
         .collect();
     AudioBuffer {
         rate: RATE,
-        channels: vec![s.clone(), s],
+        channels: vec![af2_core::Chan::from(s.clone()), af2_core::Chan::from(s)],
     }
 }
 

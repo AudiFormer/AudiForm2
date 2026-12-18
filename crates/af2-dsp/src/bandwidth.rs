@@ -122,7 +122,7 @@ mod tests {
                 }
             }
         }
-        AudioBuffer { rate, channels: vec![x] }
+        AudioBuffer { rate, channels: vec![af2_core::Chan::from(x)] }
     }
 
     #[test]

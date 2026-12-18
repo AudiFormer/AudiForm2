@@ -1839,7 +1839,7 @@ training:
                 (seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5
             })
             .collect();
-        let up = af2_dsp::resample::resample(&af2_core::AudioBuffer { rate: 16_000, channels: vec![x] }, 48_000);
+        let up = af2_dsp::resample::resample(&af2_core::AudioBuffer { rate: 16_000, channels: vec![af2_core::Chan::from(x)] }, 48_000);
         let id = st.add_doc("phone.wav".into(), None, up);
         st.current = Some(id);
         st.mode = Mode::Waveform;

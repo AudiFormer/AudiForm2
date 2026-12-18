@@ -3616,7 +3616,7 @@ mod file_rack_tests {
         let r: Vec<f32> = l.iter().map(|v| -v).collect();
         Arc::new(AudioBuffer {
             rate,
-            channels: vec![l, r],
+            channels: vec![af2_core::Chan::from(l), af2_core::Chan::from(r)],
         })
     }
 

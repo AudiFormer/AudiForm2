@@ -47,7 +47,7 @@ impl Fx {
             m,
             Arc::new(AudioBuffer {
                 rate: RATE,
-                channels: vec![left, right],
+                channels: vec![af2_core::Chan::from(left), af2_core::Chan::from(right)],
             }),
         );
         let cid = self.s.alloc_id();
@@ -768,7 +768,7 @@ fn a_wholly_covered_clip_stays_hidden_under_the_top_clips_fade() {
         m,
         Arc::new(AudioBuffer {
             rate: RATE,
-            channels: vec![vec![0.0; n], vec![0.0; n]],
+            channels: vec![af2_core::Chan::from(vec![0.0; n]), af2_core::Chan::from(vec![0.0; n])],
         }),
     );
     top.media = m;

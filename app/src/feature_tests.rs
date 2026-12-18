@@ -1814,7 +1814,7 @@ mod multi {
                     (seed as f32 / u32::MAX as f32 - 0.5) * 0.5
                 })
                 .collect();
-            clip_of(&mut st, a, AudioBuffer { rate: 48_000, channels: vec![noise.clone(), noise] }, 0.0);
+            clip_of(&mut st, a, AudioBuffer { rate: 48_000, channels: vec![af2_core::Chan::from(noise.clone()), af2_core::Chan::from(noise)] }, 0.0);
             let mut slot = crate::rack::new_slot(&id);
             let keys: Vec<&str> = af2_fx::info(&id).unwrap().params.iter().map(|p| p.key).collect();
             let at = |k: &str| keys.iter().position(|x| *x == k).unwrap();

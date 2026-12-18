@@ -108,7 +108,7 @@ impl Before {
                             v.extend_from_slice(&c[n - tail..]);
                             v
                         })
-                        .collect(),
+                        .map(af2_core::Chan::from).collect(),
                 };
                 let keep = Before::Span {
                     at,
@@ -134,7 +134,7 @@ impl Before {
 fn slice(b: &AudioBuffer, from: usize, to: usize) -> AudioBuffer {
     AudioBuffer {
         rate: b.rate,
-        channels: b.channels.iter().map(|c| c[from..to].to_vec()).collect(),
+        channels: b.channels.iter().map(|c| c[from..to].to_vec()).map(af2_core::Chan::from).collect(),
     }
 }
 

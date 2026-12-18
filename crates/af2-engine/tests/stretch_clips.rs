@@ -44,7 +44,7 @@ fn session(buf: &AudioBuffer, edit: impl Fn(&mut af2_core::Clip)) -> Session {
 fn mixdown(s: &Session, buf: &Arc<AudioBuffer>, secs: f64) -> Vec<f32> {
     let b = buf.clone();
     let p = mix_program(s, &move |_| Some(b.clone()), RATE);
-    render(p, RATE, 0.0, secs).channels[0].clone()
+    af2_core::Chan::into_vec(render(p, RATE, 0.0, secs).channels[0].clone())
 }
 
 /// First and last frame above a small level.

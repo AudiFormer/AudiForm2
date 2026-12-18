@@ -880,7 +880,7 @@ fn limit(m: &mut Mix, ceiling: f32) {
 fn loudness(m: &Mix) -> f64 {
     let buf = AudioBuffer {
         rate: SR as u32,
-        channels: vec![m.l.clone(), m.r.clone()],
+        channels: vec![af2_core::Chan::from(m.l.clone()), af2_core::Chan::from(m.r.clone())],
     };
     af2_dsp::loudness::integrated_loudness(&buf).unwrap_or(-70.0)
 }

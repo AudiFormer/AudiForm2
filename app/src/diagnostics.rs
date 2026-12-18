@@ -726,7 +726,7 @@ mod tests {
         v.extend(tone(rate, 0.3));
         AudioBuffer {
             rate: rate as u32,
-            channels: vec![v.clone(), v],
+            channels: vec![af2_core::Chan::from(v.clone()), af2_core::Chan::from(v)],
         }
     }
 

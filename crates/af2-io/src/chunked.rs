@@ -212,7 +212,7 @@ impl Chunked {
         let d = crate::decode_symphonia(src, Some("flac"), &self.path)?;
         let want = (self.frames - k * self.chunk).min(self.chunk);
         let up = 1.0 / store_gain();
-        let mut out = d.buf.channels;
+        let mut out: Vec<Vec<f32>> = d.buf.channels.into_iter().map(af2_core::Chan::into_vec).collect();
         out.resize(self.channels, Vec::new());
         for c in &mut out {
             c.resize(want, 0.0);
@@ -234,7 +234,7 @@ impl Chunked {
         }
         Ok(AudioBuffer {
             rate: self.rate,
-            channels,
+            channels: af2_core::chans(channels),
         })
     }
 }
@@ -252,7 +252,7 @@ mod tests {
         let r: Vec<f32> = (0..frames).map(|i| (i as f32 * 0.003).cos() * 0.1).collect();
         let buf = AudioBuffer {
             rate: 48_000,
-            channels: vec![l.clone(), r.clone()],
+            channels: vec![af2_core::Chan::from(l.clone()), af2_core::Chan::from(r.clone())],
         };
         write(&path, &buf, 4096).unwrap();
         let c = Chunked::open(&path).unwrap();

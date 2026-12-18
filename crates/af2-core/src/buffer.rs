@@ -31,14 +31,14 @@ impl Range {
 #[derive(Debug, Clone, PartialEq)]
 pub struct AudioBuffer {
     pub rate: u32,
-    pub channels: Vec<Vec<f32>>,
+    pub channels: Vec<crate::Chan>,
 }
 
 impl AudioBuffer {
     pub fn new(rate: u32, channels: usize, frames: usize) -> Self {
         AudioBuffer {
             rate,
-            channels: vec![vec![0.0; frames]; channels.max(1)],
+            channels: vec![crate::Chan::from(vec![0.0; frames]); channels.max(1)],
         }
     }
 
@@ -56,7 +56,7 @@ impl AudioBuffer {
         }
         AudioBuffer {
             rate,
-            channels: out,
+            channels: out.into_iter().map(crate::Chan::from).collect(),
         }
     }
 
@@ -76,7 +76,7 @@ impl AudioBuffer {
     }
 
     pub fn frames(&self) -> usize {
-        self.channels.first().map_or(0, Vec::len)
+        self.channels.first().map_or(0, crate::Chan::frames)
     }
 
     pub fn duration_secs(&self) -> f64 {
@@ -95,7 +95,11 @@ impl AudioBuffer {
             channels: self
                 .channels
                 .iter()
-                .map(|c| c[r.start..r.end].to_vec())
+                .map(|c| {
+                    let mut v = vec![0.0; r.len()];
+                    c.read(r.start, &mut v);
+                    crate::Chan::from(v)
+                })
                 .collect(),
         }
     }
@@ -107,7 +111,7 @@ impl AudioBuffer {
         let removed = self
             .channels
             .iter_mut()
-            .map(|c| c.drain(r.start..r.end).collect())
+            .map(|c| c.drain(r.start..r.end).collect::<crate::Chan>())
             .collect();
         AudioBuffer {
             rate,

@@ -685,7 +685,7 @@ mod tests {
             .collect();
         Arc::new(AudioBuffer {
             rate,
-            channels: vec![s.clone(), s],
+            channels: vec![af2_core::Chan::from(s.clone()), af2_core::Chan::from(s)],
         })
     }
 
@@ -799,7 +799,7 @@ mod tests {
         let (mut c, mut tx) = core(2, Routes::default());
         let loud = Arc::new(AudioBuffer {
             rate: 48_000,
-            channels: vec![vec![4.0; 4800], vec![-4.0; 4800]],
+            channels: vec![af2_core::Chan::from(vec![4.0; 4800]), af2_core::Chan::from(vec![-4.0; 4800])],
         });
         play(&mut tx, loud, 0.1);
         let (hush, fault, stats) = (

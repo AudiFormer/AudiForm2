@@ -2199,7 +2199,7 @@ mod tests {
         });
         let buf = Arc::new(AudioBuffer {
             rate: 100,
-            channels: vec![vec![1.0; 200]],
+            channels: vec![af2_core::Chan::from(vec![1.0; 200])],
         });
         s.tracks[0].clips.push(Clip {
             props: Default::default(),
@@ -2232,7 +2232,7 @@ mod tests {
         ];
         let mem = Arc::new(AudioBuffer {
             rate: 100,
-            channels: src.clone(),
+            channels: af2_core::chans(src.clone()),
         });
         s.media[0].duration = 200.0;
         s.media[0].channels = 2;
@@ -2297,7 +2297,7 @@ mod tests {
         s.media[0].duration = 10.0;
         let ones = Arc::new(AudioBuffer {
             rate: 100,
-            channels: vec![vec![1.0; 1000]],
+            channels: vec![af2_core::Chan::from(vec![1.0; 1000])],
         });
         let base = s.tracks[0].clips[0].clone();
         let mut under = base.clone();
@@ -3251,7 +3251,7 @@ mod headphone_tests {
         (
             e(&out.channels[0]),
             e(&out.channels[1]),
-            out.channels[0].clone(),
+            af2_core::Chan::into_vec(out.channels[0].clone()),
         )
     }
 
@@ -3271,7 +3271,7 @@ mod headphone_tests {
         (
             e(&out.channels[0]),
             e(&out.channels[1]),
-            out.channels[0].clone(),
+            af2_core::Chan::into_vec(out.channels[0].clone()),
         )
     }
 

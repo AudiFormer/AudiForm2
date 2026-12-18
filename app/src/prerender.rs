@@ -1132,7 +1132,7 @@ mod tests {
             m,
             Arc::new(AudioBuffer {
                 rate,
-                channels: vec![sig.clone(), sig],
+                channels: vec![af2_core::Chan::from(sig.clone()), af2_core::Chan::from(sig)],
             }),
         );
         let dir = std::env::temp_dir().join(format!("af2-prerender-tail-{}", std::process::id()));

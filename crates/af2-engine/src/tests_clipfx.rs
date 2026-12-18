@@ -43,7 +43,7 @@ impl Fx {
             m,
             Arc::new(AudioBuffer {
                 rate: RATE,
-                channels: vec![left, right],
+                channels: vec![af2_core::Chan::from(left), af2_core::Chan::from(right)],
             }),
         );
         let id = s.alloc_id();

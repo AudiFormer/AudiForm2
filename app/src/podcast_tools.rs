@@ -813,7 +813,7 @@ mod tests {
         });
         let buf = Arc::new(AudioBuffer {
             rate: 48_000,
-            channels: vec![vec![0.5; 48_000]],
+            channels: vec![af2_core::Chan::from(vec![0.5; 48_000])],
         });
         let media = |_m: MediaId| Some(buf.clone());
         let lv = dry_levels(&t, &media, 48_000, 0.0, 3.0);
@@ -850,7 +850,7 @@ mod tests {
         v.extend(vec![0.3; 48_000]);
         let buf = Arc::new(AudioBuffer {
             rate: 48_000,
-            channels: vec![v],
+            channels: vec![af2_core::Chan::from(v)],
         });
         let tid = s.tracks[0].id;
         s.tracks[0].clips.push(af2_core::Clip {

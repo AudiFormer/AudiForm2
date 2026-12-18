@@ -373,7 +373,7 @@ impl Effect {
                         .channels
                         .iter()
                         .map(|c| resample::resample_channel(c, 1.0 / s))
-                        .collect(),
+                        .map(af2_core::Chan::from).collect(),
                 };
             }
         }
@@ -466,7 +466,7 @@ mod tests {
             .collect();
         AudioBuffer {
             rate,
-            channels: vec![d.clone(), d],
+            channels: vec![af2_core::Chan::from(d.clone()), af2_core::Chan::from(d)],
         }
     }
 
