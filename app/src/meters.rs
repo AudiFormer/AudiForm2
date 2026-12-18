@@ -133,6 +133,8 @@ pub struct MeterPrefs {
     pub kind: MeterKind,
     /// A red latch at the right end once a channel reaches full scale.
     pub clip: bool,
+    /// Short-term and integrated loudness beside the bars.
+    pub lufs: bool,
 }
 
 impl Default for MeterPrefs {
@@ -143,6 +145,7 @@ impl Default for MeterPrefs {
             hold: PeakHold::Short,
             kind: MeterKind::Peak,
             clip: true,
+            lufs: true,
         }
     }
 }

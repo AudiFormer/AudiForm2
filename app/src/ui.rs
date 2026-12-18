@@ -4107,6 +4107,9 @@ impl App {
         if std::mem::take(&mut self.st.want_properties) {
             self.show_tab(Tab::Properties);
         }
+        if std::mem::take(&mut self.st.want_loudness) {
+            self.show_tab(Tab::Loudness);
+        }
         if std::mem::take(&mut self.st.want_effects) {
             self.show_tab(Tab::Effects);
         }

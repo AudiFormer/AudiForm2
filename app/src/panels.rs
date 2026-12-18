@@ -465,10 +465,23 @@ pub fn levels(ui: &mut egui::Ui, st: &mut State) {
     p.rect_filled(rect, Rounding::ZERO, c(th.panel));
     // L on top, the scale between, R below (clear of the panel's corners).
     let latch_w = if prefs.clip { 12.0 } else { 0.0 };
+    // Room on the right for the loudness readout, when it fits.
+    let lufs_w = if prefs.lufs && rect.width() > 280.0 && rect.height() > 22.0 {
+        92.0
+    } else {
+        0.0
+    };
     let bars = Rect::from_min_max(
         rect.min + vec2(18.0, 4.0),
-        pos2(rect.right() - 8.0 - latch_w, rect.bottom() - 6.0),
+        pos2(rect.right() - 8.0 - latch_w - lufs_w, rect.bottom() - 6.0),
     );
+    if lufs_w > 0.0 {
+        let area = Rect::from_min_max(
+            pos2(rect.right() - lufs_w, rect.top() + 2.0),
+            pos2(rect.right() - 2.0, rect.bottom() - 2.0),
+        );
+        lufs_readout(ui, &p, area, st, &th);
+    }
     // A surround file: a bar for each of its channels, before the fold.
     if !st.src_levels.is_empty() {
         let n = st.src_levels.len();
@@ -579,6 +592,7 @@ pub fn levels(ui: &mut egui::Ui, st: &mut State) {
             }
         });
         ui.checkbox(&mut m.clip, tr("Show Clip Indicators"));
+        ui.checkbox(&mut m.lufs, tr("Show LUFS"));
         ui.separator();
         if ui.button(tr("Reset Peak Hold and Clip Lights")).clicked() {
             st.levels.clear_clips();
@@ -646,6 +660,49 @@ pub fn spectrum(ui: &mut egui::Ui, st: &mut State) {
         ));
     }
     p.add(Shape::line(pts, Stroke::new(1.5_f32, c(th.accent))));
+}
+
+/// Short-term and integrated loudness beside the Levels bars, coloured
+/// against the Loudness panel's target. A click opens that panel.
+fn lufs_readout(ui: &mut egui::Ui, p: &egui::Painter, area: Rect, st: &mut State, th: &crate::theme::Theme) {
+    let m = &st.loudness;
+    let (_, target, _) =
+        crate::loudness_meter::TARGETS[m.target.min(crate::loudness_meter::TARGETS.len() - 1)];
+    let col = |v: Option<f64>| match v.map(|v| crate::loudness_meter::verdict(v, target)) {
+        Some(std::cmp::Ordering::Equal) => c(th.meter_low),
+        Some(std::cmp::Ordering::Greater) => c(th.meter_high),
+        _ => c(th.text),
+    };
+    let show = |v: Option<f64>| v.map_or("—".to_string(), |v| format!("{v:.1}"));
+    let (sh, int) = (m.live.short_term(), m.live.integrated());
+    p.rect_filled(area, Rounding::same(3.0), c(th.panel_raised));
+    let big = (area.height() * 0.42).clamp(10.0, 18.0);
+    let small = (big * 0.62).max(8.0);
+    let x = area.left() + 6.0;
+    let (y1, y2) = if area.height() > 34.0 {
+        (area.center().y - big * 0.55, area.center().y + big * 0.6)
+    } else {
+        (area.center().y - small * 0.5, area.center().y + small * 0.6)
+    };
+    let sz = if area.height() > 34.0 { big } else { small + 1.0 };
+    p.text(pos2(x, y1), Align2::LEFT_CENTER, "S", FontId::proportional(small), c(th.text_dim));
+    p.text(pos2(x + 12.0, y1), Align2::LEFT_CENTER, show(sh), FontId::monospace(sz), col(sh));
+    p.text(pos2(x, y2), Align2::LEFT_CENTER, "I", FontId::proportional(small), c(th.text_dim));
+    p.text(pos2(x + 12.0, y2), Align2::LEFT_CENTER, show(int), FontId::monospace(sz), col(int));
+    p.text(
+        pos2(area.right() - 5.0, area.bottom() - 3.0),
+        Align2::RIGHT_BOTTOM,
+        "LUFS",
+        FontId::proportional(small),
+        c(th.text_dim),
+    );
+    let resp = ui.interact(area, ui.id().with("levels-lufs"), Sense::click());
+    if resp.clicked() {
+        st.want_loudness = true;
+    }
+    resp.on_hover_text(tr(
+        "Short-term (last 3 s) and integrated loudness of what is playing. Click for the Loudness panel",
+    ));
 }
 
 // -------------------------------------------------------- Level Statistics

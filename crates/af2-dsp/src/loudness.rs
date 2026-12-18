@@ -19,6 +19,12 @@ pub struct Stats {
     pub rms_db: f64,
     pub dc_offset: f64,
     pub duration: f64,
+    /// Loudness range (EBU Tech 3342), LU.
+    pub loudness_range: Option<f64>,
+    /// The loudest 400 ms window, LUFS.
+    pub max_momentary: Option<f64>,
+    /// The loudest 3 s window, LUFS.
+    pub max_short_term: Option<f64>,
 }
 
 /// The two K-weighting stages for sample rate `fs`. Constants are the
@@ -182,7 +188,30 @@ pub fn analyze(buf: &AudioBuffer) -> Stats {
         let up = resample_channel(&c[..take], 4.0);
         tp = tp.max(up.iter().fold(0.0f64, |m, &s| m.max((s as f64).abs())));
     }
+    // Range and the loudest windows, from the running meter fed the
+    // whole file (a mono file as one channel, so it reads as mono).
+    let mut live = LiveLoudness::new(buf.rate);
+    let n_ch = buf.num_channels();
+    if n_ch > 0 {
+        let mut frames = Vec::with_capacity(4096);
+        let len = buf.frames();
+        let mut at = 0;
+        while at < len {
+            let end = (at + 4096).min(len);
+            frames.clear();
+            for i in at..end {
+                let l = buf.channels[0][i];
+                let r = if n_ch > 1 { buf.channels[1][i] } else { 0.0 };
+                frames.push([l, r]);
+            }
+            live.feed(&frames);
+            at = end;
+        }
+    }
     Stats {
+        loudness_range: live.range(),
+        max_momentary: live.max_momentary(),
+        max_short_term: live.max_short_term(),
         integrated_lufs: integrated_loudness(buf),
         sample_peak_db: db(peak),
         true_peak_db: db(tp),
@@ -326,6 +355,16 @@ impl LiveLoudness {
         Some(at(0.95) - at(0.10))
     }
 
+    /// The loudest momentary (400 ms) reading so far.
+    pub fn max_momentary(&self) -> Option<f64> {
+        self.blocks.iter().copied().fold(None, |m: Option<f64>, p| Some(m.map_or(p, |m| m.max(p)))).and_then(lufs)
+    }
+
+    /// The loudest short-term (3 s) reading so far.
+    pub fn max_short_term(&self) -> Option<f64> {
+        self.shorts.iter().copied().fold(None, |m: Option<f64>, p| Some(m.map_or(p, |m| m.max(p)))).and_then(lufs)
+    }
+
     pub fn true_peak_db(&self) -> f64 {
         db(self.max_true_peak as f64)
     }
@@ -372,6 +411,25 @@ mod tests {
         }
         let l = integrated_loudness(&b).unwrap();
         assert!(l.abs() < 0.1, "got {l}");
+    }
+
+    #[test]
+    fn file_stats_give_range_and_the_loudest_windows() {
+        // 6 s at -20 dBFS then 6 s at -6 dBFS (a 1 kHz tone, mono): the
+        // loudest windows read the loud half, the range spans both.
+        let fs = 48_000;
+        let mut b = AudioBuffer::new(fs, 1, fs as usize * 12);
+        for (i, s) in b.channels[0].iter_mut().enumerate() {
+            let a = if i < fs as usize * 6 { 0.1 } else { 0.501 };
+            *s = (a * (2.0 * PI * 1000.0 * i as f64 / fs as f64).sin()) as f32;
+        }
+        let st = analyze(&b);
+        let loud = st.max_short_term.unwrap();
+        let quiet_to_loud = st.loudness_range.unwrap();
+        // A mono -6 dBFS sine reads about -9 LUFS (mean square halves).
+        assert!((loud - -9.0).abs() < 0.5, "short-term {loud}");
+        assert!((st.max_momentary.unwrap() - loud).abs() < 0.5);
+        assert!((quiet_to_loud - 14.0).abs() < 1.5, "range {quiet_to_loud}");
     }
 
     #[test]

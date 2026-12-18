@@ -527,6 +527,8 @@ pub struct State {
     pub rack_preset_name: Option<String>,
     /// Bring the Effects panel to the front.
     pub want_effects: bool,
+    /// Bring the Loudness panel to the front.
+    pub want_loudness: bool,
     /// The Effects menu's apply window is open.
     pub effect_dialog: bool,
     /// A command a click in the Favorites panel asked for.
@@ -918,6 +920,7 @@ impl State {
             master_row_picked: false,
             rack_preset_name: None,
             want_effects: false,
+            want_loudness: false,
             effect_dialog: false,
             favorites_cmd: None,
             new_file_ui: None,
@@ -2357,6 +2360,10 @@ impl State {
             );
         }
         crate::record_input::sync_monitor(self);
+        // Loudness is measured all the time, so the Levels readout and
+        // the Loudness panel agree whether or not the panel is open.
+        let playing = self.is_playing();
+        self.loudness.poll(playing);
         if let Some(e) = &mut self.engine {
             e.collect();
             for text in e.take_recording_errors() {

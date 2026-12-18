@@ -390,7 +390,7 @@ impl Cmd {
             Cmd::ShowEditor => "Editor Panel",
             Cmd::ShowMixer => "Mixer Panel",
             Cmd::ShowProperties => "Properties Panel",
-            Cmd::ShowLoudness => "Match Loudness Panel",
+            Cmd::ShowLoudness => "Loudness Meter",
             Cmd::ShowRange => "Range Panel",
             Cmd::ShowLevels => "Levels Panel",
             Cmd::ShowMarkers => "Markers Panel",
