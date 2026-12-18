@@ -59,6 +59,30 @@ pub fn demix_with(
     progress: &dyn Fn(f32) -> bool,
 ) -> Result<Stems, String> {
     use rayon::prelude::*;
+    let each = |batch: &[[Vec<f32>; 2]]| -> Result<Vec<Stems>, String> {
+        if batch.len() == 1 {
+            Ok(vec![model(&batch[0][0], &batch[0][1])?])
+        } else {
+            batch.par_iter().map(|c| model(&c[0], &c[1])).collect()
+        }
+    };
+    demix_batched(l, r, chunk, overlap, stems, side_by_side, &each, progress)
+}
+
+/// As [`demix`], handing `model` up to `batch` chunks (each its left and
+/// right) at a time: for a model on the graphics card, which does many
+/// chunks in about the time of one.
+#[allow(clippy::too_many_arguments)]
+pub fn demix_batched(
+    l: &[f32],
+    r: &[f32],
+    chunk: usize,
+    overlap: usize,
+    stems: usize,
+    batch: usize,
+    model: &dyn Fn(&[[Vec<f32>; 2]]) -> Result<Vec<Stems>, String>,
+    progress: &dyn Fn(f32) -> bool,
+) -> Result<Stems, String> {
     let len = l.len();
     if len == 0 {
         return Ok(vec![[Vec::new(), Vec::new()]; stems]);
@@ -97,14 +121,13 @@ pub fn demix_with(
         }
     };
     let mut k = 0;
-    for batch in starts.chunks(side_by_side.max(1)) {
-        let outs: Vec<Result<Stems, String>> = if batch.len() == 1 {
-            vec![model(&take(&mix[0], batch[0]), &take(&mix[1], batch[0]))]
-        } else {
-            batch.par_iter().map(|&i| model(&take(&mix[0], i), &take(&mix[1], i))).collect()
-        };
-        for (&i, out) in batch.iter().zip(outs) {
-            let out = out?;
+    for group in starts.chunks(batch.max(1)) {
+        let ins: Vec<[Vec<f32>; 2]> = group.iter().map(|&i| [take(&mix[0], i), take(&mix[1], i)]).collect();
+        let outs = model(&ins)?;
+        if outs.len() != group.len() {
+            return Err("The model gave back the wrong number of chunks.".into());
+        }
+        for (&i, out) in group.iter().zip(outs) {
             let seg = chunk.min(n - i);
             let first = i == 0;
             let last = i + step >= n;

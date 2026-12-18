@@ -758,7 +758,9 @@ fn scnet_choir_matches_the_original() {
     let (dir, wdir) = (PathBuf::from(dir), PathBuf::from(wdir));
     let spec: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(dir.join("scnet.spec.json")).unwrap()).unwrap();
-    let m = crate::scnet::ScNet::load(&wdir.join("scnet_masked_choirsep_exp.ckpt"), &spec).unwrap();
+    let gpu = std::env::var_os("AF2_TEST_GPU").is_some() && crate::gpu::available();
+    let m = crate::scnet::ScNet::load(&wdir.join("scnet_masked_choirsep_exp.ckpt"), &spec, gpu).unwrap();
+    eprintln!("scnet: on the card: {}", m.on_gpu());
     let f = candle_core::safetensors::load(dir.join("scnet.safetensors"), &Device::Cpu).unwrap();
     let x: Vec<Vec<f32>> = f["input"].to_vec2().unwrap();
     let t = std::time::Instant::now();
@@ -795,7 +797,44 @@ fn scnet_choir_matches_the_original() {
     // float32 through six LSTM layers: PyTorch is no closer to itself.
     assert!(worst < -95.0, "{worst:.1} dB");
 
-    // A minute through the chunked run, chunks side by side.
+    if m.on_gpu() {
+        // On the card: alone, then in a batch of three with a different
+        // chunk between, which must not change it.
+        let other: Vec<Vec<f32>> = x.iter().map(|c| c.iter().rev().map(|v| v * 0.5).collect()).collect();
+        let one = [x[0].clone(), x[1].clone()];
+        for round in 0..2 {
+            let t = std::time::Instant::now();
+            let single = m.chunks_on_gpu(std::slice::from_ref(&one)).unwrap().unwrap();
+            eprintln!("scnet card: one chunk in {:?} (round {round})", t.elapsed());
+            let t = std::time::Instant::now();
+            let three = m.chunks_on_gpu(&[one.clone(), [other[0].clone(), other[1].clone()], one.clone()]).unwrap().unwrap();
+            eprintln!("scnet card: three chunks in {:?}", t.elapsed());
+            let mut worst = f64::MIN;
+            let mut drift = f64::MIN;
+            for (s, name) in m.sources.iter().enumerate() {
+                for side in 0..2 {
+                    let b = &r[s][side];
+                    let p: f64 = b.iter().map(|q| (*q as f64).powi(2)).sum();
+                    let db = |a: &[f32], b: &[f32]| {
+                        let e: f64 = a.iter().zip(b).map(|(p, q)| ((p - q) as f64).powi(2)).sum();
+                        10.0 * (e / p.max(1e-30)).log10()
+                    };
+                    let d = db(&single[0][s][side], b);
+                    if round == 0 {
+                        eprintln!("scnet card: {name} side {side}: {d:.1} dB");
+                    }
+                    worst = worst.max(d);
+                    drift = drift.max(db(&three[0][s][side], &single[0][s][side])).max(db(&three[2][s][side], &single[0][s][side]));
+                }
+            }
+            eprintln!("scnet card: batched against alone {drift:.1} dB");
+            assert!(worst < -90.0, "card {worst:.1} dB");
+            assert!(drift < -100.0, "batch {drift:.1} dB");
+        }
+    }
+
+    // A minute through the chunked run: on the card, batched; else chunks
+    // side by side.
     let mut long_l = Vec::new();
     let mut long_r = Vec::new();
     for _ in 0..30 {

@@ -10,8 +10,9 @@
 //! blocks back, then a small convolutional head gives each source a complex
 //! mask over the mix's spectrum.
 //!
-//! On the processor through candle: the LSTMs go a frame at a time, which
-//! a graphics card does badly, and the network is small.
+//! On the processor through candle, the LSTMs in plain loops, chunks side
+//! by side; on the graphics card (`scnet_gpu.rs`) through Burn, sixteen
+//! chunks a batch sharing each LSTM step.
 
 use std::path::Path;
 
@@ -237,6 +238,8 @@ pub struct ScNet {
     dec: Vec<(Conv, Vec<Conv>)>,
     mask0: Conv,
     mask1: Conv,
+    /// The same network on the graphics card, if it is to run there.
+    gpu: Option<crate::scnet_gpu::GpuScNet>,
 }
 
 /// The real Fourier transform over the last axis ("ortho"), and back, as
@@ -313,7 +316,9 @@ fn conv_tr(x: &Tensor, c: &Conv, s: usize) -> candle_core::Result<Tensor> {
 }
 
 impl ScNet {
-    pub fn load(path: &Path, spec: &Value) -> R<ScNet> {
+    /// Loads the model at `path` as `spec` describes it; on the graphics
+    /// card too if `gpu` and one can be used.
+    pub fn load(path: &Path, spec: &Value, gpu: bool) -> R<ScNet> {
         let w = W(crate::pth::read(path)?);
         let us = |k: &str, d: usize| spec[k].as_u64().map(|v| v as usize).unwrap_or(d);
         let strides: Vec<usize> = spec["band_stride"].as_array().map(|a| a.iter().filter_map(|v| v.as_u64()).map(|v| v as usize).collect()).unwrap_or(vec![1, 4, 16]);
@@ -378,7 +383,22 @@ impl ScNet {
             })
             .collect::<R<Vec<_>>>()?;
         let pos = w.t("pos_embed_f")?.squeeze(0).map_err(e)?;
+        let gpu = if gpu && crate::gpu::available() {
+            Some(crate::scnet_gpu::GpuScNet::load(
+                &w.0,
+                &strides,
+                &kernels,
+                [sr[0], sr[1]],
+                us("nfft", 4096),
+                us("hop_size", 1024),
+                sources.len(),
+                &crate::gpu::device(),
+            )?)
+        } else {
+            None
+        };
         Ok(ScNet {
+            gpu,
             rate: us("sample_rate", 44_100) as u32,
             chunk: us("chunk_size", 88_200),
             overlap: us("num_overlap", 4).max(1),
@@ -561,7 +581,34 @@ impl ScNet {
         Ok(out)
     }
 
+    /// Whether the network runs on the graphics card.
+    pub fn on_gpu(&self) -> bool {
+        self.gpu.is_some()
+    }
+
+    /// Chunks (each its left and right) on the graphics card, in one batch.
+    #[cfg(test)]
+    pub(crate) fn chunks_on_gpu(&self, chunks: &[[Vec<f32>; 2]]) -> Option<R<Vec<Vec<[Vec<f32>; 2]>>>> {
+        self.gpu.as_ref().map(|g| g.chunks(chunks))
+    }
+
     pub fn run(&self, l: &[f32], r: &[f32], progress: &dyn Fn(f32) -> bool) -> R<Vec<[Vec<f32>; 2]>> {
+        if let Some(g) = &self.gpu {
+            // Sixteen chunks a batch: the LSTM steps cost the card about
+            // the same for sixteen as for one. A card that runs out of
+            // room hands the whole job to the processor.
+            let batch = std::env::var("AF2_SCNET_BATCH").ok().and_then(|v| v.parse().ok()).unwrap_or(16usize).max(1);
+            let quiet = std::panic::take_hook();
+            std::panic::set_hook(Box::new(|_| {}));
+            let tried = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                crate::demix::demix_batched(l, r, self.chunk, self.overlap, self.sources.len(), batch, &|c| g.chunks(c), progress)
+            }));
+            std::panic::set_hook(quiet);
+            match tried {
+                Ok(r) => return r,
+                Err(_) => eprintln!("The graphics card ran out of room: finishing on the processor."),
+            }
+        }
         // Chunks side by side, a core each, rather than each spread thin.
         let threads = rayon::current_num_threads().clamp(1, 16);
         crate::demix::demix_with(l, r, self.chunk, self.overlap, self.sources.len(), threads, &|a, b| self.chunk(a, b), progress)

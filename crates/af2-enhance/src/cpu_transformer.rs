@@ -11,6 +11,10 @@ use rayon::prelude::*;
 
 use crate::roformer::{R, W};
 
+/// Query rows per attention block: 64 rows of scores over a 2,000-frame
+/// sequence are half a megabyte, which stays in a core's own cache.
+const QUERY_BLOCK: usize = 64;
+
 struct Layer {
     norm: Vec<f32>, // gamma · sqrt(dim)
     qkv: Vec<f32>,  // (dim, 3·h·dh)
@@ -116,6 +120,68 @@ fn rms(x: &[f32], g: &[f32], out: &mut [f32]) {
     }
 }
 
+/// e^x for x <= 0 to within about one unit in the last place: Cephes'
+/// `expf` (range reduction by ln 2 in two parts, a degree-6 polynomial,
+/// the power of two put in the exponent bits). No branches, so a loop of
+/// it runs a vector of lanes at a time; values below -87 give zero, as
+/// the library's would underflow to.
+#[inline(always)]
+fn exp_neg(x: f32) -> f32 {
+    const LOG2E: f32 = std::f32::consts::LOG2_E;
+    const C1: f32 = 0.693_359_4;
+    const C2: f32 = -2.121_944_4e-4;
+    const ROUND: f32 = 12_582_912.0; // 1.5 · 2^23: adding it rounds to an integer
+    let lo = x < -87.0;
+    let x = x.max(-87.0);
+    let n = (x * LOG2E + ROUND) - ROUND;
+    let r = x - n * C1 - n * C2;
+    let mut p = 1.987_569_1e-4f32;
+    p = p * r + 1.398_199_9e-3;
+    p = p * r + 8.333_452e-3;
+    p = p * r + 4.166_579_6e-2;
+    p = p * r + 1.666_666_5e-1;
+    p = p * r + 5.000_000_1e-1;
+    let e = p * r * r + r + 1.0;
+    let two_n = f32::from_bits(((n as i32 + 127) as u32) << 23);
+    if lo {
+        0.0
+    } else {
+        e * two_n
+    }
+}
+
+/// Softmax of `r · scale`, in place.
+fn softmax_row(r: &mut [f32], scale: f32) {
+    let mut mx = [f32::MIN; 8];
+    let mut chunks = r.chunks_exact_mut(8);
+    for c in &mut chunks {
+        for (m, v) in mx.iter_mut().zip(c.iter_mut()) {
+            *v *= scale;
+            *m = m.max(*v);
+        }
+    }
+    let mut top = mx.iter().copied().fold(f32::MIN, f32::max);
+    for v in chunks.into_remainder() {
+        *v *= scale;
+        top = top.max(*v);
+    }
+    for v in r.iter_mut() {
+        *v = exp_neg(*v - top);
+    }
+    let mut acc = [0f32; 8];
+    let mut chunks = r.chunks_exact(8);
+    for c in &mut chunks {
+        for (a, v) in acc.iter_mut().zip(c) {
+            *a += v;
+        }
+    }
+    let sum = acc.iter().sum::<f32>() + chunks.remainder().iter().sum::<f32>();
+    let inv = 1.0 / sum;
+    for v in r.iter_mut() {
+        *v *= inv;
+    }
+}
+
 fn sigmoid(x: f32) -> f32 {
     1.0 / (1.0 + (-x).exp())
 }
@@ -196,7 +262,7 @@ impl CpuTransformer {
         let mut qkv = vec![0f32; n * 3 * inner];
         let mut gates = vec![0f32; n * h];
         let mut o = vec![0f32; n * inner];
-        let mut scores = vec![0f32; n * n];
+        let mut scores = vec![0f32; QUERY_BLOCK.min(n) * n];
         for (l, (cos, sin)) in self.layers.iter().zip(tables) {
             let rot = l.freqs.len() * 2;
             for t in 0..n {
@@ -220,28 +286,21 @@ impl CpuTransformer {
                 }
             }
             for hh in 0..h {
-                let q = &qkv[hh * dh..];
                 let k = &qkv[inner + hh * dh..];
                 let v = &qkv[2 * inner + hh * dh..];
-                // scores = q kᵀ
-                mm_t(n, n, dh, q, 3 * inner, k, 1, (3 * inner) as isize, &mut scores, n, false, gemm::Parallelism::None);
-                for r in scores.chunks_mut(n) {
-                    let mut mx = f32::MIN;
-                    for s in r.iter_mut() {
-                        *s *= scale;
-                        mx = mx.max(*s);
+                // A block of query rows at a time, so the scores stay in
+                // the core's cache however long the sequence.
+                for q0 in (0..n).step_by(QUERY_BLOCK) {
+                    let rows = QUERY_BLOCK.min(n - q0);
+                    let q = &qkv[q0 * 3 * inner + hh * dh..];
+                    let sc = &mut scores[..rows * n];
+                    // scores = q kᵀ
+                    mm_t(rows, n, dh, q, 3 * inner, k, 1, (3 * inner) as isize, sc, n, false, gemm::Parallelism::None);
+                    for r in sc.chunks_mut(n) {
+                        softmax_row(r, scale);
                     }
-                    let mut sum = 0.0;
-                    for s in r.iter_mut() {
-                        *s = (*s - mx).exp();
-                        sum += *s;
-                    }
-                    let inv = 1.0 / sum;
-                    for s in r.iter_mut() {
-                        *s *= inv;
-                    }
+                    mm(rows, dh, n, sc, n, v, 3 * inner, &mut o[q0 * inner + hh * dh..], inner, false);
                 }
-                mm(n, dh, n, &scores, n, v, 3 * inner, &mut o[hh * dh..], inner, false);
                 for t in 0..n {
                     let g = sigmoid(gates[t * h + hh] + l.gates_b[hh]);
                     for e in &mut o[t * inner + hh * dh..t * inner + (hh + 1) * dh] {
@@ -284,4 +343,24 @@ impl CpuTransformer {
             }
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn exp_neg_matches_the_library() {
+        let mut worst = 0f64;
+        let mut x = -90.0f32;
+        while x <= 0.0 {
+            let (a, b) = (super::exp_neg(x) as f64, (x as f64).exp());
+            if b > 1e-37 {
+                worst = worst.max(((a - b) / b).abs());
+            }
+            x += 1e-4;
+        }
+        assert!(worst < 3e-7, "relative error {worst:e}");
+        assert_eq!(super::exp_neg(-100.0), 0.0);
+        assert_eq!(super::exp_neg(0.0), 1.0);
+    }
+
 }

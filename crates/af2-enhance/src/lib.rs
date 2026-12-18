@@ -20,7 +20,9 @@ pub mod roformer;
 pub mod demix;
 pub mod fno;
 pub mod hyperace;
+mod hyperace_cpu;
 pub mod scnet;
+mod scnet_gpu;
 pub mod tensor;
 mod cpu_transformer;
 pub mod stft;
@@ -219,7 +221,7 @@ impl Separator for RoformerJob {
 /// Loads the stem splitter `arch` names ("mdx23c", "bs-roformer",
 /// "mel-roformer", "scnet-masked") from `path`, as `spec` (the model
 /// list's settings) describes it, on the graphics card if `gpu` and one
-/// can be used, else the processor. SCNet always runs on the processor.
+/// can be used, else the processor.
 pub fn load_separator(arch: &str, path: &Path, gpu: bool, spec: &serde_json::Value) -> Result<Box<dyn Separator>, String> {
     let e = |e: candle_core::Error| format!("Could not load the model: {e}");
     Ok(match arch {
@@ -229,7 +231,7 @@ pub fn load_separator(arch: &str, path: &Path, gpu: bool, spec: &serde_json::Val
             spec["arch"] = serde_json::json!(arch);
             Box::new(RoformerJob { model: roformer::Roformer::load(path, &spec, gpu)?, path: path.to_path_buf(), spec })
         }
-        "scnet-masked" => Box::new(scnet::ScNet::load(path, spec)?),
+        "scnet-masked" => Box::new(scnet::ScNet::load(path, spec, gpu)?),
         other => return Err(format!("AudiForm 2 can't run models of the kind \"{other}\".")),
     })
 }

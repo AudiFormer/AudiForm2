@@ -45,15 +45,6 @@ impl W {
         let a = self.arr(name)?;
         Ok(Tensor::from_vec(a.data.clone(), [a.len()], d))
     }
-    pub fn t<const N: usize>(&self, name: &str, d: &Device) -> R<Tensor<N>> {
-        let a = self.arr(name)?;
-        let shape: [usize; N] = a
-            .shape
-            .clone()
-            .try_into()
-            .map_err(|_| format!("The model file's {name} has an unexpected shape."))?;
-        Ok(Tensor::from_vec(a.data.clone(), shape, d))
-    }
     /// How many `prefix.N.` there are.
     pub fn count(&self, prefix: &str) -> usize {
         (0..).take_while(|i| self.0.keys().any(|k| k.starts_with(&format!("{prefix}.{i}.")))).count()
@@ -490,7 +481,7 @@ impl Mask {
 /// How the spectrum is cut into bands.
 enum Bands {
     /// Band-split: consecutive runs of bins.
-    Split(Vec<usize>),
+    Split,
     /// Mel-band: overlapping mel bands; each bin's mask is the average of
     /// the bands that hold it.
     Mel { bins: Vec<Vec<usize>>, count: Vec<f32> },
@@ -581,7 +572,7 @@ impl Roformer {
                 return Err("The model's bands don't cover its spectrum.".into());
             }
             let widths: Vec<usize> = fpb.iter().map(|f| f * 2 * stereo).collect();
-            (Bands::Split(fpb), widths)
+            (Bands::Split, widths)
         };
         for (b, &wd) in widths.iter().enumerate() {
             let a = w.arr(&format!("band_split.to_features.{b}.0.gamma"))?;
@@ -684,7 +675,7 @@ impl Roformer {
         };
         use rayon::prelude::*;
         v.par_chunks_mut(total).enumerate().for_each(|(fr, row)| match &self.bands {
-            Bands::Split(_) => bins_of(row, fr, &mut (0..s[0].bins)),
+            Bands::Split => bins_of(row, fr, &mut (0..s[0].bins)),
             Bands::Mel { bins, .. } => {
                 let mut off = 0;
                 for b in bins {
@@ -748,7 +739,7 @@ impl Roformer {
             // Each bin and side's complex mask.
             let mut cm = vec![Complex32::new(0.0, 0.0); t * bins * 2];
             match &self.bands {
-                Bands::Split(_) => {
+                Bands::Split => {
                     for fr in 0..t {
                         for f in 0..bins {
                             for sd in 0..2 {

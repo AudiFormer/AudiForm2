@@ -243,7 +243,7 @@ fn resize(x: Tensor<3>, h2: usize, w2_: usize) -> Tensor<3> {
     }
 }
 
-struct C3ah {
+pub(crate) struct C3ah {
     cv1: Conv,
     cv2: Conv,
     cv3: Conv,
@@ -256,7 +256,7 @@ struct C3ah {
 }
 
 impl C3ah {
-    fn load(w: &W, p: &str, d: &Device) -> R<C3ah> {
+    pub(crate) fn load(w: &W, p: &str, d: &Device) -> R<C3ah> {
         let a = format!("{p}.ahc");
         let lin = |n: &str| w2(w, &format!("{a}.{n}.weight"), d).map(|t| t.transpose());
         Ok(C3ah {
@@ -272,7 +272,7 @@ impl C3ah {
         })
     }
 
-    fn ahc(&self, x: Tensor<3>) -> Tensor<3> {
+    pub(crate) fn ahc(&self, x: Tensor<3>) -> Tensor<3> {
         let [c, h, wd] = x.dims();
         let n = h * wd;
         let e = self.proto.dims()[0];
@@ -360,7 +360,7 @@ impl Shuffle {
     }
 }
 
-pub(crate) struct Segm {
+pub(crate) struct Net {
     stem: Ds,
     stages: Vec<(Ds, C3k2)>,
     fuse: Conv,
@@ -379,8 +379,8 @@ pub(crate) struct Segm {
     bins: usize,
 }
 
-impl Segm {
-    pub fn load(w: &W, p: &str, _bands: usize, bins: usize, d: &Device) -> R<Segm> {
+impl Net {
+    fn load(w: &W, p: &str, _bands: usize, bins: usize, d: &Device) -> R<Net> {
         let b = format!("{p}.backbone");
         let stem = Ds::load(w, &format!("{b}.stem"), 2, 1, d)?;
         let strides = [(2, 1), (2, 1), (2, 2), (2, 2)];
@@ -422,7 +422,7 @@ impl Segm {
                 })
             })
             .collect::<R<Vec<_>>>()?;
-        Ok(Segm {
+        Ok(Net {
             stem,
             stages,
             fuse,
@@ -442,14 +442,7 @@ impl Segm {
         })
     }
 
-    /// The transformer features (T, bands, dim) to the mask (T, bins · 4),
-    /// four channels per bin.
-    pub fn forward(&self, x: Tensor<3>) -> Tensor<2> {
-        self.traced(x, &mut |_, _| {})
-    }
-
-    /// `forward`, showing `rec` each stage's output.
-    pub(crate) fn traced(&self, x: Tensor<3>, rec: &mut dyn FnMut(&str, &Tensor<3>)) -> Tensor<2> {
+    fn traced(&self, x: Tensor<3>, rec: &mut dyn FnMut(&str, &Tensor<3>)) -> Tensor<2> {
         let [t, _, _] = x.dims();
         let x = x.swap_dims(0, 2).swap_dims(1, 2); // dim, T, bands
         let mut y = self.stem.run(x);
@@ -513,5 +506,50 @@ impl Segm {
         let c = y.dims()[0];
         // 'c t f -> t (f c)'
         y.swap_dims(0, 1).swap_dims(1, 2).reshape([t, self.bins * c])
+    }
+}
+
+/// The branch: on the card through Burn, on the processor in plain loops
+/// (`hyperace_cpu.rs`).
+pub(crate) enum Segm {
+    Net(Net),
+    Cpu(crate::hyperace_cpu::CpuSegm),
+}
+
+impl Segm {
+    pub fn load(w: &W, p: &str, bands: usize, bins: usize, d: &Device) -> R<Segm> {
+        Ok(match d {
+            Device::Cpu => Segm::Cpu(crate::hyperace_cpu::CpuSegm::load(w, p, bins)?),
+            _ => Segm::Net(Net::load(w, p, bands, bins, d)?),
+        })
+    }
+
+    /// The transformer features (T, bands, dim) to the mask (T, bins · 4),
+    /// four channels per bin.
+    pub fn forward(&self, x: Tensor<3>) -> Tensor<2> {
+        if std::env::var_os("AF2_PROFILE").is_some() {
+            let clock = std::time::Instant::now();
+            return self.traced(x, &mut |name, t| {
+                let _ = t.clone().narrow(0, 0, 1).into_vec();
+                eprintln!("    segm {name} {:?}: {:?}", t.dims(), clock.elapsed());
+            });
+        }
+        self.traced(x, &mut |_, _| {})
+    }
+
+    /// `forward`, showing `rec` each stage's output.
+    pub(crate) fn traced(&self, x: Tensor<3>, rec: &mut dyn FnMut(&str, &Tensor<3>)) -> Tensor<2> {
+        match self {
+            Segm::Net(n) => n.traced(x, rec),
+            Segm::Cpu(c) => {
+                let [t, bands, dim] = x.dims();
+                let v = x.into_vec();
+                let out = c.traced(&v, t, bands, dim, &mut |name, img| {
+                    rec(name, &Tensor::from_vec(img.d.clone(), [img.c, img.h, img.w], &Device::Cpu))
+                });
+                let n = out.len() / t;
+                Tensor::from_vec(out, [t, n], &Device::Cpu)
+            }
+        }
     }
 }
