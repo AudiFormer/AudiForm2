@@ -23,7 +23,7 @@ pub struct Source {
     pub mp3: Option<Mp3Settings>,
 }
 
-/// Reads `path`'s header. None: not a WAV, FLAC or MP3 file (or unreadable).
+/// Reads `path`'s header. None: not a format AudiForm 2 writes (or unreadable).
 pub fn source(path: &Path) -> Option<Source> {
     let mut f = BufReader::new(File::open(path).ok()?);
     let mut magic = [0u8; 4];
@@ -50,6 +50,56 @@ pub fn source(path: &Path) -> Option<Source> {
         let bps = (((si[12] & 0x01) << 4) | (si[13] >> 4)) + 1;
         let format = if bps <= 16 { SampleFormat::I16 } else { SampleFormat::I24 };
         return Some(Source { container: Container::Flac, format, mp3: None });
+    }
+    let depth = |bits: u32, float: bool| match (float, bits) {
+        (true, _) => SampleFormat::F32,
+        (_, 0..=8) => SampleFormat::U8,
+        (_, 9..=16) => SampleFormat::I16,
+        (_, 17..=24) => SampleFormat::I24,
+        _ => SampleFormat::F32,
+    };
+    let plain = |container: Container, format: SampleFormat| {
+        // A depth the format does not write (8-bit AIFF, say) goes up.
+        let format = if container.formats().contains(&format) { format } else { SampleFormat::I24 };
+        Some(Source { container, format, mp3: None })
+    };
+    let mut head = [0u8; 64];
+    let got = f.read(&mut head).ok()?;
+    let head = &head[..got];
+    f.seek(SeekFrom::Start(0)).ok()?;
+    let be16 = |at: usize| head.get(at..at + 2).map(|b| u16::from_be_bytes([b[0], b[1]]) as u32);
+    let be32 = |at: usize| head.get(at..at + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
+    if &magic == b".snd" {
+        let format = match be32(12)? {
+            2 => SampleFormat::U8,
+            3 => SampleFormat::I16,
+            4 => SampleFormat::I24,
+            _ => SampleFormat::F32,
+        };
+        return plain(Container::Au, format);
+    }
+    if &magic == b"caff" {
+        // desc from byte 20: rate (8), format id (4), flags (4), bytes per
+        // packet, frames per packet, channels, bits per channel (4 each).
+        let float = be32(32)? & 1 == 1;
+        return plain(Container::Caf, depth(be32(48)?, float));
+    }
+    if &magic == b"FORM" && head.get(8..12).is_some_and(|t| t == b"AIFF" || t == b"AIFC") {
+        // COMM comes first here (after FVER in AIFC): look for it.
+        let at = head.windows(4).position(|w| w == b"COMM")?;
+        let float = head.get(at + 26..at + 30).is_some_and(|c| c == b"fl32" || c == b"FL32");
+        return plain(Container::Aiff, depth(be16(at + 14)?, float));
+    }
+    if head.get(4..8) == Some(b"ftyp") {
+        let (kind, bits) = crate::mp4edit::sound_entry(path)?;
+        return match &kind {
+            b"alac" => plain(Container::Alac, depth(bits as u32, false)),
+            b"mp4a" => Some(Source { container: Container::Aac, format: SampleFormat::I16, mp3: None }),
+            _ => None,
+        };
+    }
+    if head.starts_with(b"OggS") && head.windows(8).any(|w| w == b"OpusHead") {
+        return Some(Source { container: Container::Opus, format: SampleFormat::I16, mp3: None });
     }
     let mut bytes = Vec::new();
     f.take(512 * 1024).read_to_end(&mut bytes).ok()?;

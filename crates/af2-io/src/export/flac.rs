@@ -8,8 +8,8 @@
 
 use std::io::{Seek, SeekFrom, Write};
 
-use flacenc::bitsink::MemSink;
-use flacenc::component::{BitRepr, MetadataBlockData, Stream, StreamInfo};
+use flacenc::bitsink::{BitSink, MemSink};
+use flacenc::component::{BitRepr, Frame, MetadataBlockData, Stream, StreamInfo};
 use flacenc::config;
 use flacenc::error::{Verified, Verify};
 use flacenc::source::{Context, Fill, FrameBuf};
@@ -91,6 +91,95 @@ fn verbatim_bytes(len: usize, channels: usize, bits: usize) -> usize {
     (len * channels * (bits + 1)).div_ceil(8) + channels + 32
 }
 
+/// FLAC's CRC-8 (poly 0x07) over a frame header.
+fn crc8(bytes: &[u8]) -> u8 {
+    let mut c = 0u8;
+    for &b in bytes {
+        c ^= b;
+        for _ in 0..8 {
+            c = if c & 0x80 != 0 { (c << 1) ^ 0x07 } else { c << 1 };
+        }
+    }
+    c
+}
+
+/// FLAC's CRC-16 (poly 0x8005) over a whole frame.
+fn crc16(bytes: &[u8]) -> u16 {
+    let mut c = 0u16;
+    for &b in bytes {
+        c ^= (b as u16) << 8;
+        for _ in 0..8 {
+            c = if c & 0x8000 != 0 { (c << 1) ^ 0x8005 } else { c << 1 };
+        }
+    }
+    c
+}
+
+/// The frame header's sample-size code for a depth.
+fn size_code(bits: usize) -> Option<u8> {
+    Some(match bits {
+        8 => 1,
+        12 => 2,
+        16 => 4,
+        20 => 5,
+        24 => 6,
+        32 => 7,
+        _ => return None,
+    })
+}
+
+/// How many low bits every sample of `block` leaves empty (all zero
+/// for a 16-bit recording held at 24 bits), keeping at least 8 bits.
+fn wasted_bits(block: &[i32], bits: usize) -> usize {
+    let or = block.iter().fold(0i32, |a, &v| a | v);
+    if or == 0 {
+        return 0;
+    }
+    (or.trailing_zeros() as usize).min(bits.saturating_sub(8))
+}
+
+/// `frame`, encoded from samples shifted down by `k`, as a frame of the
+/// full depth `bits`: each subframe says it has `k` wasted bits (which
+/// flacenc does not write itself), so a decoder shifts them back.
+fn with_wasted_bits(frame: &Frame, k: usize, bits: usize) -> Result<Vec<u8>, String> {
+    let bad = |_| "FLAC frame".to_string();
+    let mut head = MemSink::<u8>::new();
+    frame.header().write(&mut head).map_err(bad)?;
+    let mut h = head.as_slice().to_vec();
+    h.pop();
+    h[3] = (h[3] & 0xF1) | (size_code(bits).ok_or("FLAC depth")? << 1);
+    h.push(crc8(&h));
+    let mut out = MemSink::<u8>::new();
+    out.write_bytes_aligned(&h).map_err(|_| "FLAC frame".to_string())?;
+    let mut ch = 0;
+    while let Some(sub) = frame.subframe(ch) {
+        let mut one = MemSink::<u8>::new();
+        sub.write(&mut one).map_err(bad)?;
+        let n = one.len();
+        let b = one.as_slice();
+        let e = |_| "FLAC frame".to_string();
+        // Type bits as they were, the wasted flag on, then k-1 in unary.
+        out.write_lsbs(b[0] | 1, 8).map_err(e)?;
+        out.write_lsbs(1u64, k).map_err(e)?;
+        let mut left = n - 8;
+        let mut i = 1;
+        while left >= 8 {
+            out.write_lsbs(b[i], 8).map_err(e)?;
+            left -= 8;
+            i += 1;
+        }
+        if left > 0 {
+            out.write_lsbs(b[i] >> (8 - left), left).map_err(e)?;
+        }
+        ch += 1;
+    }
+    out.align_to_byte().map_err(|_| "FLAC frame".to_string())?;
+    let mut bytes = out.as_slice()[..out.len() / 8].to_vec();
+    let c = crc16(&bytes);
+    bytes.extend_from_slice(&c.to_be_bytes());
+    Ok(bytes)
+}
+
 fn ferr<E: std::fmt::Debug>(what: &str) -> impl Fn(E) -> String + '_ {
     move |e| format!("FLAC {what}: {e:?}")
 }
@@ -119,6 +208,16 @@ pub struct FlacWriter<W: Write + Seek> {
     /// For frames the encoder makes bigger than the samples (see
     /// [`FlacWriter::encode_pending`]).
     plain: Verified<config::Encoder>,
+    /// `cfg` without mid-side stereo, for frames with wasted bits: a mid
+    /// channel can keep one low bit fewer than its left and right.
+    no_mid: Verified<config::Encoder>,
+    rate: usize,
+    /// For shifted-down samples, kept apart from `fb` and `ctx` (which
+    /// hold the real ones, for the MD5).
+    fb_low: FrameBuf,
+    shifted: Vec<i32>,
+    min_frame: usize,
+    max_frame: usize,
     bits: usize,
     info: StreamInfo,
     comment: Vec<u8>,
@@ -167,6 +266,11 @@ impl<W: Write + Seek> FlacWriter<W> {
         let plain = verbatim_config()
             .into_verified()
             .map_err(|(_, e)| format!("FLAC settings: {e}"))?;
+        let mut nm = level_config(level);
+        nm.stereo_coding.use_midside = false;
+        let no_mid = nm
+            .into_verified()
+            .map_err(|(_, e)| format!("FLAC settings: {e}"))?;
         let info = StreamInfo::new(rate as usize, channels, bits).map_err(ferr("stream"))?;
         let comment = vorbis_comment_with(tags, extra, "AudiForm 2 (flacenc)");
         let h = header(&info, &comment, 0)?;
@@ -177,6 +281,12 @@ impl<W: Write + Seek> FlacWriter<W> {
             out,
             cfg,
             plain,
+            no_mid,
+            rate: rate as usize,
+            fb_low: FrameBuf::with_size(channels, BLOCK_SIZE).map_err(ferr("buffer"))?,
+            shifted: Vec::with_capacity(BLOCK_SIZE * channels),
+            min_frame: usize::MAX,
+            max_frame: 0,
             bits,
             info,
             comment,
@@ -211,8 +321,37 @@ impl<W: Write + Seek> FlacWriter<W> {
             .fill_interleaved(&self.pending)
             .map_err(ferr("input"))?;
         let len = self.pending.len() / self.channels;
-        self.pending.clear();
+        let k = wasted_bits(&self.pending, self.bits);
         let n = self.ctx.current_frame_number().unwrap_or(0);
+        // Low bits empty in every sample (a 16-bit recording at 24 bits):
+        // encode the samples without them, and mark them wasted.
+        // Any trouble on this path, and the frame is written as usual.
+        let low_frame = (k > 0)
+            .then(|| -> Result<(Frame, Vec<u8>), String> {
+                self.shifted.clear();
+                self.shifted.extend(self.pending.iter().map(|v| v >> k));
+                let low = StreamInfo::new(self.rate, self.channels, self.bits - k).map_err(ferr("stream"))?;
+                self.fb_low
+                    .fill_interleaved(&self.shifted)
+                    .map_err(ferr("input"))?;
+                let frame = flacenc::encode_fixed_size_frame(&self.no_mid, &self.fb_low, n, &low)
+                    .map_err(|e| format!("FLAC encoding failed: {e}"))?;
+                let bytes = with_wasted_bits(&frame, k, self.bits)?;
+                Ok((frame, bytes))
+            })
+            .and_then(Result::ok);
+        if let Some((frame, bytes)) = low_frame {
+            if bytes.len() <= verbatim_bytes(len, self.channels, self.bits) {
+                self.pending.clear();
+                self.info.update_frame_info(&frame);
+                self.min_frame = self.min_frame.min(bytes.len());
+                self.max_frame = self.max_frame.max(bytes.len());
+                self.out.write_all(&bytes).map_err(|e| e.to_string())?;
+                self.frames_written += 1;
+                return Ok(());
+            }
+        }
+        self.pending.clear();
         let encode = |cfg: &Verified<config::Encoder>| {
             flacenc::encode_fixed_size_frame(cfg, &self.fb, n, &self.info)
                 .map_err(|e| format!("FLAC encoding failed: {e}"))
@@ -227,6 +366,8 @@ impl<W: Write + Seek> FlacWriter<W> {
             frame = encode(&self.plain)?;
         }
         self.info.update_frame_info(&frame);
+        self.min_frame = self.min_frame.min(frame.count_bits() / 8);
+        self.max_frame = self.max_frame.max(frame.count_bits() / 8);
         self.sink.clear();
         frame
             .write(&mut self.sink)
@@ -245,6 +386,9 @@ impl<W: Write + Seek> FlacWriter<W> {
         if self.frames_written > 0 {
             self.info
                 .set_block_sizes(BLOCK_SIZE, BLOCK_SIZE)
+                .map_err(ferr("header"))?;
+            self.info
+                .set_frame_sizes(self.min_frame, self.max_frame)
                 .map_err(ferr("header"))?;
         }
         let end = self.out.stream_position().map_err(|e| e.to_string())?;

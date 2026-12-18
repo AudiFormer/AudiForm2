@@ -37,7 +37,35 @@ use af2_dsp::Peaks;
 #[derive(Debug, Clone, Copy)]
 pub enum WaveDrag {
     Select { anchor: f64 },
-    Overview,
+    /// The overview's window: by its body (seconds from its start to the
+    /// grab), or by an end (zooms, the other end staying put).
+    Overview(OverGrab),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum OverGrab {
+    Body(f64),
+    Left,
+    Right,
+}
+
+/// What a press at `x` on the overview takes: an end within 10 px (the
+/// nearer one), the window's body, or (outside it) the window centred
+/// there, then held by its middle.
+fn over_grab(v: &View, overview: Rect, dur: f64, x: f32) -> (OverGrab, Option<f64>) {
+    let to_x = |t: f64| overview.left() + (t / dur.max(1e-9)) as f32 * overview.width();
+    let (x0, x1) = (to_x(v.start).max(overview.left()), to_x(v.start + v.len).min(overview.right()));
+    let t = ((x - overview.left()) / overview.width()) as f64 * dur;
+    if (x - x0).abs() <= 10.0 && (x - x0).abs() <= (x - x1).abs() {
+        (OverGrab::Left, None)
+    } else if (x - x1).abs() <= 10.0 {
+        (OverGrab::Right, None)
+    } else if x > x0 && x < x1 {
+        (OverGrab::Body(t - v.start), None)
+    } else {
+        let start = (t - v.len / 2.0).max(0.0);
+        (OverGrab::Body(t - start), Some(start))
+    }
 }
 
 pub fn time_to_x(v: &View, rect: Rect, t: f64) -> f32 {
@@ -486,13 +514,31 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
     if on_edge.is_some() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
     }
+    if let (Some(hp), Some(d)) = (resp.hover_pos().filter(|p| overview.contains(*p)), st.doc()) {
+        let icon = match caches.wave_drag {
+            Some(WaveDrag::Overview(OverGrab::Left | OverGrab::Right)) => egui::CursorIcon::ResizeHorizontal,
+            Some(WaveDrag::Overview(_)) => egui::CursorIcon::Grabbing,
+            _ => match over_grab(&d.view, overview, d.duration(), hp.x).0 {
+                OverGrab::Left | OverGrab::Right => egui::CursorIcon::ResizeHorizontal,
+                OverGrab::Body(_) => egui::CursorIcon::Grab,
+            },
+        };
+        ui.ctx().set_cursor_icon(icon);
+    }
     {
         let d = st.doc_mut().unwrap();
         let dur = d.duration();
         if resp.drag_started_by(egui::PointerButton::Primary) {
-            if let Some(pp) = resp.interact_pointer_pos() {
+            // Where the press began (the drag is noticed a few pixels on).
+            let origin = ui.input(|i| i.pointer.press_origin());
+            if let Some(pp) = origin.or_else(|| resp.interact_pointer_pos()) {
                 if overview.contains(pp) {
-                    caches.wave_drag = Some(WaveDrag::Overview);
+                    let (g, jump) = over_grab(&d.view, overview, dur, pp.x);
+                    if let Some(start) = jump {
+                        d.view.start = start;
+                        moved_by_hand = true;
+                    }
+                    caches.wave_drag = Some(WaveDrag::Overview(g));
                 } else {
                     let t = drag_t.unwrap_or(0.0).clamp(0.0, dur);
                     // Grab the far edge when starting on an existing edge.
@@ -504,10 +550,20 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
         if let (Some(drag), Some(pp)) = (caches.wave_drag, resp.interact_pointer_pos()) {
             if resp.dragged_by(egui::PointerButton::Primary) {
                 match drag {
-                    WaveDrag::Overview => {
+                    WaveDrag::Overview(g) => {
                         moved_by_hand = true;
-                        let t = ((pp.x - overview.left()) / overview.width()) as f64 * dur;
-                        d.view.start = (t - d.view.len / 2.0).max(0.0);
+                        let t = (((pp.x - overview.left()) / overview.width()) as f64 * dur).clamp(0.0, dur);
+                        let end = d.view.start + d.view.len;
+                        let min = (dur / 1e6).max(1e-4);
+                        match g {
+                            OverGrab::Body(off) => d.view.start = (t - off).max(0.0),
+                            OverGrab::Left => {
+                                let s0 = t.min(end - min).max(0.0);
+                                d.view.len = end - s0;
+                                d.view.start = s0;
+                            }
+                            OverGrab::Right => d.view.len = (t - d.view.start).max(min),
+                        }
                     }
                     WaveDrag::Select { anchor } => {
                         let t = drag_t.unwrap_or(0.0).clamp(0.0, dur);
@@ -621,6 +677,14 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
     );
     p.rect_filled(win, Rounding::same(3.0), ca(th.accent, 30));
     p.rect_stroke(win, Rounding::same(3.0), Stroke::new(1.0_f32, c(th.accent)));
+    // Grips on the window's ends: drag one to zoom.
+    for x in [win.left() + 2.5, win.right() - 2.5] {
+        p.rect_filled(
+            Rect::from_center_size(pos2(x, win.center().y), vec2(3.0, (win.height() - 8.0).max(4.0))),
+            Rounding::same(1.5),
+            c(th.accent),
+        );
+    }
 
     let tc = st.time_ctx();
     crate::ruler::draw_ruler(&p, ruler, &v, &th, &d.markers, &tc);

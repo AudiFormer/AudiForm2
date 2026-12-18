@@ -20,6 +20,7 @@ use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 
 pub mod meta;
+pub mod mp4edit;
 mod ogg_chain;
 mod opus;
 mod riff;
@@ -177,7 +178,12 @@ fn decode_own(path: &Path) -> Result<Decoded, String> {
         return riff::decode_pcm(&mut r).map(Decoded::clean);
     }
     std::io::Seek::rewind(&mut file).map_err(|e| e.to_string())?;
-    decode_source(Box::new(file), Some(&ext), path)
+    let mut d = decode_source(Box::new(file), Some(&ext), path)?;
+    // AAC's encoder delay and padding, as the file's edit list gives them.
+    if matches!(ext.as_str(), "m4a" | "m4b" | "mp4" | "m4v" | "mov" | "3gp") {
+        mp4edit::apply(path, &mut d.buf);
+    }
+    Ok(d)
 }
 
 /// A `.mogg` is an Ogg Vorbis stream (usually many channels, one pair per
@@ -313,6 +319,31 @@ fn join(parts: Vec<Decoded>) -> Decoded {
         ));
     }
     first
+}
+
+/// A file's length in seconds from its headers alone (nothing decoded),
+/// when they say: for showing a file being dragged in at its true width.
+pub fn probe_duration(path: &Path) -> Option<f64> {
+    let f = std::fs::File::open(path).ok()?;
+    let mss = MediaSourceStream::new(Box::new(f), Default::default());
+    let mut hint = Hint::new();
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        hint.with_extension(ext);
+    }
+    let probed = symphonia::default::get_probe()
+        .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
+        .ok()?;
+    probed
+        .format
+        .tracks()
+        .iter()
+        .filter_map(|t| {
+            let p = &t.codec_params;
+            let rate = p.sample_rate.filter(|&r| r > 0)?;
+            Some(p.n_frames? as f64 / rate as f64)
+        })
+        .fold(None, |a: Option<f64>, d| Some(a.map_or(d, |a| a.max(d))))
+        .filter(|d| *d > 0.0)
 }
 
 fn decode_symphonia(src: Source, ext: Option<&str>, path: &Path) -> Result<Decoded, String> {

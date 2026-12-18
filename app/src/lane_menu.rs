@@ -8,7 +8,7 @@ use af2_core::{ClipId, Send, TrackId, TrackKind};
 use egui::RichText;
 
 use crate::i18n::tr;
-use crate::state::{Mode, State};
+use crate::state::State;
 
 /// Where the menu was opened.
 #[derive(Debug, Clone, Copy, Default)]
@@ -489,6 +489,28 @@ fn track_items(ui: &mut egui::Ui, st: &mut State, ti: usize, below: bool) {
         edit(st, "Duplicate track", |s| s.duplicate_track(me).is_some());
         ui.close_menu();
     }
+    // The file of the track's first clip with one (the selected clip's,
+    // when it is on this track).
+    let file = {
+        let media = |c: &af2_core::Clip| {
+            st.session
+                .media
+                .iter()
+                .find(|m| m.id == c.media)
+                .and_then(|m| m.path.clone())
+        };
+        t.clips
+            .iter()
+            .find(|c| Some(c.id) == st.selected_clip)
+            .and_then(media)
+            .or_else(|| t.clips.iter().find_map(media))
+    };
+    if let Some(p) = file {
+        if ui.button(tr("Show in File Manager")).clicked() {
+            crate::sessions::reveal(&p);
+            ui.close_menu();
+        }
+    }
     if t.kind != TrackKind::Bus {
         stereo_items(ui, st, me);
     }
@@ -925,26 +947,19 @@ pub(crate) fn mixdown_new(st: &mut State, range: Option<(f64, f64)>) {
         st.toast(tr("Nothing to mix down yet"));
         return;
     }
+    if st.export.job.is_some() {
+        st.toast(tr("Wait for the export in progress to finish"));
+        return;
+    }
     // The entire session rings on past its end until effect tails have
-    // died away (as Export Mixdown does); a time selection is exact.
-    let buf = if range.is_none() {
-        let heard = st.heard_session();
-        let rate = st.session.rate;
-        let program = af2_engine::mix_program(&heard, &|m| st.heard_media(m), rate);
-        let mut inter = Vec::new();
-        let tail = Some(af2_engine::Tail::MIXDOWN);
-        af2_engine::render_each_tail(program, rate, a, b, false, tail, |x| {
-            inter.extend_from_slice(x);
-            true
-        });
-        af2_core::AudioBuffer::from_interleaved(rate, 2, &inter)
-    } else {
-        st.render_mix(a, b, false)
-    };
+    // died away (as Export Mixdown does); a time selection is exact. It
+    // renders in the background, with progress and Cancel.
+    let tail = range.is_none().then_some(af2_engine::Tail::MIXDOWN);
+    let heard = st.heard_session();
+    let rate = st.session.rate;
+    let program = af2_engine::mix_program(&heard, &|m| st.heard_media(m), rate);
     let name = format!("{} Mixdown", st.session.name);
-    let id = st.add_doc(name, None, buf);
-    st.current = Some(id);
-    st.mode = Mode::Waveform;
+    crate::export::spawn_mix_to_new(st, program, rate, a, b, tail, name);
 }
 
 /// The menu bar's Multitrack menu, top part, laid out as Audiform 1 and

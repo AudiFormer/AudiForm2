@@ -37,6 +37,7 @@ mod mixer;
 mod modulation;
 mod parts;
 mod phase;
+mod simple;
 mod space;
 mod studio;
 mod units;
@@ -83,6 +84,17 @@ pub const PANELS: &[(&str, Panel)] = &[
     ("af.precision_filter", filters::precision),
     ("af.notch", filters::notch),
     ("af.hum_cut", filters::hum),
+    ("af.dynamics", simple::dynamics),
+    ("af.deesser", simple::deesser),
+    ("af.breath_gate", simple::breath_gate),
+    ("af.speech_leveler", simple::speech_leveler),
+    ("af.noise_reducer", simple::noise_reducer),
+    ("af.hiss_reducer", simple::hiss_reducer),
+    ("af.room_reducer", simple::room_reducer),
+    ("af.click_repair", simple::click_repair),
+    ("af.clip_repair", simple::clip_repair),
+    ("af.gain", simple::gain),
+    ("af.pitch_shift", simple::pitch_shift),
 ];
 
 /// One control of the effect being drawn.
@@ -1245,5 +1257,34 @@ mod tests {
         let c = ctls("af.modulation");
         assert!(c.iter().any(spatial_only));
         assert!(!ctls("compressor").iter().any(spatial_only));
+    }
+}
+
+#[cfg(test)]
+mod panel_census {
+    /// Every live effect with controls has a face of its own (not plain
+    /// dial columns).
+    #[test]
+    fn every_live_effect_has_a_face() {
+        crate::fx::register();
+        let mut missing = Vec::new();
+        for (_, items) in crate::fx_menu::categories() {
+            for it in items {
+                if !crate::fx_menu::runs_live(&it) {
+                    continue;
+                }
+                let Some(id) = crate::fx_menu::live_id(&it) else { continue };
+                if af2_core::plugin::is_plugin(&id) || af2_core::plugin::is_native(&id) {
+                    continue;
+                }
+                let own = super::PANELS.iter().any(|(p, _)| *p == id)
+                    || crate::eq_editor::is_eq(&id)
+                    || id == af2_fx::effects::tube_master::ID;
+                if !own && !super::ctls(&id).is_empty() {
+                    missing.push(id);
+                }
+            }
+        }
+        assert!(missing.is_empty(), "no face: {missing:?}");
     }
 }

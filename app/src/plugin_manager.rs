@@ -323,7 +323,7 @@ fn vst_rows() -> Vec<Row> {
                 raw_category: f.info.sub_categories.clone(),
                 user_category: user,
                 delay: f.info.latency,
-                window: f.info.has_editor,
+                window: f.info.shows_window(),
                 on: !reg.is_disabled(&f.info.cid),
                 twin_hidden: twin.is_some() && !prefs.show_vst2_twins,
                 twin,

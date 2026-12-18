@@ -812,6 +812,13 @@ pub enum ScanLine {
     Error {
         message: String,
     },
+    /// This process read a batch of the bundle's plug-ins: the rest are
+    /// read by another, from plug-in `next` on (a bundle of hundreds,
+    /// such as a shell, stops handing out windows and controls when one
+    /// process holds them all).
+    More {
+        next: usize,
+    },
     Done,
 }
 
@@ -830,6 +837,12 @@ pub struct ScanResult {
     pub error: Option<String>,
     /// The scan printed `done`.
     pub done: bool,
+    /// Plug-ins from this one on are left for another scan process.
+    pub next: Option<usize>,
+    /// How many plug-ins this process tried (read or failed).
+    pub tried: usize,
+    /// How many plug-ins the bundle holds.
+    pub total: usize,
 }
 
 /// Words for a Windows exit code.
@@ -858,6 +871,14 @@ pub fn crash_reason(code: Option<i32>) -> String {
     }
 }
 
+impl ClassInfo {
+    /// Whether to offer the plug-in's own window: it has one, or the scan
+    /// never got far enough to ask (most such plug-ins do).
+    pub fn shows_window(&self) -> bool {
+        self.has_editor || (self.note.is_some() && self.params.is_empty())
+    }
+}
+
 /// Rebuilds a scan's result from what it printed, even when it died part
 /// way: plug-ins named but never read are kept, with a note saying where
 /// it stopped.
@@ -870,14 +891,22 @@ pub fn parse_scan_output(stdout: &str, stderr: &str, exit: Option<i32>) -> ScanR
             continue;
         };
         match serde_json::from_str::<ScanLine>(json) {
-            Ok(ScanLine::Found { classes }) => named = classes,
+            Ok(ScanLine::Found { classes }) => {
+                r.total = classes.len();
+                named = classes;
+            }
             Ok(ScanLine::Read { class }) => {
+                r.tried += 1;
                 r.classes.retain(|c| c.cid != class.cid);
                 r.classes.push(class);
             }
-            Ok(ScanLine::Failed { cid, error }) => failed.push((cid, error)),
+            Ok(ScanLine::Failed { cid, error }) => {
+                r.tried += 1;
+                failed.push((cid, error));
+            }
             Ok(ScanLine::Error { message }) => r.error = Some(message),
             Ok(ScanLine::Done) => r.done = true,
+            Ok(ScanLine::More { next }) => r.next = Some(next),
             Err(_) => {}
         }
     }
@@ -1105,7 +1134,12 @@ mod tests {
         let err = format!("{STAGE_PREFIX}creating it\n{STAGE_PREFIX}switching it on\n");
         let r = parse_scan_output(&out, &err, Some(0xC000_0005u32 as i32));
         assert!(!r.done);
+        assert_eq!((r.tried, r.total), (1, 3), "it stopped on the second");
         assert_eq!(r.classes.len(), 3);
+        // Unread plug-ins still offer their window; one read without is
+        // taken at its word.
+        assert!(r.classes[2].shows_window());
+        assert!(!r.classes[0].shows_window());
         let note = r.classes[2].note.as_ref().unwrap();
         assert!(note.contains("switching it on"), "{note}");
         assert!(note.contains("memory access violation"), "{note}");
@@ -1113,6 +1147,10 @@ mod tests {
         let r = parse_scan_output("", &format!("{STAGE_PREFIX}loading its file\n"), Some(-1));
         assert!(r.classes.is_empty());
         assert!(r.error.unwrap().contains("loading its file"));
+        // A batch that leaves the rest to another process.
+        let out = format!("{found}\n{read_a}\n{}\n{}\n", scan_line(&ScanLine::More { next: 1 }), scan_line(&ScanLine::Done));
+        let r = parse_scan_output(&out, "", Some(0));
+        assert_eq!((r.done, r.next, r.classes.len()), (true, Some(1), 1));
     }
 
     #[test]

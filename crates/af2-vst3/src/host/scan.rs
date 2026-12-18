@@ -25,7 +25,13 @@ fn stage(what: &str) {
     let _ = e.flush();
 }
 
-pub fn scan(bundle: &Path) -> i32 {
+/// How many plug-ins one scan process starts (they stay running until it
+/// ends): Waves' shells stop giving later ones their window and controls
+/// after about ninety.
+pub const BATCH: usize = 48;
+
+/// Scans `bundle`'s plug-ins from number `from` on, [`BATCH`] of them.
+pub fn scan(bundle: &Path, from: usize) -> i32 {
     if crate::vst2::is_vst2_path(bundle) {
         super::vst2::scan(bundle, &say, &stage);
         say(&ScanLine::Done);
@@ -67,7 +73,8 @@ pub fn scan(bundle: &Path) -> i32 {
         classes: named.clone(),
     });
     let mut keep = Vec::new();
-    for (c, info) in classes.iter().zip(named) {
+    let end = (from + BATCH).min(classes.len());
+    for (c, info) in classes.iter().zip(named).skip(from).take(end.saturating_sub(from)) {
         match Plugin::load(&module, &c.cid, 48_000.0, None, &[], &stage) {
             Ok((plugin, audio, loaded)) => {
                 let class = ClassInfo {
@@ -88,6 +95,9 @@ pub fn scan(bundle: &Path) -> i32 {
                 error,
             }),
         }
+    }
+    if end < classes.len() {
+        say(&ScanLine::More { next: end });
     }
     say(&ScanLine::Done);
     std::mem::forget(keep);

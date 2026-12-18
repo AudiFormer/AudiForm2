@@ -23,4 +23,8 @@ ogg = "0.9"
 lofty = "0.25"
 id3 = "1.17"
 metaflac = "0.2"
+# BSD-3-Clause, pure Rust: Opus decoding and (export/opus_out.rs) encoding
+# and Ogg muxing.
 opus-pure = "0.2.3"
+# Apache-2.0, pure Rust, no dependencies: the AAC-LC encoder for .m4a.
+rusty_aac = { version = "2.1.1", default-features = false, features = ["simd"] }

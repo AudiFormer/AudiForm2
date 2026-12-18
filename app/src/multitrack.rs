@@ -227,6 +227,75 @@ pub fn height_for_share(share: f32, view_h: f32, n: usize) -> f32 {
     ((content - TAIL_H) / n.max(1) as f32).clamp(MIN_TRACK_H, MAX_TRACK_H)
 }
 
+
+
+/// The razor at `t` on clip `id`: cuts it, and every other selected clip
+/// that `t` falls inside when `id` is one of the selection. One undo step.
+fn razor_cut(st: &mut State, id: ClipId, t: f64) {
+    let sel = crate::clip_ops::selected(st);
+    let ids = if sel.len() > 1 && sel.contains(&id) { sel } else { vec![id] };
+    let before = st.session.clone();
+    let mut any = false;
+    for c in ids {
+        any |= st.session.split_clip(c, t).is_some();
+    }
+    if any {
+        st.commit_session("Split", before);
+    }
+}
+
+/// Trims clip `id` so its left (or right) edge sits at `t`, from how it
+/// was (`from`) when the drag began: no further than its audio reaches,
+/// never shorter than 10 ms. Lanes, offset and fades follow.
+fn trim_clip_edge(st: &mut State, id: ClipId, from: &af2_core::Clip, t: f64, left: bool) {
+    let Some((ti, ci)) = st.session.find_clip(id) else {
+        return;
+    };
+    let media_len = st.session.media(from.media).map_or(f64::MAX, |m| {
+        if m.duration > 0.0 {
+            m.duration
+        } else {
+            f64::MAX
+        }
+    });
+    let c = &mut st.session.tracks[ti].clips[ci];
+    let lanes_at = c.start;
+    let ratio = from.props.stretch.applied_ratio();
+    let rev = from.props.reversed;
+    // Source room before the clip's audio and after it, in timeline seconds.
+    let before_room = from.offset * ratio;
+    let after_room = (media_len - from.offset - from.length / ratio).max(0.0) * ratio;
+    let (room_l, room_r) = if rev { (after_room, before_room) } else { (before_room, after_room) };
+    c.start = from.start;
+    c.length = from.length;
+    c.offset = from.offset;
+    if left {
+        let end = from.end();
+        let new_start = t.clamp(from.start - room_l, end - 0.01).max(0.0);
+        let d = new_start - from.start;
+        c.start = new_start;
+        c.length = from.length - d;
+        if !rev {
+            c.offset = (from.offset + d / ratio).max(0.0);
+        }
+    } else {
+        let new_len = (t - from.start).clamp(0.01, from.length + room_r);
+        let d = from.length - new_len;
+        c.length = new_len;
+        if rev {
+            c.offset = (from.offset + d / ratio).max(0.0);
+        }
+    }
+    // The clip's lanes (its volume points) stay where they were in time;
+    // those now outside the clip are not heard.
+    c.shift_lanes(-(c.start - lanes_at));
+    // A fade at the moved edge stays where it was in time: cropping into
+    // it shortens it, past it removes it. Pulled out, it keeps its length.
+    let (cut_l, cut_r) = (c.start - from.start, from.end() - c.end());
+    c.fade_in = (from.fade_in - cut_l.max(0.0)).max(0.0).min(c.length);
+    c.fade_out = (from.fade_out - cut_r.max(0.0)).max(0.0).min(c.length - c.fade_in);
+}
+
 #[cfg(test)]
 mod vzoom_tests {
     use super::*;
@@ -1039,8 +1108,10 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
     // header wider or narrower (double-click: back to the usual width).
     {
         let grip = Rect::from_min_max(
-            pos2(headers.right() - 3.0, headers.top()),
-            pos2(headers.right() + 3.0, headers.bottom()),
+            // Inside the headers only: the lanes' first pixels are clip
+            // edges to trim.
+            pos2(headers.right() - 6.0, headers.top()),
+            pos2(headers.right(), headers.bottom()),
         );
         let g = ui.interact(
             grip,
@@ -1207,18 +1278,29 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
         let t = x_to_time(&v, lanes, pp.x);
         let tr = &st.session.tracks[ti];
         let row = row_of(st, ti);
+        let in_band = |c: &&af2_core::Clip| {
+            let b = bands.row(row, c.id);
+            pp.y >= b.top() && pp.y < b.bottom()
+        };
+        let edges = |c: &af2_core::Clip| {
+            let x0 = time_to_x(&v, lanes, c.start);
+            let x1 = time_to_x(&v, lanes, c.end());
+            // 8 px in from an edge (less on a narrow clip, so its middle
+            // still moves it), or up to 6 px outside it.
+            let zone = (8.0_f32).min((x1 - x0) / 3.0).max(3.0);
+            let l = pp.x > x0 - 6.0 && pp.x < x0 + zone;
+            let r = pp.x < x1 + 6.0 && pp.x > x1 - zone;
+            (ti, c.id, l && !(r && (pp.x - x1).abs() < (pp.x - x0).abs()), r && !(l && (pp.x - x0).abs() <= (pp.x - x1).abs()))
+        };
         tr.clips
             .iter()
             .rev()
-            .filter(|c| {
-                let b = bands.row(row, c.id);
-                pp.y >= b.top() && pp.y < b.bottom()
-            })
+            .filter(in_band)
             .find(|c| t >= c.start && t <= c.end())
-            .map(|c| {
-                let x0 = time_to_x(&v, lanes, c.start);
-                let x1 = time_to_x(&v, lanes, c.end());
-                (ti, c.id, (pp.x - x0).abs() < 6.0, (pp.x - x1).abs() < 6.0)
+            .map(edges)
+            // Just outside a clip, on empty lane: its edge.
+            .or_else(|| {
+                tr.clips.iter().rev().filter(in_band).map(edges).find(|h| h.2 || h.3)
             })
     };
 
@@ -1604,10 +1686,7 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                 // it went down (a click cuts on release, below); the clip
                 // stays put.
                 (Tool::Razor, Some((_, id, _, _))) => {
-                    let before = st.session.clone();
-                    if st.session.split_clip(id, t).is_some() {
-                        st.commit_session("Split", before);
-                    }
+                    razor_cut(st, id, t);
                     None
                 }
                 (Tool::Razor, _) => None,
@@ -1721,57 +1800,50 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                         }
                         None => t,
                     };
-                    if let Some((ti, ci)) = st.session.find_clip(clip) {
-                        let media_len = {
-                            let m = st.session.tracks[ti].clips[ci].media;
-                            st.session.media(m).map_or(f64::MAX, |m| {
-                                if m.duration > 0.0 {
-                                    m.duration
-                                } else {
-                                    f64::MAX
+                    // The grabbed clip's edge goes to `t`. Every other
+                    // selected clip's same edge waits until the dragged
+                    // edge passes it, then goes with it (as Audition does),
+                    // each as far as its own audio allows, from where it
+                    // was when the drag began.
+                    let mut ids = crate::clip_ops::selected(st);
+                    if !ids.contains(&clip) {
+                        ids = vec![clip];
+                    }
+                    // Each clip as it was when the drag began, and its edge.
+                    let plan: Vec<(ClipId, f64, af2_core::Clip)> = {
+                        let b = drag.before.as_ref().unwrap_or(&st.session);
+                        ids.iter()
+                            .filter_map(|&id| {
+                                let (ti, ci) = b.find_clip(id)?;
+                                let c = b.tracks[ti].clips[ci].clone();
+                                if id != clip && c.props.locked {
+                                    return None;
                                 }
+                                let edge = if left { c.start } else { c.end() };
+                                Some((id, edge, c))
                             })
-                        };
-                        let c = &mut st.session.tracks[ti].clips[ci];
-                        let ratio = c.props.stretch.applied_ratio();
-                        let rev = c.props.reversed;
-                        // Source room before the clip's audio and after it,
-                        // in timeline seconds.
-                        let before_room = c.offset * ratio;
-                        let after_room = (media_len - c.offset - c.length / ratio).max(0.0) * ratio;
-                        let (room_l, room_r) = if rev {
-                            (after_room, before_room)
+                            .collect()
+                    };
+                    let Some(grab_edge) = plan.iter().find(|p| p.0 == clip).map(|p| p.1) else {
+                        return;
+                    };
+                    let outward = if left { t < grab_edge } else { t > grab_edge };
+                    for (id, edge, from) in plan {
+                        let to = if id == clip {
+                            t
+                        } else if outward == left {
+                            edge.min(t)
                         } else {
-                            (before_room, after_room)
+                            edge.max(t)
                         };
-                        if left {
-                            let end = c.end();
-                            let new_start = t.clamp(c.start - room_l, end - 0.01).max(0.0);
-                            let d = new_start - c.start;
-                            c.start = new_start;
-                            c.length -= d;
-                            // The clip's lanes stay where they were in time.
-                            c.shift_lanes(-d);
-                            if !rev {
-                                c.offset = (c.offset + d / ratio).max(0.0);
-                            }
-                        } else {
-                            let new_len = (t - c.start).clamp(0.01, c.length + room_r);
-                            let d = c.length - new_len;
-                            c.length = new_len;
-                            if rev {
-                                c.offset = (c.offset + d / ratio).max(0.0);
-                            }
-                        }
-                        c.fade_in = c.fade_in.min(c.length);
-                        c.fade_out = c.fade_out.min(c.length - c.fade_in);
+                        trim_clip_edge(st, id, &from, to, left);
                         if st.prefs.auto_crossfade {
                             if let Some(before) = &drag.before {
-                                crate::overlap::auto_crossfade_drag(&mut st.session, before, clip);
+                                crate::overlap::auto_crossfade_drag(&mut st.session, before, id);
                             }
                         }
-                        st.session_version += 1;
                     }
+                    st.session_version += 1;
                 }
                 Some(DragKind::Fade {
                     clip,
@@ -1800,6 +1872,31 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                                 p.props.fade_out_skew = mirrored;
                             } else {
                                 p.props.fade_in_skew = mirrored;
+                            }
+                        }
+                        // Every other selected clip takes the same fade
+                        // length and bend (as Audition does), each as long
+                        // as it has room for.
+                        let (len, sk) = st.session.find_clip(clip).map_or((0.0, skew), |(ti, ci)| {
+                            let c = &st.session.tracks[ti].clips[ci];
+                            (if fade_in { c.fade_in } else { c.fade_out }, skew)
+                        });
+                        let sel = crate::clip_ops::selected(st);
+                        if sel.len() > 1 && sel.contains(&clip) {
+                            for id in sel {
+                                if id == clip || Some(id) == partner {
+                                    continue;
+                                }
+                                if let Some((ti, ci)) = st.session.find_clip(id) {
+                                    let c = &mut st.session.tracks[ti].clips[ci];
+                                    if fade_in {
+                                        c.fade_in = len.min(c.length - c.fade_out).max(0.0);
+                                        c.props.fade_in_skew = sk;
+                                    } else {
+                                        c.fade_out = len.min(c.length - c.fade_in).max(0.0);
+                                        c.props.fade_out_skew = sk;
+                                    }
+                                }
                             }
                         }
                         st.session_version += 1;
@@ -1992,10 +2089,7 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                 let t = x_to_time(&v, lanes, pp.x).max(0.0);
                 match (tool_at(st, pp), hit(st, pp)) {
                     (Tool::Razor, Some((_, id, _, _))) => {
-                        let before = st.session.clone();
-                        if st.session.split_clip(id, t).is_some() {
-                            st.commit_session("Split", before);
-                        }
+                        razor_cut(st, id, t);
                     }
                     (_, Some((ti, id, _, _))) if lanes.contains(pp) && ctrl_click => {
                         // Ctrl+click adds the clip to the selection or
@@ -2952,7 +3046,7 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
             },
         );
         // The colour tab: bright when selected; drag it to move the track.
-        let tab = Rect::from_min_size(head.min, vec2(8.0, head.height()));
+        let tab = Rect::from_min_size(head.min, vec2(11.0, head.height()));
         head_p.rect_filled(
             tab,
             Rounding::ZERO,
@@ -3552,6 +3646,23 @@ fn released_on<P: std::any::Any + Send + Sync>(
 /// held they go one after another on one track. While they hover, a box
 /// shows where each would land, following Alt as it goes down and up.
 #[allow(clippy::too_many_arguments)]
+/// A file's length from its header, read once and kept (the drop preview
+/// asks every frame while a file from the file manager hovers).
+fn probed_length(p: &std::path::Path) -> Option<f64> {
+    thread_local! {
+        static SEEN: std::cell::RefCell<std::collections::HashMap<std::path::PathBuf, Option<f64>>> =
+            Default::default();
+    }
+    SEEN.with(|m| {
+        let mut m = m.borrow_mut();
+        if m.len() > 512 {
+            m.clear();
+        }
+        *m.entry(p.to_path_buf())
+            .or_insert_with(|| af2_io::probe_duration(p))
+    })
+}
+
 fn file_drop(
     ui: &egui::Ui,
     st: &mut State,
@@ -3674,7 +3785,8 @@ fn file_drop(
                 let len = st
                     .doc_for_path(p)
                     .and_then(|d| st.doc_by_id(d))
-                    .map(|d| d.duration());
+                    .map(|d| d.duration())
+                    .or_else(|| probed_length(p));
                 (name, len)
             })
             .collect();
@@ -3840,12 +3952,22 @@ fn wheel(st: &mut State, drag: &mut Drag, a: &Areas, hp: egui::Pos2, w: crate::z
                     n
                 }
             };
-            if new == old {
+            // Shrunk tracks keep their thin rows on screen (the zoom goes
+            // to the height they come back to), so the scroll is kept
+            // against the rows as they will be drawn.
+            let drawn: Vec<f32> = st
+                .session
+                .tracks
+                .iter()
+                .zip(&new)
+                .map(|(t, &h)| if t.is_shrunk() { t.height } else { h })
+                .collect();
+            if drawn == old && new.iter().zip(&st.session.tracks).all(|(&h, t)| !t.is_shrunk() || t.unshrunk_height == Some(h)) {
                 return;
             }
             let y = rows_y(st, drag.scroll_y);
             st.touch_track_heights();
-            drag.scroll_y = crate::zoom::scroll_keeping_rows(&old, &new, drag.scroll_y, y);
+            drag.scroll_y = crate::zoom::scroll_keeping_rows(&old, &drawn, drag.scroll_y, y);
             if matches!(
                 crate::zoom::wheel_action(region, w.mods, w.sideways, true),
                 WheelAction::ResizeOneTrack

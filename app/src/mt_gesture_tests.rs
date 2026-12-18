@@ -1552,3 +1552,76 @@ fn a_long_session_clip_zoomed_in_draws_only_what_shows() {
     w.frame(&mut st, vec![]);
     assert!(w.shapes.len() < 20_000, "{} shapes", w.shapes.len());
 }
+
+/// Two selected clips on two tracks: A (2..6 s, on top) and B (2..5 s,
+/// a 0.5 s fade out), with the drag on A's right edge to `to` seconds.
+fn group_trim(to: f64) -> (f64, f64, f64) {
+    let (mut st, a) = lane_state(false);
+    let doc = add_file(&mut st, "b.wav", 8);
+    let t2 = st.add_track_kind(af2_core::TrackKind::Audio);
+    st.place_doc(doc, t2, 2.0);
+    let k2 = st.session.tracks.iter().position(|t| t.id == t2).unwrap();
+    st.session.tracks[k2].height = 120.0;
+    let b = st.session.tracks[k2].clips[0].id;
+    {
+        let c = &mut st.session.tracks[k2].clips[0];
+        c.length = 3.0;
+        c.fade_in = 0.0;
+        c.fade_out = 0.5;
+    }
+    st.selected_clip = Some(a);
+    st.clip_sel = vec![a, b];
+    let mut w = ready(&mut st);
+    let (left, width, top) = w.lanes(&st);
+    let x = |s: f64| left + width * (s / 10.0) as f32;
+    w.drag(&mut st, pos2(x(6.0) - 2.0, top + 60.0), pos2(x(to), top + 60.0), 8);
+    let end = |id| {
+        let (ti, ci) = st.session.find_clip(id).unwrap();
+        st.session.tracks[ti].clips[ci].end()
+    };
+    let (ti, ci) = st.session.find_clip(b).unwrap();
+    (end(a), end(b), st.session.tracks[ti].clips[ci].fade_out)
+}
+
+#[test]
+fn a_group_edge_drag_waits_for_each_edge_then_takes_it_along() {
+    // In to 5.5 s: B's end (5 s) is not reached; it waits.
+    let (a, b, fade) = group_trim(5.5);
+    assert!((a - 5.5).abs() < 0.05, "A follows the pointer: {a}");
+    assert!((b - 5.0).abs() < 1e-9, "B waits: {b}");
+    assert!((fade - 0.5).abs() < 1e-9);
+    // In to 4.7 s: past B's end, B comes along; its fade stays put in
+    // time, so it is cut short.
+    let (a, b, fade) = group_trim(4.7);
+    assert!((a - 4.7).abs() < 0.05 && (b - a).abs() < 1e-9, "{a} {b}");
+    assert!((fade - (0.5 - (5.0 - b))).abs() < 1e-9, "fade cut short: {fade}");
+    // In to 4.2 s: past B's whole fade, the fade is gone.
+    let (_, _, fade) = group_trim(4.2);
+    assert_eq!(fade, 0.0, "cropped past, the fade is off");
+    // Out to 7 s: B's end was passed on the way, so it goes all the way out.
+    let (a, b, fade) = group_trim(7.0);
+    assert!((a - 7.0).abs() < 0.05 && (b - a).abs() < 1e-9, "{a} {b}");
+    assert!((fade - 0.5).abs() < 1e-9, "pulled out, the fade keeps its length");
+}
+
+#[test]
+fn the_razor_cuts_through_every_selected_clip() {
+    let (mut st, a) = lane_state(false);
+    let doc = add_file(&mut st, "b.wav", 8);
+    let t2 = st.add_track_kind(af2_core::TrackKind::Audio);
+    st.place_doc(doc, t2, 2.0);
+    let k2 = st.session.tracks.iter().position(|t| t.id == t2).unwrap();
+    let b = st.session.tracks[k2].clips[0].id;
+    st.selected_clip = Some(a);
+    st.clip_sel = vec![a, b];
+    st.tool = crate::state::Tool::Razor;
+    let mut w = ready(&mut st);
+    let (left, width, top) = w.lanes(&st);
+    let at = pos2(left + width * 0.4, top + 60.0);
+    w.frame(&mut st, vec![Event::PointerMoved(at)]);
+    w.frame(&mut st, vec![press(at, true)]);
+    w.frame(&mut st, vec![press(at, false)]);
+    w.frame(&mut st, vec![]);
+    assert_eq!(st.session.tracks[0].clips.len(), 2);
+    assert_eq!(st.session.tracks[k2].clips.len(), 2, "the other selected clip is cut too");
+}

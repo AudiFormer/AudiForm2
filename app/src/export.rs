@@ -32,6 +32,8 @@ pub struct FormatPrefs {
     pub flac_level: u8,
     /// MP3 only: CBR or VBR, and the bitrate or quality.
     pub mp3: ex::mp3::Mp3Settings,
+    /// AAC and Opus: the bitrate, kbps.
+    pub kbps: u32,
 }
 
 impl Default for FormatPrefs {
@@ -44,6 +46,7 @@ impl Default for FormatPrefs {
             // The smallest files: every level is lossless.
             flac_level: 8,
             mp3: ex::mp3::Mp3Settings::default(),
+            kbps: 192,
         }
     }
 }
@@ -73,6 +76,13 @@ pub struct ExportPrefs {
     pub wav: FormatPrefs,
     pub flac: FormatPrefs,
     pub mp3: FormatPrefs,
+    pub aiff: FormatPrefs,
+    pub alac: FormatPrefs,
+    pub aac: FormatPrefs,
+    pub opus: FormatPrefs,
+    pub caf: FormatPrefs,
+    pub w64: FormatPrefs,
+    pub au: FormatPrefs,
     pub loudness: Loudness,
     pub custom: LoudnessTarget,
     pub range: MixRange,
@@ -98,6 +108,26 @@ impl Default for ExportPrefs {
                 dither: false,
                 ..FormatPrefs::default()
             },
+            aiff: FormatPrefs::default(),
+            alac: FormatPrefs {
+                format: SampleFormat::I16,
+                ..FormatPrefs::default()
+            },
+            aac: FormatPrefs {
+                format: SampleFormat::I16,
+                dither: false,
+                kbps: 256,
+                ..FormatPrefs::default()
+            },
+            opus: FormatPrefs {
+                format: SampleFormat::I16,
+                dither: false,
+                kbps: 160,
+                ..FormatPrefs::default()
+            },
+            caf: FormatPrefs::default(),
+            w64: FormatPrefs::default(),
+            au: FormatPrefs::default(),
             loudness: Loudness::Off,
             custom: LoudnessTarget {
                 lufs: -16.0,
@@ -161,6 +191,13 @@ impl ExportPrefs {
             Container::Wav => &self.wav,
             Container::Flac => &self.flac,
             Container::Mp3 => &self.mp3,
+            Container::Aiff => &self.aiff,
+            Container::Alac => &self.alac,
+            Container::Aac => &self.aac,
+            Container::Opus => &self.opus,
+            Container::Caf => &self.caf,
+            Container::W64 => &self.w64,
+            Container::Au => &self.au,
         }
     }
 
@@ -169,6 +206,13 @@ impl ExportPrefs {
             Container::Wav => &mut self.wav,
             Container::Flac => &mut self.flac,
             Container::Mp3 => &mut self.mp3,
+            Container::Aiff => &mut self.aiff,
+            Container::Alac => &mut self.alac,
+            Container::Aac => &mut self.aac,
+            Container::Opus => &mut self.opus,
+            Container::Caf => &mut self.caf,
+            Container::W64 => &mut self.w64,
+            Container::Au => &mut self.au,
         }
     }
 
@@ -190,6 +234,7 @@ impl ExportPrefs {
             dither: f.dither,
             flac_level: f.flac_level,
             mp3: f.mp3,
+            kbps: f.kbps,
             loudness: self.loudness_target(),
             channel_mask: None,
         }
@@ -224,6 +269,9 @@ enum Then {
     Archive(PathBuf),
     /// A fast capture: `note` says what went through what.
     Captured,
+    /// A mixdown into a new file in the Waveform editor (Mixdown Session to
+    /// New File): `reload` is its audio, named `name`.
+    NewDoc(String),
 }
 
 struct Done {
@@ -528,6 +576,7 @@ pub fn save_in_place(st: &mut State) {
         dither: f.dither,
         flac_level: f.flac_level,
         mp3: source.and_then(|s| s.mp3).unwrap_or(f.mp3),
+        kbps: f.kbps,
         ..Options::default()
     };
     let Some(id) = st.doc().map(|d| d.id) else {
@@ -741,6 +790,46 @@ fn spawn(
         then,
         float,
     });
+}
+
+/// Mixes `program` from `from` to `to` (seconds, ringing on by `tail`)
+/// into a new file in the Waveform editor named `name`, as the export job:
+/// in the background, with the progress window and Cancel. Cancelled, no
+/// file is added and nothing else changes.
+pub fn spawn_mix_to_new(
+    st: &mut State,
+    program: af2_engine::Program,
+    rate: u32,
+    from: f64,
+    to: f64,
+    tail: Option<af2_engine::Tail>,
+    name: String,
+) {
+    let total = ((to - from).max(0.0) * rate as f64) as u64;
+    spawn(
+        st,
+        format!("Mixing down {name}"),
+        total,
+        Then::NewDoc(name),
+        true,
+        move |done, cancel| {
+            let mut inter = Vec::new();
+            af2_engine::render_each_tail(program, rate, from, to, false, tail, |b| {
+                inter.extend_from_slice(b);
+                done.fetch_add((b.len() / 2) as u64, Ordering::Relaxed);
+                !cancel.load(Ordering::Relaxed)
+            });
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Cancelled.".into());
+            }
+            Ok(Done {
+                note: None,
+                reports: Vec::new(),
+                reload: Some(AudioBuffer::from_interleaved(rate, 2, &inter)),
+            })
+        },
+        Vec::new(),
+    );
 }
 
 /// Runs an archive build as the export job (one at a time, with the same
@@ -1323,6 +1412,13 @@ pub fn poll(st: &mut State, ctx: &egui::Context) {
             }
             st.mode = Mode::Waveform;
         }
+        Then::NewDoc(name) => {
+            if let Some(buf) = done.reload {
+                let id = st.add_doc(name, None, buf);
+                st.current = Some(id);
+                st.mode = Mode::Waveform;
+            }
+        }
         Then::Archive(path) => {
             let text = done
                 .note
@@ -1498,6 +1594,8 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
         .resizable(false)
         .show(ctx, |ui| {
             let ex_ui = &mut st.export;
+            // File name and Location across the top; the short settings in two
+            // columns of label and control; Loudness across the bottom.
             egui::Grid::new("export-grid")
                 .num_columns(2)
                 .spacing([12.0, 6.0])
@@ -1511,7 +1609,7 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
                         let r = ui.add(egui::TextEdit::singleline(&mut ex_ui.name).desired_width(260.0));
                         if r.changed() {
                             // Typing ".flac" or ".wav" picks the format.
-                            if let Some(c) = Container::from_path(Path::new(&ex_ui.name)) {
+                            if let Some(c) = Container::from_path_keeping(Path::new(&ex_ui.name), prefs.container) {
                                 prefs.container = c;
                             }
                         }
@@ -1555,9 +1653,15 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
                                 .add_filter("WAV", &["wav"])
                                 .add_filter("FLAC", &["flac"])
                                 .add_filter("MP3", &["mp3"])
+                                .add_filter("AIFF", &["aiff", "aif"])
+                                .add_filter("M4A (ALAC, AAC)", &["m4a"])
+                                .add_filter("Ogg Opus", &["opus"])
+                                .add_filter("CAF", &["caf"])
+                                .add_filter("Wave64", &["w64"])
+                                .add_filter("AU", &["au"])
                                 .save_file()
                             {
-                                if let Some(c) = Container::from_path(&p) {
+                                if let Some(c) = Container::from_path_keeping(&p, prefs.container) {
                                     prefs.container = c;
                                 }
                                 if let Some(d) = p.parent() {
@@ -1568,23 +1672,194 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
                         }
                     });
                     ui.end_row();
+                });
+            egui::Grid::new("export-grid-settings")
+                .num_columns(4)
+                .spacing([12.0, 6.0])
+                .show(ui, |ui| {
+                    let mut k = 0usize;
 
                     ui.label(tr("Format"));
                     let before = prefs.container;
                     egui::ComboBox::from_id_salt("export-format")
                         .selected_text(prefs.container.label())
+                        .width(170.0)
                         .show_ui(ui, |ui| {
                             for c in Container::ALL {
                                 let r = ui.selectable_value(&mut prefs.container, c, c.label());
-                                if c == Container::Mp3 {
-                                    r.on_hover_text(tr("Lossy, made with the LAME encoder. Keep a WAV or FLAC master."));
+                                match c {
+                                    Container::Mp3 => {
+                                        r.on_hover_text(tr("Lossy, made with the LAME encoder. Keep a WAV or FLAC master."));
+                                    }
+                                    Container::Aac | Container::Opus => {
+                                        r.on_hover_text(tr("Lossy. Keep a WAV or FLAC master."));
+                                    }
+                                    Container::Alac => {
+                                        r.on_hover_text(tr("Lossless, in an .m4a file, for Apple devices and iTunes"));
+                                    }
+                                    Container::W64 | Container::Caf => {
+                                        r.on_hover_text(tr("Uncompressed, with no 4 GB limit"));
+                                    }
+                                    _ => {}
                                 }
                             }
                         });
                     if prefs.container != before {
                         ex_ui.name = with_ext(&ex_ui.name, prefs.container);
                     }
-                    ui.end_row();
+                    k += 1;
+                    if k % 2 == 0 {
+                        ui.end_row();
+                    }
+                    let container = prefs.container;
+                    let f = prefs.fmt_mut(container);
+                    let mp3 = container == Container::Mp3;
+                    // MP3 holds 48 kHz at most: its own short list. Opus
+                    // is always 48 kHz.
+                    let rates: &[Option<u32>] = match container {
+                        Container::Mp3 => &MP3_RATES,
+                        Container::Opus => &[None],
+                        _ => &ex::RATES,
+                    };
+                    if !rates.contains(&f.rate) {
+                        f.rate = None;
+                    }
+                    ui.label(tr("Sample rate"));
+                    let r = egui::ComboBox::from_id_salt("export-rate")
+                        .selected_text(rate_label(f.rate))
+                        .show_ui(ui, |ui| {
+                            for r in rates {
+                                ui.selectable_value(&mut f.rate, *r, rate_label(*r));
+                            }
+                        })
+                        .response;
+                    if mp3 {
+                        r.on_hover_text(tr("MP3 holds up to 48 kHz: Keep converts higher rates to 44.1 or 48 kHz."));
+                    } else if container == Container::Opus {
+                        r.on_hover_text(tr("Opus is always 48 kHz: other rates are converted."));
+                    }
+                    k += 1;
+                    if k % 2 == 0 {
+                        ui.end_row();
+                    }
+                    ui.label(tr("Channels"));
+                    egui::ComboBox::from_id_salt("export-ch")
+                        .selected_text(f.channels.label())
+                        .show_ui(ui, |ui| {
+                            for c in ChannelChoice::ALL {
+                                ui.selectable_value(&mut f.channels, c, c.label());
+                            }
+                        });
+                    k += 1;
+                    if k % 2 == 0 {
+                        ui.end_row();
+                    }
+                    if !container.formats().contains(&f.format) {
+                        f.format = SampleFormat::I16;
+                    }
+                    if mp3 {
+                        // Lossy: a bitrate, not a bit depth (and no dither).
+                        let m = &mut f.mp3;
+                        ui.label(tr("Mode"));
+                        egui::ComboBox::from_id_salt("export-mp3-mode")
+                            .selected_text(m.mode.label())
+                            .show_ui(ui, |ui| {
+                                for md in ex::mp3::Mp3Mode::ALL {
+                                    ui.selectable_value(&mut m.mode, md, md.label());
+                                }
+                            });
+                        k += 1;
+                        if k % 2 == 0 {
+                            ui.end_row();
+                        }
+                        match m.mode {
+                            ex::mp3::Mp3Mode::Cbr => {
+                                if !ex::mp3::CBR_KBPS.contains(&m.kbps) {
+                                    m.kbps = 320;
+                                }
+                                ui.label(tr("Bitrate"));
+                                egui::ComboBox::from_id_salt("export-mp3-kbps")
+                                    .selected_text(format!("{} kbps", m.kbps))
+                                    .show_ui(ui, |ui| {
+                                        for k in ex::mp3::CBR_KBPS {
+                                            ui.selectable_value(&mut m.kbps, k, format!("{k} kbps"));
+                                        }
+                                    });
+                                k += 1;
+                                if k % 2 == 0 {
+                                    ui.end_row();
+                                }
+                            }
+                            ex::mp3::Mp3Mode::Vbr => {
+                                ui.label(tr("Quality"));
+                                ui.horizontal(|ui| {
+                                    ui.add(crate::widgets::Slider::new(&mut m.vbr_quality, 0..=9).show_value(false))
+                                        .on_hover_text(tr("V0 is the best and largest, V9 the smallest; V2 is near transparent for most music"));
+                                    ui.label(format!("V{}", m.vbr_quality));
+                                });
+                                k += 1;
+                                if k % 2 == 0 {
+                                    ui.end_row();
+                                }
+                            }
+                        }
+                    } else if container.has_kbps() {
+                        // AAC and Opus: a bitrate, no depth or dither.
+                        let choices = container.kbps_choices();
+                        if !choices.contains(&f.kbps) {
+                            f.kbps = choices[choices.len() / 2];
+                        }
+                        ui.label(tr("Bitrate"));
+                        egui::ComboBox::from_id_salt("export-kbps")
+                            .selected_text(format!("{} kbps", f.kbps))
+                            .show_ui(ui, |ui| {
+                                for &k in choices {
+                                    ui.selectable_value(&mut f.kbps, k, format!("{k} kbps"));
+                                }
+                            });
+                        k += 1;
+                        if k % 2 == 0 {
+                            ui.end_row();
+                        }
+                    } else {
+                        ui.label(tr("Bit depth"));
+                        egui::ComboBox::from_id_salt("export-bits")
+                            .selected_text(f.format.label())
+                            .show_ui(ui, |ui| {
+                                for b in container.formats() {
+                                    ui.selectable_value(&mut f.format, *b, b.label());
+                                }
+                            });
+                        k += 1;
+                        if k % 2 == 0 {
+                            ui.end_row();
+                        }
+                        ui.label(tr("Dither"));
+                        ui.add_enabled(f.format.is_int(), egui::Checkbox::new(&mut f.dither, "Triangular (TPDF)"))
+                            .on_disabled_hover_text(tr("Float files need no dither"));
+                        k += 1;
+                        if k % 2 == 0 {
+                            ui.end_row();
+                        }
+                    }
+                    if container == Container::Flac {
+                        ui.label(tr("Compression"));
+                        ui.add(crate::widgets::Slider::new(&mut f.flac_level, 0..=8))
+                            .on_hover_text(tr("0 is fastest, 8 smallest; every level is lossless"));
+                        k += 1;
+                        if k % 2 == 0 {
+                            ui.end_row();
+                        }
+                    }
+
+                    if k % 2 == 1 {
+                        ui.end_row();
+                    }
+                });
+            egui::Grid::new("export-grid-more")
+                .num_columns(2)
+                .spacing([12.0, 6.0])
+                .show(ui, |ui| {
                     if purpose == Purpose::Bed {
                         ex_ui.bed.ui(ui, session_layout);
                     }
@@ -1602,98 +1877,6 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
                                     .on_disabled_hover_text(tr("Select a clip first"));
                             });
                         });
-                        ui.end_row();
-                    }
-
-                    let container = prefs.container;
-                    let f = prefs.fmt_mut(container);
-                    let mp3 = container == Container::Mp3;
-                    // MP3 holds 48 kHz at most: its own short list.
-                    let rates: &[Option<u32>] = if mp3 { &MP3_RATES } else { &ex::RATES };
-                    if !rates.contains(&f.rate) {
-                        f.rate = None;
-                    }
-                    ui.label(tr("Sample rate"));
-                    let r = egui::ComboBox::from_id_salt("export-rate")
-                        .selected_text(rate_label(f.rate))
-                        .show_ui(ui, |ui| {
-                            for r in rates {
-                                ui.selectable_value(&mut f.rate, *r, rate_label(*r));
-                            }
-                        })
-                        .response;
-                    if mp3 {
-                        r.on_hover_text(tr("MP3 holds up to 48 kHz: Keep converts higher rates to 44.1 or 48 kHz."));
-                    }
-                    ui.end_row();
-                    ui.label(tr("Channels"));
-                    egui::ComboBox::from_id_salt("export-ch")
-                        .selected_text(f.channels.label())
-                        .show_ui(ui, |ui| {
-                            for c in ChannelChoice::ALL {
-                                ui.selectable_value(&mut f.channels, c, c.label());
-                            }
-                        });
-                    ui.end_row();
-                    if !container.formats().contains(&f.format) {
-                        f.format = SampleFormat::I16;
-                    }
-                    if mp3 {
-                        // Lossy: a bitrate, not a bit depth (and no dither).
-                        let m = &mut f.mp3;
-                        ui.label(tr("Mode"));
-                        egui::ComboBox::from_id_salt("export-mp3-mode")
-                            .selected_text(m.mode.label())
-                            .show_ui(ui, |ui| {
-                                for md in ex::mp3::Mp3Mode::ALL {
-                                    ui.selectable_value(&mut m.mode, md, md.label());
-                                }
-                            });
-                        ui.end_row();
-                        match m.mode {
-                            ex::mp3::Mp3Mode::Cbr => {
-                                if !ex::mp3::CBR_KBPS.contains(&m.kbps) {
-                                    m.kbps = 320;
-                                }
-                                ui.label(tr("Bitrate"));
-                                egui::ComboBox::from_id_salt("export-mp3-kbps")
-                                    .selected_text(format!("{} kbps", m.kbps))
-                                    .show_ui(ui, |ui| {
-                                        for k in ex::mp3::CBR_KBPS {
-                                            ui.selectable_value(&mut m.kbps, k, format!("{k} kbps"));
-                                        }
-                                    });
-                                ui.end_row();
-                            }
-                            ex::mp3::Mp3Mode::Vbr => {
-                                ui.label(tr("Quality"));
-                                ui.horizontal(|ui| {
-                                    ui.add(crate::widgets::Slider::new(&mut m.vbr_quality, 0..=9).show_value(false))
-                                        .on_hover_text(tr("V0 is the best and largest, V9 the smallest; V2 is near transparent for most music"));
-                                    ui.label(format!("V{}", m.vbr_quality));
-                                });
-                                ui.end_row();
-                            }
-                        }
-                    } else {
-                        ui.label(tr("Bit depth"));
-                        egui::ComboBox::from_id_salt("export-bits")
-                            .selected_text(f.format.label())
-                            .show_ui(ui, |ui| {
-                                for b in container.formats() {
-                                    ui.selectable_value(&mut f.format, *b, b.label());
-                                }
-                            });
-                        ui.end_row();
-                        ui.label(tr("Dither"));
-                        ui.add_enabled(f.format.is_int(), egui::Checkbox::new(&mut f.dither, "Triangular (TPDF)"))
-                            .on_disabled_hover_text(tr("Float files need no dither"));
-                        ui.end_row();
-                    }
-                    if container == Container::Flac {
-                        ui.label(tr("Compression"));
-                        ui.add(crate::widgets::Slider::new(&mut f.flac_level, 0..=8))
-                            .on_hover_text(tr("0 is fastest, 8 smallest; every level is lossless"));
                         ui.end_row();
                     }
 
@@ -1748,6 +1931,8 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
             let bytes = ex::estimate_bytes_at(&opts, frames, out_rate, src_ch) * files as u64;
             let coding = if opts.container == Container::Mp3 {
                 opts.mp3.label()
+            } else if opts.container.has_kbps() {
+                format!("{} kbps", opts.kbps)
             } else {
                 opts.effective_format().label().to_string()
             };
@@ -1778,8 +1963,14 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
             if opts.container == Container::Flac && out_ch > ex::flac::MAX_CHANNELS {
                 ui.colored_label(egui::Color32::from_rgb(230, 120, 90), "FLAC holds at most 8 channels: choose WAV.");
             }
-            if opts.container == Container::Mp3 && opts.channels.count(src_ch) > ex::mp3::MAX_CHANNELS {
-                ui.small("MP3 holds two channels: the audio is folded to stereo.");
+            if let Some(m) = opts.container.max_channels() {
+                if opts.channels.count(src_ch) > m {
+                    ui.small(format!(
+                        "{} holds {} channels at most: the audio is folded to stereo.",
+                        opts.container.label(),
+                        m
+                    ));
+                }
             }
 
             ui.add_space(4.0);
@@ -2761,7 +2952,31 @@ mod mixdown_focus_tests {
         // Mixdown Session to New File (the Multitrack menus): the new file
         // is the one the editor shows, with no file open before.
         st.current = None;
+        // Cancelled: nothing is added and nothing else changes.
+        let docs_before = st.docs.len();
         crate::lane_menu::mixdown_new(&mut st, None);
+        assert!(st.export.job.is_some(), "it mixes in the background");
+        st.export.job.as_ref().unwrap().cancel.store(true, Ordering::Relaxed);
+        let ctx0 = egui::Context::default();
+        for _ in 0..2000 {
+            poll(&mut st, &ctx0);
+            if st.export.job.is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(st.export.job.is_none(), "a cancelled mixdown stops");
+        assert_eq!(st.docs.len(), docs_before, "a cancelled mixdown adds no file");
+        assert_eq!(st.mode, Mode::Multitrack);
+        // Run to the end: the new file is in front.
+        crate::lane_menu::mixdown_new(&mut st, None);
+        for _ in 0..4000 {
+            poll(&mut st, &ctx0);
+            if st.export.job.is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         assert_eq!(st.mode, Mode::Waveform);
         let d = st.doc().expect("the new mixdown is in front");
         assert!(

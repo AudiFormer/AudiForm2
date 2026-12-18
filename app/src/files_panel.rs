@@ -1395,6 +1395,16 @@ fn draw_row(
                 *act = Some(Action::Close(vec![row.item]));
                 ui.close_menu();
             }
+            let file = match parked {
+                Some(i) => st.sessions.parked.get(i).and_then(|p| p.path.clone()),
+                None => st.session_path.clone(),
+            };
+            if let Some(p) = file {
+                if ui.button(tr("Show in File Manager")).clicked() {
+                    crate::sessions::reveal(&p);
+                    ui.close_menu();
+                }
+            }
             if ui.button(tr("Close All Sessions")).clicked() {
                 *act = Some(Action::Session(k, SessionAct::CloseAll));
                 ui.close_menu();

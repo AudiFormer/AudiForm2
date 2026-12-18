@@ -239,11 +239,11 @@ pub fn open_editor(st: &mut State, ti: usize) {
     if stopped(st, ti).is_some() {
         restart(st, ti);
         st.toast(format!("Reloading {} with its settings.", f.info.name));
-        if !f.info.has_editor {
+        if !f.info.shows_window() {
             return;
         }
     }
-    if !f.info.has_editor {
+    if !f.info.shows_window() {
         st.toast(format!("{} has no window of its own.", f.info.name));
         return;
     }

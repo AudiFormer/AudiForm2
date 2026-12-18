@@ -2,13 +2,19 @@
 // Copyright (c) The Audiform2 contributors.
 
 //! Writing audio files: WAV (our own streaming RIFF/RF64 writer), FLAC
-//! (`flacenc`) and MP3 (LAME, through `mp3lame-encoder`), with channel and sample-rate conversion on the way (the
+//! (`flacenc`), MP3 (LAME, through `mp3lame-encoder`), AIFF, CAF, AU and
+//! Wave64 (our own, `pcm`), ALAC and AAC in M4A (`m4a`: our own muxer and
+//! ALAC encoder; AAC by `rusty_aac`) and Ogg Opus (`opus-pure`), with
+//! channel and sample-rate conversion on the way (the
 //! length kept exact), dither for integer depths, an optional loudness
 //! target with a true-peak ceiling, markers and tags, and a read-back
 //! check of the finished file.
 
 pub mod flac;
+pub mod m4a;
 pub mod mp3;
+pub mod opus_out;
+pub mod pcm;
 pub mod source;
 pub mod wav;
 
@@ -26,16 +32,47 @@ pub enum Container {
     Wav,
     Flac,
     Mp3,
+    Aiff,
+    /// Apple Lossless in an .m4a.
+    Alac,
+    /// AAC-LC in an .m4a.
+    Aac,
+    /// Opus in an Ogg file (.opus).
+    Opus,
+    /// Apple Core Audio Format: PCM with 64-bit sizes.
+    Caf,
+    /// Sony Wave64: WAV with 64-bit sizes.
+    W64,
+    /// Sun/NeXT .au.
+    Au,
 }
 
 impl Container {
-    pub const ALL: [Container; 3] = [Container::Wav, Container::Flac, Container::Mp3];
+    pub const ALL: [Container; 10] = [
+        Container::Wav,
+        Container::Flac,
+        Container::Mp3,
+        Container::Aiff,
+        Container::Alac,
+        Container::Aac,
+        Container::Opus,
+        Container::Caf,
+        Container::W64,
+        Container::Au,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Container::Wav => "WAV",
             Container::Flac => "FLAC",
             Container::Mp3 => "MP3",
+            Container::Aiff => "AIFF",
+            Container::Alac => "ALAC (Apple Lossless)",
+            Container::Aac => "AAC",
+            Container::Opus => "Ogg Opus",
+            Container::Caf => "CAF",
+            Container::W64 => "Wave64",
+            Container::Au => "AU",
         }
     }
 
@@ -44,15 +81,63 @@ impl Container {
             Container::Wav => "wav",
             Container::Flac => "flac",
             Container::Mp3 => "mp3",
+            Container::Aiff => "aiff",
+            Container::Alac | Container::Aac => "m4a",
+            Container::Opus => "opus",
+            Container::Caf => "caf",
+            Container::W64 => "w64",
+            Container::Au => "au",
         }
     }
 
-    /// The format a file name asks for by its extension.
+    /// The format a file name asks for by its extension. `.m4a` is taken
+    /// as ALAC (lossless), never AAC, so nothing turns lossy unasked.
     pub fn from_path(p: &Path) -> Option<Container> {
         match p.extension()?.to_str()?.to_ascii_lowercase().as_str() {
             "wav" | "wave" | "bwf" | "rf64" => Some(Container::Wav),
             "flac" => Some(Container::Flac),
             "mp3" => Some(Container::Mp3),
+            "aif" | "aiff" | "aifc" => Some(Container::Aiff),
+            "m4a" => Some(Container::Alac),
+            "opus" => Some(Container::Opus),
+            "caf" => Some(Container::Caf),
+            "w64" => Some(Container::W64),
+            "au" | "snd" => Some(Container::Au),
+            _ => None,
+        }
+    }
+
+    /// As [`Container::from_path`], but a name whose extension is already
+    /// `current`'s keeps `current` (`.m4a` stays AAC when AAC is chosen).
+    pub fn from_path_keeping(p: &Path, current: Container) -> Option<Container> {
+        let ext = p.extension()?.to_str()?.to_ascii_lowercase();
+        if ext == current.extension() {
+            return Some(current);
+        }
+        Container::from_path(p)
+    }
+
+    /// AAC and Opus go by a bitrate.
+    pub fn has_kbps(self) -> bool {
+        matches!(self, Container::Aac | Container::Opus)
+    }
+
+    /// The bitrates offered (kbps), for AAC and Opus.
+    pub fn kbps_choices(self) -> &'static [u32] {
+        match self {
+            Container::Aac => &m4a::AAC_KBPS,
+            Container::Opus => &opus_out::KBPS,
+            _ => &[],
+        }
+    }
+
+    /// The most channels written; wider audio folds to stereo.
+    pub fn max_channels(self) -> Option<usize> {
+        match self {
+            Container::Mp3 => Some(mp3::MAX_CHANNELS),
+            Container::Opus => Some(opus_out::MAX_CHANNELS),
+            Container::Alac => Some(m4a::MAX_CHANNELS),
+            Container::Aac => Some(m4a::AAC_MAX_CHANNELS),
             _ => None,
         }
     }
@@ -65,16 +150,25 @@ impl Container {
                 SampleFormat::I24,
                 SampleFormat::F32,
             ],
-            Container::Flac => &[SampleFormat::I16, SampleFormat::I24],
+            Container::Flac | Container::Alac => &[SampleFormat::I16, SampleFormat::I24],
+            Container::Aiff | Container::Caf | Container::Au => {
+                &[SampleFormat::I16, SampleFormat::I24, SampleFormat::F32]
+            }
+            Container::W64 => &[
+                SampleFormat::U8,
+                SampleFormat::I16,
+                SampleFormat::I24,
+                SampleFormat::F32,
+            ],
             // Lossy: no bit depth of its own. The encoder takes the float
             // samples; decoders give them back as 16-bit or float.
-            Container::Mp3 => &[SampleFormat::I16],
+            Container::Mp3 | Container::Aac | Container::Opus => &[SampleFormat::I16],
         }
     }
 
-    /// Lossless formats keep every sample; MP3 does not.
+    /// Lossless formats keep every sample; MP3, AAC and Opus do not.
     pub fn is_lossy(self) -> bool {
-        self == Container::Mp3
+        matches!(self, Container::Mp3 | Container::Aac | Container::Opus)
     }
 }
 
@@ -245,6 +339,8 @@ pub struct Options {
     pub flac_level: u8,
     /// MP3 bitrate mode and quality.
     pub mp3: mp3::Mp3Settings,
+    /// AAC and Opus bitrate, kbps.
+    pub kbps: u32,
     pub loudness: Option<LoudnessTarget>,
     /// WAV speaker mask for more than two channels (None: the usual one).
     pub channel_mask: Option<u32>,
@@ -260,6 +356,7 @@ impl Default for Options {
             dither: true,
             flac_level: 8,
             mp3: mp3::Mp3Settings::default(),
+            kbps: 192,
             loudness: None,
             channel_mask: None,
         }
@@ -290,6 +387,8 @@ impl Options {
         let r = self.rate.unwrap_or(source_rate);
         match self.container {
             Container::Mp3 => mp3::nearest_rate(r),
+            Container::Opus => opus_out::RATE,
+            Container::Aac => m4a::aac_rate(r),
             _ => r,
         }
     }
@@ -298,8 +397,8 @@ impl Options {
     /// more than two to stereo).
     pub fn out_channels(&self, source: usize) -> usize {
         let n = self.channels.count(source);
-        match self.container {
-            Container::Mp3 => n.min(mp3::MAX_CHANNELS),
+        match self.container.max_channels() {
+            Some(m) if n > m => 2,
             _ => n,
         }
     }
@@ -436,6 +535,27 @@ impl Quantizer {
         self.uniform() - self.uniform()
     }
 
+    /// True when every sample of `block` already sits exactly on this
+    /// depth's grid (a 16-bit file written at 24 bits, say): dither would
+    /// only add noise there, and fill the low bits FLAC otherwise drops
+    /// for nothing, doubling the file.
+    pub fn exact(&self, block: &[f32]) -> bool {
+        block.iter().all(|&s| {
+            let v = s as f64 * self.scale;
+            v == v.round() && v >= self.min && v <= self.max
+        })
+    }
+
+    /// Quantizes `block` into `out`: dithered, unless the block is already
+    /// exact at this depth (then the integers are the samples themselves).
+    pub fn quantize_block(&mut self, block: &[f32], out: &mut Vec<i32>) {
+        if self.dither && self.exact(block) {
+            out.extend(block.iter().map(|&s| (s as f64 * self.scale) as i32));
+        } else {
+            out.extend(block.iter().map(|&s| self.quantize(s)));
+        }
+    }
+
     pub fn quantize(&mut self, s: f32) -> i32 {
         let n = if self.dither { self.noise() } else { 0.0 };
         (s as f64 * self.scale + n)
@@ -450,6 +570,24 @@ enum Sink {
     Wav(wav::WavWriter<BufWriter<File>>),
     Flac(Box<flac::FlacWriter<BufWriter<File>>>),
     Mp3(Box<mp3::Mp3Writer<BufWriter<File>>>),
+    Pcm(pcm::PcmWriter<BufWriter<File>>),
+    M4a(Box<m4a::M4aWriter<BufWriter<File>>>),
+    Opus(Box<opus_out::OpusWriter<BufWriter<File>>>),
+}
+
+/// Folds interleaved audio of `ch` channels to stereo (as `fold_gains`).
+fn fold_stereo(src: &[f32], ch: usize, out: &mut Vec<f32>) {
+    out.clear();
+    for f in src.chunks_exact(ch) {
+        let (mut l, mut r) = (0.0f32, 0.0f32);
+        for (ci, &v) in f.iter().enumerate() {
+            let (gl, gr) = fold_gains(ci);
+            l += v * gl;
+            r += v * gr;
+        }
+        out.push(l);
+        out.push(r);
+    }
 }
 
 /// An open file being written block by block.
@@ -463,6 +601,10 @@ pub struct Exporter {
     out_channels: usize,
     quant: Option<Quantizer>,
     ints: Vec<i32>,
+    /// Wider audio folded to stereo for a format that holds less (MP3
+    /// folds by itself).
+    fold: bool,
+    folded: Vec<f32>,
     frames: u64,
     clipped: u64,
     peak: f32,
@@ -539,6 +681,35 @@ impl Exporter {
                 out_channels = w.channels();
                 Sink::Mp3(Box::new(w))
             }
+            Container::Aiff | Container::Caf | Container::Au | Container::W64 => {
+                let kind = match container {
+                    Container::Aiff => pcm::Kind::Aiff,
+                    Container::Caf => pcm::Kind::Caf,
+                    Container::Au => pcm::Kind::Au,
+                    _ => pcm::Kind::W64,
+                };
+                Sink::Pcm(pcm::PcmWriter::new(file, kind, rate, channels, format).map_err(open_err)?)
+            }
+            Container::Alac | Container::Aac => {
+                out_channels = match container.max_channels() {
+                    Some(m) if channels > m => 2,
+                    _ => channels,
+                };
+                let w = if container == Container::Alac {
+                    m4a::M4aWriter::alac(file, rate, out_channels, format.bits() as u32, &meta.tags)?
+                } else {
+                    m4a::M4aWriter::aac(file, rate, out_channels, opts.kbps, &meta.tags)?
+                };
+                Sink::M4a(Box::new(w))
+            }
+            Container::Opus => {
+                if rate != opus_out::RATE {
+                    return Err(format!("Opus is written at 48 kHz, not {rate} Hz."));
+                }
+                out_channels = channels.min(opus_out::MAX_CHANNELS);
+                let w = opus_out::OpusWriter::new(file, out_channels, opts.kbps, &meta.tags)?;
+                Sink::Opus(Box::new(w))
+            }
         };
         Ok(Exporter {
             path: path.to_path_buf(),
@@ -547,10 +718,12 @@ impl Exporter {
             rate,
             channels,
             out_channels,
-            // MP3 takes the float samples as they are.
-            quant: (format.is_int() && container != Container::Mp3)
+            // The lossy encoders take the float samples as they are.
+            quant: (format.is_int() && !container.is_lossy())
                 .then(|| Quantizer::new(format.bits(), opts.dither)),
             ints: Vec::new(),
+            fold: container != Container::Mp3 && out_channels != channels,
+            folded: Vec::new(),
             frames: 0,
             clipped: 0,
             peak: 0.0,
@@ -570,20 +743,35 @@ impl Exporter {
         }
         self.frames += (interleaved.len() / self.channels) as u64;
         let werr = |e: std::io::Error| format!("Could not write {}: {e}", self.path.display());
-        match (&mut self.quant, &mut self.sink) {
+        let mut folded = std::mem::take(&mut self.folded);
+        let interleaved: &[f32] = if self.fold {
+            fold_stereo(interleaved, self.channels, &mut folded);
+            &folded
+        } else {
+            interleaved
+        };
+        let r = match (&mut self.quant, &mut self.sink) {
             (_, Sink::Mp3(m)) => m.write(interleaved),
+            (_, Sink::Opus(o)) => o.write(interleaved),
+            (None, Sink::M4a(m)) => m.write_float(interleaved),
             (None, Sink::Wav(w)) => w.write_float(interleaved).map_err(werr),
+            (None, Sink::Pcm(w)) => w.write_float(interleaved).map_err(werr),
             (Some(q), sink) => {
                 self.ints.clear();
-                self.ints.extend(interleaved.iter().map(|&s| q.quantize(s)));
+                q.quantize_block(interleaved, &mut self.ints);
                 match sink {
                     Sink::Wav(w) => w.write_int(&self.ints).map_err(werr),
+                    Sink::Pcm(w) => w.write_int(&self.ints).map_err(werr),
                     Sink::Flac(f) => f.write(&self.ints),
+                    Sink::M4a(m) => m.write_int(&self.ints),
                     Sink::Mp3(m) => m.write(interleaved),
+                    Sink::Opus(o) => o.write(interleaved),
                 }
             }
             (None, Sink::Flac(_)) => Err("FLAC needs an integer depth".into()),
-        }
+        };
+        self.folded = folded;
+        r
     }
 
     /// Pushes a whole buffer in blocks.
@@ -617,6 +805,9 @@ impl Exporter {
                     .map_err(|e| format!("Could not write {}: {e}", self.path.display()))?
                     .1
             }
+            Sink::Pcm(w) => w.finish().map_err(werr)?.1,
+            Sink::M4a(m) => m.finish()?.1,
+            Sink::Opus(o) => o.finish()?.1,
         };
         let _ = (self.format, self.channels);
         Ok(Report {
@@ -853,6 +1044,28 @@ pub fn readback_check(path: &Path, frames: u64, channels: usize) -> Result<(), S
             }
         }
     }
+    // The formats added beside WAV, FLAC and MP3 are read back the way the
+    // app opens them (some, like .au, .w64 and Opus, are not Symphonia's).
+    let by_ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase());
+    if let Some(ext) = by_ext.as_deref() {
+        if matches!(ext, "aiff" | "aif" | "aifc" | "caf" | "au" | "snd" | "w64" | "m4a" | "opus") {
+            let back = crate::decode_file(path).map_err(fail)?;
+            if frames > 0 && back.num_channels() != channels {
+                return Err(fail(format!("{} channels, expected {channels}", back.num_channels())));
+            }
+            // AAC frames are 1024 samples; a player without edit lists
+            // may keep the encoder's delay and padding.
+            let slack = if ext == "m4a" { 3 * m4a::AAC_FRAME as u64 } else { 0 };
+            let got = back.frames() as u64;
+            if got.abs_diff(frames) > slack {
+                return Err(fail(format!("decoded {got} frames, expected {frames}")));
+            }
+            return Ok(());
+        }
+    }
     let lossy = Container::from_path(path) == Some(Container::Mp3);
     let file = File::open(path).map_err(|e| fail(e.to_string()))?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
@@ -921,13 +1134,19 @@ pub fn estimate_bytes_at(opts: &Options, frames: u64, rate: u32, channels: usize
         let secs = frames as f64 / rate.max(1) as f64;
         return (secs * kbps * 1000.0 / 8.0) as u64 + 1024;
     }
+    if opts.container.has_kbps() {
+        let secs = frames as f64 / rate.max(1) as f64;
+        return (secs * opts.kbps as f64 * 1000.0 / 8.0) as u64 + 4096;
+    }
     let ch = opts.channels.count(channels) as u64;
     let pcm = frames * ch * opts.effective_format().bytes() as u64;
     match opts.container {
-        Container::Wav => pcm + 100,
+        Container::Wav | Container::Aiff | Container::Caf | Container::Au | Container::W64 => pcm + 100,
         // Typical music and speech land near 55-65 % of PCM.
         Container::Flac => pcm * (66 - opts.flac_level.min(8) as u64) / 100 + 8192,
-        Container::Mp3 => unreachable!("MP3 sizes go by bitrate"),
+        // ALAC packs a little less tightly than FLAC at its best.
+        Container::Alac => pcm * 62 / 100 + 8192,
+        Container::Mp3 | Container::Aac | Container::Opus => unreachable!("lossy sizes go by bitrate"),
     }
 }
 
@@ -996,6 +1215,185 @@ mod tests {
         let d = std::env::temp_dir().join(format!("af2-export-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         d.join(name)
+    }
+
+    /// Music-like test audio: two tones, noise and a few silent stretches
+    /// (which exercise ALAC's zero runs), held exactly on the 24-bit grid.
+    fn music(rate: u32, ch: usize, secs: f64) -> AudioBuffer {
+        let mut b = tone(rate, ch, secs, 0.4);
+        let mut x: u32 = 99;
+        for (ci, c) in b.channels.iter_mut().enumerate() {
+            for (i, s) in c.iter_mut().enumerate() {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                let noise = (x as f32 / u32::MAX as f32 - 0.5) * 0.05;
+                *s += noise * (1.0 + ci as f32);
+                if (i / 3000) % 7 == 3 {
+                    *s = 0.0;
+                }
+                *s = (*s * 8_388_608.0).round() / 8_388_608.0;
+            }
+        }
+        b
+    }
+
+    /// Every lossless format added (AIFF, CAF, AU, Wave64, ALAC) reads back
+    /// sample for sample, at every depth it offers, mono and stereo; and the
+    /// check after saving passes.
+    #[test]
+    fn new_lossless_formats_round_trip_bit_exact() {
+        for c in [Container::Aiff, Container::Caf, Container::Au, Container::W64, Container::Alac] {
+            for &format in c.formats() {
+                for ch in [1usize, 2] {
+                    let src = music(44_100, ch, 1.3);
+                    let p = tmp(&format!("rt-{c:?}-{format:?}-{ch}.{}", c.extension()));
+                    let opts = Options {
+                        container: c,
+                        format,
+                        dither: false,
+                        ..Default::default()
+                    };
+                    let rep = export_buffer(&p, &src, &opts, &Meta::default())
+                        .unwrap_or_else(|e| panic!("{c:?} {format:?} {ch}: {e}"));
+                    let back = crate::decode_file(&p).unwrap_or_else(|e| panic!("{c:?} {format:?} {ch}: {e}"));
+                    assert_eq!(back.num_channels(), ch, "{c:?} {format:?}");
+                    assert_eq!(back.frames(), src.frames(), "{c:?} {format:?} {ch}");
+                    let mut q = Quantizer::new(format.bits(), false);
+                    let scale = (1u64 << (format.bits() - 1)) as f32;
+                    for ci in 0..ch {
+                        for i in 0..src.frames() {
+                            let want = if format.is_int() {
+                                q.quantize(src.channels[ci][i]) as f32 / scale
+                            } else {
+                                src.channels[ci][i]
+                            };
+                            assert_eq!(back.channels[ci][i], want, "{c:?} {format:?} ch {ci} frame {i}");
+                        }
+                    }
+                    if c == Container::Alac {
+                        let pcm = (src.frames() * ch * format.bytes()) as u64;
+                        assert!(rep.bytes < pcm * 9 / 10, "ALAC {format:?} {ch}: {} of {pcm} bytes", rep.bytes);
+                    }
+                    let _ = std::fs::remove_file(&p);
+                }
+            }
+        }
+    }
+
+    /// AAC and Opus: the right length (Opus exactly; AAC within its frame),
+    /// rate and channels, and the level and the tone survive.
+    #[test]
+    fn aac_and_opus_keep_length_and_level() {
+        for c in [Container::Aac, Container::Opus] {
+            for ch in [1usize, 2] {
+                let src = tone(48_000, ch, 2.0, 0.5);
+                let p = tmp(&format!("lossy-{c:?}-{ch}.{}", c.extension()));
+                let opts = Options {
+                    container: c,
+                    kbps: 192,
+                    ..Default::default()
+                };
+                export_buffer(&p, &src, &opts, &Meta::default()).unwrap_or_else(|e| panic!("{c:?}: {e}"));
+                let back = crate::decode_file(&p).unwrap_or_else(|e| panic!("{c:?}: {e}"));
+                assert_eq!(back.rate, 48_000, "{c:?}");
+                assert_eq!(back.num_channels(), ch, "{c:?}");
+                let n = src.frames() as i64;
+                let got = back.frames() as i64;
+                let slack = if c == Container::Opus { 0 } else { 3 * 1024 };
+                assert!((got - n).abs() <= slack, "{c:?} {ch}: {got} frames for {n}");
+                // Compare RMS over the middle second (lined up from the
+                // start; any delay left would show as a level drop).
+                let rms = |x: &[f32]| (x.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / x.len() as f64).sqrt();
+                let a = rms(&src.channels[0][24_000..72_000]);
+                let b = rms(&back.channels[0][24_000..72_000]);
+                let db = 20.0 * (b / a).log10();
+                assert!(db.abs() < 0.5, "{c:?} {ch}: level off by {db:.2} dB");
+                // And the waveform lines up: correlation near 1.
+                let (x, y) = (&src.channels[0][24_000..72_000], &back.channels[0][24_000..72_000]);
+                let dot: f64 = x.iter().zip(y).map(|(a, b)| *a as f64 * *b as f64).sum();
+                let corr = dot / (rms(x) * rms(y) * x.len() as f64);
+                assert!(corr > 0.98, "{c:?} {ch}: correlation {corr:.3}");
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+    }
+
+    /// Wider audio folds to stereo for ALAC, Opus and AAC beyond 6.
+    #[test]
+    fn surround_folds_to_stereo_where_it_must() {
+        let src = tone(48_000, 6, 0.5, 0.3);
+        for c in [Container::Alac, Container::Opus] {
+            let p = tmp(&format!("fold-{c:?}.{}", c.extension()));
+            let opts = Options {
+                container: c,
+                format: SampleFormat::I16,
+                ..Default::default()
+            };
+            let rep = export_buffer(&p, &src, &opts, &Meta::default()).unwrap_or_else(|e| panic!("{c:?}: {e}"));
+            assert_eq!(rep.channels, 2, "{c:?}");
+            assert_eq!(crate::decode_file(&p).unwrap().num_channels(), 2, "{c:?}");
+            let _ = std::fs::remove_file(&p);
+        }
+    }
+
+    /// Writes each new format to `AF2_FMT_DIR`, with the expected samples
+    /// as raw 32-bit (`.expect`), for checking with other decoders.
+    #[test]
+    #[ignore]
+    fn write_new_formats_for_outside_check() {
+        let Ok(dir) = std::env::var("AF2_FMT_DIR") else { return };
+        let dir = PathBuf::from(dir);
+        let src = music(48_000, 2, 3.0);
+        for c in [Container::Aiff, Container::Caf, Container::Au, Container::W64, Container::Alac, Container::Aac, Container::Opus] {
+            for &format in c.formats() {
+                let name = format!("{c:?}-{format:?}");
+                let p = dir.join(format!("{name}.{}", c.extension()));
+                let opts = Options { container: c, format, dither: false, kbps: 192, ..Default::default() };
+                export_buffer(&p, &src, &opts, &Meta::default()).unwrap();
+                let mut q = Quantizer::new(format.bits(), false);
+                let mut raw = Vec::new();
+                for i in 0..src.frames() {
+                    for ch in &src.channels {
+                        let v = if format.is_int() && !c.is_lossy() {
+                            (q.quantize(ch[i]) as i64) << (32 - format.bits())
+                        } else {
+                            (ch[i] as f64 * 2147483648.0).round().clamp(-2147483648.0, 2147483647.0) as i64
+                        };
+                        raw.extend_from_slice(&(v as i32).to_le_bytes());
+                    }
+                }
+                std::fs::write(dir.join(format!("{name}.expect")), raw).unwrap();
+            }
+        }
+    }
+
+    /// File > Save reads each new format's codec and depth back from the
+    /// file (an AAC .m4a stays AAC, an ALAC one ALAC).
+    #[test]
+    fn save_reads_back_how_each_new_format_was_written() {
+        let src = tone(48_000, 2, 0.3, 0.3);
+        for c in [Container::Aiff, Container::Caf, Container::Au, Container::Alac, Container::Aac, Container::Opus] {
+            for &format in c.formats() {
+                let p = tmp(&format!("src-{c:?}-{format:?}.{}", c.extension()));
+                let opts = Options { container: c, format, ..Default::default() };
+                export_buffer(&p, &src, &opts, &Meta::default()).unwrap();
+                let got = source::source(&p).unwrap_or_else(|| panic!("{c:?} {format:?}: not recognised"));
+                assert_eq!(got.container, c, "{c:?} {format:?}");
+                if !c.is_lossy() {
+                    assert_eq!(got.format, format, "{c:?}");
+                }
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+    }
+
+    #[test]
+    fn m4a_names_keep_the_chosen_codec() {
+        let p = Path::new("Song.m4a");
+        assert_eq!(Container::from_path(p), Some(Container::Alac));
+        assert_eq!(Container::from_path_keeping(p, Container::Aac), Some(Container::Aac));
+        assert_eq!(Container::from_path_keeping(Path::new("Song.aiff"), Container::Aac), Some(Container::Aiff));
     }
 
     #[test]
@@ -1093,6 +1491,75 @@ mod tests {
             assert_eq!(back.channels[0][i], q.quantize(src.channels[0][i]) as f32 / 8_388_608.0, "frame {i}");
         }
         let _ = std::fs::remove_file(&p);
+    }
+
+    /// A 16-bit file written as 24-bit FLAC with dither on comes out about
+    /// as small as at 16 bits: its samples are already exact at 24, so no
+    /// dither fills the low bits, and the encoder drops them. Bit for bit.
+    #[test]
+    fn sixteen_bit_audio_at_24_bits_takes_no_dither_and_stays_small() {
+        let mut src = tone(44_100, 2, 3.0, 0.6);
+        let mut x: u32 = 7;
+        for ch in &mut src.channels {
+            for s in ch.iter_mut() {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                let noise = (x as f32 / u32::MAX as f32 - 0.5) * 0.02;
+                *s = ((*s + noise) * 32768.0).round() / 32768.0;
+            }
+        }
+        let size = |format, name: &str| {
+            let p = tmp(name);
+            let opts = Options {
+                container: Container::Flac,
+                format,
+                dither: true,
+                flac_level: 5,
+                ..Default::default()
+            };
+            let rep = export_buffer(&p, &src, &opts, &Meta::default()).unwrap();
+            let back = crate::decode_file(&p).unwrap();
+            let _ = std::fs::remove_file(&p);
+            (rep.bytes, back)
+        };
+        if let Ok(keep) = std::env::var("AF2_FLAC_KEEP") {
+            let opts = Options {
+                container: Container::Flac,
+                format: SampleFormat::I24,
+                dither: true,
+                flac_level: 8,
+                ..Default::default()
+            };
+            export_buffer(std::path::Path::new(&keep), &src, &opts, &Meta::default()).unwrap();
+        }
+        let (b16, _) = size(SampleFormat::I16, "exact16.flac");
+        let (b24, back) = size(SampleFormat::I24, "exact24.flac");
+        assert!(b24 < b16 + b16 / 10, "24-bit {b24} bytes against 16-bit {b16}");
+        assert_eq!(back.channels, src.channels, "the samples themselves, undithered");
+    }
+
+    /// Loud constant and power-of-two signals (every low bit empty) still
+    /// write, and read back bit for bit.
+    #[test]
+    fn flac_with_almost_every_low_bit_empty_writes() {
+        for v in [0.25f32, 0.5, -0.5, 0.0] {
+            let mut src = tone(48_000, 2, 0.2, 0.1);
+            for ch in &mut src.channels {
+                ch.iter_mut().for_each(|s| *s = v);
+            }
+            let p = tmp("flat24.flac");
+            let opts = Options {
+                container: Container::Flac,
+                format: SampleFormat::I24,
+                dither: false,
+                ..Default::default()
+            };
+            export_buffer(&p, &src, &opts, &Meta::default()).unwrap_or_else(|e| panic!("{v}: {e}"));
+            let back = crate::decode_file(&p).unwrap();
+            let _ = std::fs::remove_file(&p);
+            assert_eq!(back.channels, src.channels, "{v}");
+        }
     }
 
     #[test]

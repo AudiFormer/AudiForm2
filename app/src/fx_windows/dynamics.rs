@@ -26,7 +26,7 @@ use crate::i18n::{mark, tr};
 use crate::theme::{c, ca, lerp, Theme};
 
 /// The rack's input level in dB while playing.
-fn input_db(env: &Env) -> Option<f64> {
+pub(super) fn input_db(env: &Env) -> Option<f64> {
     env.playing.then_some(())?;
     env.levels.map(|(i, _)| Env::db(i))
 }
@@ -39,13 +39,13 @@ fn output_db(env: &Env) -> f64 {
 }
 
 /// A dynamics unit's width: a hero dial either side of the meters.
-const UNIT_W: f32 = 2.0 * SIDE + 256.0;
+pub(super) const UNIT_W: f32 = 2.0 * SIDE + 256.0;
 /// The meters' width (the needle's).
 const METER_W: f32 = 232.0;
 
 /// The middle of a unit: the needle over the transfer graph, the input
 /// bar on its left and the output bar on its right.
-fn centre(
+pub(super) fn centre(
     ui: &mut egui::Ui,
     env: &Env,
     reading: f64,

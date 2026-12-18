@@ -135,6 +135,10 @@ pub struct Registry {
     pub separate_makers: Vec<String>,
     /// Plug-ins (class ids) the user turned off: not offered in menus.
     pub disabled: Vec<String>,
+    /// Big bundles have been read in batches (see `scan::BATCH`). A list
+    /// from before is missing the window and controls of most of a big
+    /// bundle's plug-ins: those bundles are read again at the next scan.
+    pub batched: bool,
     /// Set when the file was from an older scanner (a rescan is due).
     #[serde(skip)]
     pub stale: bool,
@@ -151,6 +155,7 @@ impl Default for Registry {
             stamps: BTreeMap::new(),
             separate_makers: Vec::new(),
             disabled: Vec::new(),
+            batched: true,
             stale: false,
         }
     }
@@ -330,6 +335,24 @@ impl Registry {
             r.stamps.clear();
             r.stale = true;
             r.schema_version = SCHEMA_VERSION;
+        }
+        if !r.batched {
+            let mut count: BTreeMap<PathBuf, usize> = BTreeMap::new();
+            for p in &r.plugins {
+                *count.entry(p.bundle.clone()).or_default() += 1;
+            }
+            let big: Vec<PathBuf> = count
+                .into_iter()
+                .filter(|(_, n)| *n > crate::host::scan::BATCH)
+                .map(|(b, _)| b)
+                .collect();
+            if !big.is_empty() {
+                r.stale = true;
+            }
+            for b in big {
+                r.stamps.remove(&b);
+            }
+            r.batched = true;
         }
         r.dedupe();
         r
@@ -542,11 +565,67 @@ fn drain<R: Read + Send + 'static>(
     (text, rx)
 }
 
-/// Scans one bundle in a scan process (`exe --plugin-scan <bundle>`).
+/// Scans one bundle (`exe --plugin-scan <bundle>`): a bundle of many
+/// plug-ins in batches, each in a scan process of its own.
+///
+/// A plug-in that hangs or crashes while it is read takes only its own
+/// process down: it is noted, and the plug-ins after it are read by a new
+/// process (before, one stuck plug-in in a shell of hundreds left every
+/// one after it unread, without its window or controls).
 pub fn scan_bundle(exe: &Path, bundle: &Path, timeout: Duration, stop: &AtomicBool) -> ScanResult {
+    let mut all = scan_batch(exe, bundle, 0, timeout, stop);
+    let mut from = 0;
+    let mut guard = 0;
+    loop {
+        let next = match all.next.take() {
+            Some(n) => n,
+            // Died partway: go on after the plug-in it stopped on.
+            None if !all.done && all.total > 0 => {
+                let stuck = from + all.tried;
+                if stuck + 1 >= all.total {
+                    break;
+                }
+                stuck + 1
+            }
+            None => break,
+        };
+        guard += 1;
+        if guard > 1000 || stop.load(Ordering::SeqCst) {
+            break;
+        }
+        from = next;
+        let r = scan_batch(exe, bundle, next, timeout, stop);
+        for c in r.classes {
+            // A plug-in already read in full is not replaced by a note
+            // from a process that never reached it.
+            let read = |x: &ClassInfo| x.cid == c.cid && x.note.is_none();
+            if c.note.is_some() && all.classes.iter().any(read) {
+                continue;
+            }
+            all.classes.retain(|x| x.cid != c.cid);
+            all.classes.push(c);
+        }
+        all.done = r.done;
+        all.next = r.next;
+        all.tried = r.tried;
+        all.total = all.total.max(r.total);
+        if all.error.is_none() {
+            all.error = r.error;
+        }
+    }
+    // Whatever was read counts, even if the last process did not finish.
+    if !all.classes.is_empty() {
+        all.error = None;
+    }
+    all
+}
+
+fn scan_batch(exe: &Path, bundle: &Path, from: usize, timeout: Duration, stop: &AtomicBool) -> ScanResult {
     let mut cmd = Command::new(exe);
     cmd.arg("--plugin-scan")
         .arg(bundle)
+        .arg("--from")
+        .arg(from.to_string())
         .arg("--parent")
         .arg(std::process::id().to_string())
         .stdin(Stdio::null())
@@ -572,10 +651,18 @@ pub fn scan_bundle(exe: &Path, bundle: &Path, timeout: Duration, stop: &AtomicBo
     let said_done = Arc::new(AtomicBool::new(false));
     let (out, out_end) = drain(child.stdout.take().unwrap(), Some(said_done.clone()));
     let (err, err_end) = drain(child.stderr.take().unwrap(), None);
-    let start = Instant::now();
+    // The time limit counts from the last sign of progress: a batch of
+    // many plug-ins may take a while, a stuck one says nothing.
+    let mut start = Instant::now();
+    let mut heard = 0;
     let mut exit = None;
     let mut stopped = false;
     loop {
+        let now_heard = out.lock().unwrap().len() + err.lock().unwrap().len();
+        if now_heard != heard {
+            heard = now_heard;
+            start = Instant::now();
+        }
         match child.try_wait() {
             Ok(Some(s)) => {
                 exit = s.code();
@@ -724,6 +811,23 @@ mod tests {
         std::fs::write(&p, r#"{"schema_version":0,"stamps":{"x":1}}"#).unwrap();
         let old = Registry::load(&p);
         assert!(old.stale && old.stamps.is_empty());
+        // A list from before batched scans: the big bundle (a shell) is
+        // read again, the small one is kept.
+        let mut r = Registry::default();
+        for i in 0..60 {
+            let mut f = found(&format!("S{i:02}"), None);
+            f.bundle = "Shell.vst3".into();
+            r.plugins.push(f);
+        }
+        r.plugins.push(found("A", None));
+        r.stamps.insert("Shell.vst3".into(), 5);
+        r.stamps.insert("A.vst3".into(), 5);
+        let text = serde_json::to_string(&r).unwrap().replace("\"batched\":true", "\"batched\":false");
+        std::fs::write(&p, text).unwrap();
+        let old = Registry::load(&p);
+        assert!(old.stale && old.batched);
+        assert!(!old.stamps.contains_key(std::path::Path::new("Shell.vst3")));
+        assert!(old.stamps.contains_key(std::path::Path::new("A.vst3")));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

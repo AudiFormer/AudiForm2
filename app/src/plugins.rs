@@ -374,7 +374,7 @@ pub fn open_editor(st: &mut State, target: u16, i: usize) {
     let Some(slot) = slot_at(st, target, i) else {
         return;
     };
-    if !is_plugin(&slot.effect) || found(&slot.effect).is_some_and(|f| !f.info.has_editor) {
+    if !is_plugin(&slot.effect) || found(&slot.effect).is_some_and(|f| !f.info.shows_window()) {
         return;
     }
     let Some(inst) = instance(st, &slot) else {
@@ -459,7 +459,7 @@ pub fn slot_controls(ui: &mut egui::Ui, st: &mut State, target: u16, i: usize, t
         let open = inst
             .as_ref()
             .is_some_and(|i| i.editor_open.load(Ordering::Relaxed));
-        if f.info.has_editor {
+        if f.info.shows_window() {
             let crashed = needs_reload(status.as_ref());
             if ui
                 .button(if crashed {
@@ -482,7 +482,7 @@ pub fn slot_controls(ui: &mut egui::Ui, st: &mut State, target: u16, i: usize, t
     });
     // The plug-in's own window is the main way in; the generic panel waits
     // under a closed heading (shown at once for plug-ins with no window).
-    if f.info.has_editor {
+    if f.info.shows_window() {
         egui::CollapsingHeader::new(RichText::new(tr("Controls")).color(c(th.text_dim)))
             .id_salt(("vst-controls", target, i))
             .default_open(false)
@@ -727,7 +727,7 @@ pub fn opens_own_window(st: &State, target: u16, i: usize) -> bool {
     let Some(slot) = slot_at(st, target, i).filter(|s| is_plugin(&s.effect)) else {
         return false;
     };
-    if !found(&slot.effect).is_some_and(|f| f.info.has_editor) {
+    if !found(&slot.effect).is_some_and(|f| f.info.shows_window()) {
         return false;
     }
     // A crashed one too: open_editor reloads it and opens its window.
@@ -819,7 +819,7 @@ pub fn slot_menu(ui: &mut egui::Ui, st: &mut State, target: u16, i: usize) {
     if let Some(p) = load {
         load_preset(st, target, i, &p);
     }
-    if f.info.has_editor
+    if f.info.shows_window()
         && ui
             .button(tr("Generic Controls..."))
             .on_hover_text(tr(

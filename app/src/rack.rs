@@ -231,6 +231,22 @@ fn remap_windows(st: &mut State, target: u16, from: usize, to: Option<usize>) {
     });
 }
 
+/// The colour heading a rack: its track's, or a clip's own (else its
+/// track's). None for the master and a file.
+fn target_colour(st: &State, target: u16) -> Option<egui::Color32> {
+    let rgb = |v: [u8; 3]| egui::Color32::from_rgb(v[0], v[1], v[2]);
+    match target {
+        FILE | MASTER => None,
+        t if is_clip(t) => {
+            let id = clip_of(st, t)?;
+            let (ti, ci) = st.session.find_clip(id)?;
+            let tr = &st.session.tracks[ti];
+            Some(rgb(tr.clips[ci].props.color.unwrap_or(tr.color)))
+        }
+        i => st.session.tracks.get(i as usize).map(|t| rgb(t.color)),
+    }
+}
+
 /// The Effects tab.
 pub fn panel(ui: &mut egui::Ui, st: &mut State) {
     let th = st.theme.clone();
@@ -278,6 +294,11 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State) {
             }
         });
     }
+    if let Some(col) = current_target(st).and_then(|t| target_colour(st, t)) {
+        let r = ui.available_rect_before_wrap();
+        ui.painter().hline(r.x_range(), r.top(), egui::Stroke::new(2.0_f32, col));
+        ui.add_space(3.0);
+    }
     let Some(target) = current_target(st) else {
         ui.add_space(8.0);
         let what = if st.rack_tab == RackTab::Clip {
@@ -317,11 +338,35 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State) {
                     _ => mark("Track"),
                 },
             });
-            ui.label(
-                RichText::new(format!("{kind}: {}", target_name(st, target)))
-                    .strong()
-                    .color(c(th.text)),
-            );
+            let text = RichText::new(format!("{kind}: {}", target_name(st, target))).strong();
+            match target_colour(st, target) {
+                // The track's (or clip's) colour heads its rack, as on its
+                // header in the session: which rack this is, at a glance.
+                Some(col) => {
+                    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), egui::Sense::hover());
+                    let p = ui.painter();
+                    p.rect_filled(rect, 3.0, col.gamma_multiply(0.38));
+                    p.rect_filled(
+                        egui::Rect::from_min_size(rect.min, vec2(4.0, rect.height())),
+                        egui::Rounding { nw: 3.0, sw: 3.0, ne: 0.0, se: 0.0 },
+                        col,
+                    );
+                    let g = egui::WidgetText::from(text.color(c(th.text))).into_galley(
+                        ui,
+                        Some(egui::TextWrapMode::Truncate),
+                        rect.width() - 14.0,
+                        egui::TextStyle::Body,
+                    );
+                    ui.painter().galley(
+                        egui::pos2(rect.left() + 10.0, rect.center().y - g.size().y / 2.0),
+                        g,
+                        c(th.text),
+                    );
+                }
+                None => {
+                    ui.label(text.color(c(th.text)));
+                }
+            }
             // A MIDI track's instrument heads its rack, drawn as a slot of
             // its own: its effects come after it.
             if !is_clip(target) && target != FILE && target != MASTER {
@@ -472,7 +517,7 @@ fn slot_actions(
         return;
     };
     let plugin = af2_core::plugin::is_plugin(&s.effect);
-    let open_text = if plugin && crate::plugins::found(&s.effect).is_some_and(|f| f.info.has_editor)
+    let open_text = if plugin && crate::plugins::found(&s.effect).is_some_and(|f| f.info.shows_window())
     {
         "Open Plug-In Window"
     } else {

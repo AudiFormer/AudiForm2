@@ -196,7 +196,13 @@ pub fn main_with_args(args: &[String]) -> Option<i32> {
         Some("--plugin-scan") => {
             host::init_com();
             let path = args.get(2).map_or("", String::as_str);
-            Some(host::scan::scan(std::path::Path::new(path)))
+            let from = args
+                .iter()
+                .position(|a| a == "--from")
+                .and_then(|i| args.get(i + 1))
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
+            Some(host::scan::scan(std::path::Path::new(path), from))
         }
         _ => None,
     }

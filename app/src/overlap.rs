@@ -227,8 +227,15 @@ pub fn auto_crossfade_drag(s: &mut Session, before: &Session, id: ClipId) {
         for c in s.tracks[k].clips.iter_mut() {
             if let Some((a, b)) = before.find_clip(c.id) {
                 let bc = &before.tracks[a].clips[b];
-                c.fade_in = bc.fade_in.min(c.length);
-                c.fade_out = bc.fade_out.min(c.length - c.fade_in);
+                // A trimmed clip's fades stay put in time: an edge moved
+                // in shortens the fade there, or removes it.
+                let (cut_l, cut_r) = if (c.length - bc.length).abs() > 1e-12 {
+                    ((c.start - bc.start).max(0.0), (bc.end() - c.end()).max(0.0))
+                } else {
+                    (0.0, 0.0)
+                };
+                c.fade_in = (bc.fade_in - cut_l).max(0.0).min(c.length);
+                c.fade_out = (bc.fade_out - cut_r).max(0.0).min(c.length - c.fade_in);
             }
         }
     }
