@@ -1647,17 +1647,13 @@ fn strip_options_row(ui: &mut egui::Ui, st: &mut State, ti: usize, th: &Theme) -
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         // Audio tracks have Mono on their input row, MIDI tracks on the
-        // header's top row.
-        if st.session.tracks[ti].kind == TrackKind::Bus {
-            mono_button(ui, st, ti, th);
-        }
+        // header's top row; a bus has them at this row's end.
         let tr = &st.session.tracks[ti];
-        // Pre-render has its own button on the header's top row.
         let mode = tr.automation;
         let id = tr.id;
         egui::ComboBox::from_id_salt(("auto-mode", id))
             .selected_text(RichText::new(mode.label()).size(10.0))
-            .width(54.0)
+            .width(50.0)
             .show_ui(ui, |ui| {
                 for m in AutomationMode::ALL {
                     if ui.selectable_label(m == mode, m.label()).clicked() {
@@ -1673,20 +1669,55 @@ fn strip_options_row(ui: &mut egui::Ui, st: &mut State, ti: usize, th: &Theme) -
             ));
         let tr = &st.session.tracks[ti];
         let shown = st.shown_lane(ti).is_some();
-        let lane_names: Vec<String> = tr.lanes.iter().map(|l| l.target.label()).collect();
+        let slots = crate::mixing::lane_slots(tr);
+        let lanes: Vec<(String, egui::Color32)> = tr
+            .lanes
+            .iter()
+            .map(|l| (crate::mixing::lane_label_in(&slots, &l.target), crate::mixing::lane_rgb(&l.target)))
+            .collect();
         let cur = st.shown_lane(ti);
-        // A toggle: the lanes over the clips on or off (a track with none
-        // gets a volume lane); the arrow beside it picks and adds lanes.
-        let toggle = ui
-            .add(
-                egui::Button::new(RichText::new(crate::i18n::tr("Lanes")).size(10.0))
-                    .selected(shown)
-                    .min_size(vec2(0.0, 16.0)),
-            )
-            .on_hover_text(crate::i18n::tr(
-                "Show or hide this track's automation lanes over its clips (L; Alt+L: every \
-                 track). The arrow picks which lane, adds one, or shows them on all tracks.",
-            ));
+        let bus = tr.kind == TrackKind::Bus;
+        // The lane picker: the shown lane's colour and name (the curve
+        // over the clips has the same colour), "2/3" when the track has
+        // more; a click shows or hides the lanes. The arrow beside it
+        // picks one, adds one, or shows them on all tracks.
+        let keys = if bus { 2.0 * 19.0 } else { 0.0 };
+        let w = (ui.available_width() - keys - 20.0).max(44.0);
+        let (r, toggle) = ui.allocate_exact_size(vec2(w, 16.0), Sense::click());
+        {
+            let p = ui.painter();
+            let hot = toggle.hovered();
+            let fill = if shown { ca(th.accent, 46) } else { ca(th.background, 140) };
+            p.rect_filled(r, 3.0, fill);
+            let edge = if hot { c(th.text) } else if shown { ca(th.accent, 200) } else { ca(th.text_dim, 120) };
+            p.rect_stroke(r, 3.0, Stroke::new(1.0_f32, edge));
+            let dot = pos2(r.left() + 8.0, r.center().y);
+            let (name, col) = match cur.and_then(|k| lanes.get(k)) {
+                Some((n, col)) => (n.clone(), *col),
+                None => (crate::i18n::tr("Lanes").to_string(), c(th.text_dim)),
+            };
+            if shown {
+                p.circle_filled(dot, 3.5, col);
+            } else {
+                p.circle_stroke(dot, 3.0, Stroke::new(1.2_f32, col));
+            }
+            let count = match (cur, lanes.len()) {
+                (Some(k), n) if n > 1 => format!("{}/{n}", k + 1),
+                (None, n) if n > 0 => format!("{n}"),
+                _ => String::new(),
+            };
+            let cg = p.layout_no_wrap(count, egui::FontId::proportional(9.5), c(th.text_dim));
+            let room = (r.width() - 18.0 - cg.size().x - 6.0).max(8.0);
+            let ink = if shown { col } else { c(th.text_dim) };
+            let ng = p.layout(name, egui::FontId::proportional(10.5), ink, f32::INFINITY);
+            let clip_r = Rect::from_min_max(pos2(r.left() + 14.0, r.top()), pos2(r.left() + 14.0 + room, r.bottom()));
+            p.with_clip_rect(clip_r).galley(pos2(clip_r.left(), r.center().y - ng.size().y / 2.0), ng, ink);
+            p.galley(pos2(r.right() - 4.0 - cg.size().x, r.center().y - cg.size().y / 2.0), cg, c(th.text_dim));
+        }
+        let toggle = toggle.on_hover_text(crate::i18n::tr(
+            "Show or hide this track's automation lanes over its clips (L; Alt+L: every \
+             track). The arrow picks which lane, adds one, or shows them on all tracks.",
+        ));
         if toggle.clicked() {
             st.toggle_lanes(ti);
         }
@@ -1712,17 +1743,24 @@ fn strip_options_row(ui: &mut egui::Ui, st: &mut State, ti: usize, th: &Theme) -
                 st.set_all_lanes(!all_on);
                 ui.close_menu();
             }
-            if !lane_names.is_empty() {
+            if !lanes.is_empty() {
                 ui.separator();
             }
-            for (k, name) in lane_names.iter().enumerate() {
-                if ui.selectable_label(cur == Some(k), name).clicked() {
+            for (k, (name, col)) in lanes.iter().enumerate() {
+                let text = RichText::new(format!("\u{25CF}  {name}")).color(*col);
+                if ui.selectable_label(cur == Some(k), text).clicked() {
                     st.mixing.shown.insert(id, k);
                     st.session.tracks[ti].show_lanes = true;
                     changed = true;
+                    ui.close_menu();
                 }
             }
         });
+        // A bus has no input row: its Mono and Pre-render keys sit here.
+        if bus {
+            mono_button(ui, st, ti, th);
+            prerender_button(ui, st, id, th);
+        }
     });
     changed
 }

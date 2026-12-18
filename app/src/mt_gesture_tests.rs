@@ -521,8 +521,9 @@ fn lanes_toggle_per_track_and_on_all_tracks() {
 fn the_header_lanes_button_toggles_the_lanes() {
     let (mut st, _) = lane_state(false);
     let mut w = ready(&mut st);
-    for want in [true, false] {
-        let at = w.find("Lanes").expect("the header's Lanes button");
+    // Hidden it reads "Lanes"; shown, the lane's own name.
+    for (label, want) in [("Lanes", true), ("Volume", false)] {
+        let at = w.find(label).expect("the header's lane picker");
         w.frame(&mut st, vec![Event::PointerMoved(at)]);
         w.frame(&mut st, vec![press(at, true)]);
         w.frame(&mut st, vec![press(at, false)]);

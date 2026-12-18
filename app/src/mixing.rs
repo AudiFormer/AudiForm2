@@ -861,6 +861,41 @@ pub fn lane_default_in(chain: &[af2_core::EffectSlot], target: &LaneTarget) -> f
     }
 }
 
+/// A lane's own colour, the same on the header, in the lane picker and
+/// on its curve, so it is clear which lane is which: volume amber, pan
+/// teal, sends green, rack controls violet, mute red, and each effect
+/// value a hue of its own (steady for that slot and value).
+pub fn lane_rgb(target: &LaneTarget) -> Color32 {
+    use af2_core::automation::RackParam;
+    match target {
+        LaneTarget::Volume => Color32::from_rgb(240, 180, 60),
+        LaneTarget::Pan => Color32::from_rgb(70, 200, 205),
+        LaneTarget::SendLevel(_) => Color32::from_rgb(110, 205, 110),
+        LaneTarget::SendPan(_) => Color32::from_rgb(160, 225, 140),
+        LaneTarget::Rack(RackParam::Power) => Color32::from_rgb(205, 150, 235),
+        LaneTarget::Rack(_) => Color32::from_rgb(170, 140, 240),
+        LaneTarget::Mute => Color32::from_rgb(235, 95, 95),
+        LaneTarget::Space(_) => Color32::from_rgb(140, 170, 220),
+        LaneTarget::Effect { slot, param, .. } => {
+            // Hues kept clear of volume's amber and pan's teal.
+            const HUES: [(u8, u8, u8); 6] = [
+                (240, 120, 170),
+                (120, 160, 250),
+                (250, 140, 90),
+                (190, 220, 80),
+                (225, 110, 230),
+                (90, 210, 160),
+            ];
+            let mut h: u32 = 2166136261;
+            for b in slot.bytes().chain(param.to_le_bytes()) {
+                h = (h ^ b as u32).wrapping_mul(16777619);
+            }
+            let (r, g, b) = HUES[(h % HUES.len() as u32) as usize];
+            Color32::from_rgb(r, g, b)
+        }
+    }
+}
+
 /// A lane's name for its label: the effect value's own name when known.
 pub fn lane_label_in(chain: &[af2_core::EffectSlot], target: &LaneTarget) -> String {
     effect_param(chain, target).map_or_else(|| target.label(), |p| p.0)
@@ -1186,7 +1221,7 @@ fn lane_overlay_on(
     };
     let painter = ui.painter_at(lanes.intersect(row));
     let col = if lane.enabled {
-        Color32::from_rgb(th.accent[0], th.accent[1], th.accent[2])
+        lane_rgb(&lane.target)
     } else {
         Color32::from_gray(120)
     };
