@@ -518,8 +518,11 @@ pub struct State {
             Vec<(Vec<af2_core::EffectSlot>, af2_core::Rack)>,
         ),
     >,
-    /// Track or master rack in the Effects panel.
+    /// Track or master rack in the Effects panel (the Master is shown
+    /// while it is picked: no track picked since).
     pub rack_tab: crate::rack::RackTab,
+    /// The Master row was picked last (cleared when a track is picked).
+    pub master_row_picked: bool,
     /// A rack preset being named.
     pub rack_preset_name: Option<String>,
     /// Bring the Effects panel to the front.
@@ -912,6 +915,7 @@ impl State {
             file_rack_undo: HashMap::new(),
             file_rack: Default::default(),
             rack_tab: Default::default(),
+            master_row_picked: false,
             rack_preset_name: None,
             want_effects: false,
             effect_dialog: false,
@@ -2477,7 +2481,12 @@ impl State {
     /// sample in, four hours (or the content plus a tenth) out, from 0 on.
     pub fn session_limits(&self) -> crate::zoom::TimeLimits {
         let min = crate::zoom::min_len(self.session_px, self.session.rate.max(1) as f64);
-        crate::zoom::TimeLimits::session(self.session.duration(), min)
+        let mut lim = crate::zoom::TimeLimits::session(self.session.duration(), min);
+        // The Range panel's End caps the zoom out.
+        if let Some(e) = self.session.view_end {
+            lim.max_len = e.max(min);
+        }
+        lim
     }
 
     /// How far the Waveform editor's view of the open file zooms and
@@ -3157,6 +3166,19 @@ impl State {
         if let (Some(r), Some(e)) = (rack, &mut self.engine) {
             e.set_rack(track, r);
         }
+    }
+
+    /// Picks the Master row as the active track: its effects show in the
+    /// Effects panel until a track is picked.
+    pub fn pick_master(&mut self) {
+        self.selected_track = None;
+        self.master_row_picked = true;
+        self.rack_tab = crate::rack::RackTab::Master;
+    }
+
+    /// Whether the Master row is the picked track now.
+    pub fn master_picked(&self) -> bool {
+        self.master_row_picked && self.selected_track.is_none()
     }
 
     pub fn live_slot(&mut self, track: u16, slot: usize) {

@@ -76,6 +76,31 @@ pub fn clip_chain(st: &State, target: u16) -> Option<&Vec<EffectSlot>> {
 }
 
 /// The slots of a rack.
+/// An effect being dragged: from which rack (a rack target) and slot.
+/// The Effects panel's rack and the track headers' FX lists both carry
+/// and take it, so an effect drags between them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FxDrag {
+    pub target: u16,
+    pub slot: usize,
+}
+
+/// A copy of the dragged slot as it is now (a plug-in's settings read
+/// from its running copy), to go in as a new slot: its file id cleared,
+/// and a plug-in gets a running copy of its own on the next frame.
+pub fn slot_copy(st: &mut State, from: FxDrag) -> Option<EffectSlot> {
+    crate::plugins::capture_all(st);
+    let mut s = chain_of(st, from.target)?.get(from.slot)?.clone();
+    s.position = None;
+    s.ext_id = None;
+    Some(s)
+}
+
+/// Whether Alt is held: a drag in one rack then copies instead of moving.
+pub fn cloning(ui: &egui::Ui) -> bool {
+    ui.input(|i| i.modifiers.alt)
+}
+
 pub fn chain_of(st: &mut State, target: u16) -> Option<&mut Vec<EffectSlot>> {
     if target == FILE {
         Some(&mut st.file_chain)
@@ -136,7 +161,12 @@ pub fn current_target(st: &State) -> Option<u16> {
         return Some(FILE);
     }
     match st.rack_tab {
-        RackTab::Master => Some(MASTER),
+        // The Master row picked (no track picked since).
+        RackTab::Master if st.selected_track.is_none() => Some(MASTER),
+        RackTab::Master => st
+            .selected_track
+            .and_then(|id| st.session.track_index(id))
+            .map(|i| i as u16),
         RackTab::Clip => st
             .selected_clip
             .filter(|id| st.session.find_clip(*id).is_some())
@@ -274,23 +304,20 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State) {
             {
                 st.rack_tab = RackTab::Clip;
             }
+            // The Master is a track here: picked by its row, shown
+            // under Track Effects.
+            let on = matches!(st.rack_tab, RackTab::Track | RackTab::Master);
             if ui
-                .selectable_label(
-                    st.rack_tab == RackTab::Track,
-                    th.tab_text(st.rack_tab == RackTab::Track, tr("Track Effects")),
-                )
+                .selectable_label(on, th.tab_text(on, tr("Track Effects")))
+                .on_hover_text(tr("The picked track's effects (click the Master row for the master's)"))
                 .clicked()
+                && !on
             {
-                st.rack_tab = RackTab::Track;
-            }
-            if ui
-                .selectable_label(
-                    st.rack_tab == RackTab::Master,
-                    th.tab_text(st.rack_tab == RackTab::Master, tr("Master")),
-                )
-                .clicked()
-            {
-                st.rack_tab = RackTab::Master;
+                st.rack_tab = if st.selected_track.is_none() && st.master_picked() {
+                    RackTab::Master
+                } else {
+                    RackTab::Track
+                };
             }
         });
     }
@@ -550,6 +577,7 @@ fn slots(ui: &mut egui::Ui, st: &mut State, target: u16, th: &Theme) {
     let map = rows(&list);
     // (slot, to row), slot to remove, (row, effect id) to add, power flips.
     let mut moved: Option<(usize, usize)> = None;
+    let mut dropped: Option<(FxDrag, usize)> = None;
     let mut removed: Option<usize> = None;
     let mut add_at: Option<(usize, String)> = None;
     let mut toggled: Option<usize> = None;
@@ -651,7 +679,7 @@ fn slots(ui: &mut egui::Ui, st: &mut State, target: u16, th: &Theme) {
                 });
                 let lifting = resp.dragged_by(egui::PointerButton::Primary) && moved;
                 if lifting {
-                    egui::DragAndDrop::set_payload(ui.ctx(), i);
+                    egui::DragAndDrop::set_payload(ui.ctx(), FxDrag { target, slot: i });
                 }
                 let _ = id;
                 let r = {
@@ -784,23 +812,43 @@ fn slots(ui: &mut egui::Ui, st: &mut State, target: u16, th: &Theme) {
             ui.id().with(("rack-drop", target, row)),
             Sense::hover(),
         );
-        if let Some(from) = drop.dnd_hover_payload::<usize>() {
-            if map.get(row).copied().flatten() != Some(*from) {
+        if let Some(from) = drop.dnd_hover_payload::<FxDrag>() {
+            if from.target != target || cloning(ui) || map.get(row).copied().flatten() != Some(from.slot) {
                 p.line_segment(
                     [rect.left_top(), rect.right_top()],
                     Stroke::new(2.0_f32, c(th.accent)),
                 );
             }
         }
-        if let Some(from) = drop.dnd_release_payload::<usize>() {
-            moved = Some((*from, row));
+        if let Some(from) = drop.dnd_release_payload::<FxDrag>() {
+            // Within this rack it moves (Alt: a copy); from another rack
+            // (a track header's list) a copy comes in.
+            if from.target == target && !cloning(ui) {
+                moved = Some((from.slot, row));
+            } else {
+                dropped = Some((*from, row));
+            }
         }
     }
     // The session before this frame's edits, for undo. Taken only when
     // something is edited: a session can carry megabytes of slot data
     // (amp captures, impulse responses), too much to copy every frame.
-    let edited = toggled.is_some() || removed.is_some() || add_at.is_some() || moved.is_some();
+    // A copy dropped in: read the source's settings first (that is not
+    // an edit of its own).
+    let copy = dropped.and_then(|(from, row)| slot_copy(st, from).map(|s| (s, row)));
+    let edited =
+        toggled.is_some() || removed.is_some() || add_at.is_some() || moved.is_some() || copy.is_some();
     let before = edited.then(|| st.session.clone());
+    // The copy goes at the end, then moves to the row it was let go on.
+    if let Some((s, row)) = copy {
+        match chain_of(st, target) {
+            Some(c) if c.len() < CHAIN_SLOTS => {
+                c.push(s);
+                moved = Some((c.len() - 1, row));
+            }
+            _ => st.toast(tr("That rack is full")),
+        }
+    }
     if let Some(i) = toggled {
         if let Some(s) = chain_of(st, target).and_then(|c| c.get_mut(i)) {
             s.bypass = !s.bypass;

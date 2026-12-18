@@ -850,6 +850,11 @@ pub struct Session {
     /// Multitrack and in the Video panel (its sound is an ordinary clip).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video: Option<VideoTrack>,
+    /// The farthest the Multitrack zooms out to (seconds from the start),
+    /// set in the Range panel. None: four hours, or the content and a
+    /// tenth when longer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view_end: Option<f64>,
 }
 
 /// A session's video: the file and where its first frame sits.
@@ -925,6 +930,7 @@ impl Session {
             bit_depth: 32,
             linked: Default::default(),
             video: None,
+            view_end: None,
         };
         for _ in 0..tracks {
             s.add_track();

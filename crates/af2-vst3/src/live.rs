@@ -1269,6 +1269,14 @@ impl Manager {
         // An ARA copy plays in the process holding its document, an
         // offline render's too.
         let scope = if inst.offline && inst.ara.is_none() { OFFLINE } else { LIVE };
+        if inst.offline && inst.ara.is_some() {
+            let key = (scope, inst.vendor.trim().to_lowercase(), inst.rate);
+            let shared = self.conns.lock().unwrap().get(&key).and_then(Weak::upgrade).is_some_and(|c| c.alive());
+            log(&format!(
+                "ARA offline render: {} at {} Hz shares playback's process (its ARA document): {shared}",
+                inst.name, inst.rate
+            ));
+        }
         let r = self.conn_for(&inst.vendor, inst.rate, scope).and_then(|c| {
             if inst.ara.is_some() {
                 crate::ara::sync(&c, &inst.bundle)?;
@@ -1436,7 +1444,49 @@ impl Manager {
 }
 
 /// A plug-in slot in a chain.
+/// Where the app's log goes (set once by the app): offline ARA renders
+/// note there what they did, so a mixdown missing an ARA plug-in's work
+/// can be told apart from one where it passed its input through.
+static LOG: OnceLock<fn(&str)> = OnceLock::new();
+
+pub fn set_log(f: fn(&str)) {
+    let _ = LOG.set(f);
+}
+
+fn log(line: &str) {
+    if let Some(f) = LOG.get() {
+        f(line);
+    }
+}
+
+/// An offline ARA copy's levels in and out over a render.
+#[derive(Default)]
+struct AraStats {
+    name: String,
+    inn: f64,
+    out: f64,
+    cross: f64,
+    frames: u64,
+    copy: Vec<f32>,
+}
+
+impl Drop for AraStats {
+    fn drop(&mut self) {
+        if self.frames == 0 {
+            return;
+        }
+        let n = (self.frames * 2) as f64;
+        let (i, o) = ((self.inn / n).sqrt(), (self.out / n).sqrt());
+        let same = self.cross / (self.inn.sqrt() * self.out.sqrt()).max(1e-30);
+        log(&format!(
+            "ARA offline render: {}: input RMS {i:.5}, output RMS {o:.5}, output matches input {same:.3} (1.000 = passed through), {} frames",
+            self.name, self.frames
+        ));
+    }
+}
+
 pub struct VstEffect {
+    stats: Option<Box<AraStats>>,
     inst: Option<Arc<Instance>>,
     slot: EffectSlot,
     rate: u32,
@@ -1474,11 +1524,26 @@ impl VstEffect {
         };
         let lat = inst.total_latency(self.keyed) - inst.pipeline;
         let pump = inst.pump.get();
+        if let Some(s) = &mut self.stats {
+            s.copy.clear();
+            s.copy.extend_from_slice(l);
+            s.copy.extend_from_slice(r);
+        }
         if let Ok(mut side) = inst.audio.try_lock() {
             let auto = &self.auto[..];
             if side.process(l, r, key, lat, self.offline, pump, &inst.gen, &[], auto, false, self.time) {
                 self.auto.clear();
             }
+        }
+        if let Some(s) = &mut self.stats {
+            let n = l.len();
+            for (k, &o) in l.iter().chain(r.iter()).enumerate() {
+                let i = s.copy.get(k).copied().unwrap_or(0.0) as f64;
+                s.inn += i * i;
+                s.out += o as f64 * o as f64;
+                s.cross += i * o as f64;
+            }
+            s.frames += n as u64;
         }
         if let Some((t, _)) = &mut self.time {
             *t += l.len() as f64 / self.rate.max(1) as f64;
@@ -1547,6 +1612,24 @@ impl Live for VstEffect {
         } else {
             manager().live(&self.slot, self.rate)
         };
+        self.stats = match &self.inst {
+            Some(i) if offline && i.ara.is_some() => {
+                let bound = i.plug.lock().unwrap().as_ref().map(|p| p.info.ara);
+                log(&format!(
+                    "ARA offline render: {} on ARA track {:?}, started {}, bound to the document {:?}",
+                    i.name,
+                    i.ara,
+                    i.running(),
+                    bound
+                ));
+                {
+                    let mut s = Box::<AraStats>::default();
+                    s.name = i.name.clone();
+                    Some(s)
+                }
+            }
+            _ => None,
+        };
     }
 }
 
@@ -1555,6 +1638,7 @@ impl VstEffect {
     pub fn new(slot: &EffectSlot, rate: u32) -> Option<VstEffect> {
         let inst = manager().live(slot, rate)?;
         Some(VstEffect {
+            stats: None,
             keyed: slot.sidechain.is_some(),
             inst: Some(inst),
             slot: slot.clone(),

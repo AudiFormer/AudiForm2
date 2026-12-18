@@ -1240,6 +1240,7 @@ fn import_value(v: Value, base_dir: &Path) -> Result<Imported, String> {
     let mut notices = Vec::new();
     let secs = |x: &Value| x.as_f64().unwrap_or(0.0) / rate as f64;
     out.playhead = secs(&v["view"]["playhead"]);
+    out.view_end = v["view"]["af2_end"].as_f64().filter(|e| e.is_finite() && *e > 0.0);
     out.bit_depth = v["bit_depth"].as_u64().map_or(32, |b| b as u16);
 
     if let Some(t) = v.get("tempo").filter(|t| t.is_object()) {
@@ -1720,6 +1721,10 @@ pub fn export(session: &mut Session, base: Option<&Value>) -> Value {
     doc.entry("view").or_insert_with(|| json!({"samples_per_pixel": 512.0, "scroll": 0, "scroll_y": 0, "playhead": 0, "selection": null}));
     if let Some(view) = doc.get_mut("view").and_then(Value::as_object_mut) {
         view.insert("playhead".into(), json!(samples(session.playhead)));
+        match session.view_end {
+            Some(e) => view.insert("af2_end".into(), json!(e)),
+            None => view.remove("af2_end"),
+        };
     }
     doc.entry("modes")
         .or_insert_with(|| json!({"podcast": false, "voiceover": false}));

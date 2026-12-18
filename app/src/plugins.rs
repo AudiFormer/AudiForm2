@@ -46,6 +46,7 @@ thread_local! {
 /// Loads the plug-in list. Called once at start.
 pub fn init() {
     manager().open_registry(data_dir().join("plugins.json"));
+    af2_vst3::live::set_log(af2_engine::health::log);
     // Puts the fixed plug-in host copy in place off the UI thread, so the
     // first plug-in or scan does not wait for the copy.
     std::thread::spawn(|| {

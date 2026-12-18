@@ -370,11 +370,12 @@ fn rack_link(ui: &mut egui::Ui, st: &mut State, track: u16) {
             .color(c(th.text_dim)),
         );
         if ui.button(tr("Open Rack")).clicked() {
-            st.rack_tab = if track == MASTER {
-                crate::rack::RackTab::Master
+            if track == MASTER {
+                st.pick_master();
+                st.rack_tab = crate::rack::RackTab::Master;
             } else {
-                crate::rack::RackTab::Track
-            };
+                st.rack_tab = crate::rack::RackTab::Track;
+            }
             st.want_effects = true;
         }
     });

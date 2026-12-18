@@ -1576,9 +1576,20 @@ pub fn reveal_dir(dir: &Path) {
 pub fn reveal(path: &Path) {
     #[cfg(windows)]
     {
-        let _ = std::process::Command::new("explorer")
-            .arg(format!("/select,{}", path.display()))
-            .spawn();
+        // Explorer takes `/select,"path"` as one raw argument: quoted
+        // whole (as a path with spaces would be), it opens Documents
+        // instead. A file that is gone: its folder.
+        use std::os::windows::process::CommandExt;
+        let win = path.to_string_lossy().replace('/', "\\");
+        let mut c = std::process::Command::new("explorer");
+        if path.exists() {
+            c.raw_arg(format!("/select,\"{win}\""));
+        } else if let Some(dir) = path.parent().filter(|d| d.exists()) {
+            c.arg(dir);
+        } else {
+            return;
+        }
+        let _ = c.spawn();
     }
     #[cfg(target_os = "macos")]
     {

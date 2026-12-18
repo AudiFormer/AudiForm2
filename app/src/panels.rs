@@ -753,6 +753,7 @@ pub fn range(ui: &mut egui::Ui, st: &mut State) {
     };
     let mut changed_sel = None;
     let mut changed_view = None;
+    let mut changed_end: Option<Option<f64>> = None;
     egui::Grid::new("range").num_columns(4).show(ui, |ui| {
         ui.label("");
         for h in [mark("Start"), mark("End"), mark("Duration")] {
@@ -800,7 +801,46 @@ pub fn range(ui: &mut egui::Ui, st: &mut State) {
             });
         }
         ui.end_row();
+        // A session's zoom out stops at this end (off: four hours, or the
+        // content and a tenth).
+        if st.mode == Mode::Multitrack {
+            let cur = st.session.view_end;
+            let mut on = cur.is_some();
+            let mut end = cur.unwrap_or_else(|| (st.session.duration() * 1.1).max(10.0));
+            let r = ui
+                .checkbox(&mut on, tr("Zoom-out end"))
+                .on_hover_text(tr("Cap how far the session zooms out: the view never reaches past this time"));
+            let rv = ui.add_enabled(
+                on,
+                egui::DragValue::new(&mut end)
+                    .speed(0.1)
+                    .range(1.0..=f64::MAX)
+                    .custom_formatter(|v, _| format_time(v)),
+            );
+            if on && ui.small_button(tr("Here")).on_hover_text(tr("Set it to the end of the view now")).clicked() {
+                end = view.start + view.len;
+                changed_end = Some(Some(end));
+            }
+            ui.end_row();
+            if r.changed() || rv.changed() {
+                changed_end = Some(on.then_some(end));
+            }
+        }
     });
+    if let Some(e) = changed_end {
+        if e != st.session.view_end {
+            let before = st.session.clone();
+            st.session.view_end = e;
+            st.commit_session("Zoom-out end", before);
+            let lim = st.session_limits();
+            st.session_view.limit(&lim);
+            if let Some(e) = e {
+                if st.session_view.start + st.session_view.len > e {
+                    st.session_view.start = (e - st.session_view.len).max(0.0);
+                }
+            }
+        }
+    }
     match st.mode {
         Mode::Waveform => {
             if let Some(d) = st.doc_mut() {

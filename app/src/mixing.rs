@@ -1105,13 +1105,49 @@ pub fn lane_overlay(
             painter.add(egui::Shape::line(line, Stroke::new(2.0_f32, Color32::RED)));
         }
     }
-    painter.text(
-        area.left_top() + vec2(4.0, 2.0),
-        egui::Align2::LEFT_TOP,
-        format!("{} ({})", lane_label_in(&slots, &lane.target), auto_label),
-        egui::FontId::proportional(10.0),
-        col,
-    );
+    // The lane's name on a chip of its own (readable over any clip): a
+    // click on the name goes to the track's next lane, the cross hides
+    // the lanes.
+    let chip = {
+        let n_lanes = st.session.tracks[ti].lanes.len();
+        let name = format!("{} ({})", lane_label_in(&slots, &lane.target), auto_label);
+        let g = ui.painter().layout_no_wrap(name, egui::FontId::proportional(10.5), col);
+        let h = 16.0;
+        let name_r = Rect::from_min_size(area.left_top() + vec2(3.0, 2.0), vec2(g.size().x + 10.0, h));
+        let x_r = Rect::from_min_size(name_r.right_top(), vec2(h, h));
+        let chip = name_r.union(x_r);
+        let bg = crate::theme::ca(th.panel, 225);
+        painter.rect_filled(chip, 4.0, bg);
+        painter.rect_stroke(chip, 4.0, Stroke::new(1.0_f32, col.gamma_multiply(0.7)));
+        painter.galley(pos2(name_r.left() + 5.0, name_r.center().y - g.size().y / 2.0), g, col);
+        let nr = ui.interact(name_r, egui::Id::new(("af2-lane-chip", tid)), Sense::click());
+        let xr = ui.interact(x_r, egui::Id::new(("af2-lane-hide", tid)), Sense::click());
+        let hot = |r: &egui::Response| r.hovered();
+        if hot(&nr) {
+            painter.rect_filled(name_r.shrink(1.0), 3.0, col.gamma_multiply(0.15));
+        }
+        painter.text(
+            x_r.center(),
+            egui::Align2::CENTER_CENTER,
+            "\u{2715}",
+            egui::FontId::proportional(10.0),
+            if hot(&xr) { Color32::from_rgb(th.text[0], th.text[1], th.text[2]) } else { col },
+        );
+        let nr = nr.on_hover_text(if n_lanes > 1 {
+            crate::i18n::tr("Next lane on this track (L hides them)")
+        } else {
+            crate::i18n::tr("This track's automation lane (L hides it)")
+        });
+        let xr = xr.on_hover_text(crate::i18n::tr("Hide this track's lanes"));
+        if nr.clicked() && n_lanes > 1 {
+            st.mixing.shown.insert(tid, (k + 1) % n_lanes);
+        }
+        if xr.clicked() {
+            st.toggle_lanes(ti);
+            return;
+        }
+        chip
+    };
 
     // Editing.
     let id = egui::Id::new(("af2-lane", tid, k));
@@ -1135,7 +1171,7 @@ pub fn lane_overlay(
         ((pos.y - y_of(at)).abs() <= LINE_HIT).then_some(at)
     };
     let wants = |pos: egui::Pos2| -> bool {
-        if !edit_rect.contains(pos) {
+        if !edit_rect.contains(pos) || chip.contains(pos) {
             return false;
         }
         if near(pos).is_some() || on_line(pos).is_some() {

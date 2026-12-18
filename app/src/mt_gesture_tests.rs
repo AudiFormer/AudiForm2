@@ -1604,6 +1604,48 @@ fn a_group_edge_drag_waits_for_each_edge_then_takes_it_along() {
     assert!((fade - 0.5).abs() < 1e-9, "pulled out, the fade keeps its length");
 }
 
+/// A crossfade: A (2..6 s) under B (5..8 s), crossing over 5..6 s. B's
+/// fade-in handle dragged from 6 s to `to`: where A ends and both fades.
+fn crossfade_drag(to: f64) -> (f64, f64, f64) {
+    let (mut st, a) = lane_state(false);
+    let doc = add_file(&mut st, "b.wav", 8);
+    let t = st.session.tracks[0].id;
+    st.place_doc(doc, t, 5.0);
+    let b = st.session.tracks[0].clips.iter().find(|c| c.id != a).unwrap().id;
+    for c in &mut st.session.tracks[0].clips {
+        if c.id == a {
+            c.fade_out = 1.0;
+        } else {
+            c.length = 3.0;
+            c.fade_in = 1.0;
+            c.fade_out = 0.0;
+        }
+    }
+    let _ = b;
+    let mut w = ready(&mut st);
+    let (left, width, top) = w.lanes(&st);
+    let x = |s: f64| left + width * (s / 10.0) as f32;
+    w.drag(&mut st, pos2(x(6.0), top + 22.0), pos2(x(to), top + 22.0), 8);
+    let get = |id| {
+        let (ti, ci) = st.session.find_clip(id).unwrap();
+        st.session.tracks[ti].clips[ci].clone()
+    };
+    let (ca, cb) = (get(a), get(b));
+    (ca.end(), ca.fade_out, cb.fade_in)
+}
+
+#[test]
+fn a_crossfade_handle_takes_the_clip_under_it_along() {
+    // Out to 7 s: A reaches on to 7 s and both fades cover 5..7 s.
+    let (end, out, inn) = crossfade_drag(7.0);
+    assert!((end - 7.0).abs() < 0.05, "A's end follows the handle: {end}");
+    assert!((out - inn).abs() < 1e-9 && (out - (end - 5.0)).abs() < 1e-9, "{out} {inn}");
+    // In to 5.5 s: A is cut back to 5.5 s.
+    let (end, out, inn) = crossfade_drag(5.5);
+    assert!((end - 5.5).abs() < 0.05, "A's end follows the handle in: {end}");
+    assert!((out - inn).abs() < 1e-9 && (out - 0.5).abs() < 0.05, "{out} {inn}");
+}
+
 #[test]
 fn the_razor_cuts_through_every_selected_clip() {
     let (mut st, a) = lane_state(false);

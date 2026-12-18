@@ -359,6 +359,28 @@ fn a_real_ara_plugin_plays_its_track_through_a_host_process() {
     assert!((playing - 0.16).abs() < 0.03, "the dub plays: {playing}");
     // Stopped, it plays no clips: its input passes, as when monitoring.
     assert!((stopped - 0.8).abs() < 0.05, "no clip while stopped: {stopped}");
+
+    // A second copy on the same track while the first lives (an offline
+    // render's): does it play the track's clips too?
+    if std::env::var_os("AF2_ARA_SECOND").is_some() {
+        let state = p.state().ok();
+        let p2 = Plug::load_ara(&conn, &bundle, &cid, rate as u32, state, vec![], Some(2)).expect("second loads");
+        println!("second copy bound: {}", p2.info.ara);
+        let mut out2 = Vec::new();
+        let mut bytes2 = Vec::new();
+        let mut energy = 0.0;
+        let mut t = 0usize;
+        while t < n {
+            let at = t as f64 / rate;
+            p2.process_events(block, Some(&noise), None, &[], &[], &mut out2, &mut bytes2, Duration::from_secs(10), Some((at, true)))
+                .expect("plays");
+            energy += out2.iter().map(|&v| (v as f64) * (v as f64)).sum::<f64>();
+            t += block;
+        }
+        let second = (energy / (n * 2) as f64).sqrt();
+        let first_again = run(true);
+        println!("second copy playing RMS {second:.4}; first copy again {first_again:.4}");
+    }
 }
 
 fn factory_types(doc: &af2_vst3::host::ara::Document) -> String {

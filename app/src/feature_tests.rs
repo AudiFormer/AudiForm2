@@ -1757,6 +1757,73 @@ mod multi {
     }
 
     #[test]
+    fn every_reverb_takes_dry_and_wet_while_it_plays() {
+        use af2_fx::effects::{reverb, studio, verb};
+        crate::fx::register();
+        let mut cases: Vec<(String, Vec<(&str, f32)>, f32, f32)> = Vec::new();
+        for kind in 0..verb::KINDS.len() {
+            cases.push((verb::ID.into(), vec![("kind", kind as f32)], 100.0, 0.0));
+        }
+        cases.push((studio::ID.into(), vec![], 100.0, 0.0));
+        cases.push((reverb::ID.into(), vec![], 0.0, -120.0));
+        for (id, extra, full, off) in cases {
+            let mut st = empty_session();
+            let a = st.add_track_kind(TrackKind::Audio);
+            // Noise: a reverb's low cut takes a steady level out of its tail.
+            let mut seed = 7u32;
+            let noise: Vec<f32> = (0..48_000 * 3)
+                .map(|_| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    (seed as f32 / u32::MAX as f32 - 0.5) * 0.5
+                })
+                .collect();
+            clip_of(&mut st, a, AudioBuffer { rate: 48_000, channels: vec![noise.clone(), noise] }, 0.0);
+            let mut slot = crate::rack::new_slot(&id);
+            let keys: Vec<&str> = af2_fx::info(&id).unwrap().params.iter().map(|p| p.key).collect();
+            let at = |k: &str| keys.iter().position(|x| *x == k).unwrap();
+            for (k, v) in &extra {
+                slot.values[at(k)] = *v;
+            }
+            slot.values[at("dry")] = full;
+            slot.values[at("wet")] = off;
+            st.session.track_mut(a).unwrap().chain.push(slot.clone());
+            let ti = st.session.tracks.iter().position(|t| t.id == a).unwrap();
+            let af2_engine::Program::Mix(mut m) =
+                af2_engine::mix_program(&st.session, &|x| st.media_buffer(x), 48_000)
+            else {
+                panic!("a mix");
+            };
+            let dt = 1.0 / 48_000.0;
+            let n = 1024;
+            let mut o = vec![0.0f32; n * 2];
+            let mut t0 = 0.0;
+            m.start(0.0);
+            let mut run = |m: &mut af2_engine::Mix, blocks: usize| {
+                for _ in 0..blocks {
+                    o.fill(0.0);
+                    m.render(t0, dt, n, &mut o, false);
+                    t0 += n as f64 * dt;
+                }
+                (o.iter().map(|v| v * v).sum::<f32>() / o.len() as f32).sqrt()
+            };
+            let dry = run(&mut m, 20);
+            assert!(dry > 0.05, "{id} {extra:?}: dry only plays ({dry})");
+            // Both down while playing: silence.
+            slot.values[at("dry")] = off;
+            m.set_track_param(ti, 0, &slot.values);
+            let none = run(&mut m, 20);
+            assert!(none < 1e-3, "{id} {extra:?}: Dry turned down while playing ({none})");
+            // Wet up: the reverb's sound.
+            slot.values[at("wet")] = full;
+            m.set_track_param(ti, 0, &slot.values);
+            let wet = run(&mut m, 40);
+            assert!(wet > 1e-3 || id == reverb::ID, "{id} {extra:?}: Wet turned up while playing ({wet})");
+        }
+    }
+
+    #[test]
     fn bounce_track_puts_the_tracks_sound_on_a_new_track() {
         let mut st = empty_session();
         let a = st.add_track_kind(TrackKind::Audio);

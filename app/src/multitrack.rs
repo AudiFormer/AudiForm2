@@ -1863,6 +1863,44 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                             c.fade_out = (c.end() - t).clamp(0.0, c.length - c.fade_in);
                             c.props.fade_out_skew = skew;
                         }
+                        // The clip under a crossfade follows the handle: its
+                        // edge moves to where the fade now ends (as far as
+                        // its audio reaches), and both fades cover the overlap.
+                        let under = partner.and_then(|p| {
+                            drag.before.as_ref()?.find_clip(p).map(|(a, b)| {
+                                drag.before.as_ref().unwrap().tracks[a].clips[b].clone()
+                            })
+                        });
+                        if let Some(from) = under {
+                            let (start, end, fi, fo) = {
+                                let c = &st.session.tracks[ti].clips[ci];
+                                (c.start, c.end(), c.fade_in, c.fade_out)
+                            };
+                            if fade_in {
+                                trim_clip_edge(st, from.id, &from, start + fi, false);
+                            } else {
+                                trim_clip_edge(st, from.id, &from, end - fo, true);
+                            }
+                            if let Some((pti, pci)) = st.session.find_clip(from.id) {
+                                let (ps, pe) = {
+                                    let q = &st.session.tracks[pti].clips[pci];
+                                    (q.start, q.end())
+                                };
+                                let over = if fade_in { pe - start } else { end - ps }.max(0.0);
+                                let c = &mut st.session.tracks[ti].clips[ci];
+                                if fade_in {
+                                    c.fade_in = over.min(c.length - c.fade_out).max(0.0);
+                                } else {
+                                    c.fade_out = over.min(c.length - c.fade_in).max(0.0);
+                                }
+                                let q = &mut st.session.tracks[pti].clips[pci];
+                                if fade_in {
+                                    q.fade_out = over.min(q.length - q.fade_in).max(0.0);
+                                } else {
+                                    q.fade_in = over.min(q.length - q.fade_out).max(0.0);
+                                }
+                            }
+                        }
                         // The other half of a linked crossfade bends the
                         // opposite way.
                         if let Some((pti, pci)) = partner.and_then(|p| st.session.find_clip(p)) {
@@ -3325,12 +3363,28 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
             Rounding::ZERO,
             lerp(th.wave_background, th.panel, 0.4),
         );
-        p.rect_filled(master_row, Rounding::ZERO, lerp(th.panel, th.accent, 0.06));
+        // Picked like a track header: a click on its ground makes the
+        // Master the active track (its effects in the Effects panel).
+        if st.selected_track.is_some() {
+            st.master_row_picked = false;
+        }
+        let picked = st.master_picked();
+        p.rect_filled(
+            master_row,
+            Rounding::ZERO,
+            lerp(th.panel, th.accent, if picked { 0.2 } else { 0.06 }),
+        );
+        if picked {
+            lane_p.rect_filled(mlane, Rounding::ZERO, ca(th.accent, 14));
+        }
         p.rect_filled(
             Rect::from_min_size(master_row.min, vec2(4.0, master_row.height())),
             Rounding::ZERO,
-            c(th.text_dim),
+            if picked { c(th.accent) } else { c(th.text_dim) },
         );
+        if ui.interact(master_row, ui.id().with("master-row-pick"), Sense::click()).clicked() {
+            st.pick_master();
+        }
         p.line_segment(
             [master_band.left_top(), master_band.right_top()],
             Stroke::new(1.0_f32, c(th.border)),

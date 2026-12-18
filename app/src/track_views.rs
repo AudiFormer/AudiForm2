@@ -2504,18 +2504,11 @@ fn key_rows(ui: &mut egui::Ui, st: &mut State, ti: usize, th: &Theme) -> bool {
     changed
 }
 
-/// The track's rack in the header: the rack power, then the slots.
-/// An effect carried from one track header's FX list to another's.
-#[derive(Clone, Copy)]
-struct HeaderFx {
-    track: af2_core::TrackId,
-    slot: usize,
-}
-
 /// The FX view of a track header: the track's effects as its Track
 /// Effects rack lists them (same row numbers and names). Click the power
 /// to bypass, double-click a name to open it, drag a name onto another
-/// track's header to copy the effect there.
+/// track's header or into the Effects rack to copy the effect there
+/// (Alt-drag within this list: a copy here).
 fn rack_rows(ui: &mut egui::Ui, st: &mut State, ti: usize, h: f32, th: &Theme) {
     let target = ti as u16;
     let me = st.session.tracks[ti].id;
@@ -2616,7 +2609,7 @@ fn rack_rows(ui: &mut egui::Ui, st: &mut State, ti: usize, h: f32, th: &Theme) {
             open = Some(i);
         }
         if r.drag_started() {
-            egui::DragAndDrop::set_payload(ui.ctx(), HeaderFx { track: me, slot: i });
+            egui::DragAndDrop::set_payload(ui.ctx(), crate::rack::FxDrag { target, slot: i });
         }
         if r.dragged() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
@@ -2706,16 +2699,18 @@ fn rack_rows(ui: &mut egui::Ui, st: &mut State, ti: usize, h: f32, th: &Theme) {
     if rows_n > 0 {
         ui.painter().rect_stroke(frame, Rounding::ZERO, line(200));
     }
-    // An effect dragged from another track's header lands here as a copy.
+    // An effect dragged from another rack (another track's header, the
+    // Effects panel) lands here as a copy; from this one with Alt, too.
     let drop = ui.interact(area, ui.id().with(("header-fx-drop", me)), Sense::hover());
-    if let Some(p) = drop.dnd_hover_payload::<HeaderFx>() {
-        if p.track != me {
+    let takes = |p: &crate::rack::FxDrag| p.target != target || crate::rack::cloning(ui);
+    if let Some(p) = drop.dnd_hover_payload::<crate::rack::FxDrag>() {
+        if takes(&p) {
             ui.painter().rect_stroke(area.shrink(1.0), 2.0, Stroke::new(1.5_f32, c(th.accent)));
         }
     }
     let mut copied = None;
-    if let Some(p) = drop.dnd_release_payload::<HeaderFx>() {
-        if p.track != me {
+    if let Some(p) = drop.dnd_release_payload::<crate::rack::FxDrag>() {
+        if takes(&p) {
             copied = Some(*p);
         }
     }
@@ -2736,20 +2731,11 @@ fn rack_rows(ui: &mut egui::Ui, st: &mut State, ti: usize, h: f32, th: &Theme) {
     }
     if let Some(p) = copied {
         // A plug-in's settings as they are now, not as last saved.
-        crate::plugins::capture_all(st);
-        let slot = st
-            .session
-            .tracks
-            .iter()
-            .find(|t| t.id == p.track)
-            .and_then(|t| t.chain.get(p.slot))
-            .cloned();
-        if let Some(mut slot) = slot {
+        if let Some(slot) = crate::rack::slot_copy(st, p) {
             if st.session.tracks[ti].chain.len() >= af2_core::session::CHAIN_SLOTS {
                 st.toast(tr("That track's rack is full"));
             } else {
                 let b = st.session.clone();
-                slot.position = None;
                 st.session.tracks[ti].chain.push(slot);
                 st.commit_session("Copy effect", b);
             }
@@ -2779,6 +2765,7 @@ pub fn master_header(ui: &mut egui::Ui, st: &mut State, rect: Rect) {
                     .on_hover_text(tr("The master effects rack"))
                     .clicked()
                 {
+                    st.pick_master();
                     st.rack_tab = crate::rack::RackTab::Master;
                     st.want_effects = true;
                 }
