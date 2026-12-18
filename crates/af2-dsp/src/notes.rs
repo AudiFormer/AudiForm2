@@ -384,9 +384,40 @@ pub fn targets(an: &Analysis, edits: &[Edit]) -> (Vec<f32>, Vec<f32>) {
         for k in a..b {
             step[k] = e.shift;
             owned[k] = true;
+        }
+        if fl == 0.0 || c.is_nan() {
+            continue;
+        }
+        // The wobble is read from the pitch smoothed over ±25 ms, so the
+        // reading's own hop-to-hop noise is not stamped into the voice (it
+        // fluttered), and a stray reading far off the note is left alone.
+        let dev = |k: usize| -> Option<f32> {
             let f = an.f0[k];
-            if f > 0.0 && !c.is_nan() {
-                even[k] = (c - midi(f)) * fl;
+            if f <= 0.0 {
+                return None;
+            }
+            let d = c - midi(f);
+            (d.abs() <= 2.5).then_some(d)
+        };
+        let r = (0.025 / an.hop).round().max(1.0) as isize;
+        // Eased in and out at the note's ends over 30 ms.
+        let edge = (0.03 / an.hop).round().max(1.0) as f32;
+        for k in a..b {
+            let (mut num, mut den) = (0.0f32, 0.0f32);
+            for d in -r..=r {
+                let j = k as isize + d;
+                if j < a as isize || j >= b as isize {
+                    continue;
+                }
+                if let Some(v) = dev(j as usize) {
+                    let w = 0.5 + 0.5 * (std::f32::consts::PI * d as f32 / (r + 1) as f32).cos();
+                    num += w * v;
+                    den += w;
+                }
+            }
+            if den > 0.0 && dev(k).is_some() {
+                let ease = ((k - a) as f32 / edge).min((b - k) as f32 / edge).min(1.0);
+                even[k] = num / den * fl * ease;
             }
         }
     }
@@ -534,6 +565,21 @@ pub fn render(src: &[&[f32]], an: &Analysis, edits: &[Edit], cancel: &dyn Fn() -
     if marks.len() < 3 {
         return Some(src.iter().map(|c| c.to_vec()).collect());
     }
+    // Steadier marks: a crest found a little early or late puts its
+    // grain off the beat, and a moved note then flutters by that much
+    // from period to period. Inside a voiced run each mark is pulled
+    // towards the midpoint of its neighbours (twice), so the marks keep
+    // the sung pitch's course without the crest finder's scatter.
+    for _ in 0..2 {
+        let prev = marks.clone();
+        for i in 1..prev.len() - 1 {
+            let p = period_at(prev[i]);
+            let (a, b) = (prev[i] - prev[i - 1], prev[i + 1] - prev[i]);
+            if p > 0.0 && (a - p).abs() < 0.3 * p && (b - p).abs() < 0.3 * p {
+                marks[i] = 0.5 * prev[i] + 0.25 * (prev[i - 1] + prev[i + 1]);
+            }
+        }
+    }
     // A grain's length either side: the period there (or the unvoiced
     // step).
     let span = |i: usize| -> f64 {
@@ -609,7 +655,21 @@ pub fn render(src: &[&[f32]], an: &Analysis, edits: &[Edit], cancel: &dyn Fn() -
         }
         let (m0, m1) = (marks[i], marks[i + 1]);
         let fr = ((s - m0) / (m1 - m0)).clamp(0.0, 1.0);
-        let pa = { let p = period_at(s); if p > 0.0 { p } else { unvoiced } };
+        // The period here as the marks measure it (the take's own
+        // periods), where they agree with the pitch reading: the reading
+        // wobbles a little from hop to hop on a real voice, and spacing
+        // the new periods by it fluttered.
+        let pa = {
+            let p = period_at(s);
+            let gap = m1 - m0;
+            if p <= 0.0 {
+                unvoiced
+            } else if (gap - p).abs() < 0.25 * p {
+                gap
+            } else {
+                p
+            }
+        };
         // Unvoiced stretches keep their own spacing (nothing to shift).
         let ps = if period_at(s) > 0.0 { pa / rho } else { pa };
         for (k, g) in [(i, 1.0 - fr), (i + 1, fr)] {
@@ -921,5 +981,114 @@ mod tests {
         // Across the short gap the move eases from 0 to 1, never back
         // to as sung in between.
         assert!(at(0.585) > 0.2 && at(0.585) < 0.8, "{}", at(0.585));
+    }
+
+    /// Measures pitch flutter on a real take: `AF2_FLUTTER=<folder>` with
+    /// `v2.f32` (mono f32, 44.1 kHz) and `notes.txt` (start end shift
+    /// flatten, seconds of the take). Prints the hop-to-hop pitch jitter
+    /// (cents) inside edited notes, sung versus rendered, for the edits as
+    /// saved, without their flatten, and with whole-semitone shifts.
+    #[test]
+    #[ignore]
+    fn probe_real_flutter() {
+        let dir = std::path::PathBuf::from(std::env::var("AF2_FLUTTER").expect("AF2_FLUTTER"));
+        let raw = std::fs::read(dir.join("v2.f32")).unwrap();
+        let all: Vec<f32> = raw.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+        let rate = 44_100u32;
+        let (t0, t1) = (
+            std::env::var("AF2_T0").ok().and_then(|v| v.parse().ok()).unwrap_or(91.0f64),
+            std::env::var("AF2_T1").ok().and_then(|v| v.parse().ok()).unwrap_or(131.0f64),
+        );
+        let src = &all[(t0 * rate as f64) as usize..((t1 * rate as f64) as usize).min(all.len())];
+        let notes: Vec<Edit> = std::fs::read_to_string(dir.join("notes.txt"))
+            .unwrap()
+            .lines()
+            .filter_map(|l| {
+                let v: Vec<f64> = l.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+                (v.len() == 4 && v[0] >= t0 && v[1] <= t1).then(|| Edit {
+                    start: v[0] - t0,
+                    end: v[1] - t0,
+                    shift: v[2] as f32,
+                    flatten: v[3] as f32,
+                })
+            })
+            .collect();
+        let an = analyze(src, rate, &|| false).unwrap();
+        // Jitter: the median of |pitch - its own ±15 ms average| in cents
+        // over voiced hops of the chosen notes.
+        let jitter = |a: &Analysis, pick: &dyn Fn(&Edit) -> bool| -> (f64, f64, usize) {
+            let mut v = Vec::new();
+            for e in notes.iter().filter(|e| pick(e)) {
+                let ka = (e.start / a.hop) as usize + 4;
+                let kb = ((e.end / a.hop) as usize).min(a.f0.len()).saturating_sub(4);
+                for k in ka.max(3)..kb {
+                    let w = &a.f0[k - 3..=k + 3];
+                    if w.iter().all(|&f| f > 0.0) {
+                        let m: f64 = w.iter().map(|&f| midi(f) as f64).sum::<f64>() / 7.0;
+                        v.push(((midi(a.f0[k]) as f64 - m) * 100.0).abs());
+                    }
+                }
+            }
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            if v.is_empty() { return (f64::NAN, f64::NAN, 0); }
+            let p = |q: f64| v[((v.len() - 1) as f64 * q) as usize];
+            (p(0.5), p(0.9), v.len())
+        };
+        let report = |name: &str, edits: &[Edit]| {
+            let out = render(&[src], &an, edits, &|| false).unwrap();
+            let b = analyze(&out[0], rate, &|| false).unwrap();
+            let groups: [(&str, &dyn Fn(&Edit) -> bool); 4] = [
+                ("untouched", &|e: &Edit| e.shift == 0.0 && e.flatten == 0.0),
+                ("shift only", &|e: &Edit| e.shift != 0.0 && e.flatten == 0.0),
+                ("flatten", &|e: &Edit| e.flatten != 0.0),
+                ("all edited", &|e: &Edit| e.shift != 0.0 || e.flatten != 0.0),
+            ];
+            for (g, f) in groups {
+                let (s, r) = (jitter(&an, f), jitter(&b, f));
+                eprintln!(
+                    "{name:<16} {g:<11} n {:5}  sung median {:5.2} p90 {:5.2}  rendered median {:5.2} p90 {:5.2} cents",
+                    s.2, s.0, s.1, r.0, r.1
+                );
+            }
+            if let Ok(o) = std::env::var("AF2_FLUTTER_OUT") {
+                let bytes: Vec<u8> = out[0].iter().flat_map(|x| x.to_le_bytes()).collect();
+                std::fs::write(std::path::Path::new(&o).join(format!("{}.f32", name.replace(' ', "_"))), bytes).unwrap();
+            }
+        };
+        eprintln!("{} notes, {} edited", notes.len(), notes.iter().filter(|e| e.shift != 0.0 || e.flatten != 0.0).count());
+        report("as saved", &notes);
+        let no_flat: Vec<Edit> = notes.iter().map(|e| Edit { flatten: 0.0, ..*e }).collect();
+        report("no flatten", &no_flat);
+        let snapped: Vec<Edit> = notes.iter().map(|e| Edit { shift: e.shift.round(), ..*e }).collect();
+        report("whole semitones", &snapped);
+    }
+
+    /// Pitch jitter (cents, median and p90) a shift adds to a steady
+    /// vowel with a slow vibrato, for several shifts.
+    #[test]
+    #[ignore]
+    fn probe_synthetic_flutter() {
+        let rate = 44_100;
+        let x = vowel(rate, 4.0, |t| 220.0 * 2f64.powf(0.3 / 12.0 * (std::f64::consts::TAU * 5.0 * t).sin()));
+        let an = analyze(&x, rate, &|| false).unwrap();
+        let jit = |a: &Analysis| {
+            let mut v = Vec::new();
+            for k in 60..a.f0.len() - 60 {
+                let w = &a.f0[k - 3..=k + 3];
+                if w.iter().all(|&f| f > 0.0) {
+                    let m: f64 = w.iter().map(|&f| midi(f) as f64).sum::<f64>() / 7.0;
+                    v.push(((midi(a.f0[k]) as f64 - m) * 100.0).abs());
+                }
+            }
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            (v[v.len() / 2], v[v.len() * 9 / 10])
+        };
+        eprintln!("sung {:?}", jit(&an));
+        for (shift, flatten) in [(0.12f32, 0.0f32), (0.5, 0.0), (1.0, 0.0), (-0.43, 0.0), (0.0, 0.5), (0.0, 1.0)] {
+            let e = [Edit { start: 0.2, end: 3.8, shift, flatten }];
+            let out = render(&[&x], &an, &e, &|| false).unwrap();
+            let b = analyze(&out[0], rate, &|| false).unwrap();
+            eprintln!("shift {shift:+.2} flatten {flatten:.1}: {:?}", jit(&b));
+        }
     }
 }
