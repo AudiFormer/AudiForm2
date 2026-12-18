@@ -71,7 +71,7 @@ impl Norm {
 
 /// GELU as PyTorch's default: x * Phi(x).
 #[inline]
-fn gelu(x: f32) -> f32 {
+pub(crate) fn gelu(x: f32) -> f32 {
     0.5 * x * (1.0 + erf(x * std::f32::consts::FRAC_1_SQRT_2))
 }
 

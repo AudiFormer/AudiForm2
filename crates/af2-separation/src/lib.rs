@@ -49,7 +49,9 @@ pub mod parts;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Stem {
     pub name: String,
-    pub sdr: f32,
+    /// Its published score, if there is one.
+    #[serde(default)]
+    pub sdr: Option<f32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -851,6 +853,7 @@ fn run_native(
         cutoff_hz: m.spec["input_cutoff_hz"].as_f64().map(|v| v as f32),
         steps: m.spec["steps"].as_u64().map(|v| v as usize),
         stems: None,
+        spec: None,
     };
     let rate = m.sample_rate();
     let mut input = af2_dsp::resample::resample(source, rate);
@@ -962,6 +965,7 @@ fn run_native_split(
         cutoff_hz: None,
         steps: None,
         stems: Some(names.len()),
+        spec: Some(&m.spec),
     };
     let work = std::env::temp_dir().join("audiform2-enhance");
     let total = groups.len();
@@ -1312,7 +1316,8 @@ pub fn mode_label(m: &Model) -> &'static str {
         "Denoise" => "Clean and removed noise",
         "Enhance" if m.cutoff.is_some() => "Rebuild the missing top end (super-resolution)",
         "Enhance" => "Restore damaged or compressed sound",
-        _ if m.splits() => "Drum kit pieces (run on a drums stem)",
+        _ if m.splits() && m.spec["arch"] == "mdx23c" => "Drum kit pieces (run on a drums stem)",
+        _ if m.output_names().iter().any(|n| n == "Soprano") => "Choir voices: soprano, alto, tenor, bass",
         _ if m.stems.len() > 2 => "Six stems: vocals, drums, bass, guitar, piano, other",
         "Instruments" => "Single instrument and the rest",
         // Trained for a full instrumental and scored on it: a group of
@@ -1360,12 +1365,12 @@ pub fn sdr_text(m: &Model) -> String {
         }
         return "Runs inside AudiForm 2".into();
     }
-    if !m.stems.is_empty() {
-        let parts: Vec<String> = m
-            .stems
-            .iter()
-            .map(|s| format!("{} {:.1}", s.name.to_lowercase(), s.sdr))
-            .collect();
+    let parts: Vec<String> = m
+        .stems
+        .iter()
+        .filter_map(|s| s.sdr.map(|v| format!("{} {v:.1}", s.name.to_lowercase())))
+        .collect();
+    if !parts.is_empty() {
         return format!("SDR {} dB", parts.join(", "));
     }
     match m.sdr {
@@ -1810,15 +1815,18 @@ mod tests {
         let c = test_catalog();
         let tab = |t: &str| by_mode(c.iter().filter(|m| m.category == t));
         let vocals = tab("Vocals");
-        assert_eq!(vocals.len(), 3);
+        assert_eq!(vocals.len(), 4);
         assert!(vocals[2].0.starts_with("Lead vocals"));
-        assert_eq!(vocals[2].1.len(), 2);
+        assert_eq!(vocals[2].1.len(), 3);
+        assert!(vocals[3].0.starts_with("Choir voices"));
         assert_eq!(vocals[0].0, "Vocals and instrumental");
         // Best score first.
-        assert_eq!(vocals[0].1[0].id, "mel-roformer-deux");
+        assert_eq!(vocals[0].1[0].id, "unwa-hyperace-v2-voc");
+        assert_eq!(vocals[0].1[1].id, "mel-roformer-deux");
         // Instrumental-first models in a group of their own.
         assert!(vocals[1].0.starts_with("Fuller instrumentals"));
-        assert_eq!(vocals[1].1.len(), 4);
+        assert_eq!(vocals[1].1.len(), 8);
+        assert_eq!(vocals[1].1[0].id, "unwa-large-v2-inst");
         assert!(vocals[1].1.iter().all(|m| m.target_name == "Instrumental"));
         let inst = tab("Instruments");
         let labels: Vec<_> = inst.iter().map(|g| g.0).collect();
@@ -1835,6 +1843,39 @@ mod tests {
             names,
             ["Bass", "Drums", "Guitar", "Other", "Piano", "Vocals"]
         );
+    }
+
+    #[test]
+    fn the_engine_run_splitters_are_listed_with_their_settings() {
+        let c = test_catalog();
+        let get = |id: &str| c.iter().find(|m| m.id == id).unwrap_or_else(|| panic!("{id} listed"));
+        for id in [
+            "gabox-voc-fv7",
+            "gabox-inst-flowers-v10",
+            "unwa-hyperace-v2-voc",
+            "unwa-hyperace-v2-inst",
+            "unwa-large-v2-inst",
+            "unwa-fno-inst",
+            "anvuew-karaoke",
+        ] {
+            let m = get(id);
+            assert!(m.native() && m.splits(), "{id}");
+            assert_eq!(m.output_names(), [m.target_name.clone(), m.rest_name.clone()], "{id}");
+            // One mask estimator; the engine gives the mix less it as the rest.
+            assert_eq!(m.spec["rest"], true, "{id}");
+            assert!(matches!(m.spec["arch"].as_str(), Some("bs-roformer" | "mel-roformer")), "{id}");
+            assert!(m.spec["chunk_size"].as_u64().is_some() && m.sha256.len() == 64, "{id}");
+            assert!(!mode_label(m).starts_with("Drum kit"), "{id}");
+        }
+        assert_eq!(get("gabox-inst-flowers-v10").spec["stft_normalized"], true);
+        assert_eq!(get("unwa-fno-inst").spec["zero_dc"], true);
+        assert_eq!(mode_label(get("anvuew-karaoke")), "Lead vocals and backing vocals (karaoke)");
+        assert_eq!(mode_label(get("unwa-large-v2-inst")), "Fuller instrumentals (scored on the instrumental)");
+        let choir = get("scnet-choir-satb");
+        assert!(choir.splits() && choir.spec["arch"] == "scnet-masked");
+        assert_eq!(choir.output_names(), ["Soprano", "Alto", "Tenor", "Bass"]);
+        assert!(mode_label(choir).starts_with("Choir voices"));
+        assert!(!choir.has_drums_stem());
     }
 
     #[test]

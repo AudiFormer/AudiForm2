@@ -6,13 +6,15 @@
 //! itself (it is downloaded the first time an Enhance model runs).
 //!
 //! It talks over its standard input and output, one line at a time:
-//! - it starts by printing `ready <version> protocol 1`;
+//! - it starts by printing `ready <version> protocol 3`;
 //! - each job is one line of JSON: `arch`, `weights` (path), `gpu`,
-//!   `cutoff_hz`, `steps` (both optional), `input` and `output` (paths of
+//!   `cutoff_hz`, `steps` (both optional), `spec` (the model list's
+//!   settings for the model, optional), `input` and `output` (paths of
 //!   raw little-endian 32-bit floats, one channel after another),
 //!   `channels` and `frames`;
-//! - a stem splitter (`arch` "mdx23c") takes one stereo pair (`channels`
-//!   2) and writes each stem's left and right, stem after stem;
+//! - a stem splitter (`arch` "mdx23c", "bs-roformer", "mel-roformer" or
+//!   "scnet-masked") takes one stereo pair (`channels` 2) and writes each
+//!   stem's left and right, stem after stem;
 //! - while it works it prints `progress <0..1>`, and at the end `done` or
 //!   `error <message>`.
 //!
@@ -24,7 +26,7 @@ use std::path::PathBuf;
 
 use serde::Deserialize;
 
-pub const PROTOCOL: u32 = 2;
+pub const PROTOCOL: u32 = 3;
 
 #[derive(Deserialize)]
 struct Job {
@@ -34,6 +36,8 @@ struct Job {
     gpu: bool,
     cutoff_hz: Option<f32>,
     steps: Option<usize>,
+    #[serde(default)]
+    spec: serde_json::Value,
     input: PathBuf,
     output: PathBuf,
     channels: usize,
@@ -60,7 +64,7 @@ fn split(job: &Job) -> Result<(), String> {
     if job.channels != 2 {
         return Err("A stem splitter takes one stereo pair.".into());
     }
-    let model = af2_enhance::load_separator(&job.arch, &job.weights, job.gpu)?;
+    let model = af2_enhance::load_separator(&job.arch, &job.weights, job.gpu, &job.spec)?;
     let all = read_f32s(&job.input, 2 * job.frames)?;
     let (l, r) = all.split_at(job.frames);
     let stems = model.run(l, r, &|f| {

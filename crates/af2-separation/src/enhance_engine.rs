@@ -20,7 +20,7 @@ use serde_json::json;
 use crate::{download, hide_window, parse_sha256, set, Dirs, Shared};
 
 /// What this AudiForm 2 speaks to the engine.
-pub const PROTOCOL: u32 = 2;
+pub const PROTOCOL: u32 = 3;
 
 /// The engine's file name on this system.
 pub const EXE: &str = if cfg!(windows) { "audiform2-enhance.exe" } else { "audiform2-enhance" };
@@ -150,6 +150,9 @@ pub struct Job<'a> {
     /// A stem splitter's stem count: it takes one stereo pair and gives
     /// each stem's left and right, stem after stem.
     pub stems: Option<usize>,
+    /// The model list's settings for the model (a RoFormer's bands, an
+    /// SCNet's layout), for the models that need them.
+    pub spec: Option<&'a serde_json::Value>,
 }
 
 /// Enhances each of `channels` (all the same length, at the model's rate)
@@ -182,6 +185,7 @@ pub fn run(
         "gpu": job.gpu,
         "cutoff_hz": job.cutoff_hz,
         "steps": job.steps,
+        "spec": job.spec,
         "input": inp,
         "output": outp,
         "channels": channels.len(),

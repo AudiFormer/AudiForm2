@@ -182,7 +182,7 @@ pub fn entry(draft: &Draft, id: &str, name: &str, category: &str, outputs: &[Str
     let (target_name, rest_name, stems) = if draft.target.is_some() {
         (out(0), out(1), Vec::new())
     } else {
-        let stems: Vec<crate::Stem> = (0..names.len()).map(|k| crate::Stem { name: out(k), sdr: 0.0 }).collect();
+        let stems: Vec<crate::Stem> = (0..names.len()).map(|k| crate::Stem { name: out(k), sdr: None }).collect();
         (stems[0].name.clone(), stems.get(1).map(|s| s.name.clone()).unwrap_or_default(), stems)
     };
     Model {

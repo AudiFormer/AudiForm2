@@ -243,10 +243,12 @@ dependencies = [
  "candle-core",
  "candle-nn",
  "gemm",
+ "half",
  "rayon",
  "rustfft",
  "serde",
  "serde_json",
+ "zip 9.9.0",
 ]
 
 [[package]]

@@ -655,3 +655,156 @@ fn apollo_chunk_sizes() {
         assert!(e2 == 0.0 || db < -90.0, "chunk {chunk} changes the output");
     }
 }
+
+/// The RoFormer variants against PyTorch (UVR6's model code) on one chunk
+/// of a real song. `AF2_ROFORMER_REF` holds `<case>.safetensors` (made by
+/// the reference script) and `<case>.spec.json`; `AF2_ROFORMER_WEIGHTS`
+/// the published checkpoints. `AF2_TEST_GPU` runs it on the card.
+fn roformer_case(case: &str, ckpt: &str) {
+    let (Some(dir), Some(wdir)) = (std::env::var_os("AF2_ROFORMER_REF"), std::env::var_os("AF2_ROFORMER_WEIGHTS")) else {
+        return;
+    };
+    let (dir, wdir) = (PathBuf::from(dir), PathBuf::from(wdir));
+    let gpu = std::env::var_os("AF2_TEST_GPU").is_some() && crate::gpu::available();
+    let spec: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join(format!("{case}.spec.json"))).unwrap()).unwrap();
+    let t = std::time::Instant::now();
+    let m = crate::roformer::load_on(&wdir.join(ckpt), &spec, gpu).unwrap();
+    eprintln!("{case}: loaded in {:?}, on the card: {}", t.elapsed(), m.on_gpu());
+    let f = candle_core::safetensors::load(dir.join(format!("{case}.safetensors")), &Device::Cpu).unwrap();
+    let x: Vec<Vec<f32>> = f["input"].to_vec2().unwrap();
+    let db = |a: &[f32], b: &[f32]| {
+        let e: f64 = a.iter().zip(b).map(|(p, q)| ((p - q) as f64).powi(2)).sum();
+        let s: f64 = b.iter().map(|q| (*q as f64).powi(2)).sum();
+        10.0 * (e / s.max(1e-30)).log10()
+    };
+    if let (Some(tr), Some(sg)) = (f.get("trunk"), f.get("segm")) {
+        let (_, t, b, dm) = tr.dims4().unwrap();
+        let mine = crate::roformer::segm_for_test(&m, tr.flatten_all().unwrap().to_vec1().unwrap(), t, b, dm);
+        if let Some(mine) = mine {
+            // The reference is (1, 4, T, bins); mine (T, bins·4).
+            let r = sg.squeeze(0).unwrap().permute((1, 2, 0)).unwrap().flatten_all().unwrap().to_vec1::<f32>().unwrap();
+            eprintln!("{case}: HyperACE branch alone {:.1} dB", db(&mine, &r));
+        }
+    }
+    let mask = crate::roformer::mask_for_test(&m, &x[0], &x[1]);
+    let r: Vec<f32> = f["mask"].flatten_all().unwrap().to_vec1().unwrap();
+    assert_eq!(mask.len(), r.len(), "mask size");
+    let md = db(&mask, &r);
+    eprintln!("{case}: mask {md:.1} dB");
+    let t = std::time::Instant::now();
+    let y = m.chunk(&x[0], &x[1]).unwrap();
+    eprintln!("{case}: one chunk ({} s of audio) in {:?}", x[0].len() / 44_100, t.elapsed());
+    let r: Vec<Vec<f32>> = f["output"].to_vec2().unwrap();
+    let mut worst = f64::MIN;
+    for side in 0..2 {
+        let n = r[side].len().min(y[0][side].len());
+        let e = db(&y[0][side][..n], &r[side][..n]);
+        eprintln!("{case}: side {side} output {e:.1} dB");
+        worst = worst.max(e);
+    }
+    assert!(worst < if gpu { -80.0 } else { -100.0 }, "{case}: {worst:.1} dB");
+}
+
+#[test]
+#[ignore]
+fn roformer_fv7_matches_the_original() {
+    roformer_case("fv7", "voc_fv7.ckpt");
+}
+
+#[test]
+#[ignore]
+fn roformer_flowers_matches_the_original() {
+    roformer_case("flowers", "inst_gaboxFlowersV10.ckpt");
+}
+
+#[test]
+#[ignore]
+fn roformer_karaoke_matches_the_original() {
+    roformer_case("karaoke", "karaoke_bs_roformer_anvuew.ckpt");
+}
+
+#[test]
+#[ignore]
+fn roformer_large_matches_the_original() {
+    roformer_case("large", "bs_large_v2_inst.ckpt");
+}
+
+#[test]
+#[ignore]
+fn roformer_fno_matches_the_original() {
+    roformer_case("fno", "bs_roformer_fno.ckpt");
+}
+
+#[test]
+#[ignore]
+fn roformer_hyperace_voc_matches_the_original() {
+    roformer_case("hyperace_voc", "bs_roformer_voc_hyperacev2.ckpt");
+}
+
+#[test]
+#[ignore]
+fn roformer_hyperace_inst_matches_the_original() {
+    roformer_case("hyperace_inst", "bs_roformer_inst_hyperacev2.ckpt");
+}
+
+/// The SATB SCNet against PyTorch (UVR6's code) on one 2 s chunk.
+#[test]
+#[ignore]
+fn scnet_choir_matches_the_original() {
+    let (Some(dir), Some(wdir)) = (std::env::var_os("AF2_ROFORMER_REF"), std::env::var_os("AF2_ROFORMER_WEIGHTS")) else {
+        return;
+    };
+    let (dir, wdir) = (PathBuf::from(dir), PathBuf::from(wdir));
+    let spec: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("scnet.spec.json")).unwrap()).unwrap();
+    let m = crate::scnet::ScNet::load(&wdir.join("scnet_masked_choirsep_exp.ckpt"), &spec).unwrap();
+    let f = candle_core::safetensors::load(dir.join("scnet.safetensors"), &Device::Cpu).unwrap();
+    let x: Vec<Vec<f32>> = f["input"].to_vec2().unwrap();
+    let t = std::time::Instant::now();
+    let clock = std::time::Instant::now();
+    let stages = candle_core::safetensors::load(dir.join("scnet_stages.safetensors"), &Device::Cpu).unwrap_or_default();
+    let y = m
+        .chunk_inner(&x[0], &x[1], &mut |name, t| {
+            if let Some(r) = f.get(name).or(stages.get(name)) {
+                let a: Vec<f32> = t.flatten_all().unwrap().to_vec1().unwrap();
+                let b: Vec<f32> = r.flatten_all().unwrap().to_vec1().unwrap();
+                if a.len() != b.len() {
+                    eprintln!("scnet: {name} size {:?} vs {:?}", t.dims(), r.dims());
+                    return;
+                }
+                let e: f64 = a.iter().zip(&b).map(|(p, q)| ((p - q) as f64).powi(2)).sum();
+                let p: f64 = b.iter().map(|q| (*q as f64).powi(2)).sum();
+                eprintln!("scnet: {name} {:.1} dB at {:?}", 10.0 * (e / p.max(1e-30)).log10(), clock.elapsed());
+            }
+        })
+        .unwrap();
+    eprintln!("scnet: one 2 s chunk in {:?}", t.elapsed());
+    let r: Vec<Vec<Vec<f32>>> = f["output"].to_vec3().unwrap();
+    let mut worst = f64::MIN;
+    for (s, name) in m.sources.iter().enumerate() {
+        for side in 0..2 {
+            let (a, b) = (&y[s][side], &r[s][side]);
+            let e: f64 = a.iter().zip(b).map(|(p, q)| ((p - q) as f64).powi(2)).sum();
+            let p: f64 = b.iter().map(|q| (*q as f64).powi(2)).sum();
+            let db = 10.0 * (e / p.max(1e-30)).log10();
+            eprintln!("scnet: {name} side {side}: {db:.1} dB");
+            worst = worst.max(db);
+        }
+    }
+    // float32 through six LSTM layers: PyTorch is no closer to itself.
+    assert!(worst < -95.0, "{worst:.1} dB");
+
+    // A minute through the chunked run, chunks side by side.
+    let mut long_l = Vec::new();
+    let mut long_r = Vec::new();
+    for _ in 0..30 {
+        long_l.extend_from_slice(&x[0]);
+        long_r.extend_from_slice(&x[1]);
+    }
+    let t = std::time::Instant::now();
+    let out = m.run(&long_l, &long_r, &|_| true).unwrap();
+    eprintln!("scnet: 60 s of audio in {:?}", t.elapsed());
+    assert_eq!(out.len(), 4);
+    assert_eq!(out[0][0].len(), long_l.len());
+}

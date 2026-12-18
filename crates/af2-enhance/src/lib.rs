@@ -15,6 +15,14 @@ pub mod gpu;
 mod kern;
 pub mod mdx23c;
 pub mod mel;
+pub mod pth;
+pub mod roformer;
+pub mod demix;
+pub mod fno;
+pub mod hyperace;
+pub mod scnet;
+pub mod tensor;
+mod cpu_transformer;
 pub mod stft;
 
 use std::collections::HashMap;
@@ -158,15 +166,70 @@ impl Separator for mdx23c::Mdx23c {
 /// Whether models of the kind `arch` split stems (see [`load_separator`])
 /// rather than enhance.
 pub fn is_separator(arch: &str) -> bool {
-    arch == "mdx23c"
+    matches!(arch, "mdx23c" | "bs-roformer" | "mel-roformer" | "scnet-masked")
 }
 
-/// Loads the stem splitter `arch` names ("mdx23c") from `path`, on the
-/// graphics card if `gpu` and one can be used, else the processor.
-pub fn load_separator(arch: &str, path: &Path, gpu: bool) -> Result<Box<dyn Separator>, String> {
+impl Separator for scnet::ScNet {
+    fn rate(&self) -> u32 {
+        self.rate
+    }
+    fn stems(&self) -> usize {
+        self.sources.len()
+    }
+    fn run(&self, l: &[f32], r: &[f32], progress: &dyn Fn(f32) -> bool) -> Result<Vec<[Vec<f32>; 2]>, String> {
+        scnet::ScNet::run(self, l, r, progress)
+    }
+}
+
+/// A RoFormer, and where it came from: one on the graphics card that runs
+/// out of the card's memory is loaded again on the processor and finishes
+/// there.
+struct RoformerJob {
+    model: roformer::Roformer,
+    path: std::path::PathBuf,
+    spec: serde_json::Value,
+}
+
+impl Separator for RoformerJob {
+    fn rate(&self) -> u32 {
+        self.model.rate
+    }
+    fn stems(&self) -> usize {
+        self.model.stems()
+    }
+    fn run(&self, l: &[f32], r: &[f32], progress: &dyn Fn(f32) -> bool) -> Result<Vec<[Vec<f32>; 2]>, String> {
+        if !self.model.on_gpu() {
+            return self.model.run(l, r, progress);
+        }
+        let quiet = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let tried = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.model.run(l, r, progress)));
+        std::panic::set_hook(quiet);
+        match tried {
+            Ok(r) => r,
+            Err(_) => {
+                eprintln!("The graphics card ran out of room: finishing on the processor.");
+                let cpu = roformer::Roformer::load(&self.path, &self.spec, false)?;
+                cpu.run(l, r, progress)
+            }
+        }
+    }
+}
+
+/// Loads the stem splitter `arch` names ("mdx23c", "bs-roformer",
+/// "mel-roformer", "scnet-masked") from `path`, as `spec` (the model
+/// list's settings) describes it, on the graphics card if `gpu` and one
+/// can be used, else the processor. SCNet always runs on the processor.
+pub fn load_separator(arch: &str, path: &Path, gpu: bool, spec: &serde_json::Value) -> Result<Box<dyn Separator>, String> {
     let e = |e: candle_core::Error| format!("Could not load the model: {e}");
     Ok(match arch {
         "mdx23c" => Box::new(mdx23c::Mdx23c::load(path, gpu).map_err(e)?),
+        "bs-roformer" | "mel-roformer" => {
+            let mut spec = spec.clone();
+            spec["arch"] = serde_json::json!(arch);
+            Box::new(RoformerJob { model: roformer::Roformer::load(path, &spec, gpu)?, path: path.to_path_buf(), spec })
+        }
+        "scnet-masked" => Box::new(scnet::ScNet::load(path, spec)?),
         other => return Err(format!("AudiForm 2 can't run models of the kind \"{other}\".")),
     })
 }
