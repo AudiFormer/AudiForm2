@@ -15,6 +15,9 @@
 
 use crate::fft::{fft, hann};
 
+mod heal;
+pub use heal::{Direction, Heal, HealMode};
+
 /// Which frames and bins an edit reaches, and how much (0..1).
 ///
 /// Frame `k` (an absolute index on the lattice) is centred on sample
@@ -81,6 +84,8 @@ pub enum Action {
     /// Fill each frequency band of the area from the level just before
     /// and just after it, keeping the original phase.
     Repair,
+    /// Spectral Repair with these settings (see [`heal`]).
+    Heal(Heal),
 }
 
 impl Action {
@@ -164,7 +169,12 @@ pub fn edit_channel(
     // Repair: the level every changed cell should have.
     let targets = match action {
         Action::Repair => Some(repair_targets(data, grid, kmin, kmax, &win, hop)),
-        Action::Gain(_) => None,
+        _ => None,
+    };
+    // Spectral Repair: what every cell becomes at full weight.
+    let healed = match action {
+        Action::Heal(h) => Some(heal::heal_cells(data, grid, kmin, kmax, &win, hop, h)),
+        _ => None,
     };
     let total = (kmax - kmin + 1) as f32;
     let mut dr = vec![0.0; n];
@@ -201,6 +211,10 @@ pub fn edit_channel(
                     } else {
                         (new, 0.0)
                     }
+                }
+                Action::Heal(_) => {
+                    let (zr, zi) = healed.as_ref().unwrap()[(k - kmin) as usize * bins + b];
+                    (xr + w * (zr - xr), xi + w * (zi - xi))
                 }
             };
             let (er, ei) = (yr - xr, yi - xi);

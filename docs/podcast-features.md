@@ -28,7 +28,7 @@ editor (public pages), **A1** = Audiform 1. Status: ✅ have · 🟡 partly ·
 | Clipping restoration | C, U, A1 | ✅ | **Clip Repair** (`af.clip_repair`) live; Diagnostics scan |
 | Hum removal, rumble cut, DC offset | C, U, A1 | ✅ | Hum Remover, High-Pass Filter, Remove DC Offset (were already there) |
 | De-essing | C, U, A1 | ✅ | De-Esser (was already there) |
-| Spectral spot repair (brush, box, lasso) | C, U | 🟡 | Spectral selection and Spectrum submenu exist; Auto Heal is still greyed out. Plan: fill a spectral selection from its surroundings |
+| Spectral spot repair (brush, box, lasso) | C, U | ✅ | Effects > **Spectral Repair…** (Attenuate, Replace, Pattern, Partials + Noise; Compare and Render). The Spot Healing Brush and **Auto Heal Selection** (Ctrl+U) heal at once with its last settings; Repeat Last Effect heals again |
 | Learned sound removal (remove a sound model) | C, U | ⬜ | Plan: learn a spectrum from a selection and subtract it, like the noise print but targeted |
 | Automatic phase / azimuth correction | C, A1 | ⬜ | Plan: cross-correlate the channels and line them up (A1's Phase Align did this for two clips) |
 

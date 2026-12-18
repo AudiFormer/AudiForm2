@@ -99,6 +99,7 @@ mod snapshot;
 mod space;
 mod space_export;
 mod spatialize_ui;
+mod spectral_repair;
 mod spectral_select;
 mod splash;
 mod state;

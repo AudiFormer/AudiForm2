@@ -750,7 +750,8 @@ impl App {
                 st.effect = Effect::MatchLoudness;
                 st.effect_dialog = true;
             }
-            Cmd::AutoHeal => st.toast(tr(AUTO_HEAL_NOTE)),
+            // With the Spectral Repair window's last settings, no dialog.
+            Cmd::AutoHeal => crate::spectral_repair::auto_heal(st),
             Cmd::PlayStop => st.toggle_play(),
             Cmd::Pause => st.toggle_pause(),
             Cmd::ReturnOnStop => {
@@ -913,14 +914,7 @@ impl App {
             Cmd::ExportStems => crate::export::open_stems(st),
             Cmd::BounceTrack => crate::export::bounce_track(st),
             Cmd::RepeatEffect => repeat_effect(st),
-            Cmd::RepeatEffectAdjust => match st.last_effect.clone() {
-                Some((e, vals)) => {
-                    st.effect_values.insert(e, vals);
-                    st.effect = e;
-                    st.effect_dialog = true;
-                }
-                None => st.toast(tr("No effect to repeat yet")),
-            },
+            Cmd::RepeatEffectAdjust => repeat_effect_adjust(st),
             Cmd::SaveSelectionAs => crate::export::open_save_selection(st),
             Cmd::SelStartLeft => st.adjust_selection(false, -1.0),
             Cmd::SelStartRight => st.adjust_selection(false, 1.0),
@@ -993,11 +987,32 @@ fn toggle_prerender(st: &mut State) {
     st.commit_session("Pre-render", before);
 }
 
-const AUTO_HEAL_NOTE: &str = mark("Auto Heal is coming: there is no healing effect yet");
+/// Effects > Repeat Last Effect with Changes (Ctrl+R): the last
+/// effect's window, holding the settings it was applied with.
+pub fn repeat_effect_adjust(st: &mut State) {
+    match st.last_effect.clone() {
+        // The last effect was a heal: Spectral Repair, with its settings.
+        _ if st.last_heal.is_some() => {
+            let p = st.last_heal;
+            crate::spectral_repair::open(st, p);
+        }
+        Some((e, vals)) => {
+            st.effect_values.insert(e, vals);
+            st.effect = e;
+            st.effect_dialog = true;
+        }
+        None => st.toast(tr("No effect to repeat yet")),
+    }
+}
 
 /// Effects > Repeat Last Effect (Shift+R): the last effect, with the
 /// settings it was applied with, on the selection (or the whole file).
+/// After a heal, it heals the selection again with the same settings.
 pub fn repeat_effect(st: &mut State) {
+    if let Some(p) = st.last_heal {
+        crate::spectral_repair::repeat(st, p);
+        return;
+    }
     match st.last_effect.clone() {
         Some((e, vals)) => {
             st.effect_values.insert(e, vals);
@@ -1941,7 +1956,10 @@ fn effects_menu(
     cmd: &mut Option<Cmd>,
     open_tab: &mut Option<Tab>,
 ) {
-    let last = st.last_effect.as_ref().map(|(e, _)| e.name());
+    let last = match st.last_heal {
+        Some(_) => Some(crate::spectral_repair::LABEL),
+        None => st.last_effect.as_ref().map(|(e, _)| e.name()),
+    };
     let (repeat, adjust) = match last {
         Some(n) => (
             tr!("Repeat {0}", tr(n)),
@@ -2030,11 +2048,12 @@ fn effects_menu(
         cmd,
     )
     .on_disabled_hover_text(no_doc);
-    ui.add_enabled(
-        false,
-        egui::Button::new(tr("Auto Heal Selection")).shortcut_text(km.text(Cmd::AutoHeal)),
-    )
-    .on_disabled_hover_text(tr(AUTO_HEAL_NOTE));
+    cmd_item(ui, km, Cmd::AutoHeal, "Auto Heal Selection", has_doc, cmd)
+        .on_hover_text(tr(
+            "Repairs the spectral selection, or the time selection at every frequency, with the Spectral Repair settings",
+        ))
+        .on_disabled_hover_text(no_doc);
+    crate::spectral_repair::menu_item(ui, st);
     ui.separator();
     let show = st.prefs.show_effects_on_pick;
     if let Some(item) = crate::fx_menu::effect_list(ui, false) {
@@ -2397,19 +2416,23 @@ fn spectral_tools(ui: &mut egui::Ui, st: &mut State) {
         ),
         (
             Tool::SpotRepair,
-            "Spot Repair: paint over a sound; it is repaired when you let go",
+            mark("Spot Repair: paint over a sound; it is repaired when you let go, with the Spectral Repair settings (double-click or Alt+click for them)"),
         ),
     ] {
         // The spectrum's tool, lit beside the waveform's own; a click on
         // the lit one turns it off (the spectrum then selects time).
         let on = wave && st.spec_tool() == Some(tool);
-        if ui
+        let resp = ui
             .add_enabled_ui(wave, |ui| tool_button(ui, tool, on, &th))
             .inner
-            .on_hover_text(tip)
-            .on_disabled_hover_text(tr("Spectral tools work in the Waveform editor"))
-            .clicked()
-        {
+            .on_hover_text(tr(tip))
+            .on_disabled_hover_text(tr("Spectral tools work in the Waveform editor"));
+        // The Spot Healing Brush: a double-click or Alt/Ctrl+click opens
+        // Spectral Repair, whose settings it heals with.
+        if wave && crate::spectral_repair::tool_button_extra(st, &resp, tool) {
+            continue;
+        }
+        if resp.clicked() {
             if on {
                 st.spectral_tool_off();
             } else {
@@ -4118,6 +4141,7 @@ impl App {
         crate::podcast_tools::show(ctx, &mut self.st);
         crate::voice_denoise::show(ctx, &mut self.st);
         crate::noise_print::show(ctx, &mut self.st);
+        crate::spectral_repair::show(ctx, &mut self.st);
         let docked_now = self.dock.find_tab(&Tab::Pitch).is_some();
         if self.st.pitch_editor.docked && !docked_now && !self.st.pitch_editor.want_undock {
             // The panel's tab was closed: the editor closes too (it doesn't

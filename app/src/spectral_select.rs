@@ -1060,7 +1060,8 @@ pub fn overlay(ui: &mut egui::Ui, st: &mut State, sa: Rect) -> Option<egui::Resp
                 d.spec_sel.clear();
             }
             if g.tool == Tool::SpotRepair && !d.spec_sel.is_empty() {
-                run(st, Action::Repair, "Spot Repair", true);
+                // Healed with whatever the Spectral Repair window last had.
+                crate::spectral_repair::spot(st);
             }
         }
     }
@@ -1483,6 +1484,7 @@ pub fn effects_submenu(ui: &mut egui::Ui, st: &mut State) {
         st.choose_tool(Tool::SpotRepair);
         ui.close_menu();
     }
+    crate::spectral_repair::menu_item(ui, st);
 }
 
 // ------------------------------------------------------------ colours
@@ -1758,6 +1760,27 @@ pub fn process_on(
     changed.then_some(out)
 }
 
+/// The edit as a series of passes, each (frame size, action) on the
+/// result of the one before. None when no pass changed anything.
+pub fn process_passes(
+    buf: &AudioBuffer,
+    regions: &[Region],
+    passes: &[(usize, Action)],
+    on: &[usize],
+    progress: &mut dyn FnMut(f32),
+) -> Option<AudioBuffer> {
+    let n = passes.len().max(1) as f32;
+    let mut cur: Option<AudioBuffer> = None;
+    for (i, &(fft, action)) in passes.iter().enumerate() {
+        let src = cur.as_ref().unwrap_or(buf);
+        let mut p = |f: f32| progress((i as f32 + f) / n);
+        if let Some(b) = process_on(src, regions, fft, action, on, &mut p) {
+            cur = Some(b);
+        }
+    }
+    cur
+}
+
 /// The frame size spectral edits (and effects kept to a spectral
 /// selection) use.
 pub fn edit_fft(st: &State) -> usize {
@@ -1834,10 +1857,6 @@ impl crate::state::Doc {
 /// Starts `action` on the current document's spectral selection. The
 /// result lands as one undoable edit named `label`.
 pub fn run(st: &mut State, action: Action, label: &str, clear_after: bool) {
-    if st.spectral_job.is_some() {
-        st.error(tr("A spectral edit is already running."));
-        return;
-    }
     let fft = edit_fft(st);
     let Some(d) = st.doc() else {
         st.error(tr("Open a file in the Waveform editor first."));
@@ -1850,6 +1869,27 @@ pub fn run(st: &mut State, action: Action, label: &str, clear_after: bool) {
         return;
     }
     let regions = d.spec_sel.regions.clone();
+    start(st, regions, vec![(fft, action)], label, clear_after);
+}
+
+/// Starts `passes` (see [`process_passes`]) on `regions` of the current
+/// document, in the background. The result lands as one undoable edit
+/// named `label`; `clear_after` then drops the spectral selection.
+pub fn start(
+    st: &mut State,
+    regions: Vec<Region>,
+    passes: Vec<(usize, Action)>,
+    label: &str,
+    clear_after: bool,
+) {
+    if st.spectral_job.is_some() {
+        st.error(tr("A spectral edit is already running."));
+        return;
+    }
+    let Some(d) = st.doc() else {
+        st.error(tr("Open a file in the Waveform editor first."));
+        return;
+    };
     let buf = d.buf.clone();
     let on = d.chans.on();
     let (doc, version) = (d.id, d.version);
@@ -1857,7 +1897,7 @@ pub fn run(st: &mut State, action: Action, label: &str, clear_after: bool) {
     let p2 = progress.clone();
     let (tx, rx) = channel();
     std::thread::spawn(move || {
-        let r = process_on(&buf, &regions, fft, action, &on, &mut |f| {
+        let r = process_passes(&buf, &regions, &passes, &on, &mut |f| {
             p2.store(f.to_bits(), Ordering::Relaxed)
         });
         let _ = tx.send(r);
@@ -1976,6 +2016,10 @@ pub fn time_span(st: &State) -> Option<(f64, f64)> {
 /// Keeps the audition render up to date (called with every program
 /// check). At most one render runs; a newer selection waits for it.
 pub fn audition(st: &mut State) -> Audition {
+    // Spectral Repair's Compare, while its window is open.
+    if let Some(a) = crate::spectral_repair::audition(st) {
+        return a;
+    }
     let fft = st.spec.fft.clamp(512, 8192);
     let Some(d) = st.doc().filter(|d| !d.spec_sel.is_empty()) else {
         st.spec_play = None;

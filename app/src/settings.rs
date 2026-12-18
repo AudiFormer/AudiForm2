@@ -122,6 +122,9 @@ pub struct Prefs {
     pub files_columns: Vec<(String, f32)>,
     /// Bring the Effects panel up when an effect is picked from the menu.
     pub show_effects_on_pick: bool,
+    /// Spectral Repair's settings, as last set in its window (the Spot
+    /// Healing Brush and Auto Heal Selection use them).
+    pub spectral_repair: crate::spectral_repair::RepairPrefs,
     /// Native stand-ins (docs/native-plugins.md): a native plug-in that
     /// declares it replaces a third-party one loads in its place.
     pub stand_ins: bool,
@@ -464,6 +467,7 @@ impl Default for Prefs {
             session_storage: Default::default(),
             files_columns: Vec::new(),
             show_effects_on_pick: true,
+            spectral_repair: Default::default(),
             stand_ins: true,
             stand_ins_off: Vec::new(),
             anim_fps: 30,

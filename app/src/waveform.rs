@@ -1524,6 +1524,19 @@ fn spectrum_menu(ui: &egui::Ui, st: &mut State, resp: &egui::Response, sa: Rect)
             ui.close_menu();
             return;
         };
+        // Spectral Repair: heal now with its settings, or set them.
+        if ui
+            .add_enabled(
+                crate::spectral_repair::target(st).is_some() && st.spectral_job.is_none(),
+                egui::Button::new(tr("Auto Heal Selection")),
+            )
+            .clicked()
+        {
+            crate::spectral_repair::auto_heal(st);
+            ui.close_menu();
+        }
+        crate::spectral_repair::menu_item(ui, st);
+        ui.separator();
         if st.doc().is_some_and(|d| !d.spec_sel.is_empty()) {
             if ui.button(tr("Play Selected Area")).clicked() {
                 crate::spectral_select::play_selected_area(st);

@@ -445,6 +445,12 @@ pub struct State {
     pub video: crate::video::VideoUi,
     /// The last effect applied and its settings, for Repeat Last Effect.
     pub last_effect: Option<(Effect, Vec<f32>)>,
+    /// Set when the last effect was a Spectral Repair heal (the brush,
+    /// Auto Heal or the window's Render), with its settings: Repeat Last
+    /// Effect heals again with them. Cleared by any other effect.
+    pub last_heal: Option<crate::spectral_repair::RepairPrefs>,
+    /// The Spectral Repair window.
+    pub repair_ui: crate::spectral_repair::RepairUi,
     pub effect: Effect,
     pub effect_values: HashMap<Effect, Vec<f32>>,
     pub separation: crate::separation::SeparationUi,
@@ -877,6 +883,8 @@ impl State {
             linked: Default::default(),
             video: Default::default(),
             last_effect: None,
+            last_heal: None,
+            repair_ui: Default::default(),
             effect: Effect::Amplify,
             effect_values: HashMap::new(),
             separation: crate::separation::SeparationUi::load(),
@@ -2658,6 +2666,7 @@ impl State {
         let vals = self.effect_values(e);
         if self.doc().is_some() {
             self.last_effect = Some((e, vals.clone()));
+            self.last_heal = None;
         }
         if self.doc().is_none() {
             self.error(tr("Open a file in the Waveform editor first."));
