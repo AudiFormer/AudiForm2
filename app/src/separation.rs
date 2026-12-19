@@ -962,10 +962,8 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                         // marker theme's paper yellow on its accent).
                         let col = if !on {
                             c(th.text_dim)
-                        } else if crate::marker::on(&th) {
-                            ui.visuals().selection.stroke.color
                         } else {
-                            c(th.text)
+                            ui.visuals().selection.stroke.color
                         };
                         let r = ui.add(egui::SelectableLabel::new(on, RichText::new(t).color(col)));
                         if r.clicked() && !on {

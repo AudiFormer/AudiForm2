@@ -1528,3 +1528,49 @@ fn fx_gallery() {
         }
     }
 }
+
+/// The AI Stems panel in every built-in theme: texts under 3:1 listed,
+/// pictures in `<target>/snapshots/stems/` (by hand: `-- --ignored`).
+#[test]
+#[ignore]
+fn stems_panel_contrast() {
+    let dir = out_dir().join("stems");
+    let _ = std::fs::create_dir_all(&dir);
+    let mut report = Vec::new();
+    for th in Theme::builtins() {
+        let mut st = State::new();
+        st.engine = None;
+        st.theme = th.clone();
+        let ctx = egui::Context::default();
+        th.apply(&ctx);
+        fixed_fonts(&ctx);
+        ctx.style_mut(|s| s.animation_time = 0.0);
+        let screen = vec2(460.0, 900.0);
+        let mut textures = Textures::default();
+        let mut out = None;
+        for _ in 0..3 {
+            let o = ui_frame(&ctx, screen, |ctx| {
+                crate::widgets::set_theme(ctx, &th);
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| crate::separation::show(ui, &mut st));
+                });
+            });
+            textures.set(&o.textures_delta);
+            out = Some(o);
+        }
+        let o = out.unwrap();
+        let painted = paint(&ctx, o.shapes, o.pixels_per_point, &textures, [460, 900], &th);
+        let file: String = th.name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+        save_png(&painted.image, &dir.join(format!("{file}.png")));
+        let mut low: Vec<String> = painted
+            .texts
+            .iter()
+            .filter(|t| t.contrast() < MIN_CONTRAST)
+            .map(|t| format!("{:.2} {:?}", t.contrast(), t.text))
+            .collect();
+        low.sort();
+        low.dedup();
+        report.push(format!("{} ({} low): {}", th.name, low.len(), low.join(" | ")));
+    }
+    eprintln!("{}", report.join("\n"));
+}

@@ -112,7 +112,10 @@ pub fn visuals(th: &Theme, v: &mut egui::Visuals) {
     w.active.bg_fill = shade(tint, 1.0);
     w.active.weak_bg_fill = shade(tint, 1.0);
     w.active.bg_stroke = bezel;
-    w.active.fg_stroke = Stroke::new(2.0_f32, shade(tint, 0.3));
+    // egui also draws bold ("strong") text in this colour, on every panel,
+    // so it is the theme's text (a dark legend here left bold labels
+    // nearly invisible on Analog's dark panels).
+    w.active.fg_stroke = Stroke::new(2.0_f32, crate::theme::c(th.text));
     w.open.bg_fill = shade(tint, 0.5);
     w.open.weak_bg_fill = shade(tint, 0.5);
     // A selected toggle is a lit button.
