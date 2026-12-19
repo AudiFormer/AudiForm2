@@ -211,7 +211,8 @@ fn layout_path(w: crate::workspace::Workspace) -> std::path::PathBuf {
 fn dock_pitch(dock: &mut DockState<Tab>) -> bool {
     match dock.find_tab(&Tab::Editor) {
         Some((s, n, _)) if s == egui_dock::SurfaceIndex::main() => {
-            dock.main_surface_mut().split_right(n, 0.62, vec![Tab::Pitch]);
+            dock.main_surface_mut()
+                .split_right(n, 0.62, vec![Tab::Pitch]);
             true
         }
         _ => false,
@@ -847,14 +848,22 @@ impl App {
             Cmd::ToggleSnapping => {
                 st.prefs.snap_ruler = !st.prefs.snap_ruler;
                 st.prefs.save();
-                st.toast(if st.prefs.snap_ruler { tr("Snapping on") } else { tr("Snapping off") });
+                st.toast(if st.prefs.snap_ruler {
+                    tr("Snapping on")
+                } else {
+                    tr("Snapping off")
+                });
             }
             Cmd::FollowPlayhead => {
                 let f = !st.prefs.follow_playhead;
                 st.prefs.follow_playhead = f;
                 st.follow.set_on(f);
                 st.prefs.save();
-                st.toast(if f { tr("Follow Playhead on") } else { tr("Follow Playhead off") });
+                st.toast(if f {
+                    tr("Follow Playhead on")
+                } else {
+                    tr("Follow Playhead off")
+                });
             }
             Cmd::AddAudioTrack | Cmd::AddBusTrack => {
                 st.mode = Mode::Multitrack;
@@ -866,7 +875,9 @@ impl App {
             }
             Cmd::DuplicateTrack => {
                 if let Some(t) = st.selected_track.filter(|_| st.mode == Mode::Multitrack) {
-                    crate::lane_menu::edit(st, "Duplicate track", |s| s.duplicate_track(t).is_some());
+                    crate::lane_menu::edit(st, "Duplicate track", |s| {
+                        s.duplicate_track(t).is_some()
+                    });
                 }
             }
             Cmd::MuteClip => {
@@ -1005,7 +1016,8 @@ pub fn repeat_effect_adjust(st: &mut State) {
             // One effect from an effect window: that window, its settings in.
             Some((chain, _, false)) if chain.len() == 1 => {
                 let slot = &chain[0];
-                st.fx_values.insert(slot.effect.clone(), slot.values.clone());
+                st.fx_values
+                    .insert(slot.effect.clone(), slot.values.clone());
                 st.fx_pick = Some(slot.effect.clone());
                 st.effect_dialog = true;
             }
@@ -1016,7 +1028,9 @@ pub fn repeat_effect_adjust(st: &mut State) {
                 if st.doc().is_some() {
                     st.mode = Mode::Waveform;
                 }
-                st.toast(tr("The rack holds the effects last applied: change them and press Apply."));
+                st.toast(tr(
+                    "The rack holds the effects last applied: change them and press Apply.",
+                ));
             }
             None => st.toast(tr("No effect to repeat yet")),
         },
@@ -1991,7 +2005,11 @@ fn effects_menu(
             .last_effect
             .as_ref()
             .map(|(e, _)| e.name().to_string())
-            .or_else(|| st.last_chain.as_ref().map(|(c, _, _)| crate::rack::chain_label(c))),
+            .or_else(|| {
+                st.last_chain
+                    .as_ref()
+                    .map(|(c, _, _)| crate::rack::chain_label(c))
+            }),
     };
     let (repeat, adjust) = match &last {
         Some(n) => (
@@ -3326,17 +3344,22 @@ fn status(ui: &mut egui::Ui, st: &State) {
                     .iter()
                     .map(|(c, n)| format!("{} ({n})", tr(c.meaning())))
                     .collect::<Vec<_>>()
-                    .join("
+                    .join(
+                        "
 
-");
+",
+                    );
                 ui.label(
                     RichText::new(crate::dropouts::label(&list))
                         .color(c(th.accent_alt))
                         .strong(),
                 )
-                .on_hover_text(format!("{}
+                .on_hover_text(format!(
+                    "{}
 
-{tip}", tr("Sound dropped just now:")));
+{tip}",
+                    tr("Sound dropped just now:")
+                ));
                 ui.ctx().request_repaint_after(left);
             }
         });
@@ -3369,6 +3392,7 @@ impl eframe::App for App {
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         crate::plugins::remember_window(frame);
+        crate::pace_gpu(frame);
         self.update_ui(ctx);
     }
 }
@@ -4562,7 +4586,11 @@ fn ui_scale(ctx: &egui::Context, prefs: &mut crate::settings::Prefs) {
         prefs.ui_scale = now;
         prefs.save();
     }
-    let want = if prefs.ui_scale.is_finite() { prefs.ui_scale.clamp(0.5, 3.0) } else { 1.0 };
+    let want = if prefs.ui_scale.is_finite() {
+        prefs.ui_scale.clamp(0.5, 3.0)
+    } else {
+        1.0
+    };
     if (now - want).abs() > 1e-4 {
         ctx.set_zoom_factor(want);
     }

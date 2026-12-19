@@ -9,7 +9,6 @@ mod af1_import;
 mod app_icon;
 mod ara_tracks;
 mod archive;
-mod voice_denoise;
 mod backlit;
 mod caustics;
 mod chapters;
@@ -35,18 +34,17 @@ mod fx;
 mod fx_menu;
 mod fx_windows;
 mod generate_ui;
-mod guide;
 mod graph;
+mod guide;
 mod hud;
-mod layers;
 mod hwcursor;
 mod inspector;
 mod instrument_picker;
 mod instruments;
 mod jingles;
 mod keymap;
-mod shortcuts_ui;
 mod lane_menu;
+mod layers;
 mod level_hud;
 mod linked;
 mod linux_desktop;
@@ -63,7 +61,6 @@ mod multitrack;
 mod native_plugins;
 mod new_dialogs;
 mod noise_print;
-mod pitch_editor;
 mod overlap;
 mod overview;
 mod panels;
@@ -73,6 +70,7 @@ mod piano_snap;
 mod piano_tune;
 mod pianoroll;
 mod pictures;
+mod pitch_editor;
 mod plugin_editor;
 mod plugin_face;
 mod plugin_manager;
@@ -93,12 +91,14 @@ mod separation;
 mod session_save;
 mod sessions;
 mod settings;
+mod shortcuts_ui;
 mod skin;
 #[cfg(test)]
 mod snapshot;
 mod space;
 mod space_export;
 mod spatialize_ui;
+mod speakers;
 mod spectral_repair;
 mod spectral_select;
 mod splash;
@@ -116,7 +116,7 @@ mod undo_audio;
 mod updater;
 mod video;
 mod visualizer;
-mod speakers;
+mod voice_denoise;
 mod wave_channels;
 mod waveform;
 mod wayland_dnd;
@@ -313,9 +313,66 @@ fn wgpu_config(backends: eframe::wgpu::Backends) -> eframe::egui_wgpu::WgpuConfi
         } else {
             wgpu::PresentMode::AutoVsync
         },
+        // A frame the window can't show (covered, timed out) is skipped by
+        // egui after its vertices were already queued for upload; it is
+        // logged once; the next frame sends them on (see `pace_gpu`).
+        on_surface_error: {
+            let base_err = base.on_surface_error.clone();
+            std::sync::Arc::new(move |err| {
+                let n = SKIPPED_FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if n == 0 {
+                    af2_engine::health::log(&format!("graphics: a frame was skipped ({err:?})"));
+                }
+                base_err(err)
+            })
+        },
         ..base
     }
 }
+
+/// Frames egui skipped because the window's surface wasn't ready.
+pub static SKIPPED_FRAMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Keeps the graphics card from falling far behind, and sends on uploads
+/// a skipped frame left waiting. Called once a frame, before the window
+/// is drawn.
+///
+/// Every frame egui writes its vertex and index buffers through the queue
+/// (staging memory wgpu frees once the card has drawn that frame). Without
+/// vsync (low-latency drawing) nothing made the app wait for the card, so
+/// if the card fell behind, frame after frame of staging memory could pile
+/// up until wgpu ran out ("Not enough memory left"). And when the window
+/// can't give egui a picture (covered, timed out), egui skips the frame
+/// after its writes were queued, without submitting them.
+///
+/// Each frame: an empty submit (sends on any waiting writes), a note
+/// when the card has finished everything so far, and a poll that frees
+/// what is done, none of which waits. Only with more than [`IN_FLIGHT_MAX`]
+/// frames unfinished does the app wait for the card to catch up.
+pub fn pace_gpu(frame: &eframe::Frame) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let Some(rs) = frame.wgpu_render_state() else {
+        return;
+    };
+    rs.queue.submit(std::iter::empty());
+    IN_FLIGHT.fetch_add(1, Relaxed);
+    rs.queue.on_submitted_work_done(|| {
+        IN_FLIGHT.fetch_sub(1, Relaxed);
+    });
+    rs.device.poll(eframe::wgpu::Maintain::Poll);
+    if IN_FLIGHT.load(Relaxed) > IN_FLIGHT_MAX {
+        if !WAITED.swap(true, Relaxed) {
+            af2_engine::health::log("graphics: the card fell behind; waiting for it");
+        }
+        rs.device.poll(eframe::wgpu::Maintain::Wait);
+    }
+}
+
+/// Frames the card may be behind before the app waits for it.
+const IN_FLIGHT_MAX: usize = 3;
+/// Frames handed to the card and not yet finished (see [`pace_gpu`]).
+static IN_FLIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static WAITED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// When `main` began, for start-up timings (AF2_GPU_INFO, AF2_FRAME_STATS).
 pub static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
