@@ -3809,7 +3809,11 @@ impl App {
             && self.paced_frames > 120
             // Slow next to the frame rate asked for (a low one is no sign
             // of a slow device).
-            && self.pace > 0.055_f32.max(1.25 * anim_gap(self.st.prefs.anim_fps).as_secs_f32())
+            && self.pace
+                > 0.055_f32.max(
+                    1.25 * anim_gap(self.st.prefs.anim_fps, self.st.prefs.low_latency)
+                        .as_secs_f32(),
+                )
         {
             self.st.visuals_lite = true;
             self.st.toast(tr(
@@ -4293,8 +4297,17 @@ impl App {
         {
             // The theme keeps moving at the frame rate chosen in Settings
             // when idle, only while the window has focus: in the background
-            // it rests.
-            ctx.request_repaint_after(anim_gap(self.st.prefs.anim_fps));
+            // it rests. egui takes its predicted frame time (1/60 s) off
+            // every delay, so a gap under that came out as "now" and the
+            // theme ran at the 240 a second cap (and 30 fps at about 60):
+            // it is added back.
+            let gap = anim_gap(self.st.prefs.anim_fps, self.st.prefs.low_latency);
+            if gap.is_zero() {
+                ctx.request_repaint();
+            } else {
+                let dt = ctx.input(|i| i.predicted_dt).clamp(0.0, 0.1);
+                ctx.request_repaint_after(gap + std::time::Duration::from_secs_f32(dt));
+            }
         } else {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
@@ -4303,12 +4316,60 @@ impl App {
 
 /// The time between frames of a theme's animation at `fps` (0: the
 /// screen's own pace).
-fn anim_gap(fps: u16) -> std::time::Duration {
-    if fps == 0 {
+/// The gap between theme animation frames. "Match the screen" (0) leaves
+/// the pace to vsync; with low-latency drawing there is no vsync, so it
+/// takes the screen's refresh rate instead (it ran at the 240 a second cap,
+/// redrawing three or four times as often as the screen shows).
+fn anim_gap(fps: u16, low_latency: bool) -> std::time::Duration {
+    if fps == 0 && !low_latency {
         std::time::Duration::ZERO
     } else {
-        std::time::Duration::from_secs_f64(1.0 / fps as f64)
+        let fps = if fps == 0 { screen_hz() } else { f64::from(fps) };
+        std::time::Duration::from_secs_f64(1.0 / fps)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn match_the_screen_without_vsync_runs_at_the_screen_rate() {
+    assert_eq!(anim_gap(0, false), std::time::Duration::ZERO);
+    let g = anim_gap(0, true).as_secs_f64();
+    assert!((1.0 / 500.0..=1.0 / 24.0).contains(&g), "{g}");
+    assert!((anim_gap(30, true).as_secs_f64() - 1.0 / 30.0).abs() < 1e-9);
+}
+
+/// The main screen's refresh rate (60 where it can't be read).
+fn screen_hz() -> f64 {
+    static HZ: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *HZ.get_or_init(|| {
+        #[cfg(windows)]
+        {
+            #[link(name = "user32")]
+            extern "system" {
+                fn GetDC(hwnd: isize) -> isize;
+                fn ReleaseDC(hwnd: isize, hdc: isize) -> i32;
+            }
+            #[link(name = "gdi32")]
+            extern "system" {
+                fn GetDeviceCaps(hdc: isize, index: i32) -> i32;
+            }
+            const VREFRESH: i32 = 116;
+            // SAFETY: the screen's device context, read and given back.
+            let hz = unsafe {
+                let dc = GetDC(0);
+                let hz = if dc != 0 { GetDeviceCaps(dc, VREFRESH) } else { 0 };
+                if dc != 0 {
+                    ReleaseDC(0, dc);
+                }
+                hz
+            };
+            // 0 and 1 mean "the hardware's default".
+            if (24..=500).contains(&hz) {
+                return f64::from(hz);
+            }
+        }
+        60.0
+    })
 }
 
 /// Shared helpers for panels.
