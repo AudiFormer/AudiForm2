@@ -66,7 +66,7 @@ pub const PANELS: &[(&str, Panel)] = &[
     ("af.opto_leveler", units::opto),
     ("af.tube_preamp", units::preamp),
     ("af.amp_model", units::amp),
-    ("af.limiter", units::limiter),
+    ("af.limiter", dynamics::af_limiter),
     ("af.vox_strip", dynamics::vox),
     ("af.reverb", space::verb),
     ("af.convolution_reverb", space::convolution),
@@ -1273,7 +1273,9 @@ mod panel_census {
                 if !crate::fx_menu::runs_live(&it) {
                     continue;
                 }
-                let Some(id) = crate::fx_menu::live_id(&it) else { continue };
+                let Some(id) = crate::fx_menu::live_id(&it) else {
+                    continue;
+                };
                 if af2_core::plugin::is_plugin(&id) || af2_core::plugin::is_native(&id) {
                     continue;
                 }

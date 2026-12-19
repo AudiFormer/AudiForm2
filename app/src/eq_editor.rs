@@ -265,28 +265,64 @@ pub fn show(ui: &mut egui::Ui, st: &mut State, target: u16, i: usize, th: &Theme
     let view_id = egui::Id::new("eq-editor-view");
     let mut view: View = ui.data(|d| d.get_temp(view_id)).unwrap_or_default();
 
-    // Graph above, the band table and options below.
-    let table_h = 5.0 * 26.0 + 34.0;
-    let graph_h = (ui.available_height() - table_h).clamp(170.0, 900.0);
-    ui.horizontal(|ui| {
-        master(ui, &mut v, graph_h, th);
-        let w = ui.available_width().max(320.0);
-        let (rect, resp) = ui.allocate_exact_size(vec2(w, graph_h), Sense::click_and_drag());
-        graph(ui, st, &mut v, rect, &resp, rate, view, (target, i), th);
-    });
-    ui.add_space(6.0);
-    table(ui, &mut v, view, (target, i), th);
-    ui.add_space(2.0);
-    ui.separator();
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(tr("Constant:")).small().color(c(th.text_dim)));
-        ui.radio_value(&mut view.octaves, false, "Q");
-        ui.radio_value(&mut view.octaves, true, tr("Width"));
-        ui.separator();
-        ui.label(RichText::new(tr("Range:")).small().color(c(th.text_dim)));
-        ui.radio_value(&mut view.wide, false, tr("30 dB"));
-        ui.radio_value(&mut view.wide, true, tr("96 dB"));
-    });
+    // On a faceplate like the other effects: a title strip with the view
+    // options, the output fader beside the graph, the bands under it.
+    let square = th.bevel.is_some();
+    egui::Frame::none()
+        .fill(lerp(th.panel_raised, th.background, 0.35))
+        .stroke(Stroke::new(1.0_f32, ca(th.border, 220)))
+        .rounding(if square { 0.0 } else { 6.0 })
+        .inner_margin(egui::Margin::same(10.0))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(tr("Parametric EQ").to_uppercase())
+                        .size(13.0)
+                        .strong()
+                        .extra_letter_spacing(3.0)
+                        .color(c(th.accent)),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    // Laid right to left, so each switch's choices are listed
+                    // backwards and read back the same way.
+                    let mut wide = usize::from(!view.wide);
+                    crate::widgets::segmented(
+                        ui,
+                        &mut wide,
+                        &["\u{b1}48 dB", "\u{b1}15 dB"],
+                        &["Graph range: deep cuts", "Graph range: fine"],
+                    );
+                    view.wide = wide == 0;
+                    ui.add_space(8.0);
+                    let mut oct = usize::from(!view.octaves);
+                    crate::widgets::segmented(
+                        ui,
+                        &mut oct,
+                        &["Octaves", "Q"],
+                        &["Band widths in octaves", "Band widths as Q"],
+                    );
+                    view.octaves = oct == 0;
+                });
+            });
+            let x = ui.cursor().left();
+            let y = ui.cursor().top();
+            ui.painter().line_segment(
+                [pos2(x, y), pos2(ui.max_rect().right(), y)],
+                Stroke::new(1.0_f32, ca(th.accent, 70)),
+            );
+            ui.add_space(6.0);
+            let table_h = 4.0 * 27.0 + 16.0;
+            let graph_h = (ui.available_height() - table_h).clamp(170.0, 900.0);
+            ui.horizontal(|ui| {
+                master(ui, &mut v, graph_h, th);
+                let w = ui.available_width().max(320.0);
+                let (rect, resp) =
+                    ui.allocate_exact_size(vec2(w, graph_h), Sense::click_and_drag());
+                graph(ui, st, &mut v, rect, &resp, rate, view, (target, i), th);
+            });
+            ui.add_space(8.0);
+            table(ui, &mut v, view, (target, i), th);
+        });
     ui.data_mut(|d| d.insert_temp(view_id, view));
 
     // Into the slot and the running mix, one undo step per gesture.
@@ -547,7 +583,17 @@ fn graph(
         })
         .collect();
 
-    // What the pointer is on: a width handle or a node, nearest first.
+    // The band last clicked or dragged: its width handles stay out.
+    let sel_id = egui::Id::new(("eq-editor-sel", key));
+    let mut sel: Option<usize> = ui.data(|d| d.get_temp(sel_id)).flatten();
+    let grab_id = egui::Id::new(("eq-editor-grab", key));
+    let held: Option<Grab> = ui.data(|d| d.get_temp(grab_id)).flatten();
+    let held_band = held.map(|g| match g {
+        Grab::Node(b) | Grab::Width(b, _) => b,
+    });
+    // What the pointer is on: a width handle (of the band being worked
+    // on) or a node, nearest first.
+    let was_sel = sel;
     let hit = |at: Pos2| -> Option<Grab> {
         let mut best: Option<(f32, Grab)> = None;
         for (b, p) in placed.iter().enumerate() {
@@ -555,7 +601,8 @@ fn graph(
             if d <= 11.0 && best.is_none_or(|(bd, _)| d < bd) {
                 best = Some((d, Grab::Node(b)));
             }
-            if let (Some(e), true) = (p.edges, p.on) {
+            let worked = was_sel == Some(b) || held_band == Some(b);
+            if let (Some(e), true, true) = (p.edges, p.on, worked) {
                 for f in e {
                     let d = pos2(px(f), p.pos.y).distance(at) + 2.0;
                     if d <= 8.0 && best.is_none_or(|(bd, _)| d < bd) {
@@ -566,10 +613,18 @@ fn graph(
         }
         best.map(|(_, g)| g)
     };
-    let grab_id = egui::Id::new(("eq-editor-grab", key));
-    let mut grab: Option<Grab> = ui.data(|d| d.get_temp(grab_id)).flatten();
+    let mut grab = held;
     if resp.drag_started() {
         grab = resp.interact_pointer_pos().and_then(hit);
+    }
+    if let Some(Grab::Node(b) | Grab::Width(b, _)) = grab {
+        sel = Some(b);
+    }
+    if resp.clicked() {
+        sel = match resp.interact_pointer_pos().and_then(hit) {
+            Some(Grab::Node(b) | Grab::Width(b, _)) => Some(b),
+            None => None,
+        };
     }
     let alt = ui.input(|i| i.modifiers.alt);
     if resp.dragged() {
@@ -654,9 +709,11 @@ fn graph(
         }
     }
     ui.data_mut(|d| d.insert_temp(grab_id, grab));
-    let focus = grab.or(hover).map(|g| match g {
+    ui.data_mut(|d| d.insert_temp(sel_id, sel));
+    let pointed = grab.or(hover).map(|g| match g {
         Grab::Node(b) | Grab::Width(b, _) => b,
     });
+    let focus = pointed.or(sel);
     if focus.is_some() {
         ui.ctx().set_cursor_icon(match grab.or(hover) {
             Some(Grab::Width(..)) => egui::CursorIcon::ResizeHorizontal,
@@ -676,6 +733,19 @@ fn graph(
                 .iter()
                 .map(|&f| pos2(px(f), py(eq::band_response_db(&params, rate, b, f))))
                 .collect();
+            let y0 = py(0.0);
+            let mut m = Mesh::default();
+            let tint = col.gamma_multiply(0.22);
+            for (k, p) in pts.iter().enumerate() {
+                m.colored_vertex(*p, tint);
+                m.colored_vertex(pos2(p.x, y0), Color32::TRANSPARENT);
+                if k > 0 {
+                    let b = (2 * k) as u32;
+                    m.add_triangle(b - 2, b - 1, b);
+                    m.add_triangle(b - 1, b + 1, b);
+                }
+            }
+            clip.add(Shape::mesh(m));
             clip.add(Shape::line(
                 pts,
                 Stroke::new(1.2_f32, col.gamma_multiply(0.8)),
@@ -707,7 +777,7 @@ fn graph(
     }
     clip.add(Shape::line(curve, Stroke::new(2.0_f32, c(th.accent))));
 
-    // Nodes and width handles, over the curve.
+    // Nodes over the curve; the band being worked on shows its width.
     for (b, p) in placed.iter().enumerate() {
         let band = &BANDS[b];
         let col = band_color(th, b);
@@ -717,35 +787,50 @@ fn graph(
         } else {
             py(0.0)
         };
-        if let (Some(e), true) = (p.edges, p.on) {
+        if let (Some(e), true, true) = (p.edges, p.on, lit) {
             let (x0, x1) = (px(e[0]), px(e[1]));
             clip.extend(Shape::dashed_line(
                 &[pos2(x0, y), pos2(x1, y)],
-                Stroke::new(1.0_f32, col.gamma_multiply(0.6)),
-                2.0,
-                2.0,
+                Stroke::new(1.0_f32, col.gamma_multiply(0.7)),
+                3.0,
+                3.0,
             ));
             for x in [x0, x1] {
-                let r = Rect::from_center_size(pos2(x, y), vec2(5.0, 12.0));
-                clip.rect_filled(r, 1.0, if lit { col } else { col.gamma_multiply(0.55) });
+                let r = Rect::from_center_size(pos2(x, y), vec2(4.0, 14.0));
+                clip.rect_filled(r, 2.0, col);
             }
         }
-        let r = Rect::from_center_size(pos2(p.pos.x, y), vec2(10.0, 10.0));
-        if p.on {
-            clip.rect_filled(r, 2.0, col);
-            clip.rect_stroke(r, 2.0, Stroke::new(1.0_f32, c(th.wave_background)));
-        } else {
-            clip.rect_stroke(r, 2.0, Stroke::new(1.0_f32, col.gamma_multiply(0.6)));
-        }
+        let at = pos2(p.pos.x, y);
+        let rad = if lit { 8.5 } else { 7.0 };
         if lit {
-            clip.rect_stroke(r.expand(3.0), 3.0, Stroke::new(1.0_f32, col));
+            clip.circle_filled(at, rad + 5.0, col.gamma_multiply(0.18));
         }
+        if p.on {
+            clip.circle_filled(at, rad, col);
+            clip.circle_stroke(at, rad, Stroke::new(1.5_f32, c(th.wave_background)));
+        } else {
+            clip.circle_filled(at, rad, c(th.wave_background));
+            clip.circle_stroke(at, rad, Stroke::new(1.2_f32, col.gamma_multiply(0.6)));
+        }
+        // The band's name inside it, dark on the lit colour.
+        let ink = if p.on {
+            if {
+                let [r, g, b, _] = col.to_array();
+                0.299 * f32::from(r) + 0.587 * f32::from(g) + 0.114 * f32::from(b) > 140.0
+            } {
+                Color32::from_black_alpha(230)
+            } else {
+                Color32::WHITE
+            }
+        } else {
+            col.gamma_multiply(0.8)
+        };
         clip.text(
-            pos2(p.pos.x, y - 8.0),
-            Align2::CENTER_BOTTOM,
+            at,
+            Align2::CENTER_CENTER,
             band.label,
-            FontId::proportional(10.0),
-            if p.on { c(th.text) } else { c(th.text_dim) },
+            FontId::proportional(if band.label.len() > 1 { 8.0 } else { 9.5 }),
+            ink,
         );
     }
 
@@ -799,14 +884,56 @@ fn table(ui: &mut egui::Ui, v: &mut Values, view: View, key: (u16, usize), th: &
     let head = |ui: &mut egui::Ui, text: &str| {
         ui.add_sized(
             vec2(head_w, 20.0),
-            egui::Label::new(RichText::new(text).small().color(c(th.text_dim))),
+            egui::Label::new(RichText::new(tr(text)).small().color(c(th.text_dim))),
         );
     };
-    egui::Grid::new(("eq-table", key))
+    // Each band's column on a card of its own, painted under the grid.
+    let behind = ui.painter().add(Shape::Noop);
+    let grid = egui::Grid::new(("eq-table", key))
         .num_columns(BANDS.len() + 1)
         .spacing(vec2(2.0, 5.0))
         .min_col_width(0.0)
         .show(ui, |ui| {
+            head(ui, "");
+            for (k, b) in BANDS.iter().enumerate() {
+                let on = v.on(b.on);
+                let col = band_color(th, k);
+                let text = RichText::new(b.label).strong().color(if on {
+                    c(th.text)
+                } else {
+                    c(th.text_dim)
+                });
+                let r = ui
+                    .add_sized(
+                        vec2(col_w, 22.0),
+                        egui::Button::new(text)
+                            .stroke(Stroke::new(1.0_f32, if on { col } else { c(th.border) }))
+                            .fill(if on {
+                                col.gamma_multiply(0.28)
+                            } else {
+                                c(th.panel)
+                            }),
+                    )
+                    .on_hover_text(format!(
+                        "{}: {} ({})",
+                        b.name,
+                        if on { "on" } else { "off" },
+                        match b.kind {
+                            Kind::HighPass | Kind::LowPass => "filter",
+                            Kind::Bell => "bell",
+                            _ => "shelf",
+                        }
+                    ));
+                if r.clicked() {
+                    v.set(
+                        b.on,
+                        if on { 0.0 } else { 1.0 },
+                        &format!("{} {}", b.name, if on { "Off" } else { "On" }),
+                    );
+                    v.released = true;
+                }
+            }
+            ui.end_row();
             head(ui, "Frequency");
             for b in BANDS {
                 let on = v.on(b.on);
@@ -833,7 +960,7 @@ fn table(ui: &mut egui::Ui, v: &mut Values, view: View, key: (u16, usize), th: &
             }
             ui.end_row();
 
-            head(ui, "Gain");
+            head(ui, "Gain / Slope");
             for b in BANDS {
                 let on = v.on(b.on);
                 ui.scope(|ui| {
@@ -924,43 +1051,31 @@ fn table(ui: &mut egui::Ui, v: &mut Values, view: View, key: (u16, usize), th: &
                 });
             }
             ui.end_row();
-
-            head(ui, "Band");
-            for (k, b) in BANDS.iter().enumerate() {
-                let on = v.on(b.on);
-                let col = band_color(th, k);
-                let text =
-                    RichText::new(b.label)
-                        .strong()
-                        .color(if on { col } else { c(th.text_dim) });
-                let r = ui
-                    .add_sized(
-                        vec2(col_w.min(48.0), 22.0),
-                        egui::Button::new(text)
-                            .stroke(Stroke::new(1.0_f32, if on { col } else { c(th.border) }))
-                            .fill(c(th.panel)),
-                    )
-                    .on_hover_text(format!(
-                        "{}: {} ({})",
-                        b.name,
-                        if on { "on" } else { "off" },
-                        match b.kind {
-                            Kind::HighPass | Kind::LowPass => "filter",
-                            Kind::Bell => "bell",
-                            _ => "shelf",
-                        }
-                    ));
-                if r.clicked() {
-                    v.set(
-                        b.on,
-                        if on { 0.0 } else { 1.0 },
-                        &format!("{} {}", b.name, if on { "Off" } else { "On" }),
-                    );
-                    v.released = true;
-                }
-            }
-            ui.end_row();
         });
+    let gr = grid.response.rect;
+    let cards: Vec<Shape> = BANDS
+        .iter()
+        .enumerate()
+        .map(|(k, _)| {
+            let x = gr.left() + head_w + 2.0 + k as f32 * (col_w + 2.0);
+            let r = Rect::from_min_max(
+                pos2(x - 1.0, gr.top() - 3.0),
+                pos2(x + col_w + 1.0, gr.bottom() + 3.0),
+            );
+            let col = band_color(th, k);
+            let on = v.on(BANDS[k].on);
+            Shape::rect_filled(
+                r,
+                4.0,
+                if on {
+                    col.gamma_multiply(0.07)
+                } else {
+                    ca(th.background, 90)
+                },
+            )
+        })
+        .collect();
+    ui.painter().set(behind, Shape::Vec(cards));
 }
 
 /// A field's change is finished: let go, typed, or stepped.

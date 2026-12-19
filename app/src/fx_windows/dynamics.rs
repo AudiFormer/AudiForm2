@@ -165,6 +165,70 @@ pub fn limiter(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
     );
 }
 
+/// AudiForm's own Limiter (`af.limiter`): the same face as the other
+/// limiter, with its Peak / True peak switch and channel link under it.
+pub fn af_limiter(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
+    let (ceil, boost) = (fx.get("ceiling"), fx.get("input_boost"));
+    let target = input_db(env).map_or(0.0, |i| (i + boost - ceil).max(0.0));
+    let gr = parts::est_gr(
+        ui,
+        env.key.with("gr"),
+        target,
+        fx.get("lookahead").max(0.5),
+        fx.get("release"),
+    );
+    parts::faceplate(
+        ui,
+        &env.th,
+        "Limiter",
+        "a brick wall at the ceiling",
+        UNIT_W,
+        |ui| {
+            layout::hero(ui, UNIT_W, SIDE, |ui, i| match i {
+                0 => hero_and_small(
+                    ui,
+                    fx,
+                    (
+                        "input_boost",
+                        mark("Boost"),
+                        &[-24.0, -12.0, 0.0, 12.0, 24.0],
+                    ),
+                    "lookahead",
+                ),
+                1 => centre(
+                    ui,
+                    env,
+                    -gr,
+                    "GAIN REDUCTION",
+                    &|i| (i + boost).min(ceil),
+                    Some(ceil - boost),
+                ),
+                _ => hero_and_small(
+                    ui,
+                    fx,
+                    ("ceiling", "", &[-60.0, -24.0, -12.0, -6.0, 0.0]),
+                    "release",
+                ),
+            });
+            ui.add_space(GAP);
+            layout::centred(ui, UNIT_W, |ui| {
+                ui.horizontal(|ui| {
+                    fx.choice(
+                        ui,
+                        "detect",
+                        &[
+                            "Holds every sample under the maximum level",
+                            "Also holds the level a player draws between samples, so the file never goes over once it is played or converted",
+                        ],
+                    );
+                    ui.add_space(GAP);
+                    fx.toggle(ui, "linked", "");
+                });
+            });
+        },
+    );
+}
+
 pub fn gate(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
     let (thr, floor) = (fx.get("Threshold"), fx.get("Floor"));
     let target = input_db(env).map_or(0.0, |i| if i < thr { -floor } else { 0.0 });

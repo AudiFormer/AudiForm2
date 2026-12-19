@@ -67,31 +67,103 @@ fn width_text(v: f64) -> String {
 }
 
 pub fn panel(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
-    ui.add_space(4.0);
-    slider(
-        ui,
-        fx,
-        env,
-        "pan",
-        crate::i18n::mark("Center Pan"),
-        ("L", "R"),
-        &PAN,
-        pan_text,
-        "Moves what both sides share left or right. The notch is the center.",
+    let w = super::dynamics::UNIT_W;
+    super::parts::faceplate(ui, &env.th, "Stereo Width", "", w, |ui| {
+        field(ui, env, fx.get("pan"), fx.get("width"), w);
+        ui.add_space(super::layout::GAP);
+        slider(
+            ui,
+            fx,
+            env,
+            "pan",
+            crate::i18n::mark("Center Pan"),
+            ("L", "R"),
+            &PAN,
+            pan_text,
+            "Moves what both sides share left or right. The notch is the center.",
+        );
+        ui.add_space(10.0);
+        slider(
+            ui,
+            fx,
+            env,
+            "width",
+            crate::i18n::mark("Width"),
+            (crate::i18n::mark("Mono"), "300%"),
+            &WIDTH,
+            width_text,
+            "Narrower to the left (down to mono), wider to the right. The notch is 100%: unchanged.",
+        );
+        ui.add_space(4.0);
+    });
+}
+
+/// The stereo field seen from above: a half circle from L to R with the
+/// sound as a wedge, as wide as Width spreads it (to the edges at 100%,
+/// past them beyond) and turned by Center Pan.
+fn field(ui: &mut egui::Ui, env: &Env, pan: f64, width: f64, w: f32) {
+    let th = &env.th;
+    let (rect, _) = ui.allocate_exact_size(vec2(w, 120.0), Sense::hover());
+    let p = ui.painter_at(rect);
+    p.rect_filled(rect, 4.0, ca(th.background, 230));
+    let o = pos2(rect.center().x, rect.bottom() - 10.0);
+    let r = (rect.height() - 30.0).min(w / 2.0 - 30.0);
+    let at = |a: f32, rr: f32| pos2(o.x - rr * a.cos(), o.y - rr * a.sin());
+    let pi = std::f32::consts::PI;
+    let font = FontId::proportional(10.0);
+    p.text(
+        at(0.0, r + 8.0),
+        Align2::CENTER_CENTER,
+        "L",
+        font.clone(),
+        c(th.text_dim),
     );
-    ui.add_space(10.0);
-    slider(
-        ui,
-        fx,
-        env,
-        "width",
-        crate::i18n::mark("Width"),
-        (crate::i18n::mark("Mono"), "300%"),
-        &WIDTH,
-        width_text,
-        "Narrower to the left (down to mono), wider to the right. The notch is 100%: unchanged.",
+    p.text(
+        at(pi, r + 8.0),
+        Align2::CENTER_CENTER,
+        "R",
+        font.clone(),
+        c(th.text_dim),
     );
-    ui.add_space(4.0);
+    p.text(
+        at(pi / 2.0, r + 9.0),
+        Align2::CENTER_CENTER,
+        "C",
+        font,
+        c(th.text_dim),
+    );
+    // The wedge: half its spread either side of where the centre is
+    // panned (100% spans the whole half circle).
+    let spread = (width / 100.0) as f32 * pi / 2.0;
+    let mid = pi / 2.0 + (pan / 100.0) as f32 * pi / 2.0;
+    let (a0, a1) = ((mid - spread).max(0.0), (mid + spread).min(pi));
+    let mut pts = vec![o];
+    let n = 40;
+    for i in 0..=n {
+        pts.push(at(a0 + (a1 - a0) * i as f32 / n as f32, r));
+    }
+    if a1 - a0 < 0.03 {
+        p.line_segment([o, at(mid, r)], Stroke::new(3.0_f32, c(th.accent)));
+    } else {
+        p.add(egui::Shape::convex_polygon(
+            pts.clone(),
+            c(th.accent).gamma_multiply(0.22),
+            Stroke::new(1.5_f32, c(th.accent)),
+        ));
+    }
+    // The rings and the spokes at L, C and R.
+    for k in 1..=3 {
+        let rr = r * k as f32 / 3.0;
+        let pts: Vec<_> = (0..=48).map(|i| at(pi * i as f32 / 48.0, rr)).collect();
+        p.add(egui::Shape::line(
+            pts,
+            Stroke::new(1.0_f32, ca(th.accent, 50)),
+        ));
+    }
+    for a in [0.0, pi / 2.0, pi] {
+        p.line_segment([o, at(a, r)], Stroke::new(1.0_f32, ca(th.accent, 50)));
+    }
+    p.circle_filled(at(mid, r), 4.0, c(th.accent));
 }
 
 #[allow(clippy::too_many_arguments)]

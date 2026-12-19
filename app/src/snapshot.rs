@@ -1474,3 +1474,57 @@ fn the_drive_example_draws_its_own_panel() {
     problems.extend(check_golden("native-drive-panel", &painted.image));
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
+
+/// Every built-in effect's window as a picture, for looking at by hand:
+/// `cargo test -p audiform2 fx_gallery -- --ignored`, pictures in
+/// `<target>/snapshots/fx-gallery/`.
+#[test]
+#[ignore]
+fn fx_gallery() {
+    let dir = out_dir().join("fx-gallery");
+    let _ = std::fs::create_dir_all(&dir);
+    let th = Theme::analog();
+    let screen = vec2(1280.0, 800.0);
+    for (_, list) in crate::fx::catalog() {
+        for (id, name) in list {
+            if af2_core::plugin::is_plugin(&id) {
+                continue;
+            }
+            let mut st = State::new();
+            st.engine = None;
+            st.session = af2_core::Session::new("t", 48_000, 0);
+            st.mode = Mode::Multitrack;
+            st.add_track_kind(af2_core::TrackKind::Audio);
+            st.session.tracks[0].chain.push(crate::rack::new_slot(&id));
+            st.fx_windows.push((0, 0));
+            let ctx = egui::Context::default();
+            th.apply(&ctx);
+            fixed_fonts(&ctx);
+            let mut textures = Textures::default();
+            let mut out = None;
+            ctx.style_mut(|s| s.animation_time = 0.0);
+            for _ in 0..6 {
+                let o = ui_frame(&ctx, screen, |ctx| {
+                    crate::widgets::set_theme(ctx, &th);
+                    crate::rack::windows(ctx, &mut st);
+                });
+                textures.set(&o.textures_delta);
+                out = Some(o);
+            }
+            let o = out.unwrap();
+            let painted = paint(
+                &ctx,
+                o.shapes,
+                o.pixels_per_point,
+                &textures,
+                [1280, 800],
+                &th,
+            );
+            let file: String = name
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                .collect();
+            save_png(&painted.image, &dir.join(format!("{file}.png")));
+        }
+    }
+}
