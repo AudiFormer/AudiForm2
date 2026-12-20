@@ -35,6 +35,33 @@ fn gradient(p: &Painter, r: Rect, top: Color32, bottom: Color32) {
     p.add(Shape::mesh(m));
 }
 
+/// A soft oval glow filling `r`: `centre` in the middle, fading to fully
+/// clear at the edge.
+fn glow(p: &Painter, r: Rect, centre: Color32) {
+    const N: u32 = 32;
+    let mut m = Mesh::default();
+    let c = r.center();
+    let (rx, ry) = (r.width() * 0.5, r.height() * 0.5);
+    m.colored_vertex(c, centre);
+    // A mid ring keeps the falloff smooth rather than a straight ramp.
+    let mid = centre.linear_multiply(0.45);
+    for ring in [(0.55_f32, mid), (1.0, Color32::TRANSPARENT)] {
+        for i in 0..N {
+            let a = i as f32 / N as f32 * std::f32::consts::TAU;
+            m.colored_vertex(pos2(c.x + rx * ring.0 * a.cos(), c.y + ry * ring.0 * a.sin()), ring.1);
+        }
+    }
+    for i in 0..N {
+        let j = (i + 1) % N;
+        // Centre to the mid ring.
+        m.add_triangle(0, 1 + i, 1 + j);
+        // Mid ring to the edge.
+        m.add_triangle(1 + i, 1 + N + i, 1 + N + j);
+        m.add_triangle(1 + i, 1 + N + j, 1 + j);
+    }
+    p.add(Shape::mesh(m));
+}
+
 /// One button cap in `rect`. `lit` is the colour it glows (None: off);
 /// `hover` 0 to 1 warms an unlit cap; `down` sinks it. Returns where its
 /// legend (icon or text) goes and the legend's colour.
@@ -60,11 +87,12 @@ pub fn cap(
         Some(col) => {
             // Lit from behind: bright in the middle, deeper at the rim.
             gradient(p, capr, shade(col, 1.08), shade(col, 0.78));
-            let core = capr.shrink2(vec2(capr.width() * 0.18, capr.height() * 0.22));
-            p.rect_filled(
-                core,
-                3.0,
-                Color32::from_rgba_unmultiplied(255, 246, 220, 70),
+            // The lamp's hot spot: a soft oval fading to nothing, so no
+            // edge shows around the legend.
+            glow(
+                p,
+                capr.shrink(1.0),
+                Color32::from_rgba_unmultiplied(255, 246, 220, 80),
             );
         }
         None => {

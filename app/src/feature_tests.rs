@@ -398,6 +398,26 @@ mod wave {
     }
 
     #[test]
+    fn copying_audio_leaves_text_on_the_system_clipboard() {
+        // Windows only reports Ctrl+V while the system clipboard holds
+        // text, so each copy puts a note there for Paste to come through.
+        let (mut st, _) = wave_state(ramp(8_000, 1, 8_000));
+        st.doc_mut().unwrap().sel = Some((0.1, 0.2));
+        let mut app = crate::ui::App::headless(st);
+        let ctx = egui::Context::default();
+        ctx.begin_pass(Default::default());
+        app.run_cmd(&ctx, crate::keymap::Cmd::Copy);
+        let out = ctx.end_pass();
+        assert!(out.platform_output.copied_text.contains("audio copied"));
+        assert_eq!(app.st.copies, 1);
+        // Nothing selected: nothing copied, the clipboard left alone.
+        app.st.doc_mut().unwrap().sel = None;
+        ctx.begin_pass(Default::default());
+        app.run_cmd(&ctx, crate::keymap::Cmd::Copy);
+        assert!(ctx.end_pass().platform_output.copied_text.is_empty());
+    }
+
+    #[test]
     fn a_clip_copied_at_another_rate_or_width_pastes_at_the_files() {
         let (mut st, _) = wave_state(ramp(8_000, 2, 8_000));
         st.clipboards[0] = Some(ramp(16_000, 1, 1_600));

@@ -1012,11 +1012,18 @@ impl Chain {
     }
 
     pub fn set_bypass(&mut self, slot: usize, bypass: bool) {
-        if let Some((_, b)) = self.slots.get_mut(slot) {
+        if let Some((p, b)) = self.slots.get_mut(slot) {
             if bypass && !*b {
                 if let Some(pad) = self.pads.get_mut(slot) {
                     pad.clear();
                 }
+            }
+            if !bypass && *b {
+                // Back on: start it afresh, as a long pause would. An
+                // outside plug-in switched off and on again quickly would
+                // otherwise pick up blocks still in flight from before
+                // and report itself late.
+                p.reset();
             }
             *b = bypass;
         }

@@ -435,6 +435,9 @@ pub struct State {
     /// and the one Copy and Paste use now.
     pub clipboards: [Option<AudioBuffer>; 5],
     pub clip_slot: usize,
+    /// Counts copies (audio or clips), so the window can mark each on the
+    /// system clipboard: Windows only reports Ctrl+V while that holds text.
+    pub copies: u64,
     /// The export dialog and any export running.
     pub export: crate::export::ExportUi,
     /// File > Export Session Audio (the archive is one of its choices).
@@ -882,6 +885,7 @@ impl State {
             meter_at: None,
             clipboards: Default::default(),
             clip_slot: 0,
+            copies: 0,
             export: Default::default(),
             archive: Default::default(),
             linked: Default::default(),
@@ -2704,7 +2708,9 @@ impl State {
 
     pub fn edit_copy(&mut self) {
         if self.mode == Mode::Multitrack {
-            crate::clip_ops::copy(self);
+            if crate::clip_ops::copy(self) {
+                self.copies += 1;
+            }
             return;
         }
         if let Some(d) = self.doc() {
@@ -2712,6 +2718,7 @@ impl State {
                 // Only the channels switched on.
                 let c = d.chans.pick(&d.buf.slice(d.target()));
                 self.clipboards[self.clip_slot] = Some(c);
+                self.copies += 1;
             }
         }
     }

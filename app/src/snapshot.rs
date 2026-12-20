@@ -1574,3 +1574,49 @@ fn stems_panel_contrast() {
     }
     eprintln!("{}", report.join("\n"));
 }
+
+/// The transport buttons in every built-in theme, with Play and Loop lit,
+/// to see how each theme's lit buttons sit behind their icons.
+#[test]
+#[ignore]
+fn transport_buttons() {
+    use crate::hud::Icon;
+    let dir = out_dir().join("transport");
+    let _ = std::fs::create_dir_all(&dir);
+    for th in Theme::builtins() {
+        let ctx = egui::Context::default();
+        th.apply(&ctx);
+        fixed_fonts(&ctx);
+        ctx.style_mut(|s| s.animation_time = 0.0);
+        let mut textures = Textures::default();
+        let mut out = None;
+        for _ in 0..2 {
+            let o = ui_frame(&ctx, vec2(330.0, 44.0), |ctx| {
+                crate::widgets::set_theme(ctx, &th);
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        for (icon, on) in [
+                            (Icon::Stop, false),
+                            (Icon::Play, true),
+                            (Icon::Pause, false),
+                            (Icon::ToStart, false),
+                            (Icon::Rewind, false),
+                            (Icon::FastForward, false),
+                            (Icon::ToEnd, false),
+                            (Icon::Record, false),
+                            (Icon::Loop, true),
+                        ] {
+                            crate::hud::transport_button(ui, icon, "", on, th.accent, &th);
+                        }
+                    });
+                });
+            });
+            textures.set(&o.textures_delta);
+            out = Some(o);
+        }
+        let o = out.unwrap();
+        let painted = paint(&ctx, o.shapes, o.pixels_per_point, &textures, [330, 44], &th);
+        let file: String = th.name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+        save_png(&painted.image, &dir.join(format!("{file}.png")));
+    }
+}

@@ -578,7 +578,7 @@ impl App {
     }
 
     /// Does what a command does, from a key or a menu.
-    fn run_cmd(&mut self, ctx: &egui::Context, cmd: Cmd) {
+    pub(crate) fn run_cmd(&mut self, ctx: &egui::Context, cmd: Cmd) {
         if cmd == Cmd::ResetLayout {
             self.dock = self.st.workspace.build();
             return;
@@ -705,8 +705,21 @@ impl App {
             Cmd::Delete if st.rack_focus && crate::rack::delete_picked(st) => {}
             // ...and Ctrl+A picks everything it lists.
             Cmd::SelectAll if st.files_focus => st.files_ui.select_all = true,
-            Cmd::Cut => st.edit_cut(),
-            Cmd::Copy => st.edit_copy(),
+            Cmd::Cut | Cmd::Copy => {
+                let before = st.copies;
+                if cmd == Cmd::Cut {
+                    st.edit_cut();
+                } else {
+                    st.edit_copy();
+                }
+                if st.copies != before {
+                    // Windows only hands Ctrl+V to the window while the
+                    // system clipboard holds text, so a copy leaves a note
+                    // there; otherwise a file or picture copied elsewhere
+                    // would make Paste do nothing in any file.
+                    ctx.copy_text(clip_note(st));
+                }
+            }
             Cmd::Paste => st.edit_paste(),
             Cmd::Crop => st.edit_crop(),
             Cmd::SelectAll => st.select_all(),
@@ -4656,4 +4669,19 @@ fn ui_scale(ctx: &egui::Context, prefs: &mut crate::settings::Prefs) {
         ctx.set_zoom_factor(want);
     }
     ctx.data_mut(|d| d.insert_temp(id, want));
+}
+
+/// The text a copy leaves on the system clipboard: what was copied.
+fn clip_note(st: &State) -> String {
+    if st.mode == crate::state::Mode::Multitrack {
+        let n = st.clip_board.as_ref().map_or(0, |b| b.items.len());
+        return format!("AudiForm 2: {n} clip(s) copied");
+    }
+    match &st.clipboards[st.clip_slot] {
+        Some(b) => format!(
+            "AudiForm 2: {:.3} s of audio copied",
+            b.frames() as f64 / b.rate.max(1) as f64
+        ),
+        None => "AudiForm 2".into(),
+    }
 }
