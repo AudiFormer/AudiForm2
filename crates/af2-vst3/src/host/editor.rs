@@ -71,6 +71,28 @@ pub fn vst_key_code(vk: u16) -> i16 {
 #[cfg(not(windows))]
 pub struct Window;
 
+/// Plug-in windows open on Windows for now; elsewhere the host has none,
+/// and what it would tell one goes nowhere.
+#[cfg(not(windows))]
+#[allow(dead_code)]
+impl Window {
+    pub fn set_readout(&self, _text: &str) {}
+    pub fn tick(&self) {}
+    pub fn set_presets(
+        &self,
+        _kind: crate::presets::Kind,
+        _folder: Option<std::path::PathBuf>,
+        _current: Option<&std::path::Path>,
+    ) {
+    }
+    pub fn set_preset(&self, _current: Option<&std::path::Path>) {}
+    pub fn alert(&self, _text: &str) {}
+    pub fn set_bypassed(&self, _b: bool) {}
+    pub fn set_title(&self, _title: &str) {}
+    pub fn show(&self) {}
+    pub fn hide(&self) {}
+}
+
 #[cfg(not(windows))]
 pub fn pump_messages() {}
 
