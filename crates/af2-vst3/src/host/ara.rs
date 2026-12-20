@@ -486,7 +486,12 @@ impl Factory {
             let info: ARAFactory = read_unaligned(ptr);
             let size = info.structSize;
             let (lo, hi) = (info.lowestSupportedApiGeneration, info.highestSupportedApiGeneration);
-            if size < kARAFactoryMinSize || lo > HOST_GENERATION || hi < kARAAPIGeneration_2_0_Draft {
+            // ARM has no 2.0 draft generation: 2.0 final is the oldest there.
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            const OLDEST_GENERATION: ARAAPIGeneration = kARAAPIGeneration_2_0_Draft;
+            #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+            const OLDEST_GENERATION: ARAAPIGeneration = kARAAPIGeneration_2_0_Final;
+            if size < kARAFactoryMinSize || lo > HOST_GENERATION || hi < OLDEST_GENERATION {
                 return Err(format!("Its ARA version ({lo} to {hi}) is not one AudiForm 2 speaks."));
             }
             let (Some(init), Some(_)) =
