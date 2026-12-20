@@ -174,14 +174,14 @@ dependencies = [
 
 [[package]]
 name = "af2-ara"
-version = "2.5.2"
+version = "2.6.0"
 dependencies = [
  "vst3",
 ]
 
 [[package]]
 name = "af2-clap-testplug"
-version = "2.5.2"
+version = "2.6.0"
 dependencies = [
  "clap-sys",
  "windows-sys 0.59.0",
@@ -189,7 +189,7 @@ dependencies = [
 
 [[package]]
 name = "af2-core"
-version = "2.5.2"
+version = "2.6.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -204,7 +204,7 @@ dependencies = [
 
 [[package]]
 name = "af2-dsp"
-version = "2.5.2"
+version = "2.6.0"
 dependencies = [
  "af2-core",
  "rustfft",
@@ -212,14 +212,14 @@ dependencies = [
 
 [[package]]
 name = "af2-dts"
-version = "2.5.2"
+version = "2.6.0"
 dependencies = [
  "hound",
 ]
 
 [[package]]
 name = "af2-engine"
-version = "2.5.2"
+version = "2.6.0"
 dependencies = [
  "af2-core",
  "af2-dsp",
@@ -235,7 +235,7 @@ dependencies = [
 
 [[package]]
 name = "af2-enhance"
-version = "2.5.2"
+version = "2.6.0"
 dependencies = [
  "af2-core",
  "af2-dsp",
@@ -253,7 +253,7 @@ dependencies = [
 
 [[package]]
 name = "af2-fx"
-version = "2.5.2"
+version = "2.6.0"
 dependencies = [
  "af2-core",
  "af2-dsp",
@@ -266,7 +266,7 @@ dependencies = [
 
 [[package]]
 name = "af2-interop"
-version = "2.5.2"
+version = "2.6.0"
 dependencies = [
  "af2-core",
  "af2-dsp",
@@ -280,7 +280,7 @@ dependencies = [
 
 [[package]]
 name = "af2-io"
-version = "2.5.2"
+version = "2.6.0"
 dependencies = [
  "af2-core",
  "af2-dsp",
@@ -301,7 +301,7 @@ dependencies = [
 
 [[package]]
 name = "af2-native"
-version = "2.5.2"
+version = "2.6.0"
 dependencies = [
  "af2-core",
  "af2-dsp",
@@ -313,7 +313,7 @@ dependencies = [
 
 [[package]]
 name = "af2-osdecode"
-version = "2.5.2"
+version = "2.6.0"
 dependencies = [
  "windows 0.58.0",
 ]
@@ -324,7 +324,7 @@ version = "0.1.0"
 
 [[package]]
 name = "af2-separation"
-version = "2.5.2"
+version = "2.6.0"
 dependencies = [
  "af2-core",
  "af2-dsp",
@@ -338,7 +338,7 @@ dependencies = [
 
 [[package]]
 name = "af2-space"
-version = "2.5.2"
+version = "2.6.0"
 dependencies = [
  "af2-core",
  "af2-dsp",
@@ -347,7 +347,7 @@ dependencies = [
 
 [[package]]
 name = "af2-vst3"
-version = "2.5.2"
+version = "2.6.0"
 dependencies = [
  "af2-ara",
  "af2-core",
@@ -363,7 +363,7 @@ dependencies = [
 
 [[package]]
 name = "af2-vst3-testplug"
-version = "2.5.2"
+version = "2.6.0"
 dependencies = [
  "vst3",
 ]
@@ -882,7 +882,7 @@ dependencies = [
 
 [[package]]
 name = "audiform2"
-version = "2.5.2"
+version = "2.6.0"
 dependencies = [
  "af2-core",
  "af2-drive",
