@@ -7,6 +7,8 @@
 //! before the take is fed at `AF2_FC_SPEED` times real time (0: flat out),
 //! then `AF2_FC_LOOK_SECS` (default 40) to look at what it learned.
 
+#![cfg(windows)]
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
