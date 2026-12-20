@@ -403,6 +403,30 @@ mod tests {
         b
     }
 
+    /// Every effect's settings fit in one live update: values past the
+    /// engine's limit would be dropped, so dragging (say) the Parametric
+    /// EQ's upper bands changed nothing until playback started again.
+    #[test]
+    fn every_effect_fits_one_live_update() {
+        register();
+        let mut most = (0, String::new());
+        for (_, list) in catalog() {
+            for (id, _) in list {
+                let n = defaults(&id).len();
+                if n > most.0 {
+                    most = (n, id);
+                }
+            }
+        }
+        assert!(
+            most.0 <= af2_engine::MAX_VALUES,
+            "{} takes {} values, more than {}",
+            most.1,
+            most.0,
+            af2_engine::MAX_VALUES
+        );
+    }
+
     /// Every effect a chain can hold, built-in and Audiform's, runs on a
     /// 7.1.4 bed (a live wide chain and a Waveform Apply) and stays finite.
     #[test]

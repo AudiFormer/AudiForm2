@@ -322,8 +322,9 @@ pub fn file_layout(n: usize, mask: Option<u32>) -> af2_space::SpaceLayout {
 
 /// The master chain in [`Cmd::Param`] and friends.
 pub const MASTER: u16 = u16::MAX;
-/// Most values one effect takes.
-pub const MAX_VALUES: usize = 24;
+/// Most values one effect takes in a live update (the Parametric EQ takes
+/// 35, Phase Curve 37; values past this would be dropped while playing).
+pub const MAX_VALUES: usize = 64;
 
 enum Cmd {
     Program(Box<Program>),
