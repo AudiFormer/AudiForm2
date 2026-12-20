@@ -2467,3 +2467,7 @@ Graph range: fine = 图表范围：精细
 Graph range: deep cuts = 图表范围：深度衰减
 Band widths as Q = 频带宽度以 Q 表示
 Band widths in octaves = 频带宽度以倍频程表示
+Save the plug-in's settings as a preset file = 将插件设置保存为预设文件
+Put the plug-in back to the settings it starts with = 将插件恢复为初始设置
+Default Settings = 默认设置
+The plug-in is not running. = 插件未在运行。

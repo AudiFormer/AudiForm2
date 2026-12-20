@@ -115,9 +115,10 @@ mod win {
     const CHIP_HOT: u32 = 0x0032_2e2c;
     const EDGE: u32 = 0x0048_4340;
 
-    /// The window's VST3 presets: whose, where new ones go, the one on.
+    /// The window's presets: whose (and in which files), where new ones
+    /// go, the one on.
     struct Presets {
-        cid: String,
+        kind: crate::presets::Kind,
         folder: Option<std::path::PathBuf>,
         current: Option<std::path::PathBuf>,
     }
@@ -187,7 +188,7 @@ mod win {
         /// shown in the strip until a moment after it stops moving.
         readout: std::cell::RefCell<String>,
         readout_at: Cell<Option<std::time::Instant>>,
-        /// Presets on the bar (VST3 only).
+        /// Presets on the bar.
         presets: std::cell::RefCell<Option<Presets>>,
         /// The part of the bar under the mouse.
         hover: Cell<Part>,
@@ -637,7 +638,7 @@ mod win {
         DeleteObject(brush);
     }
 
-    /// The preset's name as shown: the file's name without `.vstpreset`.
+    /// The preset's name as shown: the file's name without its extension.
     fn preset_name(p: &std::path::Path) -> String {
         p.file_stem()
             .map(|s| s.to_string_lossy().into_owned())
@@ -815,7 +816,7 @@ mod win {
 
     /// Every preset of the window's plug-in, and the index of the one on.
     fn preset_list(ps: &Presets) -> (Vec<std::path::PathBuf>, Option<usize>) {
-        let list = crate::presets::list(&ps.cid);
+        let list = ps.kind.list();
         let at = ps
             .current
             .as_ref()
@@ -852,6 +853,7 @@ mod win {
 
     const ID_SAVE_AS: usize = 2;
     const ID_FOLDER: usize = 3;
+    const ID_DEFAULT: usize = 4;
     const ID_FIRST: usize = 100;
 
     /// The preset menu, opening up from the name: the presets (in
@@ -861,6 +863,9 @@ mod win {
             return;
         };
         let menu = CreatePopupMenu();
+        let t = wide("Default Settings");
+        AppendMenuW(menu, MF_STRING, ID_DEFAULT, t.as_ptr());
+        AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
         let group = |p: &std::path::Path| {
             p.parent()
                 .and_then(|d| d.file_name())
@@ -927,6 +932,7 @@ mod win {
         match picked {
             0 => {}
             ID_SAVE_AS => save_preset(hwnd, st, true),
+            ID_DEFAULT => push(st, Edit::Default),
             ID_FOLDER => {
                 let folder = st.presets.borrow().as_ref().and_then(|p| p.folder.clone());
                 if let Some(f) = folder {
@@ -944,8 +950,8 @@ mod win {
     /// Save: over the preset on (when it is one of the user's), else under
     /// a name asked for. `as_new` always asks.
     unsafe fn save_preset(hwnd: HWND, st: &State, as_new: bool) {
-        let (folder, current) = match st.presets.borrow().as_ref() {
-            Some(p) => (p.folder.clone(), p.current.clone()),
+        let (folder, current, exts) = match st.presets.borrow().as_ref() {
+            Some(p) => (p.folder.clone(), p.current.clone(), p.kind.exts()),
             None => return,
         };
         let Some(folder) = folder else {
@@ -976,8 +982,14 @@ mod win {
         if name.is_empty() {
             return;
         }
-        let path = folder.join(format!("{name}.vstpreset"));
-        if path.exists() && Some(&path) != mine.as_ref() {
+        // (A VST 2 preset may end up the other extension; either one
+        // already there counts.)
+        let path = folder.join(format!("{name}.{}", exts[0]));
+        let taken = exts
+            .iter()
+            .map(|x| folder.join(format!("{name}.{x}")))
+            .find(|p| p.exists());
+        if taken.is_some() && taken.as_ref() != mine.as_ref() {
             let t = wide(&format!("A preset called \"{name}\" already exists. Replace it?"));
             let c = wide("Save Preset");
             if MessageBoxW(hwnd, t.as_ptr(), c.as_ptr(), MB_YESNO | MB_ICONQUESTION) != IDYES {
@@ -1479,18 +1491,18 @@ mod win {
             InvalidateRect(self.top, &rc, 0);
         }
 
-        /// Puts VST3 presets on the bar: plug-in `cid`'s, saved to
-        /// `folder`, `current` the one last picked.
+        /// Puts presets on the bar: `kind`'s, saved to `folder`, `current`
+        /// the one last picked.
         pub fn set_presets(
             &self,
-            cid: &str,
+            kind: crate::presets::Kind,
             folder: Option<std::path::PathBuf>,
             current: Option<&std::path::Path>,
         ) {
             unsafe {
                 let st = &*self.state;
                 *st.presets.borrow_mut() = Some(Presets {
-                    cid: cid.to_string(),
+                    kind,
                     folder,
                     current: current.map(|p| p.to_path_buf()),
                 });
@@ -1510,13 +1522,18 @@ mod win {
         }
 
         /// Clicks a part of the bar ("power", "prev", "next", "save") the
-        /// way the mouse does, for tests.
+        /// way the mouse does, for tests; "default" picks Default Settings
+        /// in the preset menu.
         #[doc(hidden)]
         pub fn click(&self, part: &str) {
             unsafe {
                 let st = &*self.state;
                 let bar = layout(self.top, st);
                 let r = match part {
+                    "default" => {
+                        push(st, Edit::Default);
+                        return;
+                    }
                     "power" => bar.power,
                     "prev" => bar.prev,
                     "next" => bar.next,

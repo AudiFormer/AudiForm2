@@ -934,6 +934,9 @@ pub struct ClapPlugin {
     pub edits: Edits,
     last_dirty: Cell<Option<Instant>>,
     activated: Cell<bool>,
+    /// Its maker and name, as it gives them (for its preset folder).
+    pub vendor: String,
+    pub name: String,
 }
 
 /// The audio half.
@@ -1102,6 +1105,8 @@ impl ClapPlugin {
             edits,
             last_dirty: Cell::new(None),
             activated: Cell::new(false),
+            vendor: desc.vendor.clone(),
+            name: desc.name.clone(),
         };
         stage("reading its settings");
         if let Some(blob) = state {

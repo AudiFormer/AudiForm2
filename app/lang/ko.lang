@@ -2467,3 +2467,7 @@ Graph range: fine = 그래프 범위: 세밀하게
 Graph range: deep cuts = 그래프 범위: 깊은 컷
 Band widths as Q = 대역폭을 Q로
 Band widths in octaves = 대역폭을 옥타브로
+Save the plug-in's settings as a preset file = 플러그인 설정을 프리셋 파일로 저장
+Put the plug-in back to the settings it starts with = 플러그인을 처음 설정으로 되돌리기
+Default Settings = 기본 설정
+The plug-in is not running. = 플러그인이 실행 중이 아닙니다.

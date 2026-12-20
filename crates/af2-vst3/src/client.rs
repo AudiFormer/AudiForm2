@@ -457,6 +457,14 @@ impl Plug {
         }
     }
 
+    /// The settings the plug-in starts with (base64), not applied.
+    pub fn default_state(&self) -> Result<String, String> {
+        match self.request(&Request::DefaultState)? {
+            Message::State { data } => Ok(data),
+            _ => Err("The plug-in host gave an odd answer.".into()),
+        }
+    }
+
     pub fn set_state(&self, data: &str) -> Result<(), String> {
         self.request(&Request::SetState {
             data: data.to_string(),

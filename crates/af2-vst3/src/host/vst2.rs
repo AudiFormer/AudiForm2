@@ -22,6 +22,10 @@ use crate::vst2::{self, am, eff, flags, AEffect, ERect, EventBlock, VstTimeInfo}
 /// program, a count `u32` LE, then that many `f32` LE).
 const CHUNK_MAGIC: &[u8; 4] = b"V2CK";
 const PARAMS_MAGIC: &[u8; 4] = b"V2PM";
+/// One program's chunk (from a `.fxp`), loaded into the program on.
+const PROGRAM_CHUNK_MAGIC: &[u8; 4] = b"V2PC";
+/// A Params program meaning "the one on" (a `.fxp` names none).
+pub const KEEP_PROGRAM: u32 = u32::MAX;
 
 /// How often a plug-in's "my display changed" turns into a fetch of its
 /// settings by the app.
@@ -452,9 +456,23 @@ impl Effect {
                     0.0,
                 );
             }
+            State::ProgramChunk { chunk } => {
+                if self.flags() & flags::PROGRAM_CHUNKS == 0 {
+                    return Err("It does not take its settings as a whole (no chunks).".into());
+                }
+                // Index 1: one program's chunk, not the bank's.
+                self.dispatch(
+                    eff::SET_CHUNK,
+                    1,
+                    chunk.len() as isize,
+                    chunk.as_ptr() as *mut c_void,
+                    0.0,
+                );
+            }
             State::Params { program, values } => {
-                if self.dispatch(eff::GET_PROGRAM, 0, 0, std::ptr::null_mut(), 0.0)
-                    != program as isize
+                if program != KEEP_PROGRAM
+                    && self.dispatch(eff::GET_PROGRAM, 0, 0, std::ptr::null_mut(), 0.0)
+                        != program as isize
                 {
                     self.dispatch(
                         eff::SET_PROGRAM,
@@ -491,6 +509,7 @@ impl Drop for Effect {
 pub enum State<'a> {
     Chunk { program: u32, chunk: &'a [u8] },
     Params { program: u32, values: Vec<f32> },
+    ProgramChunk { chunk: &'a [u8] },
 }
 
 /// Reads a settings blob from [`Effect::state`]. Anything else is taken
@@ -503,6 +522,9 @@ pub fn parse_state(blob: &[u8]) -> Option<State<'_>> {
         Some(m) if m == CHUNK_MAGIC => Some(State::Chunk {
             program: u32_at(4)?,
             chunk: blob.get(8..)?,
+        }),
+        Some(m) if m == PROGRAM_CHUNK_MAGIC => Some(State::ProgramChunk {
+            chunk: blob.get(4..)?,
         }),
         Some(m) if m == PARAMS_MAGIC => {
             let program = u32_at(4)?;
@@ -656,6 +678,14 @@ impl Vst2Plugin {
 
     pub fn set_state(&self, blob: &[u8]) -> Result<(), String> {
         self.effect.set_state(blob)
+    }
+
+    /// Its maker and name (for its preset folder).
+    pub fn who(&self, path: &Path) -> (String, String) {
+        (
+            self.effect.text(eff::GET_VENDOR_STRING, 0),
+            self.effect.name(path),
+        )
     }
 
     pub fn set_params(&self, changes: &[(u32, f64)]) {

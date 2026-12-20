@@ -590,66 +590,90 @@ fn generic_controls(
     }
 }
 
-/// Loads a `.vstpreset` into a slot (undoable) and the running plug-in.
+/// Puts settings `blob` in a slot (undoable, as `what`) and the running
+/// plug-in. The settings hold every control, so the slot's own control
+/// values go.
+fn set_slot_state(st: &mut State, target: u16, i: usize, b64: String, what: &str) {
+    let Some(slot) = slot_at(st, target, i) else {
+        return;
+    };
+    let before = st.session.clone();
+    edit_slot(st, target, i, |d| {
+        d.state = Some(b64.clone());
+        d.params.clear();
+    });
+    if target != crate::rack::FILE {
+        st.commit_live(what, before);
+    }
+    if let Some(inst) = manager().get(&slot.plugin_data().inst) {
+        inst.push_state(&b64);
+    }
+}
+
+/// Loads a preset file into a slot (undoable) and the running plug-in.
 fn load_preset(st: &mut State, target: u16, i: usize, path: &std::path::Path) {
     let Some(slot) = slot_at(st, target, i) else {
         return;
     };
-    match af2_vst3::presets::read(path) {
-        Ok((pcid, blob)) if af2_vst3::presets::matches(&pcid, cid(&slot.effect)) => {
+    match af2_vst3::presets::Kind::of(cid(&slot.effect)).read(path) {
+        Ok(blob) => {
             let b64 = af2_vst3::protocol::base64_encode(&blob);
-            let before = st.session.clone();
-            edit_slot(st, target, i, |d| d.state = Some(b64.clone()));
-            if target != crate::rack::FILE {
-                st.commit_live("Load Preset", before);
-            }
-            if let Some(inst) = manager().get(&slot.plugin_data().inst) {
-                inst.push_state(&b64);
-            }
+            set_slot_state(st, target, i, b64, "Load Preset");
         }
-        Ok(_) => st.toast(tr("That preset is for another plug-in.")),
+        Err(e) if e.contains("another plug-in") => st.toast(tr("That preset is for another plug-in.")),
         Err(e) => st.toast(format!("The preset could not be read: {e}")),
     }
 }
 
-/// A plug-in's `.vstpreset` files (read once, then kept).
+/// Puts a slot's plug-in back to the settings it starts with (undoable).
+fn default_settings(st: &mut State, target: u16, i: usize, inst: Option<&Arc<Instance>>) {
+    match inst.map(|x| x.default_state()) {
+        Some(Ok(b64)) => set_slot_state(st, target, i, b64, "Default Settings"),
+        Some(Err(e)) => st.toast(format!("The default settings could not be loaded: {e}")),
+        None => st.toast(tr("The plug-in is not running.")),
+    }
+}
+
+/// A plug-in's preset files (read once, then kept).
 fn preset_list(f: &Found) -> Vec<PathBuf> {
     let id = f.info.cid.clone();
     UI.with(|u| {
         u.borrow_mut()
             .presets
             .entry(id.clone())
-            .or_insert_with(|| af2_vst3::presets::list(&id))
+            .or_insert_with(|| af2_vst3::presets::Kind::of(&id).list())
             .clone()
     })
 }
 
-/// Asks for a `.vstpreset` to load, starting in the plug-in's folder.
+/// Asks for a preset file to load, starting in the plug-in's folder.
 fn pick_preset(f: &Found) -> Option<PathBuf> {
-    let mut dlg = crate::file_dialog::FileDialog::new().add_filter("VST3 preset", &["vstpreset"]);
-    if let Some(d) = af2_vst3::presets::user_folder(&f.maker(), &f.info.name) {
+    let kind = af2_vst3::presets::Kind::of(&f.info.cid);
+    let mut dlg = crate::file_dialog::FileDialog::new().add_filter(kind.label(), kind.exts());
+    if let Some(d) = kind.user_folder(&f.maker(), &f.info.name) {
         dlg = dlg.set_directory(d);
     }
     dlg.pick_file()
 }
 
-/// Saves a slot's plug-in settings as a `.vstpreset`, asking where.
+/// Saves a slot's plug-in settings as a preset file, asking where.
 fn save_preset(st: &mut State, slot: &EffectSlot, f: &Found, inst: Option<&Arc<Instance>>) {
     let state = inst
         .and_then(|x| x.state_now())
         .or_else(|| slot.plugin_data().state);
     match state.and_then(|s| af2_vst3::protocol::base64_decode(&s)) {
         Some(blob) => {
+            let kind = af2_vst3::presets::Kind::of(&f.info.cid);
             let mut dlg = crate::file_dialog::FileDialog::new()
-                .add_filter("VST3 preset", &["vstpreset"])
-                .set_file_name(format!("{}.vstpreset", f.info.name));
-            if let Some(d) = af2_vst3::presets::user_folder(&f.maker(), &f.info.name) {
+                .add_filter(kind.label(), kind.exts())
+                .set_file_name(format!("{}.{}", f.info.name, kind.exts()[0]));
+            if let Some(d) = kind.user_folder(&f.maker(), &f.info.name) {
                 let _ = std::fs::create_dir_all(&d);
                 dlg = dlg.set_directory(d);
             }
             if let Some(p) = dlg.save_file() {
-                match af2_vst3::presets::save(&p, &f.info.cid, &blob) {
-                    Ok(()) => {
+                match kind.save(&p, &blob) {
+                    Ok(_) => {
                         UI.with(|u| u.borrow_mut().presets.remove(&f.info.cid));
                     }
                     Err(e) => st.toast(format!("The preset could not be saved: {e}")),
@@ -710,10 +734,17 @@ fn presets_row(
         }
         if ui
             .small_button(tr("Save..."))
-            .on_hover_text(tr("Save the plug-in's settings as a .vstpreset"))
+            .on_hover_text(tr("Save the plug-in's settings as a preset file"))
             .clicked()
         {
             save_preset(st, slot, f, inst);
+        }
+        if ui
+            .small_button(tr("Default"))
+            .on_hover_text(tr("Put the plug-in back to the settings it starts with"))
+            .clicked()
+        {
+            default_settings(st, target, i, inst);
         }
     });
     if let Some(p) = load {
@@ -810,12 +841,21 @@ pub fn slot_menu(ui: &mut egui::Ui, st: &mut State, target: u16, i: usize) {
     }
     if ui
         .button(tr("Save Preset..."))
-        .on_hover_text(tr("Save the plug-in's settings as a .vstpreset"))
+        .on_hover_text(tr("Save the plug-in's settings as a preset file"))
         .clicked()
     {
         ui.close_menu();
         let inst = manager().get(&slot.plugin_data().inst);
         save_preset(st, &slot, &f, inst.as_ref());
+    }
+    if ui
+        .button(tr("Default Settings"))
+        .on_hover_text(tr("Put the plug-in back to the settings it starts with"))
+        .clicked()
+    {
+        ui.close_menu();
+        let inst = manager().get(&slot.plugin_data().inst);
+        default_settings(st, target, i, inst.as_ref());
     }
     if let Some(p) = load {
         load_preset(st, target, i, &p);

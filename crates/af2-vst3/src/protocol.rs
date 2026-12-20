@@ -229,6 +229,9 @@ pub enum Request {
     /// Clears tails (playback jumped).
     Reset,
     GetState,
+    /// The settings it starts with (not applied), answered with
+    /// [`Message::State`].
+    DefaultState,
     SetState {
         data: String,
     },

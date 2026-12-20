@@ -79,8 +79,6 @@ pub struct Plugin {
     /// the preset folder).
     pub cid_hex: String,
     pub vendor: String,
-    /// The `.vstpreset` last loaded or saved from its window's bar.
-    pub preset: Option<std::path::PathBuf>,
     _host: ComPtr<vst3::Steinberg::Vst::IHostApplication>,
     _module: Arc<Module>,
 }
@@ -456,7 +454,6 @@ impl Plugin {
             name,
             cid_hex: crate::protocol::cid_hex(cid),
             vendor,
-            preset: None,
             _host: host,
             _module: module.clone(),
         };

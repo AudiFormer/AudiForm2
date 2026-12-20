@@ -2467,3 +2467,7 @@ Graph range: fine = Диапазон графика: точный
 Graph range: deep cuts = Диапазон графика: глубокие вырезы
 Band widths as Q = Ширина полос в Q
 Band widths in octaves = Ширина полос в октавах
+Save the plug-in's settings as a preset file = Сохранить настройки плагина в файл пресета
+Put the plug-in back to the settings it starts with = Вернуть плагину исходные настройки
+Default Settings = Настройки по умолчанию
+The plug-in is not running. = Плагин не запущен.

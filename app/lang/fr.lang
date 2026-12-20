@@ -2467,3 +2467,7 @@ Graph range: fine = Plage du graphique : fine
 Graph range: deep cuts = Plage du graphique : coupes profondes
 Band widths as Q = Largeurs de bande en Q
 Band widths in octaves = Largeurs de bande en octaves
+Save the plug-in's settings as a preset file = Enregistrer les réglages du plug-in dans un fichier de preset
+Put the plug-in back to the settings it starts with = Remettre le plug-in à ses réglages de départ
+Default Settings = Réglages par défaut
+The plug-in is not running. = Le plug-in ne tourne pas.

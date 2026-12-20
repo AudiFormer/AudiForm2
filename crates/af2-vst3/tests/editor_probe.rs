@@ -85,7 +85,11 @@ fn the_window_bar_steps_through_presets() {
     let had_folder = folder.exists();
     let path = folder.join("AF2 Bar Probe.vstpreset");
     af2_vst3::presets::save(&path, &p.cid_hex, &p.state().expect("state")).expect("saves");
-    w.set_presets(&p.cid_hex, Some(folder.clone()), None);
+    w.set_presets(
+        af2_vst3::presets::Kind::Vst3(p.cid_hex.clone()),
+        Some(folder.clone()),
+        None,
+    );
     let pump = |ms: u64| {
         let end = std::time::Instant::now() + std::time::Duration::from_millis(ms);
         while std::time::Instant::now() < end {

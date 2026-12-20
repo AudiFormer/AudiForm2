@@ -685,6 +685,14 @@ impl Instance {
         Some(s)
     }
 
+    /// The settings the plug-in starts with (base64), not applied. May
+    /// load a fresh copy of it to read them, once.
+    pub fn default_state(&self) -> Result<String, String> {
+        self.plug()
+            .ok_or_else(|| "The plug-in is not running.".to_string())?
+            .default_state()
+    }
+
     /// Gives the plug-in settings, unless they are the ones it has.
     pub fn push_state(self: &Arc<Self>, state: &str) {
         {

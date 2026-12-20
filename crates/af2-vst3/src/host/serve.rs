@@ -496,6 +496,17 @@ fn capture(au: &mut AnyAudio, c: &CaptureIn, out: &mut Vec<f32>) {
 struct Loaded {
     plugin: AnyPlugin,
     params: Vec<ParamInfo>,
+    /// Its presets (on the window's bar), the one last loaded or saved
+    /// there, and where new ones go.
+    presets: crate::presets::Kind,
+    preset: Option<PathBuf>,
+    folder: Option<PathBuf>,
+    /// What loads it again, for its default settings.
+    path: PathBuf,
+    cid: String,
+    rate: f64,
+    /// Its settings fresh from loading, once known.
+    defaults: Option<Vec<u8>>,
     /// Its window was closed at this time: it is only hidden, so opening
     /// it again is instant (building a plug-in's window can take a second
     /// or more), and is destroyed after [`KEEP_HIDDEN`].
@@ -569,44 +580,46 @@ fn main_loop(out: Out, rx: mpsc::Receiver<ToMain>, audio_tx: mpsc::Sender<(u32, 
                     Edit::Bypass(b) => Message::BypassPicked { bypassed: b },
                     Edit::Space(record) => Message::SpacePressed { record },
                     Edit::LoadPreset(path) => {
-                        let AnyPlugin::V3(p) = &mut l.plugin else { continue };
-                        match load_vstpreset(p, &path) {
+                        let loaded = l
+                            .presets
+                            .read(&path)
+                            .and_then(|blob| l.plugin.set_state(&blob));
+                        match loaded {
                             Ok(()) => {
-                                p.preset = Some(path.clone());
-                                if let Some(w) = &p.window {
-                                    w.set_preset(Some(&path));
-                                }
+                                l.picked(Some(path));
                                 // The app takes the new settings (and
                                 // keeps them in the session).
                                 Message::Dirty
                             }
                             Err(e) => {
-                                if let Some(w) = &p.window {
-                                    w.alert(&format!("The preset could not be loaded: {e}"));
-                                }
+                                l.alert(&format!("The preset could not be loaded: {e}"));
                                 continue;
                             }
                         }
                     }
                     Edit::SavePreset(path) => {
-                        let AnyPlugin::V3(p) = &mut l.plugin else { continue };
-                        let saved = p
+                        let saved = l
+                            .plugin
                             .state()
-                            .and_then(|blob| crate::presets::save(&path, &p.cid_hex, &blob));
+                            .and_then(|blob| l.presets.save(&path, &blob));
                         match saved {
-                            Ok(()) => {
-                                p.preset = Some(path.clone());
-                                if let Some(w) = &p.window {
-                                    w.set_preset(Some(&path));
-                                }
-                            }
-                            Err(e) => {
-                                if let Some(w) = &p.window {
-                                    w.alert(&format!("The preset could not be saved: {e}"));
-                                }
-                            }
+                            Ok(at) => l.picked(Some(at)),
+                            Err(e) => l.alert(&format!("The preset could not be saved: {e}")),
                         }
                         continue;
+                    }
+                    Edit::Default => {
+                        let reset = defaults(&mut modules, l).and_then(|b| l.plugin.set_state(&b));
+                        match reset {
+                            Ok(()) => {
+                                l.picked(None);
+                                Message::Dirty
+                            }
+                            Err(e) => {
+                                l.alert(&format!("The default settings could not be loaded: {e}"));
+                                continue;
+                            }
+                        }
                     }
                 };
                 reply(&out, id, 0, &m);
@@ -661,14 +674,15 @@ fn handle(
                             // The audio half first: the app may send audio
                             // as soon as it hears back.
                             let _ = audio_tx.send((id, AnyAudio::Clap(audio)));
-                            plugins.insert(
-                                id,
-                                Loaded {
-                                    plugin: AnyPlugin::Clap(plugin),
-                                    params: info.params.clone(),
-                                    hidden: None,
-                                },
+                            let (vendor, name) = (plugin.vendor.clone(), plugin.name.clone());
+                            let l = Loaded::new(
+                                AnyPlugin::Clap(plugin),
+                                &info,
+                                Start { path: &path, cid: &cid, rate, fresh: blob.is_none() && params.is_empty() },
+                                &vendor,
+                                &name,
                             );
+                            plugins.insert(id, l);
                             Message::Loaded(info)
                         }
                         Err(e) => err(&e),
@@ -682,23 +696,24 @@ fn handle(
                 {
                     Ok((plugin, audio, info)) => {
                         let _ = audio_tx.send((id, AnyAudio::V2(audio)));
-                        plugins.insert(
-                            id,
-                            Loaded {
-                                plugin: AnyPlugin::V2(plugin),
-                                params: info.params.clone(),
-                                hidden: None,
-                            },
+                        let (vendor, name) = plugin.who(&path);
+                        let l = Loaded::new(
+                            AnyPlugin::V2(plugin),
+                            &info,
+                            Start { path: &path, cid: &cid, rate, fresh: blob.is_none() && params.is_empty() },
+                            &vendor,
+                            &name,
                         );
+                        plugins.insert(id, l);
                         Message::Loaded(info)
                     }
                     Err(e) => err(&e),
                 };
-                let _ = cid;
                 reply(out, id, rid, &answer);
                 return;
             }
             let module = module(modules, &path);
+            let cid_text = cid.clone();
             let cid = cid_from_hex(&cid).ok_or_else(|| "The plug-in id is damaged.".to_string());
             let blob = state.as_deref().and_then(base64_decode);
             // An ARA plug-in on a track: bound to its maker's document. One
@@ -737,14 +752,20 @@ fn handle(
                             // The audio half first: the app may send audio as
                             // soon as it hears back.
                             let _ = audio_tx.send((id, AnyAudio::V3(audio)));
-                            plugins.insert(
-                                id,
-                                Loaded {
-                                    plugin: AnyPlugin::V3(plugin),
-                                    params: info.params.clone(),
-                                    hidden: None,
-                                },
+                            let (vendor, name) = (plugin.vendor.clone(), plugin.name.clone());
+                            let fresh = blob.is_none() && params.is_empty();
+                            let mut l = Loaded::new(
+                                AnyPlugin::V3(plugin),
+                                &info,
+                                Start { path: &path, cid: &cid_text, rate, fresh },
+                                &vendor,
+                                &name,
                             );
+                            if let AnyPlugin::V3(p) = &l.plugin {
+                                l.presets = crate::presets::Kind::Vst3(p.cid_hex.clone());
+                                l.folder = l.presets.user_folder(&vendor, &name);
+                            }
+                            plugins.insert(id, l);
                             Message::Loaded(info)
                         }
                         Err(e) => err(&e),
@@ -851,18 +872,21 @@ fn handle(
             },
             None => err("The plug-in is not running."),
         },
+        Request::DefaultState => match plugins.get_mut(&id) {
+            Some(l) => match defaults(modules, l) {
+                Ok(b) => Message::State {
+                    data: base64_encode(&b),
+                },
+                Err(e) => err(&e),
+            },
+            None => err("The plug-in is not running."),
+        },
         Request::SetState { data } => match (plugins.get_mut(&id), base64_decode(&data)) {
             (Some(l), Some(b)) => match l.plugin.set_state(&b) {
                 Ok(()) => {
                     // Settings from the app (a preset from the rack, an
                     // undo): the bar's preset name no longer holds.
-                    if let AnyPlugin::V3(p) = &mut l.plugin {
-                        p.preset = None;
-                        #[cfg(windows)]
-                        if let Some(w) = &p.window {
-                            w.set_preset(None);
-                        }
-                    }
+                    l.picked(None);
                     Message::Ok
                 }
                 Err(e) => err(&e),
@@ -936,22 +960,16 @@ fn open_editor(l: &mut Loaded, title: &str, owner: u64, bypassed: bool) -> Messa
                     message: "This plug-in has no window of its own.".into(),
                 };
             };
-            editor::Window::open(&c, title, owner, bypassed, p.edits.clone()).map(|w| {
-                // VST3 presets on the window's bar, in the folders every
-                // VST3 host shares.
-                w.set_presets(
-                    &p.cid_hex,
-                    crate::presets::user_folder(&p.vendor, &p.name),
-                    p.preset.as_deref(),
-                );
-                w
-            })
+            editor::Window::open(&c, title, owner, bypassed, p.edits.clone())
         }
         AnyPlugin::V2(p) => p.open_editor(title, owner, bypassed),
         AnyPlugin::Clap(p) => p.open_editor(title, owner, bypassed),
     };
     match opened {
         Ok(w) => {
+            // Presets on the window's bar: VST3's in the folders every
+            // VST3 host shares, the others' in AudiForm's own.
+            w.set_presets(l.presets.clone(), l.folder.clone(), l.preset.as_deref());
             *l.plugin.window_mut() = Some(w);
             Message::Ok
         }
@@ -966,11 +984,86 @@ fn open_editor(_l: &mut Loaded, _title: &str, _owner: u64, _bypassed: bool) -> M
     }
 }
 
-/// Loads a `.vstpreset` into a running VST3 plug-in, if it is this one's.
-fn load_vstpreset(p: &Plugin, path: &std::path::Path) -> Result<(), String> {
-    let (cid, blob) = crate::presets::read(path)?;
-    if !crate::presets::matches(&cid, &p.cid_hex) {
-        return Err("it is for another plug-in".into());
+/// How a plug-in was started.
+struct Start<'a> {
+    path: &'a std::path::Path,
+    cid: &'a str,
+    rate: f64,
+    /// With no settings of its own: what it has now are its defaults.
+    fresh: bool,
+}
+
+impl Loaded {
+    fn new(plugin: AnyPlugin, info: &crate::protocol::Loaded, s: Start, vendor: &str, name: &str) -> Loaded {
+        let presets = crate::presets::Kind::of(s.cid);
+        let folder = presets.user_folder(vendor, name);
+        let defaults = if s.fresh { plugin.state().ok() } else { None };
+        Loaded {
+            plugin,
+            params: info.params.clone(),
+            presets,
+            preset: None,
+            folder,
+            path: s.path.to_path_buf(),
+            cid: s.cid.to_string(),
+            rate: s.rate,
+            defaults,
+            hidden: None,
+        }
     }
-    p.set_state(&blob)
+
+    /// The preset now on (None: none, or the settings changed since).
+    fn picked(&mut self, p: Option<PathBuf>) {
+        #[cfg(windows)]
+        if let Some(w) = self.plugin.window() {
+            w.set_preset(p.as_deref());
+        }
+        self.preset = p;
+    }
+
+    /// Tells the user something went wrong, on its window.
+    fn alert(&self, text: &str) {
+        #[cfg(windows)]
+        if let Some(w) = self.plugin.window() {
+            w.alert(text);
+        }
+        #[cfg(not(windows))]
+        let _ = text;
+    }
+}
+
+/// The settings plug-in `l` starts with: kept from when it was first
+/// loaded fresh, else read from a fresh copy of it (loaded and let go).
+fn defaults(modules: &mut HashMap<PathBuf, Arc<Module>>, l: &mut Loaded) -> Result<Vec<u8>, String> {
+    if let Some(d) = &l.defaults {
+        return Ok(d.clone());
+    }
+    let quiet = |_: &str| {};
+    let blob = match &l.plugin {
+        AnyPlugin::Clap(_) => {
+            let (p, a, _) = ClapPlugin::load(&l.path, &l.cid, l.rate, None, &[], &quiet)?;
+            let b = p.state();
+            drop(a);
+            drop(p);
+            b?
+        }
+        AnyPlugin::V2(_) => {
+            let (p, a, _) = Vst2Plugin::load(&l.path, l.rate, None, &[], &quiet)?;
+            let b = p.state();
+            drop(a);
+            drop(p);
+            b?
+        }
+        AnyPlugin::V3(_) => {
+            let m = module(modules, &l.path)?;
+            let cid = cid_from_hex(&l.cid).ok_or("The plug-in id is damaged.")?;
+            let (p, a, _) = Plugin::load(&m, &cid, l.rate, None, &[], &quiet)?;
+            let b = p.state();
+            drop(a);
+            drop(p);
+            b?
+        }
+    };
+    l.defaults = Some(blob.clone());
+    Ok(blob)
 }

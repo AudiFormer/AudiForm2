@@ -2467,3 +2467,7 @@ Graph range: fine = グラフの範囲: 細かく
 Graph range: deep cuts = グラフの範囲: 深いカット
 Band widths as Q = 帯域幅をQで表示
 Band widths in octaves = 帯域幅をオクターブで表示
+Save the plug-in's settings as a preset file = プラグインの設定をプリセットファイルとして保存
+Put the plug-in back to the settings it starts with = プラグインを初期設定に戻す
+Default Settings = デフォルト設定
+The plug-in is not running. = プラグインが動作していません。
