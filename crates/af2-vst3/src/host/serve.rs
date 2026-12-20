@@ -568,6 +568,46 @@ fn main_loop(out: Out, rx: mpsc::Receiver<ToMain>, audio_tx: mpsc::Sender<(u32, 
                     }
                     Edit::Bypass(b) => Message::BypassPicked { bypassed: b },
                     Edit::Space(record) => Message::SpacePressed { record },
+                    Edit::LoadPreset(path) => {
+                        let AnyPlugin::V3(p) = &mut l.plugin else { continue };
+                        match load_vstpreset(p, &path) {
+                            Ok(()) => {
+                                p.preset = Some(path.clone());
+                                if let Some(w) = &p.window {
+                                    w.set_preset(Some(&path));
+                                }
+                                // The app takes the new settings (and
+                                // keeps them in the session).
+                                Message::Dirty
+                            }
+                            Err(e) => {
+                                if let Some(w) = &p.window {
+                                    w.alert(&format!("The preset could not be loaded: {e}"));
+                                }
+                                continue;
+                            }
+                        }
+                    }
+                    Edit::SavePreset(path) => {
+                        let AnyPlugin::V3(p) = &mut l.plugin else { continue };
+                        let saved = p
+                            .state()
+                            .and_then(|blob| crate::presets::save(&path, &p.cid_hex, &blob));
+                        match saved {
+                            Ok(()) => {
+                                p.preset = Some(path.clone());
+                                if let Some(w) = &p.window {
+                                    w.set_preset(Some(&path));
+                                }
+                            }
+                            Err(e) => {
+                                if let Some(w) = &p.window {
+                                    w.alert(&format!("The preset could not be saved: {e}"));
+                                }
+                            }
+                        }
+                        continue;
+                    }
                 };
                 reply(&out, id, 0, &m);
             }
@@ -811,9 +851,20 @@ fn handle(
             },
             None => err("The plug-in is not running."),
         },
-        Request::SetState { data } => match (plugins.get(&id), base64_decode(&data)) {
+        Request::SetState { data } => match (plugins.get_mut(&id), base64_decode(&data)) {
             (Some(l), Some(b)) => match l.plugin.set_state(&b) {
-                Ok(()) => Message::Ok,
+                Ok(()) => {
+                    // Settings from the app (a preset from the rack, an
+                    // undo): the bar's preset name no longer holds.
+                    if let AnyPlugin::V3(p) = &mut l.plugin {
+                        p.preset = None;
+                        #[cfg(windows)]
+                        if let Some(w) = &p.window {
+                            w.set_preset(None);
+                        }
+                    }
+                    Message::Ok
+                }
                 Err(e) => err(&e),
             },
             (None, _) => err("The plug-in is not running."),
@@ -885,7 +936,16 @@ fn open_editor(l: &mut Loaded, title: &str, owner: u64, bypassed: bool) -> Messa
                     message: "This plug-in has no window of its own.".into(),
                 };
             };
-            editor::Window::open(&c, title, owner, bypassed, p.edits.clone())
+            editor::Window::open(&c, title, owner, bypassed, p.edits.clone()).map(|w| {
+                // VST3 presets on the window's bar, in the folders every
+                // VST3 host shares.
+                w.set_presets(
+                    &p.cid_hex,
+                    crate::presets::user_folder(&p.vendor, &p.name),
+                    p.preset.as_deref(),
+                );
+                w
+            })
         }
         AnyPlugin::V2(p) => p.open_editor(title, owner, bypassed),
         AnyPlugin::Clap(p) => p.open_editor(title, owner, bypassed),
@@ -904,4 +964,13 @@ fn open_editor(_l: &mut Loaded, _title: &str, _owner: u64, _bypassed: bool) -> M
     Message::Error {
         message: "Plug-in windows open on Windows for now. The plug-in's controls are in its effect window.".into(),
     }
+}
+
+/// Loads a `.vstpreset` into a running VST3 plug-in, if it is this one's.
+fn load_vstpreset(p: &Plugin, path: &std::path::Path) -> Result<(), String> {
+    let (cid, blob) = crate::presets::read(path)?;
+    if !crate::presets::matches(&cid, &p.cid_hex) {
+        return Err("it is for another plug-in".into());
+    }
+    p.set_state(&blob)
 }

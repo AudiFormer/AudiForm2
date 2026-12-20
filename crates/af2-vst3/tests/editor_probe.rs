@@ -60,3 +60,68 @@ fn a_big_bundle_scans_every_plugin_with_its_window() {
         }
     }
 }
+
+/// Opens a real VST3's window with the preset bar, saves a throwaway
+/// preset, clicks Next and Power on the bar, loads what Next picked, and
+/// holds the window open for a look. Removes the preset after. Ignored:
+/// `AF2_BAR_VST3=<.vst3>`, `AF2_BAR_HOLD=<seconds>`.
+#[cfg(windows)]
+#[test]
+#[ignore]
+fn the_window_bar_steps_through_presets() {
+    use af2_vst3::host::com::Edit;
+    use af2_vst3::host::editor;
+    let Some(b) = std::env::var_os("AF2_BAR_VST3") else {
+        return;
+    };
+    let hold: u64 = std::env::var("AF2_BAR_HOLD").ok().and_then(|v| v.parse().ok()).unwrap_or(4);
+    af2_vst3::host::init_com();
+    let module = Arc::new(Module::open(&PathBuf::from(b)).expect("opens"));
+    let class = module.audio_classes().into_iter().next().expect("a class");
+    let (p, _a, _l) = Plugin::load(&module, &class.cid, 48_000.0, None, &[], &|_| {}).expect("loads");
+    let c = p.controller.clone().expect("a controller");
+    let w = editor::Window::open(&c, "Bar probe", 0, false, p.edits.clone()).expect("a window");
+    let folder = af2_vst3::presets::user_folder(&p.vendor, &p.name).expect("a folder");
+    let had_folder = folder.exists();
+    let path = folder.join("AF2 Bar Probe.vstpreset");
+    af2_vst3::presets::save(&path, &p.cid_hex, &p.state().expect("state")).expect("saves");
+    w.set_presets(&p.cid_hex, Some(folder.clone()), None);
+    let pump = |ms: u64| {
+        let end = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+        while std::time::Instant::now() < end {
+            editor::pump_messages();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    pump(300);
+    w.click("next");
+    w.click("power");
+    let edits: Vec<Edit> = std::mem::take(&mut *p.edits.lock().unwrap());
+    println!("edits: {edits:?}");
+    let picked = edits.iter().find_map(|e| match e {
+        Edit::LoadPreset(p) => Some(p.clone()),
+        _ => None,
+    });
+    let bypass = edits.iter().any(|e| *e == Edit::Bypass(true));
+    let loaded = picked.as_ref().map(|q| {
+        let (cid, blob) = af2_vst3::presets::read(q).expect("reads");
+        assert!(af2_vst3::presets::matches(&cid, &p.cid_hex));
+        p.set_state(&blob)
+    });
+    if let Some(q) = &picked {
+        w.set_preset(Some(q));
+    }
+    w.set_bypassed(false);
+    pump(hold * 1000);
+    drop(w);
+    let _ = std::fs::remove_file(&path);
+    if !had_folder {
+        let _ = std::fs::remove_dir(&folder);
+        if let Some(v) = folder.parent() {
+            let _ = std::fs::remove_dir(v);
+        }
+    }
+    assert_eq!(picked.as_deref(), Some(path.as_path()), "Next picks the preset");
+    assert!(bypass, "Power switches it off");
+    assert!(matches!(loaded, Some(Ok(()))), "the preset loads: {loaded:?}");
+}

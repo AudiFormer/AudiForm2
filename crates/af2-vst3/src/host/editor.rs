@@ -105,7 +105,33 @@ mod win {
     const VIEW_CLASS: &str = "AudiForm2PluginView";
 
     /// Strip height at 96 DPI.
-    const STRIP: i32 = 22;
+    const STRIP: i32 = 30;
+
+    /// Colours (0x00BBGGRR).
+    const AMBER: u32 = 0x0040_b0f0;
+    const INK: u32 = 0x00e8_e4e0;
+    const DIM: u32 = 0x0090_8a86;
+    const CHIP: u32 = 0x0024_2120;
+    const CHIP_HOT: u32 = 0x0032_2e2c;
+    const EDGE: u32 = 0x0048_4340;
+
+    /// The window's VST3 presets: whose, where new ones go, the one on.
+    struct Presets {
+        cid: String,
+        folder: Option<std::path::PathBuf>,
+        current: Option<std::path::PathBuf>,
+    }
+
+    /// The parts of the bar, by where they sit.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Part {
+        None,
+        Power,
+        Prev,
+        Field,
+        Next,
+        Save,
+    }
 
     /// What a plug-in window needs from the plug-in's view: a VST3
     /// `IPlugView`, or a VST 2 plug-in's editor.
@@ -161,6 +187,10 @@ mod win {
         /// shown in the strip until a moment after it stops moving.
         readout: std::cell::RefCell<String>,
         readout_at: Cell<Option<std::time::Instant>>,
+        /// Presets on the bar (VST3 only).
+        presets: std::cell::RefCell<Option<Presets>>,
+        /// The part of the bar under the mouse.
+        hover: Cell<Part>,
     }
 
     /// The plug-in's frame: it asks here to be resized.
@@ -386,15 +416,50 @@ mod win {
                 if let Some(st) = state_of(hwnd) {
                     let x = (lp & 0xffff) as i16 as i32;
                     let y = ((lp >> 16) & 0xffff) as i16 as i32;
-                    let mut rc: RECT = std::mem::zeroed();
-                    GetClientRect(hwnd, &mut rc);
-                    if y >= rc.bottom - st.strip && x < st.strip * 5 {
-                        let b = !st.bypassed.get();
-                        st.bypassed.set(b);
-                        if let Ok(mut e) = st.edits.lock() {
-                            e.push(Edit::Bypass(b));
+                    let bar = layout(hwnd, st);
+                    match bar.hit(x, y) {
+                        Part::Power => {
+                            let b = !st.bypassed.get();
+                            st.bypassed.set(b);
+                            push(st, Edit::Bypass(b));
+                            InvalidateRect(hwnd, std::ptr::null(), 0);
                         }
-                        InvalidateRect(hwnd, std::ptr::null(), 0);
+                        Part::Prev => step_preset(st, -1),
+                        Part::Next => step_preset(st, 1),
+                        Part::Field => preset_menu(hwnd, st, &bar.field),
+                        Part::Save => save_preset(hwnd, st, false),
+                        Part::None => {}
+                    }
+                }
+                0
+            }
+            WM_MOUSEMOVE => {
+                if let Some(st) = state_of(hwnd) {
+                    let x = (lp & 0xffff) as i16 as i32;
+                    let y = ((lp >> 16) & 0xffff) as i16 as i32;
+                    let part = layout(hwnd, st).hit(x, y);
+                    if part != st.hover.get() {
+                        st.hover.set(part);
+                        redraw_bar(hwnd, st);
+                    }
+                    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+                        TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+                    };
+                    let mut t = TRACKMOUSEEVENT {
+                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
+                    TrackMouseEvent(&mut t);
+                }
+                0
+            }
+            MOUSE_LEFT => {
+                if let Some(st) = state_of(hwnd) {
+                    if st.hover.get() != Part::None {
+                        st.hover.set(Part::None);
+                        redraw_bar(hwnd, st);
                     }
                 }
                 0
@@ -403,81 +468,627 @@ mod win {
         }
     }
 
-    unsafe fn paint_strip(hwnd: HWND, dc: HDC, st: &State) {
+    /// Where each part of the bar sits, for a window this wide.
+    struct Bar {
+        strip: RECT,
+        power: RECT,
+        prev: RECT,
+        field: RECT,
+        next: RECT,
+        save: RECT,
+        mid: RECT,
+        brand: Option<RECT>,
+        presets: bool,
+    }
+
+    impl Bar {
+        fn hit(&self, x: i32, y: i32) -> Part {
+            let inside = |r: &RECT| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+            if y < self.strip.top {
+                return Part::None;
+            }
+            if inside(&self.power) {
+                return Part::Power;
+            }
+            if !self.presets {
+                return Part::None;
+            }
+            for (r, p) in [
+                (&self.prev, Part::Prev),
+                (&self.field, Part::Field),
+                (&self.next, Part::Next),
+                (&self.save, Part::Save),
+            ] {
+                if inside(r) {
+                    return p;
+                }
+            }
+            Part::None
+        }
+    }
+
+    unsafe fn layout(hwnd: HWND, st: &State) -> Bar {
         let mut rc: RECT = std::mem::zeroed();
         GetClientRect(hwnd, &mut rc);
+        let u = st.strip;
         let strip = RECT {
             left: 0,
-            top: rc.bottom - st.strip,
+            top: rc.bottom - u,
             right: rc.right,
             bottom: rc.bottom,
         };
-        let bg = CreateSolidBrush(0x0020_1a18);
-        FillRect(dc, &strip, bg);
-        DeleteObject(bg);
-        let on = !st.bypassed.get();
-        let color = if on { 0x00f0_c040 } else { 0x0080_8080 };
-        let pen = CreatePen(PS_SOLID, (st.strip / 10).max(1), color);
-        let old_pen = SelectObject(dc, pen);
-        let old_brush = SelectObject(dc, GetStockObject(NULL_BRUSH));
-        let m = st.strip / 4;
-        Ellipse(
-            dc,
-            m * 2,
-            strip.top + m,
-            m * 2 + st.strip - m * 2,
-            strip.bottom - m,
-        );
-        SelectObject(dc, old_brush);
-        SelectObject(dc, old_pen);
+        let pad = (u / 6).max(2);
+        let (y0, y1) = (strip.top + pad + 1, strip.bottom - pad);
+        let chip = |l: i32, w: i32| RECT {
+            left: l,
+            top: y0,
+            right: l + w,
+            bottom: y1,
+        };
+        let power = chip(pad * 2, u * 7 / 2);
+        let presets = st.presets.borrow().is_some();
+        let w = rc.right;
+        let brand = (w > u * 22).then(|| RECT {
+            left: w - pad * 2 - u * 4,
+            top: y0,
+            right: w - pad * 2,
+            bottom: y1,
+        });
+        let (prev, field, next, save, after) = if presets {
+            let prev = chip(power.right + u / 2, u);
+            let room = w - prev.right - u * 6;
+            let fw = (room * 2 / 5).clamp(u * 4, u * 9);
+            let field = chip(prev.right + 2, fw);
+            let next = chip(field.right + 2, u);
+            let save = chip(next.right + pad * 2, u * 2);
+            (prev, field, next, save, save.right)
+        } else {
+            let none = chip(power.right, 0);
+            (none, none, none, none, power.right)
+        };
+        let mid = RECT {
+            left: after + pad * 2,
+            top: y0,
+            right: brand.map_or(w - pad * 2, |b| b.left - pad * 2),
+            bottom: y1,
+        };
+        Bar {
+            strip,
+            power,
+            prev,
+            field,
+            next,
+            save,
+            mid,
+            brand,
+            presets,
+        }
+    }
+
+    unsafe fn redraw_bar(hwnd: HWND, st: &State) {
+        let mut rc: RECT = std::mem::zeroed();
+        GetClientRect(hwnd, &mut rc);
+        rc.top = rc.bottom - st.strip;
+        InvalidateRect(hwnd, &rc, 0);
+    }
+
+    fn blend(a: u32, b: u32, t: f32) -> u32 {
+        let ch = |s: u32| {
+            let x = ((a >> s) & 0xff) as f32;
+            let y = ((b >> s) & 0xff) as f32;
+            ((x + (y - x) * t).round() as u32) << s
+        };
+        ch(0) | ch(8) | ch(16)
+    }
+
+    unsafe fn fill(dc: HDC, r: &RECT, col: u32) {
+        let b = CreateSolidBrush(col);
+        FillRect(dc, r, b);
+        DeleteObject(b);
+    }
+
+    /// A rounded chip: `face` inside an `edge` line.
+    unsafe fn chip(dc: HDC, r: &RECT, face: u32, edge: u32, round: i32) {
+        let pen = CreatePen(PS_SOLID, 1, edge);
+        let brush = CreateSolidBrush(face);
+        let op = SelectObject(dc, pen);
+        let ob = SelectObject(dc, brush);
+        RoundRect(dc, r.left, r.top, r.right, r.bottom, round, round);
+        SelectObject(dc, op);
+        SelectObject(dc, ob);
         DeleteObject(pen);
-        SetBkMode(dc, TRANSPARENT as _);
-        SetTextColor(dc, color);
-        let mut label = RECT {
-            left: st.strip + m * 2,
-            ..strip
+        DeleteObject(brush);
+    }
+
+    unsafe fn text(dc: HDC, r: &RECT, s: &str, col: u32, flags: u32) {
+        SetTextColor(dc, col);
+        let mut t = wide(s);
+        let mut r = *r;
+        DrawTextW(dc, t.as_mut_ptr(), -1, &mut r, flags | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    }
+
+    /// A small filled triangle pointing left (-1), right (1) or down (0).
+    unsafe fn arrow(dc: HDC, cx: i32, cy: i32, s: i32, dir: i32, col: u32) {
+        let pts = match dir {
+            -1 => [
+                POINT { x: cx + s / 2, y: cy - s },
+                POINT { x: cx + s / 2, y: cy + s },
+                POINT { x: cx - s / 2 - 1, y: cy },
+            ],
+            1 => [
+                POINT { x: cx - s / 2, y: cy - s },
+                POINT { x: cx - s / 2, y: cy + s },
+                POINT { x: cx + s / 2 + 1, y: cy },
+            ],
+            _ => [
+                POINT { x: cx - s, y: cy - s / 2 },
+                POINT { x: cx + s, y: cy - s / 2 },
+                POINT { x: cx, y: cy + s / 2 + 1 },
+            ],
         };
-        let mut text = wide(if on { "On" } else { "Bypassed" });
-        DrawTextW(
-            dc,
-            text.as_mut_ptr(),
-            -1,
-            &mut label,
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-        );
-        SetTextColor(dc, 0x00a0_a0a0);
-        let mut right = RECT {
-            right: strip.right - m * 2,
-            ..strip
-        };
-        // The control being turned, in the middle of the strip.
-        let shown = st.readout.borrow();
-        if !shown.is_empty() {
-            SetTextColor(dc, 0x00ff_ffff);
-            let mut mid = RECT {
-                left: strip.left + st.strip * 4,
-                right: strip.right - st.strip * 4,
-                ..strip
+        let pen = CreatePen(PS_SOLID, 1, col);
+        let brush = CreateSolidBrush(col);
+        let op = SelectObject(dc, pen);
+        let ob = SelectObject(dc, brush);
+        Polygon(dc, pts.as_ptr(), 3);
+        SelectObject(dc, op);
+        SelectObject(dc, ob);
+        DeleteObject(pen);
+        DeleteObject(brush);
+    }
+
+    /// The preset's name as shown: the file's name without `.vstpreset`.
+    fn preset_name(p: &std::path::Path) -> String {
+        p.file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+
+    unsafe fn paint_strip(hwnd: HWND, dc: HDC, st: &State) {
+        let bar = layout(hwnd, st);
+        let r = bar.strip;
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        // Drawn off screen, then copied in: no flicker while it changes.
+        let mem = CreateCompatibleDC(dc);
+        let bmp = CreateCompatibleBitmap(dc, w, h);
+        let old_bmp = SelectObject(mem, bmp);
+        SetViewportOrgEx(mem, 0, -r.top, std::ptr::null_mut());
+        // A brushed dark panel, lighter at the top, with a lit edge.
+        for y in 0..h {
+            let t = y as f32 / h.max(1) as f32;
+            let row = RECT {
+                left: 0,
+                top: r.top + y,
+                right: r.right,
+                bottom: r.top + y + 1,
             };
-            let mut t = wide(&shown);
-            DrawTextW(
-                dc,
-                t.as_mut_ptr(),
-                -1,
-                &mut mid,
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            fill(mem, &row, blend(0x0030_2b28, 0x0017_1514, t));
+        }
+        fill(
+            mem,
+            &RECT {
+                bottom: r.top + 1,
+                ..r
+            },
+            0x0008_0706,
+        );
+        fill(
+            mem,
+            &RECT {
+                top: r.top + 1,
+                bottom: r.top + 2,
+                ..r
+            },
+            0x0042_3c38,
+        );
+        let font_h = -(st.strip * 15 / 32).max(9);
+        let face = wide("Segoe UI");
+        let font = CreateFontW(
+            font_h,
+            0,
+            0,
+            0,
+            500,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET as u32,
+            OUT_DEFAULT_PRECIS as u32,
+            CLIP_DEFAULT_PRECIS as u32,
+            CLEARTYPE_QUALITY as u32,
+            (DEFAULT_PITCH | FF_DONTCARE) as u32,
+            face.as_ptr(),
+        );
+        let old_font = SelectObject(mem, font);
+        SetBkMode(mem, TRANSPARENT as _);
+        let hover = st.hover.get();
+        let round = (st.strip / 3).max(4);
+        let face_of = |p: Part| if hover == p { CHIP_HOT } else { CHIP };
+        // Power: a lamp and its word.
+        let on = !st.bypassed.get();
+        let pw = bar.power;
+        chip(mem, &pw, face_of(Part::Power), if on { blend(EDGE, AMBER, 0.45) } else { EDGE }, round);
+        let d = (pw.bottom - pw.top) * 2 / 5;
+        let lx = pw.left + (pw.bottom - pw.top) / 2;
+        let ly = (pw.top + pw.bottom) / 2;
+        if on {
+            // The lamp's glow, then the lamp.
+            let glow = CreateSolidBrush(blend(CHIP, AMBER, 0.35));
+            let pen = CreatePen(PS_NULL, 0, 0);
+            let ob = SelectObject(mem, glow);
+            let op = SelectObject(mem, pen);
+            Ellipse(mem, lx - d / 2 - 2, ly - d / 2 - 2, lx + d / 2 + 3, ly + d / 2 + 3);
+            SelectObject(mem, ob);
+            DeleteObject(glow);
+            let lamp = CreateSolidBrush(AMBER);
+            let ob = SelectObject(mem, lamp);
+            Ellipse(mem, lx - d / 2, ly - d / 2, lx + d / 2 + 1, ly + d / 2 + 1);
+            SelectObject(mem, ob);
+            SelectObject(mem, op);
+            DeleteObject(lamp);
+            DeleteObject(pen);
+        } else {
+            let lamp = CreateSolidBrush(0x0050_4a46);
+            let pen = CreatePen(PS_NULL, 0, 0);
+            let ob = SelectObject(mem, lamp);
+            let op = SelectObject(mem, pen);
+            Ellipse(mem, lx - d / 2, ly - d / 2, lx + d / 2 + 1, ly + d / 2 + 1);
+            SelectObject(mem, ob);
+            SelectObject(mem, op);
+            DeleteObject(lamp);
+            DeleteObject(pen);
+        }
+        text(
+            mem,
+            &RECT {
+                left: lx + d,
+                ..pw
+            },
+            if on { "On" } else { "Bypassed" },
+            if on { INK } else { DIM },
+            DT_LEFT,
+        );
+        // Presets: back, the name (a menu), forward, save.
+        if let Some(ps) = st.presets.borrow().as_ref() {
+            let a = (st.strip / 7).max(3);
+            for (rr, part, dir) in [(bar.prev, Part::Prev, -1), (bar.next, Part::Next, 1)] {
+                chip(mem, &rr, face_of(part), EDGE, round);
+                arrow(
+                    mem,
+                    (rr.left + rr.right) / 2,
+                    (rr.top + rr.bottom) / 2,
+                    a,
+                    dir,
+                    if hover == part { AMBER } else { INK },
+                );
+            }
+            let f = bar.field;
+            chip(mem, &f, if hover == Part::Field { CHIP_HOT } else { 0x0012_1110 }, EDGE, round);
+            let (name, col) = match &ps.current {
+                Some(p) => (preset_name(p), INK),
+                None => ("No preset".to_string(), DIM),
+            };
+            let tr = RECT {
+                left: f.left + st.strip / 3,
+                right: f.right - st.strip * 2 / 3,
+                ..f
+            };
+            text(mem, &tr, &name, col, DT_LEFT | DT_END_ELLIPSIS);
+            arrow(
+                mem,
+                f.right - st.strip / 3,
+                (f.top + f.bottom) / 2,
+                a,
+                0,
+                if hover == Part::Field { AMBER } else { DIM },
             );
-            SetTextColor(dc, 0x00a0_a0a0);
+            let sv = bar.save;
+            chip(mem, &sv, face_of(Part::Save), EDGE, round);
+            text(
+                mem,
+                &sv,
+                "Save",
+                if hover == Part::Save { AMBER } else { INK },
+                DT_CENTER,
+            );
+        }
+        // The control being turned, in the space left.
+        let shown = st.readout.borrow();
+        if !shown.is_empty() && bar.mid.right - bar.mid.left > st.strip * 2 {
+            text(mem, &bar.mid, &shown, 0x00ff_ffff, DT_CENTER | DT_END_ELLIPSIS);
         }
         drop(shown);
-        let mut brand = wide("AudiForm 2");
-        DrawTextW(
-            dc,
-            brand.as_mut_ptr(),
-            -1,
-            &mut right,
-            DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
+        if let Some(b) = bar.brand {
+            text(mem, &b, "AudiForm 2", 0x0070_6a66, DT_RIGHT);
+        }
+        SelectObject(mem, old_font);
+        DeleteObject(font);
+        SetViewportOrgEx(mem, 0, 0, std::ptr::null_mut());
+        BitBlt(dc, r.left, r.top, w, h, mem, 0, 0, SRCCOPY);
+        SelectObject(mem, old_bmp);
+        DeleteObject(bmp);
+        DeleteDC(mem);
+    }
+
+    /// Every preset of the window's plug-in, and the index of the one on.
+    fn preset_list(ps: &Presets) -> (Vec<std::path::PathBuf>, Option<usize>) {
+        let list = crate::presets::list(&ps.cid);
+        let at = ps
+            .current
+            .as_ref()
+            .and_then(|c| list.iter().position(|p| p == c));
+        (list, at)
+    }
+
+    unsafe fn push(st: &State, e: Edit) {
+        if let Ok(mut q) = st.edits.lock() {
+            q.push(e);
+        }
+    }
+
+    /// The previous (-1) or next (1) preset, round from the ends.
+    unsafe fn step_preset(st: &State, by: i32) {
+        let Some(ps) = st.presets.borrow().as_ref().map(|p| preset_list(p)) else {
+            return;
+        };
+        let (list, at) = ps;
+        if list.is_empty() {
+            return;
+        }
+        let n = list.len() as i32;
+        let i = match at {
+            Some(i) => (i as i32 + by).rem_euclid(n),
+            None if by > 0 => 0,
+            None => n - 1,
+        };
+        push(st, Edit::LoadPreset(list[i as usize].clone()));
+    }
+
+    /// WM_MOUSELEAVE (in a Windows module this crate leaves out).
+    const MOUSE_LEFT: u32 = 0x02A3;
+
+    const ID_SAVE_AS: usize = 2;
+    const ID_FOLDER: usize = 3;
+    const ID_FIRST: usize = 100;
+
+    /// The preset menu, opening up from the name: the presets (in
+    /// sub-menus by folder when there are several), Save As and the folder.
+    unsafe fn preset_menu(hwnd: HWND, st: &State, at: &RECT) {
+        let Some((list, cur)) = st.presets.borrow().as_ref().map(|p| preset_list(p)) else {
+            return;
+        };
+        let menu = CreatePopupMenu();
+        let group = |p: &std::path::Path| {
+            p.parent()
+                .and_then(|d| d.file_name())
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        };
+        let mut groups: Vec<String> = Vec::new();
+        for p in &list {
+            let g = group(p);
+            if !groups.contains(&g) {
+                groups.push(g);
+            }
+        }
+        let add = |m: HMENU, i: usize, p: &std::path::Path| {
+            let flags = MF_STRING | if cur == Some(i) { MF_CHECKED } else { 0 };
+            let t = wide(&preset_name(p).replace('&', "&&"));
+            AppendMenuW(m, flags, ID_FIRST + i, t.as_ptr());
+        };
+        if list.is_empty() {
+            let t = wide("No presets yet");
+            AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, t.as_ptr());
+        } else if groups.len() == 1 {
+            for (i, p) in list.iter().enumerate() {
+                add(menu, i, p);
+            }
+        } else {
+            for g in &groups {
+                let sub = CreatePopupMenu();
+                for (i, p) in list.iter().enumerate() {
+                    if &group(p) == g {
+                        add(sub, i, p);
+                    }
+                }
+                let holds = cur.is_some_and(|c| &group(&list[c]) == g);
+                let t = wide(&g.replace('&', "&&"));
+                AppendMenuW(
+                    menu,
+                    MF_POPUP | if holds { MF_CHECKED } else { 0 },
+                    sub as usize,
+                    t.as_ptr(),
+                );
+            }
+        }
+        AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+        let t = wide("Save As New Preset…");
+        AppendMenuW(menu, MF_STRING, ID_SAVE_AS, t.as_ptr());
+        let t = wide("Open Presets Folder");
+        AppendMenuW(menu, MF_STRING, ID_FOLDER, t.as_ptr());
+        let mut pt = POINT {
+            x: at.left,
+            y: at.top,
+        };
+        ClientToScreen(hwnd, &mut pt);
+        let picked = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_NONOTIFY,
+            pt.x,
+            pt.y,
+            0,
+            hwnd,
+            std::ptr::null(),
+        ) as usize;
+        DestroyMenu(menu);
+        match picked {
+            0 => {}
+            ID_SAVE_AS => save_preset(hwnd, st, true),
+            ID_FOLDER => {
+                let folder = st.presets.borrow().as_ref().and_then(|p| p.folder.clone());
+                if let Some(f) = folder {
+                    let _ = std::fs::create_dir_all(&f);
+                    let _ = std::process::Command::new("explorer").arg(&f).spawn();
+                }
+            }
+            i if i >= ID_FIRST && i - ID_FIRST < list.len() => {
+                push(st, Edit::LoadPreset(list[i - ID_FIRST].clone()));
+            }
+            _ => {}
+        }
+    }
+
+    /// Save: over the preset on (when it is one of the user's), else under
+    /// a name asked for. `as_new` always asks.
+    unsafe fn save_preset(hwnd: HWND, st: &State, as_new: bool) {
+        let (folder, current) = match st.presets.borrow().as_ref() {
+            Some(p) => (p.folder.clone(), p.current.clone()),
+            None => return,
+        };
+        let Some(folder) = folder else {
+            let t = wide("There is no folder to save presets in.");
+            let c = wide("Save Preset");
+            MessageBoxW(hwnd, t.as_ptr(), c.as_ptr(), MB_OK | MB_ICONWARNING);
+            return;
+        };
+        let mine = current.as_ref().filter(|c| c.starts_with(&folder)).cloned();
+        if let (false, Some(path)) = (as_new, &mine) {
+            push(st, Edit::SavePreset(path.clone()));
+            return;
+        }
+        let start = current
+            .as_ref()
+            .map(|c| preset_name(c))
+            .unwrap_or_else(|| "New Preset".into());
+        let Some(name) = ask_name(hwnd, &start) else {
+            return;
+        };
+        let name: String = name
+            .chars()
+            .filter(|c| !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+            .collect::<String>()
+            .trim()
+            .trim_end_matches('.')
+            .to_string();
+        if name.is_empty() {
+            return;
+        }
+        let path = folder.join(format!("{name}.vstpreset"));
+        if path.exists() && Some(&path) != mine.as_ref() {
+            let t = wide(&format!("A preset called \"{name}\" already exists. Replace it?"));
+            let c = wide("Save Preset");
+            if MessageBoxW(hwnd, t.as_ptr(), c.as_ptr(), MB_YESNO | MB_ICONQUESTION) != IDYES {
+                return;
+            }
+        }
+        push(st, Edit::SavePreset(path));
+    }
+
+    thread_local! {
+        static ASKED: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    }
+
+    const ID_NAME: i32 = 100;
+
+    unsafe extern "system" fn name_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> isize {
+        match msg {
+            WM_INITDIALOG => {
+                SetDlgItemTextW(h, ID_NAME, lp as *const u16);
+                // Everything picked, so typing replaces it.
+                SendDlgItemMessageW(h, ID_NAME, 0x00B1, 0, -1);
+                windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus(GetDlgItem(h, ID_NAME));
+                0
+            }
+            WM_COMMAND => match (wp & 0xffff) as i32 {
+                1 => {
+                    let mut buf = [0u16; 260];
+                    let n = GetDlgItemTextW(h, ID_NAME, buf.as_mut_ptr(), buf.len() as i32);
+                    let s = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
+                    ASKED.with(|a| *a.borrow_mut() = Some(s));
+                    EndDialog(h, 1);
+                    1
+                }
+                2 => {
+                    EndDialog(h, 0);
+                    1
+                }
+                _ => 0,
+            },
+            _ => 0,
+        }
+    }
+
+    /// Asks for a preset's name in a small box over `owner`.
+    unsafe fn ask_name(owner: HWND, start: &str) -> Option<String> {
+        // An in-memory dialog: the box, a label, the name, Save, Cancel.
+        let mut t: Vec<u16> = Vec::new();
+        let dw = |t: &mut Vec<u16>, v: u32| {
+            t.push(v as u16);
+            t.push((v >> 16) as u16);
+        };
+        let s = |t: &mut Vec<u16>, v: &str| {
+            t.extend(v.encode_utf16());
+            t.push(0);
+        };
+        let align = |t: &mut Vec<u16>| {
+            if t.len() % 2 == 1 {
+                t.push(0);
+            }
+        };
+        // DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+        dw(&mut t, 0x40 | 0x80 | 0x0800 | 0x8000_0000 | 0x00C0_0000 | 0x0008_0000);
+        dw(&mut t, 0);
+        t.push(4);
+        for v in [0i16, 0, 200, 60] {
+            t.push(v as u16);
+        }
+        t.push(0); // no menu
+        t.push(0); // the standard dialog class
+        s(&mut t, "Save Preset");
+        t.push(9);
+        s(&mut t, "Segoe UI");
+        let child = 0x4000_0000 | 0x1000_0000; // WS_CHILD | WS_VISIBLE
+        let tab = 0x0001_0000; // WS_TABSTOP
+        let item = |t: &mut Vec<u16>, style: u32, r: [i16; 4], id: u16, class: u16, title: &str| {
+            align(t);
+            dw(t, style);
+            dw(t, 0);
+            for v in r {
+                t.push(v as u16);
+            }
+            t.push(id);
+            t.push(0xFFFF);
+            t.push(class);
+            s(t, title);
+            t.push(0);
+        };
+        item(&mut t, child, [7, 7, 186, 9], 0xFFFF, 0x0082, "Preset name:");
+        // WS_BORDER | ES_AUTOHSCROLL
+        item(&mut t, child | tab | 0x0080_0000 | 0x80, [7, 18, 186, 13], ID_NAME as u16, 0x0081, "");
+        // BS_DEFPUSHBUTTON
+        item(&mut t, child | tab | 1, [89, 39, 50, 14], 1, 0x0080, "Save");
+        item(&mut t, child | tab, [143, 39, 50, 14], 2, 0x0080, "Cancel");
+        // Held in u32s, so the template starts on a 4-byte boundary.
+        align(&mut t);
+        let mut buf = vec![0u32; t.len() / 2];
+        std::ptr::copy_nonoverlapping(t.as_ptr(), buf.as_mut_ptr().cast::<u16>(), t.len());
+        let first = wide(start);
+        ASKED.with(|a| *a.borrow_mut() = None);
+        let r = DialogBoxIndirectParamW(
+            GetModuleHandleW(std::ptr::null()),
+            buf.as_ptr().cast(),
+            owner,
+            Some(name_proc),
+            first.as_ptr() as LPARAM,
         );
+        if r == 1 {
+            ASKED.with(|a| a.borrow_mut().take())
+        } else {
+            None
+        }
     }
 
     /// The DPI of the screen the window will open on.
@@ -631,6 +1242,8 @@ mod win {
                 last_focus: Cell::new(std::ptr::null_mut()),
                 readout: Default::default(),
                 readout_at: Cell::new(None),
+                presets: Default::default(),
+                hover: Cell::new(Part::None),
             }));
             SetWindowLongPtrW(top, GWLP_USERDATA, state as isize);
             let frame = ComWrapper::new(Frame {
@@ -754,6 +1367,8 @@ mod win {
                     last_focus: Cell::new(std::ptr::null_mut()),
                     readout: Default::default(),
                     readout_at: Cell::new(None),
+                    presets: Default::default(),
+                    hover: Cell::new(Part::None),
                 }));
                 SetWindowLongPtrW(top, GWLP_USERDATA, state as isize);
                 let opened = attach(child);
@@ -862,6 +1477,65 @@ mod win {
             GetClientRect(self.top, &mut rc);
             rc.top = rc.bottom - st.strip;
             InvalidateRect(self.top, &rc, 0);
+        }
+
+        /// Puts VST3 presets on the bar: plug-in `cid`'s, saved to
+        /// `folder`, `current` the one last picked.
+        pub fn set_presets(
+            &self,
+            cid: &str,
+            folder: Option<std::path::PathBuf>,
+            current: Option<&std::path::Path>,
+        ) {
+            unsafe {
+                let st = &*self.state;
+                *st.presets.borrow_mut() = Some(Presets {
+                    cid: cid.to_string(),
+                    folder,
+                    current: current.map(|p| p.to_path_buf()),
+                });
+                self.redraw_strip();
+            }
+        }
+
+        /// The preset now loaded (None: none, or changed since).
+        pub fn set_preset(&self, current: Option<&std::path::Path>) {
+            unsafe {
+                let st = &*self.state;
+                if let Some(p) = st.presets.borrow_mut().as_mut() {
+                    p.current = current.map(|p| p.to_path_buf());
+                }
+                self.redraw_strip();
+            }
+        }
+
+        /// Clicks a part of the bar ("power", "prev", "next", "save") the
+        /// way the mouse does, for tests.
+        #[doc(hidden)]
+        pub fn click(&self, part: &str) {
+            unsafe {
+                let st = &*self.state;
+                let bar = layout(self.top, st);
+                let r = match part {
+                    "power" => bar.power,
+                    "prev" => bar.prev,
+                    "next" => bar.next,
+                    "save" => bar.save,
+                    _ => return,
+                };
+                let (x, y) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+                let lp = ((y as u32) << 16 | (x as u32 & 0xffff)) as LPARAM;
+                SendMessageW(self.top, WM_LBUTTONDOWN, 0, lp);
+            }
+        }
+
+        /// A message over the window (a preset that would not load).
+        pub fn alert(&self, text: &str) {
+            let t = wide(text);
+            let cap = wide("AudiForm 2");
+            unsafe {
+                MessageBoxW(self.top, t.as_ptr(), cap.as_ptr(), MB_OK | MB_ICONWARNING);
+            }
         }
 
         pub fn set_bypassed(&self, b: bool) {

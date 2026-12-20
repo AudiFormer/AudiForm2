@@ -37,6 +37,10 @@ pub enum Edit {
     Bypass(bool),
     /// Space in the plug-in's window, outside a text box (Shift: record).
     Space(bool),
+    /// A `.vstpreset` picked on the window's bar: load it.
+    LoadPreset(std::path::PathBuf),
+    /// Save the settings as a `.vstpreset` here (named on the bar).
+    SavePreset(std::path::PathBuf),
 }
 
 pub type Edits = Arc<Mutex<Vec<Edit>>>;

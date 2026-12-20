@@ -75,6 +75,12 @@ pub struct Plugin {
     /// Edits from the window that the audio half picks up.
     pub to_audio: Arc<Mutex<Vec<(u32, f64)>>>,
     pub name: String,
+    /// The class id, as `.vstpreset` files name it, and the maker (for
+    /// the preset folder).
+    pub cid_hex: String,
+    pub vendor: String,
+    /// The `.vstpreset` last loaded or saved from its window's bar.
+    pub preset: Option<std::path::PathBuf>,
     _host: ComPtr<vst3::Steinberg::Vst::IHostApplication>,
     _module: Arc<Module>,
 }
@@ -186,12 +192,13 @@ impl Plugin {
         stage: Stage,
         bind: Option<&mut dyn FnMut(&ComPtr<IComponent>)>,
     ) -> Result<(Plugin, Audio, Loaded), String> {
-        let name = module
-            .audio_classes()
-            .into_iter()
-            .find(|c| &c.cid == cid)
-            .map(|c| c.name)
-            .unwrap_or_default();
+        let class = module.audio_classes().into_iter().find(|c| &c.cid == cid);
+        let name = class.as_ref().map(|c| c.name.clone()).unwrap_or_default();
+        let vendor = class
+            .as_ref()
+            .map(|c| c.vendor.clone())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| module.vendor.clone());
         stage("creating it");
         let component: ComPtr<IComponent> =
             create(&module.factory, cid).ok_or("It could not be created.")?;
@@ -447,6 +454,9 @@ impl Plugin {
             edits,
             to_audio,
             name,
+            cid_hex: crate::protocol::cid_hex(cid),
+            vendor,
+            preset: None,
             _host: host,
             _module: module.clone(),
         };
