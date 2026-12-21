@@ -19,6 +19,7 @@ pub mod pth;
 pub mod roformer;
 pub mod demix;
 pub mod fno;
+pub mod fused;
 pub mod hyperace;
 mod hyperace_cpu;
 pub mod scnet;

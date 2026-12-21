@@ -22,7 +22,7 @@
 
 use std::path::Path;
 
-use crate::tensor::{gelu, sigmoid, softmax, Dev as Device, T as Tensor};
+use crate::tensor::{gelu, sigmoid, Dev as Device, T as Tensor};
 use rustfft::num_complex::Complex32;
 use serde_json::Value;
 
@@ -180,8 +180,8 @@ impl Attn {
         let mut s = 0;
         while s < b {
             let g = per.min(b - s);
-            let sc = q.clone().narrow(0, s, g).matmul(k.clone().narrow(0, s, g)) * scale;
-            outs.push(softmax(sc, 3).matmul(v.clone().narrow(0, s, g)));
+            let sc = q.clone().narrow(0, s, g).matmul(k.clone().narrow(0, s, g));
+            outs.push(sc.scaled_softmax(scale).matmul(v.clone().narrow(0, s, g)));
             s += g;
         }
         let o = if outs.len() == 1 { outs.pop().unwrap() } else { Tensor::cat(outs, 0) };

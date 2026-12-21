@@ -26,3 +26,7 @@ zip = { version = "9.1.3", default-features = false }
 half = "2.7"
 # The graphics card: Burn on wgpu (Vulkan, DirectX 12 or Metal), pure Rust.
 burn = { version = "0.22.1", default-features = false, features = ["std", "wgpu"] }
+# The fused attention softmax (src/fused.rs): crates Burn already builds on.
+burn-cubecl = { version = "0.22.1", default-features = false }
+burn-backend = { version = "0.22.1", default-features = false, features = ["cubecl"] }
+cubecl = { version = "0.11.4", default-features = false, features = ["stdlib"] }

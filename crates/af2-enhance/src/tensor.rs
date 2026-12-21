@@ -95,6 +95,19 @@ impl<const N: usize> T<N> {
         self.swap_dims(N - 2, N - 1)
     }
 
+    /// `softmax(self · scale)` over the last axis; on the card in one fused
+    /// pass worked in full precision (see `fused`).
+    pub fn scaled_softmax(self, scale: f32) -> T<N> {
+        if let T::B(b) = &self {
+            if crate::fused::fused_on() {
+                if let Some(y) = crate::fused::scaled_softmax(b, scale) {
+                    return T::B(y);
+                }
+            }
+        }
+        crate::tensor::softmax(self * scale, N - 1)
+    }
+
     pub fn matmul(self, o: T<N>) -> T<N> {
         match (self, o) {
             (T::B(a), T::B(b)) => T::B(a.matmul(b)),
