@@ -649,7 +649,7 @@ pub fn spawn_in_process(
                 r
             })?;
             let (names, grouped, notes) = arrange_parts(&model, names, grouped);
-            write_stems(&names, &grouped, &source_name, &out_dir, &channels, &p, notes)
+            write_stems(&names, &grouped, &source_name, &out_dir, &channels, source_depth(&source), &p, notes)
         })();
         set(&p, |g| match r {
             Ok(outs) => {
@@ -763,7 +763,7 @@ fn run_one(
     let _ = std::fs::remove_dir_all(&work);
     let grouped = result?;
     let (names, grouped, notes) = arrange_parts(m, names, grouped);
-    write_stems(&names, &grouped, name, out_dir, channels, p, notes)
+    write_stems(&names, &grouped, name, out_dir, channels, source_depth(source), p, notes)
 }
 
 /// For a parts splitter, the parts the user asked for (see [`parts`]);
@@ -788,6 +788,7 @@ fn write_stems(
     name: &str,
     out_dir: &Path,
     channels: &Channels,
+    depth: af2_io::export::SampleFormat,
     p: &Shared,
     notes: Vec<String>,
 ) -> Result<Vec<(String, PathBuf)>, String> {
@@ -803,21 +804,7 @@ fn write_stems(
     std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
     let mut outs = Vec::new();
     for (stem, buf) in names.iter().zip(&grouped.stems) {
-        let dest = unique(out_dir, &format!("{name} ({stem})"));
-        if buf.num_channels() > 2 {
-            // Kept in the source's speaker layout.
-            let opts = af2_io::export::Options {
-                format: af2_io::export::SampleFormat::F32,
-                dither: false,
-                channel_mask: channels
-                    .mask
-                    .filter(|mk| mk.count_ones() as usize == buf.num_channels()),
-                ..Default::default()
-            };
-            af2_io::export::export_buffer(&dest, buf, &opts, &Default::default())?;
-        } else {
-            af2_io::write_wav(&dest, buf, af2_io::WavFormat::Float32)?;
-        }
+        let dest = write_result(out_dir, &format!("{name} ({stem})"), buf, depth, channels.mask)?;
         outs.push((stem.clone(), dest));
     }
     Ok(outs)
@@ -918,20 +905,7 @@ fn run_native(
     });
     std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
     let stem = m.output_names().into_iter().next().unwrap_or_else(|| "Enhanced".into());
-    let dest = unique(out_dir, &format!("{name} ({stem})"));
-    if out.num_channels() > 2 {
-        let opts = af2_io::export::Options {
-            format: af2_io::export::SampleFormat::F32,
-            dither: false,
-            channel_mask: channels
-                .mask
-                .filter(|mk| mk.count_ones() as usize == out.num_channels()),
-            ..Default::default()
-        };
-        af2_io::export::export_buffer(&dest, &out, &opts, &Default::default())?;
-    } else {
-        af2_io::write_wav(&dest, &out, af2_io::WavFormat::Float32)?;
-    }
+    let dest = write_result(out_dir, &format!("{name} ({stem})"), &out, source_depth(source), channels.mask)?;
     Ok(vec![(stem, dest)])
 }
 
@@ -1002,7 +976,7 @@ fn run_native_split(
         }
         Ok(stems)
     })?;
-    write_stems(&names, &grouped, name, out_dir, channels, p, Vec::new())
+    write_stems(&names, &grouped, name, out_dir, channels, source_depth(source), p, Vec::new())
 }
 
 /// What one run of the model needs.
@@ -1093,6 +1067,52 @@ impl Pass<'_> {
 /// The engine kept for the session (started on first use).
 static ENGINE: Mutex<Option<client::Engine>> = Mutex::new(None);
 
+/// When either engine last started or finished a job.
+static LAST_USED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+/// How long both engines may sit unused before they are stopped. Each
+/// holds its model and working memory on the graphics card (gigabytes)
+/// for as long as it runs; the next job starts it again in a few seconds.
+const IDLE_STOP: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Marks the engines as just used, and on first use starts the watcher
+/// that stops them once they have been idle `IDLE_STOP`.
+pub(crate) fn touch() {
+    *LAST_USED.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
+    static WATCHER: std::sync::Once = std::sync::Once::new();
+    WATCHER.call_once(|| {
+        let _ = std::thread::Builder::new().name("af2-engine-idle".into()).spawn(|| loop {
+            std::thread::sleep(std::time::Duration::from_secs(15));
+            stop_idle_engines(IDLE_STOP);
+        });
+    });
+}
+
+/// Stops both engines if neither is running a job and the last job ended
+/// at least `after` ago. True if they were stopped.
+pub fn stop_idle_engines(after: std::time::Duration) -> bool {
+    let mut last = LAST_USED.lock().unwrap_or_else(|e| e.into_inner());
+    if !last.is_some_and(|t| t.elapsed() >= after) {
+        return false;
+    }
+    // A job holds its engine's lock from start to end: busy, so wait.
+    let Ok(mut sep) = ENGINE.try_lock() else { return false };
+    let Ok(mut enh) = enhance_engine::ENGINE.try_lock() else { return false };
+    *sep = None;
+    enhance_engine::clear(&mut enh);
+    *last = None;
+    true
+}
+
+/// Touches the engines' clock when a job ends, however it ends.
+struct Using;
+
+impl Drop for Using {
+    fn drop(&mut self) {
+        touch();
+    }
+}
+
 /// Runs `f` with the session's engine, starting it first if it is not
 /// running. An engine that went away is started again once.
 fn with_engine<T>(
@@ -1100,6 +1120,8 @@ fn with_engine<T>(
     mut f: impl FnMut(&mut client::Engine) -> Result<T, client::Error>,
 ) -> Result<T, client::Error> {
     let mut guard = ENGINE.lock().unwrap_or_else(|e| e.into_inner());
+    touch();
+    let _using = Using;
     for attempt in 0..2 {
         let alive = guard.as_mut().is_some_and(|e| e.alive());
         if !alive {
@@ -1139,18 +1161,79 @@ pub fn stop_engine() {
     enhance_engine::stop();
 }
 
-fn unique(dir: &Path, stem: &str) -> PathBuf {
+fn unique(dir: &Path, stem: &str, ext: &str) -> PathBuf {
     let clean: String = stem
         .chars()
         .map(|c| if "<>:\"/\\|?*".contains(c) { '_' } else { c })
         .collect();
-    let mut p = dir.join(format!("{clean}.wav"));
+    let mut p = dir.join(format!("{clean}.{ext}"));
     let mut n = 2;
     while p.exists() {
-        p = dir.join(format!("{clean} {n}.wav"));
+        p = dir.join(format!("{clean} {n}.{ext}"));
         n += 1;
     }
     p
+}
+
+/// The integer depth that holds `source` exactly: 16 when every sample
+/// sits on the 16-bit grid (a CD-style file), else 24 (24-bit and float
+/// sources alike; FLAC holds no float).
+pub fn source_depth(source: &AudioBuffer) -> af2_io::export::SampleFormat {
+    use af2_io::export::SampleFormat;
+    let on16 = source
+        .channels
+        .iter()
+        .flat_map(|c| c.iter())
+        .all(|&s| (s * 32768.0).fract() == 0.0);
+    if on16 {
+        SampleFormat::I16
+    } else {
+        SampleFormat::I24
+    }
+}
+
+/// Writes one result beside the others: FLAC at the source's depth and
+/// the result's rate. A result that peaks above full scale (integer
+/// FLAC would clip it), or has more channels or a speaker layout FLAC
+/// can't keep, goes to a 32-bit float WAV instead, so nothing is lost.
+fn write_result(
+    dir: &Path,
+    stem: &str,
+    buf: &AudioBuffer,
+    format: af2_io::export::SampleFormat,
+    mask: Option<u32>,
+) -> Result<PathBuf, String> {
+    use af2_io::export::{Container, Options, SampleFormat};
+    let n = buf.num_channels();
+    let mask = mask.filter(|mk| mk.count_ones() as usize == n);
+    let peak = buf.channels.iter().flat_map(|c| c.iter()).fold(0.0f32, |m, s| m.max(s.abs()));
+    let flac_ok = peak <= 1.0 && (n <= 2 || (n <= 8 && mask.is_none()));
+    if flac_ok {
+        let dest = unique(dir, stem, "flac");
+        let opts = Options {
+            container: Container::Flac,
+            format,
+            // 16-bit results get triangular dither, as any 16-bit export.
+            dither: format == SampleFormat::I16,
+            ..Default::default()
+        };
+        af2_io::export::export_buffer(&dest, buf, &opts, &Default::default())?;
+        return Ok(dest);
+    }
+    let dest = unique(dir, stem, "wav");
+    if n > 2 {
+        // Kept in the source's speaker layout.
+        let opts = Options {
+            format: SampleFormat::F32,
+            dither: false,
+            channel_mask: mask,
+            ..Default::default()
+        };
+        af2_io::export::export_buffer(&dest, buf, &opts, &Default::default())?;
+    } else {
+        af2_io::write_wav(&dest, buf, af2_io::WavFormat::Float32)?;
+    }
+    Ok(dest)
 }
 
 /// Downloads `url` to `dest` with the system `curl` (HTTPS only, from
@@ -1323,7 +1406,10 @@ pub fn mode_label(m: &Model) -> &'static str {
         // Trained for a full instrumental and scored on it: a group of
         // their own, so instrumental scores aren't ranked against vocal ones.
         "Vocals" if m.target_name == "Instrumental" => "Fuller instrumentals (scored on the instrumental)",
-        "Vocals" if m.target_name == "Lead vocals" => "Lead vocals and backing vocals (karaoke)",
+        // Voices split from each other, not from the band.
+        "Vocals" if m.target_name == "Lead vocals" || m.target_name == "Singer 1" => {
+            "Vocal parts: lead and backing (karaoke), duets"
+        }
         _ => "Vocals and instrumental",
     }
 }
@@ -1548,9 +1634,67 @@ mod tests {
         assert_eq!(*calls.lock().unwrap(), 2);
         let names: Vec<&str> = outs.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(names, ["Clean", "Removed noise"]);
-        assert!(outs[0].1.ends_with("take (Clean).wav"));
+        assert!(outs[0].1.ends_with("take (Clean).flac"));
         assert!(outs.iter().all(|(_, f)| f.is_file()));
         let _ = std::fs::remove_dir_all(&out);
+    }
+
+    #[test]
+    fn idle_engines_are_stopped_but_never_mid_job() {
+        use std::time::{Duration, Instant};
+        let set = |ago: u64| {
+            *LAST_USED.lock().unwrap() = Some(Instant::now() - Duration::from_secs(ago));
+        };
+        // Recently used: kept.
+        set(10);
+        assert!(!stop_idle_engines(Duration::from_secs(120)));
+        // A job running (its engine locked): kept, however long ago.
+        set(600);
+        {
+            let _busy = enhance_engine::ENGINE.lock().unwrap();
+            assert!(!stop_idle_engines(Duration::from_secs(120)));
+        }
+        // Idle long enough: stopped, and the clock cleared.
+        assert!(stop_idle_engines(Duration::from_secs(120)));
+        assert!(LAST_USED.lock().unwrap().is_none());
+        // Nothing used since: nothing to stop.
+        assert!(!stop_idle_engines(Duration::ZERO));
+    }
+
+    #[test]
+    fn results_are_flac_at_the_source_depth_unless_that_would_lose_something() {
+        use af2_io::export::SampleFormat;
+        let dir = std::env::temp_dir().join(format!("af2-results-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let tone = |amp: f32, step: f32| {
+            let s: Vec<f32> = (0..4410)
+                .map(|i| ((i as f32 * 0.05).sin() * amp / step).round() * step)
+                .collect();
+            AudioBuffer { rate: 44_100, channels: vec![s.clone().into(), s.into()] }
+        };
+        // A 16-bit source is found as one; a 24-bit or float one is not.
+        assert_eq!(source_depth(&tone(0.5, 1.0 / 32768.0)), SampleFormat::I16);
+        assert_eq!(source_depth(&tone(0.5, 1.0 / 8_388_608.0)), SampleFormat::I24);
+        let quiet = tone(0.5, 1.0 / 8_388_608.0);
+        let f = write_result(&dir, "song (Vocals)", &quiet, SampleFormat::I24, None).unwrap();
+        assert!(f.ends_with("song (Vocals).flac"));
+        let back = af2_io::decode_file(&f).unwrap();
+        assert_eq!(back.rate, 44_100);
+        let err = back.channels[0].iter().zip(quiet.channels[0].iter()).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert!(err < 1e-6, "24-bit FLAC round trip off by {err}");
+        // Over full scale: float WAV, so nothing clips.
+        let hot = tone(1.3, 1.0 / 8_388_608.0);
+        let f = write_result(&dir, "song (Instrumental)", &hot, SampleFormat::I24, None).unwrap();
+        assert!(f.ends_with("song (Instrumental).wav"));
+        let peak = af2_io::decode_file(&f).unwrap().channels[0].iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        assert!(peak > 1.2);
+        // A speaker layout FLAC can't carry: float WAV.
+        let mut six = quiet.clone();
+        six.channels = vec![quiet.channels[0].clone(); 6];
+        let f = write_result(&dir, "film (Dialogue)", &six, SampleFormat::I24, Some(0x60f)).unwrap();
+        assert!(f.ends_with("film (Dialogue).wav"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1816,8 +1960,9 @@ mod tests {
         let tab = |t: &str| by_mode(c.iter().filter(|m| m.category == t));
         let vocals = tab("Vocals");
         assert_eq!(vocals.len(), 4);
-        assert!(vocals[2].0.starts_with("Lead vocals"));
-        assert_eq!(vocals[2].1.len(), 3);
+        assert!(vocals[2].0.starts_with("Vocal parts"));
+        assert_eq!(vocals[2].1.len(), 4);
+        assert!(vocals[2].1.iter().any(|m| m.id == "duet-drypaintman"));
         assert!(vocals[3].0.starts_with("Choir voices"));
         assert_eq!(vocals[0].0, "Vocals and instrumental");
         // Best score first.
@@ -1869,7 +2014,8 @@ mod tests {
         }
         assert_eq!(get("gabox-inst-flowers-v10").spec["stft_normalized"], true);
         assert_eq!(get("unwa-fno-inst").spec["zero_dc"], true);
-        assert_eq!(mode_label(get("anvuew-karaoke")), "Lead vocals and backing vocals (karaoke)");
+        assert_eq!(mode_label(get("anvuew-karaoke")), "Vocal parts: lead and backing (karaoke), duets");
+        assert_eq!(mode_label(get("duet-drypaintman")), mode_label(get("anvuew-karaoke")));
         assert_eq!(mode_label(get("unwa-large-v2-inst")), "Fuller instrumentals (scored on the instrumental)");
         let choir = get("scnet-choir-satb");
         assert!(choir.splits() && choir.spec["arch"] == "scnet-masked");

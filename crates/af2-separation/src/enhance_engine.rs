@@ -107,7 +107,7 @@ pub fn ensure(dirs: &Dirs, cancel: &AtomicBool, p: &Shared) -> Result<PathBuf, S
     Ok(dest)
 }
 
-struct Running {
+pub(crate) struct Running {
     exe: PathBuf,
     child: Child,
     input: ChildStdin,
@@ -115,14 +115,14 @@ struct Running {
 }
 
 /// Stops the running engine, if any.
-fn clear(g: &mut Option<Running>) {
+pub(crate) fn clear(g: &mut Option<Running>) {
     if let Some(mut r) = g.take() {
         let _ = r.child.kill();
         let _ = r.child.wait();
     }
 }
 
-static ENGINE: Mutex<Option<Running>> = Mutex::new(None);
+pub(crate) static ENGINE: Mutex<Option<Running>> = Mutex::new(None);
 
 fn start(exe: &Path) -> Result<Running, String> {
     let mut cmd = Command::new(exe);
@@ -193,6 +193,8 @@ pub fn run(
     })
     .to_string();
     let mut guard = ENGINE.lock().unwrap_or_else(|e| e.into_inner());
+    crate::touch();
+    let _using = crate::Using;
     if guard.as_ref().is_some_and(|r| r.exe != exe) {
         clear(&mut guard);
     }
