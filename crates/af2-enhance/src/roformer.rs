@@ -150,6 +150,13 @@ fn rope(x: Tensor<4>, cos: &Tensor<2>, sin: &Tensor<2>) -> Tensor<4> {
     x * cos.clone().unsqueeze::<4>() + turned * sin.clone().unsqueeze::<4>()
 }
 
+/// Whether attention waits for the card between blocks (see `Attn::forward`).
+fn attn_wait() -> bool {
+    use std::sync::OnceLock;
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("AF2_ATTN_WAIT").map(|v| v != "0").unwrap_or(true))
+}
+
 impl Attn {
     fn load(w: &W, p: &str, heads: usize, dim_head: usize, d: &Device) -> R<Attn> {
         Ok(Attn {
@@ -181,8 +188,17 @@ impl Attn {
         while s < b {
             let g = per.min(b - s);
             let sc = q.clone().narrow(0, s, g).matmul(k.clone().narrow(0, s, g));
-            outs.push(sc.scaled_softmax(scale).matmul(v.clone().narrow(0, s, g)));
+            let o = sc.scaled_softmax(scale).matmul(v.clone().narrow(0, s, g));
             s += g;
+            // Let the card finish each block of sequences before the next
+            // is queued: with several blocks' scores queued at once, the
+            // card ran some chunks 3-5 times slower, at random (from 4.3 s
+            // up to 24 s each). Waiting costs about 0.3 s a chunk and ends
+            // that. `AF2_ATTN_WAIT=0` turns it off.
+            if s < b && attn_wait() {
+                o.wait_done();
+            }
+            outs.push(o);
         }
         let o = if outs.len() == 1 { outs.pop().unwrap() } else { Tensor::cat(outs, 0) };
         let gates = sigmoid(self.gates.run(xn)).swap_dims(1, 2).unsqueeze_dim::<4>(3); // b h n 1

@@ -43,6 +43,14 @@ impl<const N: usize> T<N> {
         }
     }
 
+    /// Waits until the graphics card has done everything queued so far
+    /// (nothing on the processor, where work is done as it is asked for).
+    pub fn wait_done(&self) {
+        if let T::B(t) = self {
+            let _ = t.device().sync();
+        }
+    }
+
     /// On the processor (candle).
     pub fn on_cpu(&self) -> bool {
         matches!(self, T::C(_))
