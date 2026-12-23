@@ -218,7 +218,7 @@ impl Model {
     /// Whether one of its results is a drums stem the drum kit splitter
     /// can take apart.
     pub fn has_drums_stem(&self) -> bool {
-        !self.splits() && self.output_names().iter().any(|n| n.eq_ignore_ascii_case("drums"))
+        self.id != DRUM_SPLITTER && self.output_names().iter().any(|n| n.eq_ignore_ascii_case("drums"))
     }
 
     /// This model, then `drums` run on its Drums stem (models with one

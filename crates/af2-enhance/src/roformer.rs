@@ -763,7 +763,12 @@ impl Roformer {
         let (a, b) = rayon::join(|| stft.forward(l), || stft.forward(r));
         let specs = [a, b];
         let (t, bins) = (specs[0].frames, specs[0].bins);
+        let prof = std::env::var_os("AF2_PROFILE").is_some();
+        let clock = std::time::Instant::now();
         let masks = self.masks(&specs);
+        if prof {
+            eprintln!("  masks (network + heads): {:?}", clock.elapsed());
+        }
         let total: usize = self.widths.iter().sum();
         let mut out = Vec::with_capacity(self.stems());
         for m in &masks {
@@ -818,6 +823,9 @@ impl Roformer {
                 .collect();
             let mut it = sides.into_iter();
             out.push([it.next().unwrap(), it.next().unwrap()]);
+        }
+        if prof {
+            eprintln!("  chunk total: {:?}", clock.elapsed());
         }
         if self.with_rest {
             let n = out[0][0].len();
