@@ -718,7 +718,7 @@ fn run_one(
         .model(m)
         .ok_or_else(|| format!("{} is not downloaded yet.", m.name))?;
     if m.native() && m.splits() {
-        return run_native_split(dirs, m, &ckpt, source, name, out_dir, gpu, cancel, p, channels);
+        return run_native_split(dirs, m, &ckpt, source, name, out_dir, gpu, overlap, cancel, p, channels);
     }
     if m.native() {
         return run_native(dirs, m, &ckpt, source, name, out_dir, gpu, cancel, p, channels);
@@ -921,6 +921,7 @@ fn run_native_split(
     name: &str,
     out_dir: &Path,
     gpu: bool,
+    overlap: Option<u32>,
     cancel: &AtomicBool,
     p: &Shared,
     channels: &Channels,
@@ -932,6 +933,11 @@ fn run_native_split(
         return Err("No channels are switched on to separate.".into());
     }
     let names = m.output_names();
+    // The Overlap setting, as the separation engine takes it.
+    let mut spec = m.spec.clone();
+    if let Some(o) = overlap {
+        spec["num_overlap"] = json!(o.clamp(1, 8));
+    }
     let job = enhance_engine::Job {
         arch: m.spec["arch"].as_str().unwrap_or_default(),
         weights: ckpt,
@@ -939,7 +945,7 @@ fn run_native_split(
         cutoff_hz: None,
         steps: None,
         stems: Some(names.len()),
-        spec: Some(&m.spec),
+        spec: Some(&spec),
     };
     let work = std::env::temp_dir().join("audiform2-enhance");
     let total = groups.len();
