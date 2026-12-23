@@ -1715,8 +1715,9 @@
   "sha256": "9ae8ae1a7d2fab0a7c405fee27ac8332702a31d689de58c9fb6f63b30410832b",
   "bytes": 630204333,
   "licence": "No licence is stated for the weights (shared by the author in the community; this is a mirror).",
+  "runner": "native",
   "spec": {
-   "arch": "mel",
+   "arch": "mel-roformer",
    "num_bands": 60,
    "sample_rate": 44100,
    "n_fft": 2048,
