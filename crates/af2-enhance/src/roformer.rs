@@ -150,7 +150,8 @@ fn rope(x: Tensor<4>, cos: &Tensor<2>, sin: &Tensor<2>) -> Tensor<4> {
     x * cos.clone().unsqueeze::<4>() + turned * sin.clone().unsqueeze::<4>()
 }
 
-/// Whether attention waits for the card between blocks (see `Attn::forward`).
+/// Whether attention waits for the card after each step (see `Attn::forward`
+/// and `Attn::blocks`).
 fn attn_wait() -> bool {
     use std::sync::OnceLock;
     static ON: OnceLock<bool> = OnceLock::new();
@@ -178,9 +179,29 @@ impl Attn {
         let qkv = self.qkv.run(xn.clone());
         let part = |i: usize| qkv.clone().narrow(2, i * h * dh, h * dh).reshape([b, n, h, dh]).swap_dims(1, 2);
         let q = rope(part(0), &rot.0, &rot.1);
-        let k = rope(part(1), &rot.0, &rot.1).swap_dims(2, 3);
+        let k = rope(part(1), &rot.0, &rot.1);
         let v = part(2);
         let scale = (dh as f32).powf(-0.5);
+        let o = match q.flash_attention(&k, &v, scale) {
+            Some(o) => {
+                // Let the card finish before more is queued (as in `blocks`):
+                // without it whole songs ran 1.5 times slower, at random.
+                if attn_wait() {
+                    o.wait_done();
+                }
+                o
+            }
+            None => self.blocks(q, k.swap_dims(2, 3), v, scale),
+        };
+        let gates = sigmoid(self.gates.run(xn)).swap_dims(1, 2).unsqueeze_dim::<4>(3); // b h n 1
+        let o = (o * gates).swap_dims(1, 2).reshape([b, n, h * dh]);
+        self.out.run(o)
+    }
+
+    /// The attention a few sequences at a time through Burn: scores, softmax,
+    /// product with `v` (`k` already transposed).
+    fn blocks(&self, q: Tensor<4>, k: Tensor<4>, v: Tensor<4>, scale: f32) -> Tensor<4> {
+        let [b, h, n, _] = q.dims();
         // A few sequences at a time: the scores grow as N².
         let per = (SCORE_BUDGET / (h * n * n)).clamp(1, b);
         let mut outs = Vec::new();
@@ -200,10 +221,7 @@ impl Attn {
             }
             outs.push(o);
         }
-        let o = if outs.len() == 1 { outs.pop().unwrap() } else { Tensor::cat(outs, 0) };
-        let gates = sigmoid(self.gates.run(xn)).swap_dims(1, 2).unsqueeze_dim::<4>(3); // b h n 1
-        let o = (o * gates).swap_dims(1, 2).reshape([b, n, h * dh]);
-        self.out.run(o)
+        if outs.len() == 1 { outs.pop().unwrap() } else { Tensor::cat(outs, 0) }
     }
 }
 

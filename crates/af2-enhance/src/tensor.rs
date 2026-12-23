@@ -116,6 +116,15 @@ impl<const N: usize> T<N> {
         crate::tensor::softmax(self * scale, N - 1)
     }
 
+    /// `softmax(self · kᵀ · scale) · v` in one kernel on the card
+    /// (`flash.rs`); `None` on the processor or where it can't run.
+    pub fn flash_attention(&self, k: &T<N>, v: &T<N>, scale: f32) -> Option<T<N>> {
+        match (self, k, v) {
+            (T::B(q), T::B(k), T::B(v)) if crate::flash::flash_on() => crate::flash::attention(q, k, v, scale).map(T::B),
+            _ => None,
+        }
+    }
+
     pub fn matmul(self, o: T<N>) -> T<N> {
         match (self, o) {
             (T::B(a), T::B(b)) => T::B(a.matmul(b)),
