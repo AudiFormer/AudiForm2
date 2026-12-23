@@ -7,6 +7,9 @@
 //! factory, prints what the factory says and checks that the plug-in's
 //! audio class offers the ARA entry point. ARA itself is not started.
 
+// It opens a plug-in window, which only the Windows host has.
+#![cfg(windows)]
+
 use std::ffi::{c_char, c_void, CStr};
 use std::path::PathBuf;
 
