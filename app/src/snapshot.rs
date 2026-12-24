@@ -1517,6 +1517,7 @@ fn fx_gallery() {
             let th = th.clone();
             let mut st = State::new();
             st.engine = None;
+            st.theme = th.clone();
             st.session = af2_core::Session::new("t", 48_000, 0);
             st.mode = Mode::Multitrack;
             st.add_track_kind(af2_core::TrackKind::Audio);
