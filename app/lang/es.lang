@@ -2471,3 +2471,27 @@ Save the plug-in's settings as a preset file = Guardar los ajustes del plugin co
 Put the plug-in back to the settings it starts with = Devolver el plugin a sus ajustes iniciales
 Default Settings = Ajustes predeterminados
 The plug-in is not running. = El plugin no está en marcha.
+
+# Dynamics panels
+Add this many dB = Sumar estos dB
+Also holds the level a player draws between samples, so the file never goes over once it is played or converted = También retiene el nivel que un reproductor dibuja entre muestras, para que el archivo nunca se pase al reproducirlo o convertirlo
+Back to 0 dB = Volver a 0 dB
+Drag to set the frequency; double-click resets it = Arrastra para ajustar la frecuencia; doble clic la restablece
+Drag to set the threshold; double-click resets it = Arrastra para ajustar el umbral; doble clic lo restablece
+GAIN = GANANCIA
+Holds every sample under the ceiling = Mantiene cada muestra bajo el techo
+IN = ENT
+OPEN = ABIERTA
+OUT = SAL
+Play to see the peaks meet the wall = Reproduce para ver los picos chocar con el muro
+SHUT = CERRADA
+Unity = Unidad
+compressor = compresor
+in = ent
+limit = límite
+out = sal
+pauses = pausas
+quiets the breaths between phrases = atenúa las respiraciones entre frases
+rides the voice to one level = lleva la voz a un mismo nivel
+softens the s sounds = suaviza las eses
+voice = voz

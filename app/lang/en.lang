@@ -2456,3 +2456,27 @@ Save the plug-in's settings as a preset file =
 Put the plug-in back to the settings it starts with =
 Default Settings =
 The plug-in is not running. =
+
+# Dynamics panels
+Add this many dB =
+Also holds the level a player draws between samples, so the file never goes over once it is played or converted =
+Back to 0 dB =
+Drag to set the frequency; double-click resets it =
+Drag to set the threshold; double-click resets it =
+GAIN =
+Holds every sample under the ceiling =
+IN =
+OPEN =
+OUT =
+Play to see the peaks meet the wall =
+SHUT =
+Unity =
+compressor =
+in =
+limit =
+out =
+pauses =
+quiets the breaths between phrases =
+rides the voice to one level =
+softens the s sounds =
+voice =
