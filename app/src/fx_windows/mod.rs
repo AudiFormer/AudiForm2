@@ -27,6 +27,7 @@
 //! few dozen points, and the windows ask for frames only while sound
 //! plays (for the meters) or a needle is still settling.
 
+mod amp_face;
 mod band_eq;
 mod center;
 mod delay;
@@ -37,6 +38,7 @@ mod mixer;
 mod modulation;
 mod parts;
 mod phase;
+mod pitch_face;
 mod simple;
 mod space;
 mod studio;
@@ -65,7 +67,7 @@ pub const PANELS: &[(&str, Panel)] = &[
     ("de-esser", dynamics::deesser),
     ("af.opto_leveler", units::opto),
     ("af.tube_preamp", units::preamp),
-    ("af.amp_model", units::amp),
+    ("af.amp_model", amp_face::panel),
     ("af.limiter", dynamics::af_limiter),
     ("af.vox_strip", dynamics::vox),
     ("af.reverb", space::verb),
@@ -94,7 +96,7 @@ pub const PANELS: &[(&str, Panel)] = &[
     ("af.click_repair", simple::click_repair),
     ("af.clip_repair", simple::clip_repair),
     ("af.gain", simple::gain),
-    ("af.pitch_shift", simple::pitch_shift),
+    ("af.pitch_shift", pitch_face::panel),
 ];
 
 /// One control of the effect being drawn.

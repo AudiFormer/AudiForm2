@@ -5,7 +5,7 @@
 //! Dynamics, De-Esser, Breath Gate and Speech Leveler units (a needle over
 //! the transfer curve, like the other dynamics faces), and a plain
 //! faceplate (big dials between the input and output bars, small ones
-//! under them) for the repair tools, Gain and Pitch Shift.
+//! under them) for the repair tools and Gain.
 
 use super::dynamics::{centre, input_db, UNIT_W};
 use super::layout::{self, GAP, HERO, KNOB, SIDE};
@@ -198,10 +198,6 @@ pub fn clip_repair(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
 
 pub fn gain(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
     plain(ui, fx, env, "Gain", &["gain"], &[]);
-}
-
-pub fn pitch_shift(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
-    plain(ui, fx, env, "Pitch Shift", &["semitones", "cents"], &[]);
 }
 
 #[cfg(test)]
