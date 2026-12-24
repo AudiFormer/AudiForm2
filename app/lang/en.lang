@@ -2456,3 +2456,21 @@ Save the plug-in's settings as a preset file =
 Put the plug-in back to the settings it starts with =
 Default Settings =
 The plug-in is not running. =
+
+# Restoration panels
+Learns the steady floor and sinks it =
+Quiets the air above the voice =
+Pulls in the ring after each word =
+Finds tiny jumps and redraws them =
+Rebuilds the peaks a hot take flattened =
+Cleanup =
+Listening =
+Above the noise floor =
+Untouched =
+Hiss =
+Word =
+Room tail =
+Caught =
+Missed =
+Rebuilt =
+Over 0 dB =

@@ -2471,3 +2471,21 @@ Save the plug-in's settings as a preset file = Сохранить настрой
 Put the plug-in back to the settings it starts with = Вернуть плагину исходные настройки
 Default Settings = Настройки по умолчанию
 The plug-in is not running. = Плагин не запущен.
+
+# Restoration panels
+Learns the steady floor and sinks it = Запоминает постоянный фон и опускает его
+Quiets the air above the voice = Успокаивает воздух над голосом
+Pulls in the ring after each word = Подтягивает звон комнаты после каждого слова
+Finds tiny jumps and redraws them = Находит крошечные скачки и перерисовывает их
+Rebuilds the peaks a hot take flattened = Восстанавливает пики, срезанные слишком громкой записью
+Cleanup = Очистка
+Listening = Прослушивание
+Above the noise floor = Над уровнем шума
+Untouched = Без изменений
+Hiss = Шипение
+Word = Слово
+Room tail = Хвост комнаты
+Caught = Найдено
+Missed = Пропущено
+Rebuilt = Восстановлено
+Over 0 dB = Выше 0 дБ

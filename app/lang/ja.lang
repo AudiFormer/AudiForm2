@@ -2471,3 +2471,21 @@ Save the plug-in's settings as a preset file = プラグインの設定をプリ
 Put the plug-in back to the settings it starts with = プラグインを初期設定に戻す
 Default Settings = デフォルト設定
 The plug-in is not running. = プラグインが動作していません。
+
+# Restoration panels
+Learns the steady floor and sinks it = 一定の背景ノイズを学習して沈めます
+Quiets the air above the voice = 声の上の空気感を静めます
+Pulls in the ring after each word = 言葉ごとの残響を引き締めます
+Finds tiny jumps and redraws them = 小さな飛びを見つけて描き直します
+Rebuilds the peaks a hot take flattened = 熱すぎる録音で潰れたピークを再構築します
+Cleanup = クリーンアップ
+Listening = リスニング
+Above the noise floor = ノイズフロアからの高さ
+Untouched = 変更なし
+Hiss = ヒス
+Word = 言葉
+Room tail = 部屋の残響
+Caught = 検出
+Missed = 見逃し
+Rebuilt = 再構築
+Over 0 dB = 0 dB 超過

@@ -2471,3 +2471,21 @@ Save the plug-in's settings as a preset file = 플러그인 설정을 프리셋 
 Put the plug-in back to the settings it starts with = 플러그인을 처음 설정으로 되돌리기
 Default Settings = 기본 설정
 The plug-in is not running. = 플러그인이 실행 중이 아닙니다.
+
+# Restoration panels
+Learns the steady floor and sinks it = 일정한 배경 소음을 학습해 낮춥니다
+Quiets the air above the voice = 목소리 위의 공기감을 잠재웁니다
+Pulls in the ring after each word = 단어마다 남는 울림을 줄입니다
+Finds tiny jumps and redraws them = 작은 튐을 찾아 다시 그립니다
+Rebuilds the peaks a hot take flattened = 너무 뜨거운 녹음에서 눌린 피크를 다시 만듭니다
+Cleanup = 정리
+Listening = 듣기
+Above the noise floor = 노이즈 플로어 위
+Untouched = 변경 없음
+Hiss = 히스
+Word = 단어
+Room tail = 방 울림 꼬리
+Caught = 잡음
+Missed = 놓침
+Rebuilt = 복원됨
+Over 0 dB = 0 dB 초과

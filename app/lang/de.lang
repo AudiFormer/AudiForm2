@@ -2471,3 +2471,21 @@ Save the plug-in's settings as a preset file = Einstellungen des Plug-Ins als Pr
 Put the plug-in back to the settings it starts with = Plug-In auf seine Starteinstellungen zurücksetzen
 Default Settings = Standardeinstellungen
 The plug-in is not running. = Das Plug-In läuft nicht.
+
+# Restoration panels
+Learns the steady floor and sinks it = Lernt den gleichbleibenden Grundpegel und senkt ihn ab
+Quiets the air above the voice = Beruhigt die Luft über der Stimme
+Pulls in the ring after each word = Zieht den Nachklang nach jedem Wort ein
+Finds tiny jumps and redraws them = Findet winzige Sprünge und zeichnet sie neu
+Rebuilds the peaks a hot take flattened = Baut die Spitzen wieder auf, die eine zu heiße Aufnahme abgeflacht hat
+Cleanup = Bereinigung
+Listening = Zuhören
+Above the noise floor = Über dem Rauschgrund
+Untouched = Unberührt
+Hiss = Rauschen
+Word = Wort
+Room tail = Raumfahne
+Caught = Erfasst
+Missed = Verfehlt
+Rebuilt = Wiederhergestellt
+Over 0 dB = Über 0 dB

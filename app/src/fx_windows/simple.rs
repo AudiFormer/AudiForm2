@@ -176,26 +176,6 @@ fn plain(ui: &mut egui::Ui, fx: &mut Fx, env: &Env, title: &str, big: &[&str], s
     });
 }
 
-pub fn noise_reducer(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
-    plain(ui, fx, env, "Noise Reducer", &["reduction", "strength"], &["learn", "smoothing"]);
-}
-
-pub fn hiss_reducer(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
-    plain(ui, fx, env, "Hiss Reducer", &["reduction", "freq"], &["strength", "learn"]);
-}
-
-pub fn room_reducer(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
-    plain(ui, fx, env, "Room Reducer", &["amount", "reduction"], &["decay"]);
-}
-
-pub fn click_repair(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
-    plain(ui, fx, env, "Click Repair", &["sensitivity", "width"], &[]);
-}
-
-pub fn clip_repair(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
-    plain(ui, fx, env, "Clip Repair", &["level", "output"], &["longest"]);
-}
-
 pub fn gain(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
     plain(ui, fx, env, "Gain", &["gain"], &[]);
 }
