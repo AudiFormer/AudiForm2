@@ -27,5 +27,5 @@ pub mod spectral_edit;
 pub mod stretch;
 pub mod wide;
 
-pub use effects::{Effect, ParamSpec};
+pub use effects::{Effect, Envelope, ParamSpec};
 pub use peaks::Peaks;

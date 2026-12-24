@@ -2471,3 +2471,16 @@ Save the plug-in's settings as a preset file = 플러그인 설정을 프리셋 
 Put the plug-in back to the settings it starts with = 플러그인을 처음 설정으로 되돌리기
 Default Settings = 기본 설정
 The plug-in is not running. = 플러그인이 실행 중이 아닙니다.
+
+# Fades and Gain Envelope
+Gain Envelope = 게인 엔벨로프
+Logarithmic (fast start) = 로그(빠른 시작)
+Exponential (slow start) = 지수(느린 시작)
+Smooth curves = 부드러운 곡선
+Join the points with a curve instead of straight lines = 점을 직선 대신 곡선으로 잇기
+Swell = 스웰
+Dip = 딥
+Fade In and Out = 페이드 인/아웃
+Ramp Down = 램프 다운
+Click to add a point, drag to move it, double-click or right-click to remove it. = 클릭하면 점을 추가하고, 끌면 옮기며, 더블클릭하거나 오른쪽 클릭하면 지웁니다.
+Open a file to see its sound here = 파일을 열면 여기에 소리가 보입니다

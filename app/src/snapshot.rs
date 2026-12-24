@@ -1646,3 +1646,41 @@ fn transport_buttons() {
         save_png(&painted.image, &dir.join(format!("{file}.png")));
     }
 }
+
+/// The Gain Envelope's editor in the Effect panel, as a picture for looking
+/// at by hand: `-- --ignored gain_envelope_shot`, in `<target>/snapshots/`.
+#[test]
+#[ignore]
+fn gain_envelope_shot() {
+    for th in [Theme::analog(), Theme::zero_point(), Theme::synth_sunset()] {
+        let mut st = State::new();
+        st.engine = None;
+        st.theme = th.clone();
+        let id = st.add_doc("Sine and noise.wav".into(), None, test_audio());
+        st.current = Some(id);
+        st.effect = af2_dsp::Effect::GainEnvelope;
+        st.effect_values.insert(
+            af2_dsp::Effect::GainEnvelope,
+            vec![1.0, 0.0, -30.0, 0.2, 0.0, 0.55, -9.0, 1.0, 4.0],
+        );
+        let ctx = egui::Context::default();
+        th.apply(&ctx);
+        fixed_fonts(&ctx);
+        ctx.style_mut(|s| s.animation_time = 0.0);
+        let screen = vec2(420.0, 520.0);
+        let mut textures = Textures::default();
+        let mut out = None;
+        for _ in 0..3 {
+            let o = ui_frame(&ctx, screen, |ctx| {
+                crate::widgets::set_theme(ctx, &th);
+                egui::CentralPanel::default().show(ctx, |ui| crate::panels::effects(ui, &mut st));
+            });
+            textures.set(&o.textures_delta);
+            out = Some(o);
+        }
+        let o = out.unwrap();
+        let painted = paint(&ctx, o.shapes, o.pixels_per_point, &textures, [420, 520], &th);
+        let k: String = th.name.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+        save_png(&painted.image, &out_dir().join(format!("gain-envelope-{k}.png")));
+    }
+}

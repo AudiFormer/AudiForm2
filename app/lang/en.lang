@@ -2456,3 +2456,16 @@ Save the plug-in's settings as a preset file =
 Put the plug-in back to the settings it starts with =
 Default Settings =
 The plug-in is not running. =
+
+# Fades and Gain Envelope
+Gain Envelope = Gain Envelope
+Logarithmic (fast start) = Logarithmic (fast start)
+Exponential (slow start) = Exponential (slow start)
+Smooth curves = Smooth curves
+Join the points with a curve instead of straight lines = Join the points with a curve instead of straight lines
+Swell = Swell
+Dip = Dip
+Fade In and Out = Fade In and Out
+Ramp Down = Ramp Down
+Click to add a point, drag to move it, double-click or right-click to remove it. = Click to add a point, drag to move it, double-click or right-click to remove it.
+Open a file to see its sound here = Open a file to see its sound here

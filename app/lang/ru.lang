@@ -2471,3 +2471,16 @@ Save the plug-in's settings as a preset file = Сохранить настрой
 Put the plug-in back to the settings it starts with = Вернуть плагину исходные настройки
 Default Settings = Настройки по умолчанию
 The plug-in is not running. = Плагин не запущен.
+
+# Fades and Gain Envelope
+Gain Envelope = Огибающая усиления
+Logarithmic (fast start) = Логарифмическая (быстрое начало)
+Exponential (slow start) = Экспоненциальная (медленное начало)
+Smooth curves = Плавные кривые
+Join the points with a curve instead of straight lines = Соединять точки кривой, а не прямыми
+Swell = Нарастание
+Dip = Провал
+Fade In and Out = Нарастание и затухание
+Ramp Down = Спад
+Click to add a point, drag to move it, double-click or right-click to remove it. = Щелчок добавляет точку, перетаскивание двигает её, двойной или правый щелчок удаляет.
+Open a file to see its sound here = Откройте файл, чтобы увидеть здесь его звук

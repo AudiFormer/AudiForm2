@@ -208,7 +208,9 @@ pub fn effects(ui: &mut egui::Ui, st: &mut State) {
     let mut vals = st.effect_values(e);
     let specs = e.params();
     ui.add_space(4.0);
-    if specs.is_empty() {
+    if e == af2_dsp::Effect::GainEnvelope {
+        crate::gain_envelope_ui::editor(ui, st, &mut vals);
+    } else if specs.is_empty() {
         ui.label(RichText::new(tr("No settings.")).color(c(th.text_dim)));
     }
     for (i, p) in specs.iter().enumerate() {

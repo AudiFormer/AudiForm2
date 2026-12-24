@@ -83,10 +83,12 @@ pub const CATEGORIES: [&str; 10] = [
 ];
 
 /// The effects with their own items at the top of the menu.
-pub const TOP_LEVEL: [Effect; 4] = [
+pub const TOP_LEVEL: [Effect; 6] = [
     Effect::Invert,
     Effect::Reverse,
     Effect::Silence,
+    Effect::FadeIn,
+    Effect::FadeOut,
     Effect::MatchLoudness,
 ];
 
@@ -137,8 +139,7 @@ fn builtin_category(e: Effect) -> Option<&'static str> {
     Some(match e {
         E::Amplify
         | E::Normalize
-        | E::FadeIn
-        | E::FadeOut
+        | E::GainEnvelope
         | E::Compressor
         | E::Limiter
         | E::NoiseGate
@@ -151,7 +152,13 @@ fn builtin_category(e: Effect) -> Option<&'static str> {
         E::Reverb => "Reverb",
         E::StereoWidth => "Stereo Imagery",
         E::Speed => "Time and Pitch",
-        E::Invert | E::Reverse | E::Silence | E::MatchLoudness => return None,
+        // Functions with their own menu items, not effects.
+        E::Invert
+        | E::Reverse
+        | E::Silence
+        | E::MatchLoudness
+        | E::FadeIn
+        | E::FadeOut => return None,
     })
 }
 

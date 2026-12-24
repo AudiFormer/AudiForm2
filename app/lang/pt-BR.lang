@@ -2471,3 +2471,16 @@ Save the plug-in's settings as a preset file = Salvar as configurações do plug
 Put the plug-in back to the settings it starts with = Voltar o plug-in às configurações iniciais
 Default Settings = Configurações padrão
 The plug-in is not running. = O plug-in não está em execução.
+
+# Fades and Gain Envelope
+Gain Envelope = Envelope de ganho
+Logarithmic (fast start) = Logarítmica (início rápido)
+Exponential (slow start) = Exponencial (início lento)
+Smooth curves = Curvas suaves
+Join the points with a curve instead of straight lines = Ligar os pontos com uma curva em vez de linhas retas
+Swell = Crescendo
+Dip = Depressão
+Fade In and Out = Fade de entrada e saída
+Ramp Down = Rampa descendente
+Click to add a point, drag to move it, double-click or right-click to remove it. = Clique para adicionar um ponto, arraste para movê-lo e dê um clique duplo ou com o botão direito para removê-lo.
+Open a file to see its sound here = Abra um arquivo para ver o som dele aqui

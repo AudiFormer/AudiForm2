@@ -759,6 +759,10 @@ impl App {
             Cmd::Invert => apply_now(st, Effect::Invert),
             Cmd::Reverse => apply_now(st, Effect::Reverse),
             Cmd::Silence => apply_now(st, Effect::Silence),
+            // Functions, not effects: the selection fades at once, in the
+            // shape last picked from the menu.
+            Cmd::FadeIn => apply_now(st, Effect::FadeIn),
+            Cmd::FadeOut => apply_now(st, Effect::FadeOut),
             Cmd::MatchLoudness => {
                 // It has a target to set, so it opens in the Effects panel.
                 st.effect = Effect::MatchLoudness;
@@ -1079,6 +1083,44 @@ pub fn repeat_effect(st: &mut State) {
 }
 
 /// Runs a no-settings effect on the selection (or the whole file) at once.
+/// Fade In / Fade Out in the Effects menu: a shape to pick, applied to
+/// the selection at once (the shortcut repeats the last shape).
+fn fade_menu(
+    ui: &mut egui::Ui,
+    st: &mut State,
+    km: &crate::keymap::Keymap,
+    c: Cmd,
+    e: Effect,
+    enabled: bool,
+    cmd: &mut Option<Cmd>,
+) {
+    let keys = km.text(c);
+    let label = if keys.is_empty() {
+        tr(c.label()).to_string()
+    } else {
+        format!("{}    {keys}", tr(c.label()))
+    };
+    ui.add_enabled_ui(enabled, |ui| {
+        ui.menu_button(label, |ui| {
+            let now = st.effect_values(e).first().copied().unwrap_or(0.0);
+            for (name, curve) in [
+                ("Linear", 0.0_f32),
+                ("Logarithmic (fast start)", -0.6),
+                ("Exponential (slow start)", 0.6),
+            ] {
+                let on = (now - curve).abs() < 1e-3;
+                if ui.selectable_label(on, tr(name)).clicked() {
+                    st.effect_values.insert(e, vec![curve]);
+                    *cmd = Some(c);
+                    ui.close_menu();
+                }
+            }
+        });
+    })
+    .response
+    .on_disabled_hover_text(tr("Open a file in the Waveform editor first"));
+}
+
 pub fn apply_now(st: &mut State, e: Effect) {
     if st.doc().is_some() {
         st.mode = Mode::Waveform;
@@ -2081,6 +2123,9 @@ fn effects_menu(
     for c in [Cmd::Invert, Cmd::Reverse, Cmd::Silence] {
         cmd_item(ui, km, c, c.label(), has_doc, cmd).on_disabled_hover_text(no_doc);
     }
+    for (c, e) in [(Cmd::FadeIn, Effect::FadeIn), (Cmd::FadeOut, Effect::FadeOut)] {
+        fade_menu(ui, st, km, c, e, has_doc, cmd);
+    }
     ui.menu_button(tr("Generate"), |ui| {
         cmd_item(ui, km, Cmd::GenerateNoise, "Noise...", true, cmd);
         cmd_item(ui, km, Cmd::GenerateTones, "Tones...", true, cmd);
@@ -2142,6 +2187,8 @@ pub(crate) fn pick_effect(
                 af2_dsp::Effect::Invert => Some(Cmd::Invert),
                 af2_dsp::Effect::Reverse => Some(Cmd::Reverse),
                 af2_dsp::Effect::Silence => Some(Cmd::Silence),
+                af2_dsp::Effect::FadeIn => Some(Cmd::FadeIn),
+                af2_dsp::Effect::FadeOut => Some(Cmd::FadeOut),
                 af2_dsp::Effect::MatchLoudness => Some(Cmd::MatchLoudness),
                 _ => None,
             };

@@ -2471,3 +2471,16 @@ Save the plug-in's settings as a preset file = プラグインの設定をプリ
 Put the plug-in back to the settings it starts with = プラグインを初期設定に戻す
 Default Settings = デフォルト設定
 The plug-in is not running. = プラグインが動作していません。
+
+# Fades and Gain Envelope
+Gain Envelope = ゲインエンベロープ
+Logarithmic (fast start) = 対数（速い立ち上がり）
+Exponential (slow start) = 指数（ゆっくりした立ち上がり）
+Smooth curves = なめらかな曲線
+Join the points with a curve instead of straight lines = 点を直線ではなく曲線でつなぐ
+Swell = スウェル
+Dip = ディップ
+Fade In and Out = フェードイン＆アウト
+Ramp Down = ランプダウン
+Click to add a point, drag to move it, double-click or right-click to remove it. = クリックで点を追加、ドラッグで移動、ダブルクリックまたは右クリックで削除します。
+Open a file to see its sound here = ファイルを開くとここに波形が表示されます

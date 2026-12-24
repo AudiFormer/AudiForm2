@@ -50,6 +50,7 @@ pub enum Effect {
     MatchLoudness,
     FadeIn,
     FadeOut,
+    GainEnvelope,
     Invert,
     Reverse,
     Silence,
@@ -80,6 +81,7 @@ pub const GROUPS: &[(&str, &[Effect])] = &[
             Effect::MatchLoudness,
             Effect::FadeIn,
             Effect::FadeOut,
+            Effect::GainEnvelope,
         ],
     ),
     (
@@ -131,6 +133,7 @@ impl Effect {
             Effect::MatchLoudness => "Match Loudness",
             Effect::FadeIn => "Fade In",
             Effect::FadeOut => "Fade Out",
+            Effect::GainEnvelope => "Gain Envelope",
             Effect::Invert => "Invert",
             Effect::Reverse => "Reverse",
             Effect::Silence => "Silence",
@@ -160,6 +163,7 @@ impl Effect {
             Effect::MatchLoudness => "match-loudness",
             Effect::FadeIn => "fade-in",
             Effect::FadeOut => "fade-out",
+            Effect::GainEnvelope => "gain-envelope",
             Effect::Invert => "invert",
             Effect::Reverse => "reverse",
             Effect::Silence => "silence",
@@ -194,6 +198,7 @@ impl Effect {
                 | Effect::MatchLoudness
                 | Effect::FadeIn
                 | Effect::FadeOut
+                | Effect::GainEnvelope
                 | Effect::Reverse
                 | Effect::Silence
                 | Effect::NoiseReduction
@@ -220,6 +225,9 @@ impl Effect {
             ],
             Effect::FadeIn | Effect::FadeOut => vec![p("Curve", -1.0, 1.0, 0.0, "")],
             Effect::Invert | Effect::Reverse | Effect::Silence | Effect::DcOffset => Vec::new(),
+            // Its values are the envelope itself (see [`envelope`]), drawn
+            // in its own editor rather than set with sliders.
+            Effect::GainEnvelope => Vec::new(),
             Effect::ParametricEq => vec![
                 hz("Low freq", 20.0, 1000.0, 100.0),
                 p("Low gain", -18.0, 18.0, 0.0, "dB"),
@@ -295,6 +303,10 @@ impl Effect {
     }
 
     pub fn defaults(self) -> Vec<f32> {
+        if self == Effect::GainEnvelope {
+            // Smooth off, flat at 0 dB from start to end.
+            return vec![0.0, 0.0, 0.0, 1.0, 0.0];
+        }
         self.params().iter().map(|p| p.default).collect()
     }
 
@@ -319,6 +331,18 @@ impl Effect {
                     let ceiling = db_to_gain(val(1));
                     if out.peak() > ceiling {
                         out = Effect::Limiter.process(&out, &[val(1), 0.0, 5.0, 100.0]);
+                    }
+                }
+            }
+            Effect::GainEnvelope => {
+                let env = Envelope::from_values(v);
+                let n = frames.max(1) as f32;
+                let gains: Vec<f32> = (0..frames)
+                    .map(|i| db_to_gain(env.db_at(i as f32 / n)))
+                    .collect();
+                for c in &mut out.channels {
+                    for (s, g) in c.iter_mut().zip(&gains) {
+                        *s *= g;
                     }
                 }
             }
@@ -389,6 +413,93 @@ fn gain_all(b: &mut AudioBuffer, g: f32) {
 
 /// Fade shape: 0 is linear; negative bends towards a fast start
 /// (logarithmic feel), positive towards a slow start (exponential).
+/// The Gain Envelope's curve: points of (place 0..1 across the selection,
+/// gain in dB), joined by straight lines or, with `smooth`, by a curve
+/// through them that never overshoots (monotone cubic).
+///
+/// Stored as effect values `[smooth, t0, db0, t1, db1, ...]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Envelope {
+    pub smooth: bool,
+    pub points: Vec<(f32, f32)>,
+}
+
+impl Envelope {
+    /// The lowest and highest gain a point can take.
+    pub const MIN_DB: f32 = -60.0;
+    pub const MAX_DB: f32 = 20.0;
+
+    pub fn from_values(v: &[f32]) -> Envelope {
+        let smooth = v.first().is_some_and(|&s| s >= 0.5);
+        let mut points: Vec<(f32, f32)> = v
+            .get(1..)
+            .unwrap_or(&[])
+            .chunks_exact(2)
+            .map(|p| (p[0].clamp(0.0, 1.0), p[1].clamp(Self::MIN_DB, Self::MAX_DB)))
+            .collect();
+        points.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if points.is_empty() {
+            points = vec![(0.0, 0.0), (1.0, 0.0)];
+        }
+        Envelope { smooth, points }
+    }
+
+    pub fn to_values(&self) -> Vec<f32> {
+        let mut v = vec![if self.smooth { 1.0 } else { 0.0 }];
+        for &(t, db) in &self.points {
+            v.push(t);
+            v.push(db);
+        }
+        v
+    }
+
+    /// The gain in dB at place `x` (0..1); flat before the first point and
+    /// after the last.
+    pub fn db_at(&self, x: f32) -> f32 {
+        let p = &self.points;
+        if x <= p[0].0 {
+            return p[0].1;
+        }
+        let last = p.len() - 1;
+        if x >= p[last].0 {
+            return p[last].1;
+        }
+        let k = p.partition_point(|q| q.0 <= x).max(1) - 1;
+        let (x0, y0) = p[k];
+        let (x1, y1) = p[k + 1];
+        let h = x1 - x0;
+        if h <= 1e-9 {
+            return y1;
+        }
+        let u = (x - x0) / h;
+        if !self.smooth {
+            return y0 + (y1 - y0) * u;
+        }
+        // Monotone cubic (Fritsch–Carlson) tangents.
+        let slope = |i: usize| (p[i + 1].1 - p[i].1) / (p[i + 1].0 - p[i].0).max(1e-9);
+        let tangent = |i: usize| -> f32 {
+            if i == 0 {
+                slope(0)
+            } else if i == last {
+                slope(last - 1)
+            } else {
+                let (a, b) = (slope(i - 1), slope(i));
+                if a * b <= 0.0 {
+                    0.0
+                } else {
+                    2.0 / (1.0 / a + 1.0 / b)
+                }
+            }
+        };
+        let (m0, m1) = (tangent(k) * h, tangent(k + 1) * h);
+        let (u2, u3) = (u * u, u * u * u);
+        (2.0 * u3 - 3.0 * u2 + 1.0) * y0
+            + (u3 - 2.0 * u2 + u) * m0
+            + (-2.0 * u3 + 3.0 * u2) * y1
+            + (u3 - u2) * m1
+    }
+}
+
 fn shape(x: f32, curve: f32) -> f32 {
     let x = x.clamp(0.0, 1.0);
     if curve.abs() < 1e-3 {
@@ -525,5 +636,34 @@ mod tests {
         let b = sine(48_000, 440.0, 0.1, 1.0);
         let f = Effect::FadeIn.process(&b, &[0.0]);
         assert!(f.channels[0][..20].iter().all(|s| s.abs() < 0.01));
+    }
+}
+
+#[cfg(test)]
+mod envelope_tests {
+    use super::*;
+
+    #[test]
+    fn the_gain_envelope_follows_its_points() {
+        let env = Envelope::from_values(&[0.0, 0.0, 0.0, 0.5, -12.0, 1.0, 0.0]);
+        assert_eq!(env.db_at(0.0), 0.0);
+        assert!((env.db_at(0.25) + 6.0).abs() < 1e-4);
+        assert!((env.db_at(0.5) + 12.0).abs() < 1e-4);
+        // Smooth: through the same points, never below the lowest.
+        let s = Envelope { smooth: true, ..env.clone() };
+        assert!((s.db_at(0.5) + 12.0).abs() < 1e-4);
+        assert!((0..=100).all(|i| s.db_at(i as f32 / 100.0) >= -12.0 - 1e-3));
+        assert_eq!(Envelope::from_values(&s.to_values()), s);
+    }
+
+    #[test]
+    fn the_gain_envelope_scales_the_sound() {
+        let input = AudioBuffer::from_interleaved(48_000, 1, &[1.0; 1000]);
+        let out = Effect::GainEnvelope.process(&input, &[0.0, 0.0, -60.0, 1.0, 0.0]);
+        let c = out.channels[0].clone().into_vec();
+        assert!(c[0] < 0.002);
+        assert!((c[999] - 1.0).abs() < 0.02);
+        assert!(c.windows(2).all(|w| w[1] >= w[0]));
+        assert_eq!(Effect::GainEnvelope.process(&input, &Effect::GainEnvelope.defaults()).channels[0].clone().into_vec(), vec![1.0; 1000]);
     }
 }

@@ -2471,3 +2471,16 @@ Save the plug-in's settings as a preset file = Einstellungen des Plug-Ins als Pr
 Put the plug-in back to the settings it starts with = Plug-In auf seine Starteinstellungen zurücksetzen
 Default Settings = Standardeinstellungen
 The plug-in is not running. = Das Plug-In läuft nicht.
+
+# Fades and Gain Envelope
+Gain Envelope = Verstärkungshüllkurve
+Logarithmic (fast start) = Logarithmisch (schneller Beginn)
+Exponential (slow start) = Exponentiell (langsamer Beginn)
+Smooth curves = Weiche Kurven
+Join the points with a curve instead of straight lines = Die Punkte mit einer Kurve statt mit Geraden verbinden
+Swell = Anschwellen
+Dip = Senke
+Fade In and Out = Ein- und Ausblenden
+Ramp Down = Absenken
+Click to add a point, drag to move it, double-click or right-click to remove it. = Klicken fügt einen Punkt hinzu, Ziehen verschiebt ihn, Doppel- oder Rechtsklick entfernt ihn.
+Open a file to see its sound here = Eine Datei öffnen, um ihren Klang hier zu sehen

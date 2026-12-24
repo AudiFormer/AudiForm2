@@ -9,6 +9,7 @@ mod af1_import;
 mod app_icon;
 mod ara_tracks;
 mod archive;
+mod gain_envelope_ui;
 mod backlit;
 mod caustics;
 mod chapters;

@@ -36,6 +36,8 @@ pub enum Cmd {
     Invert,
     Reverse,
     Silence,
+    FadeIn,
+    FadeOut,
     MatchLoudness,
     AutoHeal,
     PlayStop,
@@ -167,6 +169,8 @@ impl Cmd {
         Cmd::Invert,
         Cmd::Reverse,
         Cmd::Silence,
+        Cmd::FadeIn,
+        Cmd::FadeOut,
         Cmd::MatchLoudness,
         Cmd::AutoHeal,
         Cmd::PlayStop,
@@ -298,6 +302,8 @@ impl Cmd {
             Cmd::Invert => "Invert",
             Cmd::Reverse => "Reverse",
             Cmd::Silence => "Silence",
+            Cmd::FadeIn => "Fade In",
+            Cmd::FadeOut => "Fade Out",
             Cmd::MatchLoudness => "Match Loudness",
             Cmd::AutoHeal => "Auto Heal Selection",
             Cmd::PlayStop => "Play / Stop",
@@ -450,6 +456,8 @@ impl Cmd {
             Cmd::Invert
             | Cmd::Reverse
             | Cmd::Silence
+            | Cmd::FadeIn
+            | Cmd::FadeOut
             | Cmd::MatchLoudness
             | Cmd::AutoHeal
             | Cmd::RepeatEffect
@@ -735,6 +743,8 @@ impl Cmd {
             | Cmd::Invert
             | Cmd::Reverse
             | Cmd::Silence
+            | Cmd::FadeIn
+            | Cmd::FadeOut
             | Cmd::MatchLoudness
             | Cmd::ZoomSelection
             | Cmd::ExportMixdown

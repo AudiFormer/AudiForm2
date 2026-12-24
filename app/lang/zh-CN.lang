@@ -2471,3 +2471,16 @@ Save the plug-in's settings as a preset file = 将插件设置保存为预设文
 Put the plug-in back to the settings it starts with = 将插件恢复为初始设置
 Default Settings = 默认设置
 The plug-in is not running. = 插件未在运行。
+
+# Fades and Gain Envelope
+Gain Envelope = 增益包络
+Logarithmic (fast start) = 对数（快速开始）
+Exponential (slow start) = 指数（缓慢开始）
+Smooth curves = 平滑曲线
+Join the points with a curve instead of straight lines = 用曲线而非直线连接各点
+Swell = 渐强
+Dip = 下凹
+Fade In and Out = 淡入淡出
+Ramp Down = 渐降
+Click to add a point, drag to move it, double-click or right-click to remove it. = 单击添加点，拖动以移动，双击或右键单击以删除。
+Open a file to see its sound here = 打开文件即可在此查看其声音
