@@ -1477,19 +1477,44 @@ fn the_drive_example_draws_its_own_panel() {
 
 /// Every built-in effect's window as a picture, for looking at by hand:
 /// `cargo test -p audiform2 fx_gallery -- --ignored`, pictures in
-/// `<target>/snapshots/fx-gallery/`.
+/// `<target>/snapshots/fx-gallery/`. `AF2_GALLERY=af.notch,af.gain` shoots
+/// only those ids; `AF2_GALLERY_THEMES=1` shoots each in every built-in
+/// theme (`<name>-<theme>.png`) instead of Analog only.
 #[test]
 #[ignore]
 fn fx_gallery() {
     let dir = out_dir().join("fx-gallery");
     let _ = std::fs::create_dir_all(&dir);
-    let th = Theme::analog();
+    let only: Vec<String> = std::env::var("AF2_GALLERY")
+        .map(|v| v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
+        .unwrap_or_default();
+    let themes: Vec<(String, Theme)> = if std::env::var_os("AF2_GALLERY_THEMES").is_some() {
+        Theme::builtins()
+            .into_iter()
+            .map(|t| {
+                let k: String = t
+                    .name
+                    .to_lowercase()
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                    .collect();
+                (format!("-{k}"), t)
+            })
+            .collect()
+    } else {
+        vec![(String::new(), Theme::analog())]
+    };
     let screen = vec2(1280.0, 800.0);
     for (_, list) in crate::fx::catalog() {
         for (id, name) in list {
             if af2_core::plugin::is_plugin(&id) {
                 continue;
             }
+            if !only.is_empty() && !only.contains(&id) {
+                continue;
+            }
+            for (suffix, th) in &themes {
+            let th = th.clone();
             let mut st = State::new();
             st.engine = None;
             st.session = af2_core::Session::new("t", 48_000, 0);
@@ -1524,7 +1549,8 @@ fn fx_gallery() {
                 .chars()
                 .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
                 .collect();
-            save_png(&painted.image, &dir.join(format!("{file}.png")));
+            save_png(&painted.image, &dir.join(format!("{file}{suffix}.png")));
+            }
         }
     }
 }
