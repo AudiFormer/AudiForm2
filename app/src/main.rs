@@ -17,6 +17,7 @@ mod clip_lanes;
 mod clip_ops;
 mod clip_props;
 mod corners;
+mod crash_report;
 mod desktop_entry;
 mod diagnostics;
 mod dir_cache;
@@ -138,7 +139,9 @@ fn main() -> eframe::Result<()> {
     }
     // Settings from before 2.0.4 move from <data>/Audiform2 to
     // <data>/Audiform2 before anything reads or writes them.
-    let _ = state::data_dir();
+    let data = state::data_dir();
+    // Crash reports: what the last run left behind, and a mark for this one.
+    crash_report::start(&data);
     // The interface language: AF2_LANG (a code such as "de"), when set,
     // wins over Settings > Appearance > Language.
     i18n::set(
@@ -152,6 +155,8 @@ fn main() -> eframe::Result<()> {
     native_plugins::init();
     let files: Vec<std::path::PathBuf> = std::env::args_os().skip(1).map(Into::into).collect();
     let r = run_any(renderers(), files);
+    // Reaching here is not a crash.
+    crash_report::finish();
     // Closed and everything saved: end at once. Left to itself, Windows
     // then unloads every DLL, and an ASIO driver can take seconds over
     // that (the window gone, the app still running).
@@ -279,6 +284,14 @@ fn run((renderer, backends): Way, files: Vec<std::path::PathBuf>) -> eframe::Res
                             .map_or(0.0, |t| t.elapsed().as_secs_f64() * 1e3)
                     ),
                 }
+            }
+            if let Some(rs) = &cc.wgpu_render_state {
+                crash_report::note(
+                    "graphics",
+                    &format!("wgpu {}", eframe::egui_wgpu::adapter_info_summary(&rs.adapter.get_info())),
+                );
+            } else {
+                crash_report::note("graphics", "OpenGL (glow)");
             }
             Ok(Box::new(ui::App::new(cc, files)))
         }),

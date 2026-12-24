@@ -487,6 +487,8 @@ pub struct State {
     pub spatialize: crate::spatialize_ui::SpatializeUi,
     pub tool: Tool,
     pub show_about: bool,
+    /// A report of the last run, which did not close properly (crash_report.rs).
+    pub crash_report: Option<crate::crash_report::Pending>,
     /// Getting Started: the first-run tour and Help's guide.
     pub guide: crate::guide::GuideUi,
     /// Updates: the background check and its window.
@@ -915,6 +917,7 @@ impl State {
             spatialize: Default::default(),
             tool: Tool::Move,
             show_about: false,
+            crash_report: crate::crash_report::take_pending(),
             guide: Default::default(),
             updater: Default::default(),
             desktop_entry: Default::default(),
