@@ -230,7 +230,7 @@ fn curl() -> PathBuf {
     }
 }
 
-fn hidden(cmd: &mut Command) {
+pub(crate) fn hidden(cmd: &mut Command) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

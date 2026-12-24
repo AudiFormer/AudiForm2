@@ -4257,6 +4257,7 @@ impl App {
         crate::tempo::replace_prompt(ctx, &mut self.st);
         crate::synth_ui::window(ctx, &mut self.st);
         about_window(ctx, &mut self.st);
+        crate::crash_report::window(ctx, &mut self.st);
         crate::guide::window(ctx, &mut self.st);
         crate::updater::ui(ctx, &mut self.st);
         crate::desktop_entry::ui(ctx, &mut self.st);
