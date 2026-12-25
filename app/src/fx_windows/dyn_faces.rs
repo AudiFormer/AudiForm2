@@ -126,6 +126,11 @@ fn tinted(th: &Theme, look: &Look) -> Theme {
         t.panel = mix(th.panel, look.glow, 0.05);
         t.accent = mix(mix(look.glow, [0, 0, 0], 0.45), th.accent, 0.2);
         t.accent_alt = mix(th.accent_alt, t.accent, 0.5);
+        if crate::mall_life::contrast(th.text, th.wave_background) < 4.5 {
+            // Dark text over a black display ground (classic themes): the
+            // screens and boxes take a light well, so their words read.
+            t.wave_background = mix(t.panel_raised, [255, 255, 255], 0.75);
+        }
     }
     t
 }

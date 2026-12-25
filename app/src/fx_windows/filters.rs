@@ -103,6 +103,11 @@ fn face_theme(th: &Theme) -> Theme {
             t.wave_background = [f[0] / 2, f[1] / 2, f[2] / 2];
         }
         t.dark = true;
+    } else if contrast(th.text, th.wave_background) < 4.5 {
+        // Dark text on a light plate, but a dark ground under it (classic
+        // themes with black displays): the boxes, cards and graphs take a
+        // light well instead, so the words on them read.
+        t.wave_background = crate::theme::rgb(lerp(face, [255, 255, 255], 0.75));
     }
     t
 }

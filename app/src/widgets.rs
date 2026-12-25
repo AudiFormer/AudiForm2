@@ -834,7 +834,9 @@ pub fn segmented(ui: &mut Ui, current: &mut usize, names: &[&str], tips: &[&str]
             let (r, mut resp) = ui.allocate_exact_size(vec2(tw + 18.0, 22.0), Sense::click());
             let p = ui.painter();
             let fill = if on {
-                ca(th.accent, 55)
+                // Solid, so the lit face is the same on any panel and the
+                // label's colour is picked against what is really there.
+                c(crate::theme::over(th.wave_background, ca(th.accent, 55)))
             } else if resp.hovered() {
                 lerp(th.panel_raised, th.text, 0.10)
             } else {
@@ -859,21 +861,21 @@ pub fn segmented(ui: &mut Ui, current: &mut usize, names: &[&str], tips: &[&str]
                     Stroke::new(2.0_f32, c(th.accent)),
                 );
             }
+            // The label in a colour that reads on the fill actually drawn:
+            // the accent when lit, else the theme's text (some themes fill
+            // these with a black waveform ground under black text).
+            let ground = crate::theme::over(th.wave_background, fill);
+            let picks: &[crate::theme::Rgb] = if on {
+                &[th.accent, th.text, th.background]
+            } else {
+                &[th.text, th.background, th.text_dim]
+            };
             p.text(
                 r.center(),
                 egui::Align2::CENTER_CENTER,
                 n,
                 egui::FontId::proportional(11.5),
-                if on {
-                    // The accent where it reads on the chosen fill.
-                    c(crate::theme::readable(
-                        &[crate::theme::over(th.wave_background, ca(th.accent, 55))],
-                        &[th.accent, th.text, th.background],
-                        crate::theme::READ_TEXT,
-                    ))
-                } else {
-                    c(th.text)
-                },
+                c(crate::theme::readable(&[ground], picks, crate::theme::READ_TEXT)),
             );
             if resp.clicked() && !on {
                 *current = k;
