@@ -1,153 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) The Audiform2 contributors.
 
-//! Faces for the AudiForm effects that had only plain dial columns: the
-//! Dynamics, De-Esser, Breath Gate and Speech Leveler units (a needle over
-//! the transfer curve, like the other dynamics faces), and a plain
-//! faceplate (big dials between the input and output bars, small ones
-//! under them) for the repair tools, Gain and Pitch Shift.
+//! A plain faceplate (big dials between the input and output bars, small
+//! ones under them) for the repair tools and Pitch Shift. (The Dynamics,
+//! De-Esser, Breath Gate, Speech Leveler and Gain faces are in
+//! `dyn_faces.rs`.)
 
-use super::dynamics::{centre, input_db, UNIT_W};
+use super::dynamics::UNIT_W;
 use super::layout::{self, GAP, HERO, KNOB, SIDE};
-use super::parts::{self, comp_gr};
+use super::parts;
 use super::{Env, Fx};
-
-/// The Dynamics unit (a compressor with a channel link).
-pub fn dynamics(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
-    let (thr, ratio, knee) = (fx.get("threshold"), fx.get("ratio"), fx.get("knee"));
-    let mk = fx.get("makeup");
-    let target = input_db(env).map_or(0.0, |i| comp_gr(i, thr, ratio, knee));
-    let gr = parts::est_gr(
-        ui,
-        env.key.with("gr"),
-        target,
-        fx.get("attack"),
-        fx.get("release"),
-    );
-    parts::faceplate(ui, &env.th, "Dynamics", "", UNIT_W, |ui| {
-        layout::hero(ui, UNIT_W, SIDE, |ui, i| match i {
-            0 => fx.knob(ui, "threshold", HERO, "", &[-60.0, -40.0, -20.0, 0.0]),
-            1 => centre(
-                ui,
-                env,
-                -gr,
-                "GAIN REDUCTION",
-                &|i| i - comp_gr(i, thr, ratio, knee) + mk,
-                Some(thr),
-            ),
-            _ => fx.knob_fmt(ui, "ratio", HERO, "", &[1.0, 5.0, 10.0, 20.0], &|v| {
-                format!("{v:.1}:1")
-            }),
-        });
-        ui.add_space(GAP);
-        let keys = ["attack", "release", "knee", "makeup"];
-        layout::cells(ui, UNIT_W, keys.len(), |ui, i| {
-            fx.knob(ui, keys[i], KNOB, "", &[]);
-        });
-        ui.add_space(GAP);
-        layout::centred(ui, UNIT_W, |ui| fx.toggle(ui, "linked", ""));
-    });
-}
-
-/// The De-Esser: how far over the threshold the s sounds go is cut, up to
-/// the reduction limit, from the frequency up.
-pub fn deesser(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
-    let (thr, red) = (fx.get("threshold"), fx.get("reduction"));
-    let target = input_db(env).map_or(0.0, |i| (i - thr).clamp(0.0, red));
-    let gr = parts::est_gr(ui, env.key.with("gr"), target, 2.0, 60.0);
-    parts::faceplate(ui, &env.th, "De-Esser", "", UNIT_W, |ui| {
-        layout::hero(ui, UNIT_W, SIDE, |ui, i| match i {
-            0 => fx.knob(ui, "threshold", HERO, "", &[-60.0, -40.0, -20.0, 0.0]),
-            1 => centre(
-                ui,
-                env,
-                -gr,
-                "SIBILANCE CUT",
-                &|i| i - (i - thr).clamp(0.0, red),
-                Some(thr),
-            ),
-            _ => fx.knob(ui, "reduction", HERO, "", &[0.0, 6.0, 12.0, 18.0, 24.0]),
-        });
-        ui.add_space(GAP);
-        layout::centred(ui, UNIT_W, |ui| {
-            fx.knob(ui, "freq", KNOB, "", &[]);
-        });
-    });
-}
-
-/// The Breath Gate: below the threshold the level drops by the depth.
-pub fn breath_gate(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
-    let (thr, depth) = (fx.get("threshold"), fx.get("range"));
-    let target = input_db(env).map_or(0.0, |i| if i < thr { -depth } else { 0.0 });
-    let gr = parts::est_gr(
-        ui,
-        env.key.with("gr"),
-        target,
-        fx.get("attack"),
-        fx.get("release"),
-    );
-    parts::faceplate(ui, &env.th, "Breath Gate", "", UNIT_W, |ui| {
-        layout::hero(ui, UNIT_W, SIDE, |ui, i| match i {
-            0 => fx.knob(ui, "threshold", HERO, "", &[-80.0, -60.0, -40.0, -20.0, 0.0]),
-            1 => centre(
-                ui,
-                env,
-                -gr,
-                "ATTENUATION",
-                &|i| if i < thr { i + depth } else { i },
-                Some(thr),
-            ),
-            _ => fx.knob(ui, "range", HERO, "", &[-100.0, -60.0, -30.0, 0.0]),
-        });
-        ui.add_space(GAP);
-        let keys = ["attack", "hold", "release"];
-        layout::cells(ui, UNIT_W, keys.len(), |ui, i| {
-            fx.knob(ui, keys[i], KNOB, "", &[]);
-        });
-    });
-}
-
-/// The gain the Speech Leveler works toward for a voice at `i` dB: up or
-/// down to the voice level within its limits, none in the pauses.
-fn leveler_gain(i: f64, target: f64, boost: f64, cut: f64, floor: f64) -> f64 {
-    if i < floor {
-        0.0
-    } else {
-        (target - i).clamp(-cut, boost)
-    }
-}
-
-/// The Speech Leveler: the needle shows the gain it is giving.
-pub fn speech_leveler(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
-    let (target, boost, cut, floor) = (
-        fx.get("target"),
-        fx.get("max_gain"),
-        fx.get("max_cut"),
-        fx.get("floor"),
-    );
-    let speed = fx.get("speed");
-    let want = input_db(env).map_or(0.0, |i| -leveler_gain(i, target, boost, cut, floor));
-    let gr = parts::est_gr(ui, env.key.with("gr"), want, speed * 0.5, speed);
-    parts::faceplate(ui, &env.th, "Speech Leveler", "", UNIT_W, |ui| {
-        layout::hero(ui, UNIT_W, SIDE, |ui, i| match i {
-            0 => fx.knob(ui, "target", HERO, "", &[-40.0, -30.0, -20.0, -10.0]),
-            1 => centre(
-                ui,
-                env,
-                -gr,
-                "GAIN",
-                &|i| i + leveler_gain(i, target, boost, cut, floor),
-                Some(floor),
-            ),
-            _ => fx.knob(ui, "max_gain", HERO, "", &[0.0, 10.0, 20.0, 30.0]),
-        });
-        ui.add_space(GAP);
-        let keys = ["max_cut", "speed", "floor"];
-        layout::cells(ui, UNIT_W, keys.len(), |ui, i| {
-            fx.knob(ui, keys[i], KNOB, "", &[]);
-        });
-    });
-}
 
 /// A plain faceplate: the `big` dials between the input and output bars,
 /// the `small` ones in a row under them.
@@ -196,21 +58,17 @@ pub fn clip_repair(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
     plain(ui, fx, env, "Clip Repair", &["level", "output"], &["longest"]);
 }
 
-pub fn gain(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
-    plain(ui, fx, env, "Gain", &["gain"], &[]);
-}
-
 pub fn pitch_shift(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
     plain(ui, fx, env, "Pitch Shift", &["semitones", "cents"], &[]);
 }
 
 #[cfg(test)]
 mod tests {
-    use super::leveler_gain;
     use crate::fx_windows::{ctls, Env, Fx, PANELS};
 
-    const FACES: [&str; 11] = [
+    const FACES: [&str; 12] = [
         "af.dynamics",
+        "af.limiter",
         "af.deesser",
         "af.breath_gate",
         "af.speech_leveler",
@@ -281,14 +139,5 @@ mod tests {
             assert!(width < 700.0, "{id} is {width} wide");
             assert!(!fx.changed, "{id} changed nothing by being drawn");
         }
-    }
-
-    #[test]
-    fn the_leveler_lifts_quiet_speech_cuts_loud_and_leaves_pauses() {
-        // Voice level -20, at most +10 / -6, pauses below -50.
-        assert_eq!(leveler_gain(-35.0, -20.0, 10.0, 6.0, -50.0), 10.0);
-        assert_eq!(leveler_gain(-24.0, -20.0, 10.0, 6.0, -50.0), 4.0);
-        assert_eq!(leveler_gain(-5.0, -20.0, 10.0, 6.0, -50.0), -6.0);
-        assert_eq!(leveler_gain(-60.0, -20.0, 10.0, 6.0, -50.0), 0.0);
     }
 }

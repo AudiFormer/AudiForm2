@@ -30,6 +30,7 @@
 mod band_eq;
 mod center;
 mod delay;
+mod dyn_faces;
 mod dynamics;
 mod filters;
 pub mod layout;
@@ -66,7 +67,7 @@ pub const PANELS: &[(&str, Panel)] = &[
     ("af.opto_leveler", units::opto),
     ("af.tube_preamp", units::preamp),
     ("af.amp_model", units::amp),
-    ("af.limiter", dynamics::af_limiter),
+    ("af.limiter", dyn_faces::limiter),
     ("af.vox_strip", dynamics::vox),
     ("af.reverb", space::verb),
     ("af.convolution_reverb", space::convolution),
@@ -85,16 +86,16 @@ pub const PANELS: &[(&str, Panel)] = &[
     ("af.notch", filters::notch),
     ("af.hum_cut", filters::hum),
     ("af.dc_offset", filters::dc_offset),
-    ("af.dynamics", simple::dynamics),
-    ("af.deesser", simple::deesser),
-    ("af.breath_gate", simple::breath_gate),
-    ("af.speech_leveler", simple::speech_leveler),
+    ("af.dynamics", dyn_faces::dynamics),
+    ("af.deesser", dyn_faces::deesser),
+    ("af.breath_gate", dyn_faces::breath_gate),
+    ("af.speech_leveler", dyn_faces::speech_leveler),
     ("af.noise_reducer", simple::noise_reducer),
     ("af.hiss_reducer", simple::hiss_reducer),
     ("af.room_reducer", simple::room_reducer),
     ("af.click_repair", simple::click_repair),
     ("af.clip_repair", simple::clip_repair),
-    ("af.gain", simple::gain),
+    ("af.gain", dyn_faces::gain),
     ("af.pitch_shift", simple::pitch_shift),
 ];
 
