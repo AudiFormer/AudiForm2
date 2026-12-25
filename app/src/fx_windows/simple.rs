@@ -1,46 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) The Audiform2 contributors.
 
-//! A plain faceplate (big dials between the input and output bars, small
-//! ones under them) for the repair tools and Pitch Shift. (The Dynamics,
-//! De-Esser, Breath Gate, Speech Leveler and Gain faces are in
-//! `dyn_faces.rs`.)
-
-use super::dynamics::UNIT_W;
-use super::layout::{self, GAP, HERO, KNOB, SIDE};
-use super::parts;
-use super::{Env, Fx};
-
-/// A plain faceplate: the `big` dials between the input and output bars,
-/// the `small` ones in a row under them.
-fn plain(ui: &mut egui::Ui, fx: &mut Fx, env: &Env, title: &str, big: &[&str], small: &[&str]) {
-    const BAR: f32 = 40.0;
-    parts::faceplate(ui, &env.th, title, "", UNIT_W, |ui| {
-        let mut weights = vec![BAR];
-        weights.extend(std::iter::repeat(SIDE).take(big.len()));
-        weights.push(BAR);
-        let last = weights.len() - 1;
-        layout::row(ui, UNIT_W, &weights, |ui, i| {
-            if i == 0 {
-                parts::level_bar(ui, env, false, HERO + 20.0);
-            } else if i == last {
-                parts::level_bar(ui, env, true, HERO + 20.0);
-            } else {
-                layout::centred(ui, SIDE, |ui| fx.knob(ui, big[i - 1], HERO, "", &[]));
-            }
-        });
-        if !small.is_empty() {
-            ui.add_space(GAP);
-            layout::cells(ui, UNIT_W, small.len(), |ui, i| {
-                fx.knob(ui, small[i], KNOB, "", &[]);
-            });
-        }
-    });
-}
-
-pub fn pitch_shift(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
-    plain(ui, fx, env, "Pitch Shift", &["semitones", "cents"], &[]);
-}
+//! A check run over the effect faces that replaced the old plain dial
+//! columns: each must show every control and fit a window. (The faces
+//! themselves are in `dyn_faces.rs`, `restore_faces.rs` and `pitch_face.rs`.)
 
 #[cfg(test)]
 mod tests {
