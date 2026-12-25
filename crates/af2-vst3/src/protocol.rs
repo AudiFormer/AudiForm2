@@ -432,7 +432,6 @@ fn get_event(b: &mut &[u8]) -> Option<Timed> {
 /// block of `frames` frames, with `input` (interleaved stereo) or, when
 /// None, silence, and the note and controller `events` in it.
 #[allow(clippy::too_many_arguments)]
-#[allow(clippy::too_many_arguments)]
 pub fn encode_audio(
     out: &mut Vec<u8>,
     seq: u32,

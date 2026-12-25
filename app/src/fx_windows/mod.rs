@@ -165,10 +165,16 @@ pub struct Fx {
 impl Fx {
     /// The index of a control by key (or name).
     pub fn k(&self, key: &str) -> Option<usize> {
-        self.ctls
+        let k = self
+            .ctls
             .iter()
             .position(|c| c.key == key)
-            .or_else(|| self.ctls.iter().position(|c| c.name == key))
+            .or_else(|| self.ctls.iter().position(|c| c.name == key));
+        #[cfg(test)]
+        if k.is_none() {
+            MISSED.with(|m| m.borrow_mut().push(key.to_string()));
+        }
+        k
     }
 
     pub fn get(&self, key: &str) -> f64 {
@@ -1266,6 +1272,89 @@ mod tests {
         let c = ctls("af.modulation");
         assert!(c.iter().any(spatial_only));
         assert!(!ctls("compressor").iter().any(spatial_only));
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The keys a face asked for that its effect does not have.
+    static MISSED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+mod key_census {
+    use super::{ctls, Env, Fx, MISSED, PANELS};
+
+    fn draw(id: &str, panel: super::Panel, vals: Vec<f32>, c: &[super::Ctl]) -> Vec<String> {
+        MISSED.with(|m| m.borrow_mut().clear());
+        let uid = egui::Id::new(("census", id));
+        let mut fx = Fx {
+            id: id.into(),
+            vals,
+            ctls: c.to_vec(),
+            data: None,
+            new_data: None,
+            new_effect: None,
+            changed: false,
+            released: false,
+            uid,
+        };
+        let env = Env {
+            th: crate::theme::Theme::default(),
+            levels: Some((0.3, 0.2)),
+            playing: true,
+            spatial: false,
+            rate: 48_000,
+            tempo: Some(120.0),
+            key: uid,
+        };
+        let ctx = egui::Context::default();
+        for _ in 0..2 {
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| panel(ui, &mut fx, &env));
+            });
+        }
+        MISSED.with(|m| m.borrow().clone())
+    }
+
+    /// Every face asks only for controls its effect has (a misspelt key
+    /// draws nothing and does nothing, with no error), in every setting
+    /// of each of its choice controls.
+    #[test]
+    fn every_face_uses_only_its_own_controls() {
+        crate::fx::register();
+        let mut bad = Vec::new();
+        for (id, panel) in PANELS {
+            let c = ctls(id);
+            if c.is_empty() {
+                continue;
+            }
+            let base: Vec<f32> = c.iter().map(|c| c.default as f32).collect();
+            let mut runs = vec![base.clone()];
+            for (k, ctl) in c.iter().enumerate() {
+                let n = if !ctl.choices.is_empty() {
+                    ctl.choices.len()
+                } else if ctl.toggle {
+                    2
+                } else {
+                    0
+                };
+                for v in 0..n {
+                    let mut vals = base.clone();
+                    vals[k] = (ctl.min + v as f64).min(ctl.max) as f32;
+                    runs.push(vals);
+                }
+            }
+            for vals in runs {
+                for key in draw(id, *panel, vals, &c) {
+                    let e = format!("{id}: {key}");
+                    if !bad.contains(&e) {
+                        bad.push(e);
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "faces ask for controls their effects lack: {bad:#?}");
     }
 }
 
