@@ -84,6 +84,7 @@ pub const PANELS: &[(&str, Panel)] = &[
     ("af.precision_filter", filters::precision),
     ("af.notch", filters::notch),
     ("af.hum_cut", filters::hum),
+    ("af.dc_offset", filters::dc_offset),
     ("af.dynamics", simple::dynamics),
     ("af.deesser", simple::deesser),
     ("af.breath_gate", simple::breath_gate),
@@ -327,7 +328,9 @@ pub fn custom(ui: &mut egui::Ui, st: &mut State, target: u16, i: usize, th: &The
         return false;
     }
     let ctls = ctls(&slot.effect);
-    if ctls.is_empty() {
+    // An effect with no controls still gets its face, if it has one.
+    let own_face = PANELS.iter().any(|(id, _)| *id == slot.effect);
+    if ctls.is_empty() && !own_face {
         return false;
     }
     let mut vals = slot.values.clone();
@@ -366,8 +369,10 @@ pub fn custom(ui: &mut egui::Ui, st: &mut State, target: u16, i: usize, th: &The
         tempo,
         key: uid,
     };
-    presets_row(ui, &mut fx, th, env.tempo);
-    ui.add_space(4.0);
+    if !fx.ctls.is_empty() {
+        presets_row(ui, &mut fx, th, env.tempo);
+        ui.add_space(4.0);
+    }
     let panel = PANELS
         .iter()
         .find(|(id, _)| *id == fx.id)
