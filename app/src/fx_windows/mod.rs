@@ -38,6 +38,7 @@ mod mixer;
 mod modulation;
 mod parts;
 mod phase;
+mod restore_faces;
 mod simple;
 mod space;
 mod studio;
@@ -90,11 +91,11 @@ pub const PANELS: &[(&str, Panel)] = &[
     ("af.deesser", dyn_faces::deesser),
     ("af.breath_gate", dyn_faces::breath_gate),
     ("af.speech_leveler", dyn_faces::speech_leveler),
-    ("af.noise_reducer", simple::noise_reducer),
-    ("af.hiss_reducer", simple::hiss_reducer),
-    ("af.room_reducer", simple::room_reducer),
-    ("af.click_repair", simple::click_repair),
-    ("af.clip_repair", simple::clip_repair),
+    ("af.noise_reducer", restore_faces::noise_reducer),
+    ("af.hiss_reducer", restore_faces::hiss_reducer),
+    ("af.room_reducer", restore_faces::room_reducer),
+    ("af.click_repair", restore_faces::click_repair),
+    ("af.clip_repair", restore_faces::clip_repair),
     ("af.gain", dyn_faces::gain),
     ("af.pitch_shift", simple::pitch_shift),
 ];
