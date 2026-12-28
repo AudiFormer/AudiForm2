@@ -1685,3 +1685,107 @@ fn gain_envelope_shot() {
         save_png(&painted.image, &out_dir().join(format!("gain-envelope-{k}.png")));
     }
 }
+
+/// The oscilloscope in the Visualizer's tab, to look at by hand:
+/// `-- --ignored oscilloscope_shot`, in `<target>/snapshots/scope/`.
+#[test]
+#[ignore]
+fn oscilloscope_shot() {
+    use crate::oscilloscope::{ScopePrefs, Show};
+    let dir = out_dir().join("scope");
+    let _ = std::fs::create_dir_all(&dir);
+    let rate = 48_000u32;
+    let tone = |hz: f32, i: usize| (std::f32::consts::TAU * hz * i as f32 / rate as f32).sin();
+    let l: Vec<f32> = (0..96_000).map(|i| 0.55 * tone(220.0, i) + 0.2 * tone(660.0, i)).collect();
+    let r: Vec<f32> = (0..96_000).map(|i| 0.35 * tone(330.0, i + 40)).collect();
+    let mut buf = test_audio();
+    buf.rate = rate;
+    buf.channels = vec![l.into(), r.into()];
+    let shows = [
+        ("split", Show::Split, 6, vec2(620.0, 400.0)),
+        ("overlaid", Show::Overlaid, 5, vec2(620.0, 400.0)),
+        ("wide-time", Show::MidSide, 10, vec2(620.0, 400.0)),
+        ("close", Show::Mono, 0, vec2(620.0, 400.0)),
+        ("xy", Show::Xy, 6, vec2(420.0, 460.0)),
+        ("narrow", Show::Split, 6, vec2(300.0, 330.0)),
+    ];
+    for th in Theme::builtins() {
+        for (name, show, time, size) in shows {
+            if name != "split" && th.name != Theme::analog().name {
+                continue;
+            }
+            let mut st = State::new();
+            st.engine = None;
+            st.theme = th.clone();
+            let id = st.add_doc("Tones.wav".into(), None, buf.clone());
+            st.current = Some(id);
+            st.set_cursor(1.0);
+            st.viz.prefs = Default::default();
+            st.viz.prefs.scope_on = true;
+            st.viz.prefs.scope = ScopePrefs { show, time, ..Default::default() };
+            let ctx = egui::Context::default();
+            th.apply(&ctx);
+            fixed_fonts(&ctx);
+            ctx.style_mut(|s| s.animation_time = 0.0);
+            let mut textures = Textures::default();
+            let mut out = None;
+            for _ in 0..12 {
+                let o = ui_frame(&ctx, size, |ctx| {
+                    crate::widgets::set_theme(ctx, &th);
+                    egui::CentralPanel::default().show(ctx, |ui| crate::visualizer::show(ui, &mut st));
+                });
+                textures.set(&o.textures_delta);
+                out = Some(o);
+                std::thread::sleep(std::time::Duration::from_millis(36));
+            }
+            let o = out.unwrap();
+            let painted = paint(&ctx, o.shapes, o.pixels_per_point, &textures, [size.x as usize, size.y as usize], &th);
+            let file: String = th.name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+            save_png(&painted.image, &dir.join(format!("{name}-{file}.png")));
+        }
+    }
+}
+
+/// While stopped, the oscilloscope draws until its glow settles and then
+/// asks for no more pictures; the scopes share one stretch of audio, each
+/// getting the frames just before the playhead.
+#[test]
+fn a_stopped_oscilloscope_rests() {
+    let mut st = State::new();
+    st.engine = None;
+    let mut buf = test_audio();
+    for i in 0..buf.frames() {
+        buf.channels[0][i] = i as f32 * 1e-6;
+    }
+    let id = st.add_doc("Ramp.wav".into(), None, buf);
+    st.current = Some(id);
+    st.set_cursor(1.0);
+    let first = st.scope_frames(100).0;
+    assert_eq!(st.scope_frames(5000).0.len(), 5000);
+    let again = st.scope_frames(100).0;
+    assert_eq!(first, again);
+    assert!((again[99][0] - 47_999.0 * 1e-6).abs() < 1e-6, "{:?}", again[99]);
+    st.set_cursor(0.0);
+    assert_eq!(st.scope_frames(100).0[0][0], 0.0);
+
+    st.viz.prefs = Default::default();
+    st.viz.prefs.scope_on = true;
+    st.set_cursor(1.0);
+    let th = st.theme.clone();
+    let ctx = egui::Context::default();
+    th.apply(&ctx);
+    let mut rests = false;
+    for _ in 0..60 {
+        let o = ui_frame(&ctx, vec2(400.0, 300.0), |ctx| {
+            crate::widgets::set_theme(ctx, &th);
+            egui::CentralPanel::default().show(ctx, |ui| crate::visualizer::show(ui, &mut st));
+        });
+        let wait = o.viewport_output.values().map(|v| v.repaint_delay).min();
+        rests = wait.is_none_or(|w| w > std::time::Duration::from_secs(60));
+        if rests {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(36));
+    }
+    assert!(rests, "still asking for pictures");
+}

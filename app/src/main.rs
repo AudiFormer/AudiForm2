@@ -116,6 +116,7 @@ mod ui;
 mod undo_audio;
 mod updater;
 mod video;
+mod oscilloscope;
 mod visualizer;
 mod voice_denoise;
 mod wave_channels;

@@ -13,8 +13,9 @@
 
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
-/// Frames kept: enough for the largest analysis window.
-pub const CAPACITY: usize = 1 << 15;
+/// Frames kept: over a second at 96 kHz, for the oscilloscope's longest
+/// sweep and what it keeps on Hold.
+pub const CAPACITY: usize = 1 << 17;
 
 static RING: [AtomicU32; CAPACITY * 2] = [const { AtomicU32::new(0) }; CAPACITY * 2];
 /// Frames written so far (wrapping), so the newest frame is `WRITTEN - 1`.

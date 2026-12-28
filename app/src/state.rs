@@ -514,6 +514,8 @@ pub struct State {
     /// The Visualizer panel: its choices and its picture.
     pub viz: crate::visualizer::Visualizer,
     /// The last analysis window taken while stopped, and what it was taken at.
+    /// The most frames any scope has asked for (see [`State::scope_frames`]).
+    pub scope_want: usize,
     pub scope_cache: Option<((u64, u64, i64), Vec<[f32; 2]>)>,
     /// A stopped-playback scope mix being made in the background.
     pub scope_job: Option<((u64, u64, i64), std::sync::mpsc::Receiver<Vec<[f32; 2]>>)>,
@@ -928,6 +930,7 @@ impl State {
             phase: crate::phasewheel::PhasePrefs::load(),
             viz: crate::visualizer::Visualizer::load(),
             scope_cache: None,
+            scope_want: 0,
             scope_job: None,
             fx_windows: Vec::new(),
             file_chain: Vec::new(),
@@ -3375,40 +3378,52 @@ impl State {
 
     /// The newest stereo frames heard: the output ring while playing;
     /// while stopped, the audio just before the playhead (cached).
+    ///
+    /// While stopped, one stretch as long as the longest asked for serves
+    /// every scope: were each length its own, two scopes side by side would
+    /// throw out each other's mix and render again for ever.
     pub fn scope_frames(&mut self, n: usize) -> (Vec<[f32; 2]>, u32) {
         if self.is_playing() {
             return (af2_engine::scope::latest(n), af2_engine::scope::rate());
         }
+        self.scope_want = self.scope_want.max(n);
+        let want = self.scope_want;
         let t = self.cursor();
         let key = (
             self.session_version
                 + self.docs.iter().map(|d| d.version).sum::<u64>()
                 + self.mode as u64 * 1_000_000,
-            n as u64,
+            want as u64,
             (t * 1000.0) as i64,
         );
         let rate = match self.mode {
             Mode::Waveform => self.doc().map_or(48_000, |d| d.buf.rate),
             Mode::Multitrack => self.session.rate,
         };
+        // The `n` frames before the playhead (from the start, when it is
+        // nearer than that) within the `want` kept.
+        let end = (t * rate as f64) as usize;
+        let skip = end.saturating_sub(n) - end.saturating_sub(want);
+        let part = move |f: &[[f32; 2]]| {
+            f.get(skip..skip + n).map_or_else(|| vec![[0.0; 2]; n], <[_]>::to_vec)
+        };
         if let Some((k, frames)) = &self.scope_cache {
             if *k == key {
-                return (frames.clone(), rate);
+                return (part(frames), rate);
             }
         }
         let frames: Vec<[f32; 2]> = match self.mode {
             Mode::Waveform => match self.doc() {
                 Some(d) => {
-                    let end = (t * d.buf.rate as f64) as usize;
-                    let start = end.saturating_sub(n);
-                    (start..start + n)
+                    let start = end.saturating_sub(want);
+                    (start..start + want)
                         .map(|i| {
                             let (l, r) = d.buf.stereo_at(i);
                             [l, r]
                         })
                         .collect()
                 }
-                None => vec![[0.0; 2]; n],
+                None => vec![[0.0; 2]; want],
             },
             Mode::Multitrack => {
                 // Mixed in the background (never on the drawing thread),
@@ -3422,7 +3437,7 @@ impl State {
                             self.scope_job = None;
                             self.scope_cache = Some((k, frames.clone()));
                             if k == key {
-                                return (frames, rate);
+                                return (part(&frames), rate);
                             }
                         }
                         Err(std::sync::mpsc::TryRecvError::Disconnected) => self.scope_job = None,
@@ -3430,16 +3445,17 @@ impl State {
                     }
                 }
                 if self.scope_job.is_none() {
-                    self.start_scope_job(key, t, n, rate);
+                    self.start_scope_job(key, t, want, rate);
                 }
                 return match &self.scope_cache {
-                    Some((_, f)) if f.len() == n => (f.clone(), rate),
+                    Some((_, f)) => (part(f), rate),
                     _ => (vec![[0.0; 2]; n], rate),
                 };
             }
         };
-        self.scope_cache = Some((key, frames.clone()));
-        (frames, rate)
+        let out = part(&frames);
+        self.scope_cache = Some((key, frames));
+        (out, rate)
     }
 
     /// Mixes the `n` frames before `t` on a background thread for the

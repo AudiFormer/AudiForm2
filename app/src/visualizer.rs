@@ -9,6 +9,7 @@
 //! every 30 seconds" steps through the looks on its own. While stopped it
 //! keeps moving gently and shows the audio just before the playhead. It
 //! only draws while its tab is in front. Its choices are kept between runs.
+//! The same tab holds the oscilloscope (oscilloscope.rs).
 //!
 //! Everything is drawn on the CPU into a small RGB canvas (the original's
 //! 2D canvas: device pixels, at most 1.5 per point) and shown as a texture.
@@ -1878,7 +1879,7 @@ impl Visual for Dancer {
 
 // ------------------------------------------------------------------- panel
 
-const FPS: [u32; 3] = [15, 30, 60];
+pub const FPS: [u32; 3] = [15, 30, 60];
 /// How much it moves while stopped.
 const CALM: f32 = 0.28;
 /// The canvas is at most this many pixels; bigger panels draw coarser.
@@ -1892,6 +1893,9 @@ pub struct VizPrefs {
     pub sens: f32,
     pub fps: u32,
     pub auto: bool,
+    /// The tab shows the oscilloscope instead of a moving picture.
+    pub scope_on: bool,
+    pub scope: crate::oscilloscope::ScopePrefs,
 }
 
 impl Default for VizPrefs {
@@ -1902,6 +1906,8 @@ impl Default for VizPrefs {
             sens: 1.0,
             fps: 30,
             auto: false,
+            scope_on: false,
+            scope: Default::default(),
         }
     }
 }
@@ -1935,6 +1941,8 @@ impl VizPrefs {
                 .filter(|f| FPS.contains(&(*f as u32)))
                 .map_or(d.fps, |f| f as u32),
             auto: v.get("auto").and_then(|x| x.as_bool()).unwrap_or(d.auto),
+            scope_on: v.get("scope_on").and_then(|x| x.as_bool()).unwrap_or(d.scope_on),
+            scope: crate::oscilloscope::ScopePrefs::from_value(v.get("scope")),
         }
     }
 
@@ -1946,7 +1954,7 @@ impl VizPrefs {
             .unwrap_or_default()
     }
 
-    fn save(&self) {
+    pub fn save(&self) {
         let _ = std::fs::create_dir_all(data_dir());
         let _ = std::fs::write(
             Self::path(),
@@ -1966,6 +1974,7 @@ pub struct Visualizer {
     tex: Option<egui::TextureHandle>,
     last: Option<Instant>,
     switched: Instant,
+    scope: crate::oscilloscope::Scope,
 }
 
 impl Default for Visualizer {
@@ -1980,6 +1989,7 @@ impl Default for Visualizer {
             tex: None,
             last: None,
             switched: Instant::now(),
+            scope: Default::default(),
         }
     }
 }
@@ -2020,6 +2030,25 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
     st.viz = v;
 }
 
+/// Controls `widths` wide put into rows of `room`, `gap` apart.
+pub fn pack(widths: &[f32], room: f32, gap: f32) -> Vec<Vec<usize>> {
+    let mut rows: Vec<Vec<usize>> = vec![Vec::new()];
+    let mut used = 0.0;
+    for (k, w) in widths.iter().enumerate() {
+        let need = if used > 0.0 { used + gap + w } else { *w };
+        if used > 0.0 && need > room {
+            rows.push(Vec::new());
+            used = *w;
+        } else {
+            used = need;
+        }
+        if let Some(r) = rows.last_mut() {
+            r.push(k);
+        }
+    }
+    rows
+}
+
 fn panel(ui: &mut egui::Ui, st: &mut State, v: &mut Visualizer) {
     let dim = c(st.theme.text_dim);
     let before = v.prefs.clone();
@@ -2032,6 +2061,16 @@ fn panel(ui: &mut egui::Ui, st: &mut State, v: &mut Visualizer) {
         .intersect(ui.ctx().screen_rect());
     if shown.width() > 0.0 {
         ui.set_max_width(shown.width());
+    }
+    let mut which = usize::from(v.prefs.scope_on);
+    crate::widgets::segmented(ui, &mut which, &[mark("Visualizer"), mark("Oscilloscope")], &[]);
+    if v.prefs.scope_on != (which == 1) {
+        v.prefs.scope_on = which == 1;
+        v.prefs.save();
+    }
+    if v.prefs.scope_on {
+        crate::oscilloscope::show(ui, st, &mut v.prefs, &mut v.scope);
+        return;
     }
     // The controls, packed into rows by hand (egui's wrapping cannot see
     // a label and its control as one): each label stays with its control,
@@ -2052,21 +2091,7 @@ fn panel(ui: &mut egui::Ui, st: &mut State, v: &mut Visualizer) {
         text_w(ui, mark("Pictures a second")) + gap + 48.0 + 24.0,
         text_w(ui, mark("Change every 30 seconds")) + 28.0,
     ];
-    let room = ui.available_width();
-    let mut rows: Vec<Vec<usize>> = vec![Vec::new()];
-    let mut used = 0.0;
-    for (k, w) in widths.iter().enumerate() {
-        let need = if used > 0.0 { used + gap * 3.0 + w } else { *w };
-        if used > 0.0 && need > room {
-            rows.push(Vec::new());
-            used = *w;
-        } else {
-            used = need;
-        }
-        if let Some(r) = rows.last_mut() {
-            r.push(k);
-        }
-    }
+    let rows = pack(&widths, ui.available_width(), gap * 3.0);
     for row in rows {
         ui.horizontal(|ui| {
             for (n, k) in row.into_iter().enumerate() {
