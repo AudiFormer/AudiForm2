@@ -177,10 +177,10 @@ impl Attn {
         let (h, dh) = (self.heads, self.dim_head);
         let xn = rms(x, &self.norm);
         let qkv = self.qkv.run(xn.clone());
-        let part = |i: usize| qkv.clone().narrow(2, i * h * dh, h * dh).reshape([b, n, h, dh]).swap_dims(1, 2);
-        let q = rope(part(0), &rot.0, &rot.1);
-        let k = rope(part(1), &rot.0, &rot.1);
-        let v = part(2);
+        let [q, k, v] = qkv.split_rope(&rot.0, &rot.1, h, dh).unwrap_or_else(|| {
+            let part = |i: usize| qkv.clone().narrow(2, i * h * dh, h * dh).reshape([b, n, h, dh]).swap_dims(1, 2);
+            [rope(part(0), &rot.0, &rot.1), rope(part(1), &rot.0, &rot.1), part(2)]
+        });
         let scale = (dh as f32).powf(-0.5);
         let o = match q.flash_attention(&k, &v, scale) {
             Some(o) => {
@@ -279,6 +279,10 @@ impl Transformer {
             for ((a, f), rot) in self.layers.iter().zip(&rots) {
                 y = a.forward(y.clone(), rot) + y;
                 y = f.forward(y.clone()) + y;
+                // As after the attention: keeps the card from slowing down.
+                if attn_wait() {
+                    y.wait_done();
+                }
             }
             if let Some(nm) = &self.norm {
                 y = rms(y, nm);
@@ -569,6 +573,12 @@ impl Roformer {
     pub fn load(path: &Path, spec: &Value, gpu: bool) -> R<Roformer> {
         let gpu = gpu && crate::gpu::available();
         let device = if gpu { Device::Card(crate::gpu::device()) } else { Device::Cpu };
+        // Building the attention kernel takes the driver a few seconds the
+        // first time: done while the file is read.
+        if let (Device::Card(d), true) = (&device, crate::flash::flash_on()) {
+            let (d, dh) = (d.clone(), spec_usize(spec, "dim_head", 64));
+            std::thread::spawn(move || crate::flash::prepare(&d, dh));
+        }
         let w = W(crate::pth::read(path)?);
         Self::from_weights(w, spec, device, gpu)
     }
@@ -782,8 +792,10 @@ impl Roformer {
             eprintln!("  masks (network + heads): {:?}", clock.elapsed());
         }
         let total: usize = self.widths.iter().sum();
-        let mut out = Vec::with_capacity(self.stems());
-        for m in &masks {
+        use rayon::prelude::*;
+        // One stem's mask on the spectra and back to sound; the stems (and
+        // each one's sides) side by side.
+        let stem = |m: &Vec<f32>| -> R<[Vec<f32>; 2]> {
             if m.len() != t * total {
                 return Err("The network's output was cut short (out of the graphics card's memory?).".into());
             }
@@ -819,7 +831,6 @@ impl Roformer {
                     }
                 }
             }
-            use rayon::prelude::*;
             let sides: Vec<Vec<f32>> = (0..2)
                 .into_par_iter()
                 .map(|sd| {
@@ -834,8 +845,9 @@ impl Roformer {
                 })
                 .collect();
             let mut it = sides.into_iter();
-            out.push([it.next().unwrap(), it.next().unwrap()]);
-        }
+            Ok([it.next().unwrap(), it.next().unwrap()])
+        };
+        let mut out = masks.par_iter().map(stem).collect::<R<Vec<_>>>()?;
         if prof {
             eprintln!("  chunk total: {:?}", clock.elapsed());
         }

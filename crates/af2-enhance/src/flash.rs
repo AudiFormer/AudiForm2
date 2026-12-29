@@ -23,9 +23,28 @@ pub fn flash_on() -> bool {
     *ON.get_or_init(|| !std::env::var("AF2_FLASH").is_ok_and(|v| v == "0"))
 }
 
-/// Query rows per block (one thread each) and keys per shared tile.
-const ROWS: u32 = 64;
+/// Keys per shared tile.
 const KEYS: usize = 32;
+/// Keys per step of the running softmax.
+const STEP: usize = 8;
+
+/// Query rows per block (one thread each). Every block reads all the keys
+/// and values, so on long sequences larger blocks save gigabytes of memory
+/// traffic a layer; short ones would leave most of a large block idle.
+fn rows(n: usize, most: u32) -> u32 {
+    if n > 128 && most >= 128 { 128 } else { 64 }
+}
+
+/// Has the card's driver build the attention kernel for heads `dh` wide, so
+/// that it is ready by the time a model's weights are.
+pub fn prepare(d: &burn::tensor::Device, dh: usize) {
+    for n in [8, 256] {
+        let x = Tensor::<3>::zeros([1, n, dh], d);
+        if let Some(y) = attention(&x, &x, &x, 1.0) {
+            let _ = y.into_data();
+        }
+    }
+}
 
 mod k {
     use cubecl::prelude::*;
@@ -41,6 +60,7 @@ mod k {
         scale: f32,
         #[comptime] dh: usize,
         #[comptime] bc: usize,
+        #[comptime] step: usize,
         #[define(F)] _dtype: ElemType,
     ) {
         let head = CUBE_POS_Y as usize;
@@ -60,7 +80,7 @@ mod k {
         }
         let mut ks = Shared::<[f32]>::new_slice(bc * dh);
         let mut vs = Shared::<[f32]>::new_slice(bc * dh);
-        let mut s = Array::<f32>::new(bc);
+        let mut s = Array::<f32>::new(step);
         let mut m = f32::new(-3.0e38_f32);
         let mut l = f32::new(0.0_f32);
         let mut t0 = 0usize;
@@ -78,36 +98,43 @@ mod k {
                 i += CUBE_DIM_X as usize;
             }
             sync_cube();
-            let mut tm = m;
-            #[unroll]
-            for j in 0..bc {
-                let mut acc = f32::new(0.0_f32);
+            // The softmax is brought up to date every `step` keys: only that
+            // many are written out in full, which the driver builds several
+            // times faster than the whole tile, and which runs as fast.
+            let mut g = 0usize;
+            while g < bc {
+                let mut tm = m;
+                #[unroll]
+                for j in 0..step {
+                    let mut acc = f32::new(0.0_f32);
+                    #[unroll]
+                    for d in 0..dh {
+                        acc += qr[d] * ks[(g + j) * dh + d];
+                    }
+                    if t0 + g + j >= nn {
+                        acc = f32::new(-3.0e38_f32);
+                    }
+                    s[j] = acc;
+                    tm = f32::max(tm, acc);
+                }
+                let corr = f32::exp(m - tm);
+                l *= corr;
                 #[unroll]
                 for d in 0..dh {
-                    acc += qr[d] * ks[j * dh + d];
+                    o[d] *= corr;
                 }
-                if t0 + j >= nn {
-                    acc = f32::new(-3.0e38_f32);
-                }
-                s[j] = acc;
-                tm = f32::max(tm, acc);
-            }
-            let corr = f32::exp(m - tm);
-            l *= corr;
-            #[unroll]
-            for d in 0..dh {
-                o[d] *= corr;
-            }
-            #[unroll]
-            for j in 0..bc {
-                let p = f32::exp(s[j] - tm);
-                l += p;
                 #[unroll]
-                for d in 0..dh {
-                    o[d] += p * vs[j * dh + d];
+                for j in 0..step {
+                    let p = f32::exp(s[j] - tm);
+                    l += p;
+                    #[unroll]
+                    for d in 0..dh {
+                        o[d] += p * vs[(g + j) * dh + d];
+                    }
                 }
+                m = tm;
+                g += step;
             }
-            m = tm;
             sync_cube();
             t0 += bc;
         }
@@ -147,10 +174,11 @@ pub fn attention<const N: usize>(q: &Tensor<N>, k: &Tensor<N>, v: &Tensor<N>, sc
     let out = burn_cubecl::ops::numeric::empty_device_dtype(qp.client.clone(), qp.device.clone(), qp.shape(), qp.dtype);
     let client = qp.client.clone();
     let dt = dtype_to_storage_type(qp.dtype);
+    let rows = rows(n, client.properties().hardware.max_units_per_cube);
     k::flash_kernel::launch(
         &client,
-        CubeCount::Static((n as u32).div_ceil(ROWS), heads as u32, 1),
-        CubeDim::new_1d(ROWS),
+        CubeCount::Static((n as u32).div_ceil(rows), heads as u32, 1),
+        CubeDim::new_1d(rows),
         qp.into_tensor_arg(),
         kp.into_tensor_arg(),
         vp.into_tensor_arg(),
@@ -159,6 +187,7 @@ pub fn attention<const N: usize>(q: &Tensor<N>, k: &Tensor<N>, v: &Tensor<N>, sc
         scale,
         dh,
         KEYS,
+        STEP,
         dt,
     );
     Some(Tensor::from_primitive::<Cube>(out))

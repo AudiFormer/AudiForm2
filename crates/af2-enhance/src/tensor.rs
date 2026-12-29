@@ -125,6 +125,18 @@ impl<const N: usize> T<N> {
         }
     }
 
+    /// Queries, keys and values out of this (batch, n, 3 · heads · dh), the
+    /// first two turned by rotary positions, in one kernel on the card
+    /// (`rope.rs`); `None` on the processor or where it can't run.
+    pub fn split_rope(&self, cos: &T<2>, sin: &T<2>, heads: usize, dh: usize) -> Option<[T<4>; 3]> {
+        match (self, cos, sin) {
+            (T::B(x), T::B(c), T::B(s)) if crate::rope::rope_on() && N == 3 => {
+                crate::rope::split(&x.clone().reshape::<3, _>(arr::<3>(&x.dims())), c, s, heads, dh).map(|a| a.map(T::B))
+            }
+            _ => None,
+        }
+    }
+
     pub fn matmul(self, o: T<N>) -> T<N> {
         match (self, o) {
             (T::B(a), T::B(b)) => T::B(a.matmul(b)),

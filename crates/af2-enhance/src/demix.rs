@@ -105,7 +105,10 @@ pub fn demix_batched(
         window[i] = v;
         window[chunk - fade + i] = 1.0 - v;
     }
-    let starts: Vec<usize> = (0..n).step_by(step).collect();
+    // Chunks that start in the mirrored end only add to what is cut off
+    // again below: those are not worked out.
+    let end = if padded { border + len } else { n };
+    let starts: Vec<usize> = (0..end).step_by(step).collect();
     let chunks = starts.len().max(1);
     let take = |x: &[f32], i: usize| -> Vec<f32> {
         let seg = chunk.min(n - i);
@@ -163,4 +166,61 @@ pub fn demix_batched(
         }
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Every start in `0..n`, as the training code does it.
+    fn all_starts(len: usize, chunk: usize, overlap: usize) -> usize {
+        let step = chunk / overlap;
+        let border = chunk - step;
+        (len + if len > 2 * border { 2 * border } else { 0 }).div_ceil(step)
+    }
+
+    #[test]
+    fn chunks_in_the_mirrored_end_are_skipped_and_change_nothing() {
+        for (len, overlap) in [(5_003, 2), (4_000, 2), (7_919, 4), (300, 2), (5_003, 1)] {
+            let chunk = 1_000;
+            let l: Vec<f32> = (0..len).map(|i| (i as f32 * 0.37).sin()).collect();
+            let r: Vec<f32> = (0..len).map(|i| (i as f32 * 0.11).cos()).collect();
+            let calls = AtomicUsize::new(0);
+            // Not the same at every place in a chunk, so a missing one shows.
+            let model = |a: &[f32], b: &[f32]| -> Result<Stems, String> {
+                calls.fetch_add(1, Ordering::Relaxed);
+                let f = |x: &[f32]| x.iter().enumerate().map(|(i, v)| v * (1.0 + i as f32 / 1_000.0)).collect::<Vec<_>>();
+                Ok(vec![[f(a), f(b)]])
+            };
+            let got = demix(&l, &r, chunk, overlap, 1, &model, &|_| true).unwrap();
+            // The same sum worked out from every chunk.
+            let step = chunk / overlap;
+            let border = chunk - step;
+            let pad = if border > 0 && len > 2 * border { border } else { 0 };
+            let mix = if pad > 0 { reflect_pad(&l, pad) } else { l.clone() };
+            let n = mix.len();
+            let fade = chunk / 10;
+            let (mut sum, mut count) = (vec![0.0f32; n], vec![0.0f32; n]);
+            for i in (0..n).step_by(step) {
+                let seg = chunk.min(n - i);
+                for j in 0..seg {
+                    let up = if j < fade { j as f32 / (fade - 1) as f32 } else { 1.0 };
+                    let down = if j >= chunk - fade { 1.0 - (j + fade - chunk) as f32 / (fade - 1) as f32 } else { 1.0 };
+                    let mut w = up.min(down);
+                    if (i == 0 && j < fade) || (i + step >= n && j >= chunk - fade) {
+                        w = 1.0;
+                    }
+                    sum[i + j] += mix[i + j] * (1.0 + j as f32 / 1_000.0) * w;
+                    count[i + j] += w;
+                }
+            }
+            for i in 0..len {
+                let want = if count[pad + i] > 0.0 { sum[pad + i] / count[pad + i] } else { 0.0 };
+                assert!((got[0][0][i] - want).abs() < 1e-5, "len {len} overlap {overlap} at {i}: {} {want}", got[0][0][i]);
+            }
+            let saved = all_starts(len, chunk, overlap) - calls.load(Ordering::Relaxed);
+            assert_eq!(saved, if pad > 0 { overlap - 1 } else { 0 }, "len {len} overlap {overlap}");
+        }
+    }
 }
