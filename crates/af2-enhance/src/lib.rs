@@ -22,6 +22,7 @@ pub mod demix;
 pub mod fno;
 pub mod fused;
 pub mod flash;
+mod steps;
 pub mod hyperace;
 mod hyperace_cpu;
 pub mod scnet;
@@ -107,6 +108,9 @@ pub fn load(
     steps: Option<usize>,
 ) -> Result<Box<dyn Enhancer>, String> {
     let e = |e: candle_core::Error| format!("Could not load the model: {e}");
+    if let Ok(mut k) = KEPT.lock() {
+        *k = None;
+    }
     Ok(match arch {
         "audiosr" => {
             if !gpu {
@@ -219,6 +223,36 @@ impl Separator for RoformerJob {
             }
         }
     }
+}
+
+/// The splitter last loaded, and what it was loaded as: kind, file (with
+/// its date and size), graphics card or not, settings.
+type Kept = ((String, std::path::PathBuf, Option<(std::time::SystemTime, u64)>, bool, String), std::sync::Arc<dyn Separator>);
+static KEPT: std::sync::Mutex<Option<Kept>> = std::sync::Mutex::new(None);
+
+/// As [`load_separator`], keeping the splitter for the next job: another
+/// file through the same model (with the same settings) needn't read and
+/// send its weights again. Any other model lets it go first, so the card
+/// doesn't hold both.
+pub fn cached_separator(
+    arch: &str,
+    path: &Path,
+    gpu: bool,
+    spec: &serde_json::Value,
+) -> Result<std::sync::Arc<dyn Separator>, String> {
+    use std::sync::Arc;
+    let file = std::fs::metadata(path).ok().and_then(|m| Some((m.modified().ok()?, m.len())));
+    let key = (arch.to_string(), path.to_path_buf(), file, gpu, spec.to_string());
+    let mut c = KEPT.lock().map_err(|_| "The model is busy.".to_string())?;
+    if let Some((k, m)) = c.as_ref() {
+        if *k == key {
+            return Ok(m.clone());
+        }
+    }
+    *c = None;
+    let m: Arc<dyn Separator> = Arc::from(load_separator(arch, path, gpu, spec)?);
+    *c = Some((key, m.clone()));
+    Ok(m)
 }
 
 /// Loads the stem splitter `arch` names ("mdx23c", "bs-roformer",

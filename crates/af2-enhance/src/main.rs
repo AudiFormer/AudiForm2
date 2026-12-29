@@ -65,7 +65,7 @@ fn split(job: &Job) -> Result<(), String> {
     if job.channels != 2 {
         return Err("A stem splitter takes one stereo pair.".into());
     }
-    let model = af2_enhance::load_separator(&job.arch, &job.weights, job.gpu, &job.spec)?;
+    let model = af2_enhance::cached_separator(&job.arch, &job.weights, job.gpu, &job.spec)?;
     let all = read_f32s(&job.input, 2 * job.frames)?;
     let (l, r) = all.split_at(job.frames);
     let stems = model.run(l, r, &|f| {

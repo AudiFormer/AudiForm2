@@ -77,11 +77,24 @@ impl Lin {
         };
         y.reshape([a, b, self.out])
     }
+    /// As [`Lin::run`], then the GELU.
+    pub fn run_gelu(&self, x: Tensor<3>) -> Tensor<3> {
+        let [a, b, k] = x.dims();
+        let y = x.reshape([a * b, k]).matmul(self.w.clone());
+        let y = match &self.b {
+            Some(bias) => y.one_pass_bias_gelu(bias).unwrap_or_else(|| gelu(y + bias.clone().unsqueeze::<2>())),
+            None => gelu(y),
+        };
+        y.reshape([a, b, self.out])
+    }
 }
 
 /// lucidrains' RMSNorm: `x / max(|x|, 1e-12) * sqrt(dim) * gamma` over
 /// the last axis.
 pub(crate) fn rms(x: Tensor<3>, gamma: &Tensor<1>) -> Tensor<3> {
+    if let Some(y) = x.one_pass_rms(gamma) {
+        return y;
+    }
     let dim = x.dims()[2];
     let n = x.clone().powi_scalar(2).sum_dim(2).sqrt().clamp_min(1e-12);
     x / n * (gamma.clone() * (dim as f32).sqrt()).unsqueeze::<3>()
@@ -193,8 +206,11 @@ impl Attn {
             }
             None => self.blocks(q, k.swap_dims(2, 3), v, scale),
         };
-        let gates = sigmoid(self.gates.run(xn)).swap_dims(1, 2).unsqueeze_dim::<4>(3); // b h n 1
-        let o = (o * gates).swap_dims(1, 2).reshape([b, n, h * dh]);
+        let gates = self.gates.run(xn);
+        let o = o.one_pass_gate(&gates).unwrap_or_else(|| {
+            let gates = sigmoid(gates).swap_dims(1, 2).unsqueeze_dim::<4>(3); // b h n 1
+            (o * gates).swap_dims(1, 2).reshape([b, n, h * dh])
+        });
         self.out.run(o)
     }
 
@@ -234,7 +250,7 @@ impl Ff {
         })
     }
     fn forward(&self, x: Tensor<3>) -> Tensor<3> {
-        self.down.run(gelu(self.up.run(rms(x, &self.norm))))
+        self.down.run(self.up.run_gelu(rms(x, &self.norm)))
     }
 }
 
@@ -478,6 +494,12 @@ impl Heads {
             let a = y.clone().narrow(2, 0, g.width);
             let gate = y.narrow(2, g.width, g.width);
             let y = a * sigmoid(gate);
+            // Here too the card finishes before more is queued: with every
+            // group's products queued at once it could drop into a state
+            // where the heads took twenty times as long, for minutes.
+            if attn_wait() {
+                y.wait_done();
+            }
             for (i, &b) in g.bands.iter().enumerate() {
                 per_band[b] = Some(y.clone().narrow(0, i, 1).reshape([t, g.width]));
             }

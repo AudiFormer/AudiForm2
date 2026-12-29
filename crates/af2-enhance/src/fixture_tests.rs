@@ -714,6 +714,12 @@ fn roformer_fv7_matches_the_original() {
 
 #[test]
 #[ignore]
+fn roformer_denoise_matches_the_original() {
+    roformer_case("denoise", "mel-denoise.ckpt");
+}
+
+#[test]
+#[ignore]
 fn roformer_flowers_matches_the_original() {
     roformer_case("flowers", "inst_gaboxFlowersV10.ckpt");
 }

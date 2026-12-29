@@ -137,6 +137,38 @@ impl<const N: usize> T<N> {
         }
     }
 
+    /// The RMS norm over the last axis in one kernel on the card
+    /// (`steps.rs`); `None` on the processor or where it can't run.
+    pub fn one_pass_rms(&self, gamma: &T<1>) -> Option<T<N>> {
+        match (self, gamma) {
+            (T::B(x), T::B(g)) if crate::steps::steps_on() && N == 3 => {
+                crate::steps::rms(&x.clone().reshape::<3, _>(arr::<3>(&x.dims())), g).map(|y| T::B(y.reshape(self.dims())))
+            }
+            _ => None,
+        }
+    }
+
+    /// This (rows, n) with `bias` (n) added, then the GELU, likewise.
+    pub fn one_pass_bias_gelu(&self, bias: &T<1>) -> Option<T<N>> {
+        match (self, bias) {
+            (T::B(x), T::B(b)) if crate::steps::steps_on() && N == 2 => {
+                crate::steps::bias_gelu(&x.clone().reshape::<2, _>(arr::<2>(&x.dims())), b).map(|y| T::B(y.reshape(self.dims())))
+            }
+            _ => None,
+        }
+    }
+
+    /// This (batch, heads, n, dh) times the sigmoid of `gates` (batch, n,
+    /// heads), the heads joined, likewise.
+    pub fn one_pass_gate(&self, gates: &T<3>) -> Option<T<3>> {
+        match (self, gates) {
+            (T::B(o), T::B(g)) if crate::steps::steps_on() && N == 4 => {
+                crate::steps::gate(&o.clone().reshape::<4, _>(arr::<4>(&o.dims())), g).map(T::B)
+            }
+            _ => None,
+        }
+    }
+
     pub fn matmul(self, o: T<N>) -> T<N> {
         match (self, o) {
             (T::B(a), T::B(b)) => T::B(a.matmul(b)),

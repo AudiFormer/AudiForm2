@@ -2077,6 +2077,8 @@ mod tests {
             "unwa-large-v2-inst",
             "unwa-fno-inst",
             "anvuew-karaoke",
+            "mel-denoise",
+            "mel-denoise-aggressive",
         ] {
             let m = get(id);
             assert!(m.native() && m.splits(), "{id}");
@@ -2088,6 +2090,8 @@ mod tests {
             assert!(!mode_label(m).starts_with("Drum kit"), "{id}");
         }
         assert_eq!(get("gabox-inst-flowers-v10").spec["stft_normalized"], true);
+        assert_eq!(mode_label(get("mel-denoise")), "Clean and removed noise");
+        assert_eq!(sdr_text(get("mel-denoise")), "SDR 28.00 dB");
         assert_eq!(get("unwa-fno-inst").spec["zero_dc"], true);
         assert_eq!(mode_label(get("anvuew-karaoke")), "Vocal parts: lead and backing (karaoke), duets");
         assert_eq!(mode_label(get("duet-drypaintman")), mode_label(get("anvuew-karaoke")));

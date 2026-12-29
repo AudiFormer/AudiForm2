@@ -146,15 +146,40 @@ pub fn read(path: &Path) -> Result<Tensors, String> {
             infos.push((name, i));
         }
     }
-    // Several tensors can share one storage: read each entry once.
-    let mut raw: HashMap<String, Vec<u8>> = HashMap::new();
+    // Several tensors can share one storage: read each entry once, a few
+    // at a time (the zip checks every byte's sum, which takes longer than
+    // the disk does).
+    let mut entries: Vec<&str> = infos.iter().map(|(_, i)| i.entry.as_str()).collect();
+    entries.sort_unstable();
+    entries.dedup();
+    let raw: HashMap<String, Vec<u8>> = {
+        use rayon::prelude::*;
+        const READERS: usize = 8;
+        (0..READERS)
+            .into_par_iter()
+            .map(|reader| -> Result<Vec<(String, Vec<u8>)>, String> {
+                let file = std::fs::File::open(path).map_err(err)?;
+                let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file)).map_err(err)?;
+                // Dealt out in turn, so that each gets big and small ones.
+                entries
+                    .iter()
+                    .skip(reader)
+                    .step_by(READERS)
+                    .map(|e| {
+                        let mut f = zip.by_name(e).map_err(err)?;
+                        let mut b = Vec::with_capacity(f.size() as usize);
+                        f.read_to_end(&mut b).map_err(err)?;
+                        Ok((e.to_string(), b))
+                    })
+                    .collect()
+            })
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .flatten()
+            .collect()
+    };
     let mut out = Tensors::new();
     for (name, i) in infos {
-        if !raw.contains_key(&i.entry) {
-            let mut b = Vec::new();
-            zip.by_name(&i.entry).map_err(err)?.read_to_end(&mut b).map_err(err)?;
-            raw.insert(i.entry.clone(), b);
-        }
         let b = &raw[&i.entry];
         let (size, parts) = match i.kind {
             Kind::F32 => (4, 1),

@@ -163,15 +163,25 @@
   "sdr_note": "from the file name, author's own test",
   "target_name": "Clean",
   "rest_name": "Removed noise",
-  "stems": [],
+  "stems": [
+   {
+    "name": "Clean",
+    "sdr": null
+   },
+   {
+    "name": "Removed noise",
+    "sdr": null
+   }
+  ],
   "author": "aufr33, mirrored by poiqazwsx",
   "page": "https://huggingface.co/poiqazwsx/melband-roformer-denoise",
   "url": "https://huggingface.co/poiqazwsx/melband-roformer-denoise/resolve/main/denoise_mel_band_roformer_aufr33_sdr_27.9959.ckpt",
   "sha256": "7c1c39191edc34e942ca7f2346ce6b6c0e1208a5f76349ffce6f696bd12910de",
   "bytes": 913097300,
   "licence": "No licence is stated for the weights; the mirror credits aufr33.",
+  "runner": "native",
   "spec": {
-   "arch": "mel",
+   "arch": "mel-roformer",
    "num_bands": 60,
    "sample_rate": 44100,
    "n_fft": 2048,
@@ -180,7 +190,8 @@
    "heads": 8,
    "dim_head": 64,
    "chunk_size": 352800,
-   "num_overlap": 2
+   "num_overlap": 2,
+   "rest": true
   }
  },
  {
@@ -191,15 +202,25 @@
   "sdr_note": "from the file name; removes more, can take some voice",
   "target_name": "Clean",
   "rest_name": "Removed noise",
-  "stems": [],
+  "stems": [
+   {
+    "name": "Clean",
+    "sdr": null
+   },
+   {
+    "name": "Removed noise",
+    "sdr": null
+   }
+  ],
   "author": "aufr33, mirrored by poiqazwsx",
   "page": "https://huggingface.co/poiqazwsx/melband-roformer-denoise",
   "url": "https://huggingface.co/poiqazwsx/melband-roformer-denoise/resolve/main/denoise_mel_band_roformer_aufr33_aggr_sdr_27.9768.ckpt",
   "sha256": "a25e3b233722cd81e2de7b8e798a3fef29d4b9799ccacda60b0dc958a1e2a5bb",
   "bytes": 913097300,
   "licence": "No licence is stated for the weights; the mirror credits aufr33.",
+  "runner": "native",
   "spec": {
-   "arch": "mel",
+   "arch": "mel-roformer",
    "num_bands": 60,
    "sample_rate": 44100,
    "n_fft": 2048,
@@ -208,7 +229,8 @@
    "heads": 8,
    "dim_head": 64,
    "chunk_size": 352800,
-   "num_overlap": 2
+   "num_overlap": 2,
+   "rest": true
   }
  },
  {
