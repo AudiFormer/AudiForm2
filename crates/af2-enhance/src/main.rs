@@ -14,7 +14,8 @@
 //!   `channels` and `frames`;
 //! - a stem splitter (`arch` "mdx23c", "bs-roformer", "mel-roformer" or
 //!   "scnet-masked") takes one stereo pair (`channels` 2) and writes each
-//!   stem's left and right, stem after stem;
+//!   stem's left and right, stem after stem. A RoFormer whose `spec` has
+//!   `keep` (stem numbers) works out and writes only those, in that order;
 //! - while it works it prints `progress <0..1>`, and at the end `done` or
 //!   `error <message>`.
 //!

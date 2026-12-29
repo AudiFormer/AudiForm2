@@ -1564,9 +1564,12 @@ fn stems_panel_contrast() {
     let dir = out_dir().join("stems");
     let _ = std::fs::create_dir_all(&dir);
     let mut report = Vec::new();
-    for th in Theme::builtins() {
+    for (th, picking) in Theme::builtins().into_iter().flat_map(|t| [(t.clone(), false), (t, true)]) {
         let mut st = State::new();
         st.engine = None;
+        if picking {
+            st.separation.picking_for_picture();
+        }
         st.theme = th.clone();
         let ctx = egui::Context::default();
         th.apply(&ctx);
@@ -1588,7 +1591,7 @@ fn stems_panel_contrast() {
         let o = out.unwrap();
         let painted = paint(&ctx, o.shapes, o.pixels_per_point, &textures, [460, 900], &th);
         let file: String = th.name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
-        save_png(&painted.image, &dir.join(format!("{file}.png")));
+        save_png(&painted.image, &dir.join(format!("{file}{}.png", if picking { "-picking" } else { "" })));
         let mut low: Vec<String> = painted
             .texts
             .iter()

@@ -150,6 +150,8 @@ pub struct Job<'a> {
     /// A stem splitter's stem count: it takes one stereo pair and gives
     /// each stem's left and right, stem after stem.
     pub stems: Option<usize>,
+    /// The stems wanted, by number, when not all of them.
+    pub keep: Option<&'a [usize]>,
     /// The model list's settings for the model (a RoFormer's bands, an
     /// SCNet's layout), for the models that need them.
     pub spec: Option<&'a serde_json::Value>,
@@ -179,13 +181,17 @@ pub fn run(
     std::fs::write(&inp, &bytes).map_err(|e| e.to_string())?;
     drop(bytes);
     let _ = std::fs::remove_file(&outp);
+    let mut spec = job.spec.cloned();
+    if let (Some(s), Some(k)) = (spec.as_mut(), job.keep) {
+        s["keep"] = json!(k);
+    }
     let line = json!({
         "arch": job.arch,
         "weights": job.weights,
         "gpu": job.gpu,
         "cutoff_hz": job.cutoff_hz,
         "steps": job.steps,
-        "spec": job.spec,
+        "spec": spec,
         "input": inp,
         "output": outp,
         "channels": channels.len(),
@@ -221,11 +227,24 @@ pub fn run(
     let b = std::fs::read(&outp).map_err(|e| format!("The AI enhancement engine's result is missing: {e}"))?;
     let _ = std::fs::remove_file(&outp);
     let outs = channels.len() * job.stems.unwrap_or(1);
-    if b.len() != frames * outs * 4 {
+    let size = |outs: usize| frames * outs * 4;
+    // Only the stems asked for, or (an engine from before `keep`, or a kind
+    // of model that works all of them out at once) all, to pick from.
+    let pick = job.keep.filter(|_| b.len() == size(outs));
+    let outs = match job.keep {
+        Some(k) if pick.is_none() => channels.len() * k.len(),
+        _ => outs,
+    };
+    if b.len() != size(outs) {
         return Err("The AI enhancement engine's result is the wrong length.".into());
     }
     let all: Vec<f32> = b.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
-    Ok(all.chunks(frames.max(1)).take(outs).map(<[f32]>::to_vec).collect())
+    let got: Vec<&[f32]> = all.chunks(frames.max(1)).take(outs).collect();
+    let per = channels.len();
+    Ok(match pick {
+        Some(k) => k.iter().flat_map(|&s| got.iter().skip(s * per).take(per)).map(|c| c.to_vec()).collect(),
+        None => got.into_iter().map(<[f32]>::to_vec).collect(),
+    })
 }
 
 /// Reads the engine's lines to the end of a job. The reading happens on a

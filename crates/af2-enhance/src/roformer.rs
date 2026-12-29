@@ -628,8 +628,20 @@ impl Roformer {
         }
         let final_norm = if w.has("final_norm.gamma") { Some(w.t1("final_norm.gamma", d)?) } else { None };
         let stems = w.count("mask_estimators");
-        let mut masks = Vec::with_capacity(stems);
-        for s in 0..stems {
+        // Only the stems asked for: the network up to here is the same for
+        // all of them, each has a mask estimator of its own.
+        let wanted: Vec<usize> = match spec["keep"].as_array() {
+            Some(k) => {
+                let k: Vec<usize> = k.iter().filter_map(|v| v.as_u64()).map(|v| v as usize).collect();
+                if k.is_empty() || k.iter().any(|&s| s >= stems) {
+                    return Err("The model doesn't have the stems asked for.".into());
+                }
+                k
+            }
+            None => (0..stems).collect(),
+        };
+        let mut masks = Vec::with_capacity(wanted.len());
+        for s in wanted {
             let p = format!("mask_estimators.{s}");
             let m = if w.has(&format!("{p}.to_freqs.0.0.fno_blocks.convs.0.bias")) {
                 Mask::Fno(crate::fno::FnoHeads::load(&w, &p, &widths, d)?)

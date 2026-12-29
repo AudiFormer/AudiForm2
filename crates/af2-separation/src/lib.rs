@@ -119,6 +119,14 @@ pub struct Model {
     /// (the user's choice for this run). Not part of the catalog.
     #[serde(skip)]
     pub then_drums: Option<Box<Model>>,
+    /// The stems wanted this run, by number (the user's choice; None is
+    /// all). Not part of the catalog. See [`Model::with_stems`].
+    #[serde(skip)]
+    pub keep: Option<Vec<usize>>,
+    /// With [`Model::keep`]: also what the kept stems leave of the
+    /// recording, as one file. Not part of the catalog.
+    #[serde(skip)]
+    pub everything_else: bool,
     pub spec: Value,
 }
 
@@ -180,8 +188,36 @@ impl Model {
         if self.stems.is_empty() {
             vec![self.target_name.clone(), self.rest_name.clone()]
         } else {
-            self.stems.iter().map(|s| s.name.clone()).collect()
+            let mut names: Vec<String> = match &self.keep {
+                Some(k) => k.iter().filter_map(|&i| self.stems.get(i)).map(|s| s.name.clone()).collect(),
+                None => self.stems.iter().map(|s| s.name.clone()).collect(),
+            };
+            if self.keep.is_some() && self.everything_else {
+                names.push(EVERYTHING_ELSE.into());
+            }
+            names
         }
+    }
+
+    /// Whether the user can pick which of its stems to make: AudiForm 2's
+    /// own splitters with more than a stem and the rest.
+    pub fn picks_stems(&self) -> bool {
+        self.splits() && !self.parts_splitter && self.stems.len() > 2
+    }
+
+    /// This model making all its stems but those named in `off`, and with
+    /// `everything_else` what they leave of the recording as one more file
+    /// (models with stems to pick only).
+    pub fn with_stems(&self, off: &[String], everything_else: bool) -> Model {
+        let mut m = self.clone();
+        if self.picks_stems() {
+            let keep: Vec<usize> = (0..self.stems.len()).filter(|&i| !off.contains(&self.stems[i].name)).collect();
+            if keep.len() < self.stems.len() {
+                m.keep = Some(keep);
+                m.everything_else = everything_else;
+            }
+        }
+        m
     }
 
     /// This model with the input cutoff `hz` in its job (models without a
@@ -667,6 +703,9 @@ pub fn spawn_in_process(
     progress
 }
 
+/// The name of what the stems picked leave (see [`Model::with_stems`]).
+pub const EVERYTHING_ELSE: &str = "Everything else";
+
 /// The built-in drum kit splitter (see [`Model::with_drum_split`]).
 pub const DRUM_SPLITTER: &str = "drumsep-mdx23c-5";
 
@@ -840,6 +879,7 @@ fn run_native(
         cutoff_hz: m.spec["input_cutoff_hz"].as_f64().map(|v| v as f32),
         steps: m.spec["steps"].as_u64().map(|v| v as usize),
         stems: None,
+        keep: None,
         spec: None,
     };
     let rate = m.sample_rate();
@@ -932,6 +972,9 @@ fn run_native_split(
     if groups.is_empty() {
         return Err("No channels are switched on to separate.".into());
     }
+    if m.keep.as_ref().is_some_and(Vec::is_empty) {
+        return Err("No stems are picked to separate.".into());
+    }
     let names = m.output_names();
     // The Overlap setting, as the separation engine takes it.
     let mut spec = m.spec.clone();
@@ -944,7 +987,8 @@ fn run_native_split(
         gpu,
         cutoff_hz: None,
         steps: None,
-        stems: Some(names.len()),
+        stems: Some(m.stems.len()),
+        keep: m.keep.as_deref(),
         spec: Some(&spec),
     };
     let work = std::env::temp_dir().join("audiform2-enhance");
@@ -980,9 +1024,30 @@ fn run_native_split(
             }
             stems.push(back);
         }
+        if m.keep.is_some() && m.everything_else {
+            stems.push(what_is_left(input, &stems));
+        }
         Ok(stems)
     })?;
     write_stems(&names, &grouped, name, out_dir, channels, source_depth(source), p, Vec::new())
+}
+
+/// `input` less every one of `stems` (stereo; a single-channel input counts
+/// as both sides).
+fn what_is_left(input: &AudioBuffer, stems: &[AudioBuffer]) -> AudioBuffer {
+    let last = input.num_channels().saturating_sub(1);
+    let sides: Vec<Vec<f32>> = (0..2)
+        .map(|k| {
+            let mut v = input.channels[k.min(last)].to_vec();
+            for s in stems {
+                for (a, b) in v.iter_mut().zip(s.channels[k.min(s.num_channels() - 1)].iter()) {
+                    *a -= *b;
+                }
+            }
+            v
+        })
+        .collect();
+    AudioBuffer { rate: input.rate, channels: af2_core::chans(sides) }
 }
 
 /// What one run of the model needs.
@@ -1984,8 +2049,12 @@ mod tests {
         assert!(labels[0].starts_with("Six stems"));
         assert!(labels[1].starts_with("Single instrument"));
         let singles: Vec<_> = inst[1].1.iter().map(|m| m.target_name.as_str()).collect();
-        for want in ["Bass", "Drums", "Guitar", "Piano and keys"] {
+        for want in ["Strings", "Wind", "Brass", "Synthesizer", "Percussion", "Orchestra"] {
             assert!(singles.contains(&want), "{want}");
+        }
+        // What the six-stem model gives as well or better isn't listed twice.
+        for gone in ["Bass", "Drums", "Piano and keys", "Vocals"] {
+            assert!(!singles.contains(&gone), "{gone}");
         }
         let six = &inst[0].1[0];
         let mut names = six.output_names();
@@ -2051,11 +2120,37 @@ mod tests {
     }
 
     #[test]
+    fn stems_can_be_picked_from_the_six() {
+        let c = test_catalog();
+        let six = c.iter().find(|m| m.id == "bs-roformer-sw").unwrap();
+        assert!(six.picks_stems());
+        assert!(!c.iter().find(|m| m.id == "duet-drypaintman").unwrap().picks_stems());
+        let off = |keep: &[&str]| -> Vec<String> {
+            six.output_names().into_iter().filter(|n| !keep.contains(&n.as_str())).collect()
+        };
+        // Everything ticked is the model as it is, with nothing left over.
+        assert_eq!(&six.with_stems(&[], true), six);
+        let piano = six.with_stems(&off(&["Piano"]), false);
+        assert_eq!((piano.keep.as_deref(), piano.output_names()), (Some(&[5][..]), vec!["Piano".to_string()]));
+        assert!(!piano.has_drums_stem());
+        let two = six.with_stems(&off(&["Drums", "Bass"]), true);
+        assert_eq!(two.output_names(), ["Bass", "Drums", EVERYTHING_ELSE]);
+        assert!(two.has_drums_stem());
+        assert!(serde_json::to_value(&two).unwrap().get("keep").is_none());
+        // What is left and the stems add back up to the recording.
+        let input = AudioBuffer { rate: 8_000, channels: af2_core::chans(vec![vec![0.5, -0.25, 0.75]]) };
+        let stem = AudioBuffer { rate: 8_000, channels: af2_core::chans(vec![vec![0.25, 0.25, 0.0], vec![0.5, 0.0, 0.25]]) };
+        let left = what_is_left(&input, &[stem]);
+        assert_eq!(left.channels[0].to_vec(), [0.25, -0.5, 0.75]);
+        assert_eq!(left.channels[1].to_vec(), [0.0, -0.25, 0.5]);
+    }
+
+    #[test]
     fn scores_read_as_published() {
         let c = test_catalog();
         let get = |id: &str| c.iter().find(|m| m.id == id).unwrap();
         assert_eq!(sdr_text(get("bs-polarformer")), "SDR 11.00 dB");
-        assert_eq!(sdr_text(get("xlance-bass")), "SDR not published");
+        assert_eq!(sdr_text(get("xlance-synth")), "SDR not published");
         assert!(sdr_text(get("bs-roformer-sw")).starts_with("SDR bass 14.6, drums 14.1"));
         assert_eq!(size_text(102_410_301), "102 MB");
         assert_eq!(size_text(913_106_900), "913 MB");
@@ -2210,6 +2305,15 @@ mod tests {
         for id in ids.split(',').map(str::trim) {
             let dirs = Dirs::detect();
             let m = catalog(&dirs).into_iter().find(|m| m.id == id).expect(id);
+            // `AF2_TRY_STEMS`: only these stems (comma-separated), and the rest.
+            let m = match std::env::var("AF2_TRY_STEMS") {
+                Ok(want) => {
+                    let off: Vec<String> =
+                        m.output_names().into_iter().filter(|n| !want.split(',').any(|w| w.trim() == n)).collect();
+                    m.with_stems(&off, true)
+                }
+                Err(_) => m,
+            };
             let out = out_root.join(id);
             let t = std::time::Instant::now();
             let p = spawn(dirs, m.clone(), src.clone(), "song".into(), out, true, None, Arc::new(AtomicBool::new(false)));

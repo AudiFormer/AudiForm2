@@ -210,6 +210,8 @@ pub fn entry(draft: &Draft, id: &str, name: &str, category: &str, outputs: &[Str
         parts_splitter: false,
         parts: None,
         then_drums: None,
+        keep: None,
+        everything_else: false,
         spec: draft.spec.clone(),
     }
 }

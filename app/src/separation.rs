@@ -131,6 +131,12 @@ struct Prefs {
     /// Split a model's Drums stem into the kit pieces afterwards.
     #[serde(default)]
     split_drums: bool,
+    /// Stems the user doesn't want, by model id.
+    #[serde(default)]
+    stems_off: HashMap<String, Vec<String>>,
+    /// With some stems off: also the rest of the recording as one file.
+    #[serde(default)]
+    everything_else: bool,
 }
 
 impl Default for Prefs {
@@ -144,6 +150,8 @@ impl Default for Prefs {
             steps: None,
             parts: None,
             split_drums: false,
+            stems_off: HashMap::new(),
+            everything_else: false,
         }
     }
 }
@@ -161,6 +169,10 @@ pub struct SeparationUi {
     parts: Option<usize>,
     /// Split a model's Drums stem into the kit pieces afterwards.
     split_drums: bool,
+    /// Stems the user doesn't want, by model id.
+    stems_off: HashMap<String, Vec<String>>,
+    /// With some stems off: also the rest of the recording as one file.
+    everything_else: bool,
     /// The current file's measured cutoff, by its id and version.
     measured: Option<((crate::state::DocId, u64), Option<f32>)>,
     /// The running download, check or separation (the window keeps
@@ -219,6 +231,8 @@ impl SeparationUi {
             steps: p.steps,
             parts: p.parts,
             split_drums: p.split_drums,
+            stems_off: p.stems_off,
+            everything_else: p.everything_else,
             measured: None,
             job: None,
             job_title: String::new(),
@@ -245,11 +259,28 @@ impl SeparationUi {
             steps: self.steps,
             parts: self.parts,
             split_drums: self.split_drums,
+            stems_off: self.stems_off.clone(),
+            everything_else: self.everything_else,
         };
         let _ = std::fs::create_dir_all(data_dir());
         if let Ok(t) = serde_json::to_string_pretty(&p) {
             let _ = std::fs::write(prefs_path(), t);
         }
+    }
+
+    /// `m` making only the stems the user ticked for it.
+    fn picked(&self, m: &Model) -> Model {
+        let off = self.stems_off.get(&m.id).map(Vec::as_slice).unwrap_or_default();
+        m.with_stems(off, self.everything_else)
+    }
+
+    /// The six-stem model with only its piano ticked (for the pictures).
+    #[cfg(test)]
+    pub(crate) fn picking_for_picture(&mut self) {
+        self.tab = "Instruments".into();
+        self.model = Some("bs-roformer-sw".into());
+        let off = ["Bass", "Drums", "Other", "Vocals", "Guitar"].map(String::from).to_vec();
+        self.stems_off.insert("bs-roformer-sw".into(), off);
     }
 
     fn refresh(&mut self) {
@@ -732,6 +763,7 @@ fn separate(st: &mut State, model: Model) {
         let catalog = st.separation.catalog.clone().unwrap_or_default();
         sep::pick_variant(&catalog, &model, hz)
     };
+    let model = st.separation.picked(&model);
     // The drum kit splitter afterwards, when asked for and the model
     // gives a Drums stem.
     let drums = (st.separation.split_drums && model.has_drums_stem())
@@ -852,6 +884,9 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                 let src = describe(st);
                 let native = model.as_ref().is_some_and(|m| m.native() && !m.splits());
                 let in_plugin = model.as_ref().is_some_and(|m| m.plugin().is_some());
+                let none_picked = model
+                    .as_ref()
+                    .is_some_and(|m| st.separation.picked(m).keep.is_some_and(|k| k.is_empty()));
                 ui.label(match &src {
                     Some(s) if native => tr!("Enhances {0}.", s.label),
                     Some(s) => tr!("Separates {0}.", s.label),
@@ -866,7 +901,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                     )
                     .fill(c(th.accent));
                     if ui
-                        .add_enabled(src.is_some() && model.is_some(), b)
+                        .add_enabled(src.is_some() && model.is_some() && !none_picked, b)
                         .clicked()
                     {
                         if let Some(m) = model.clone() {
@@ -989,12 +1024,16 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                                 r.on_hover_text(hover(m));
                             });
                             ui.horizontal_wrapped(|ui| {
-                                ui.label(
-                                    RichText::new(sep::sdr_text(m))
-                                        .monospace()
-                                        .size(10.0)
-                                        .color(c(th.accent)),
-                                );
+                                // With its stems to pick below, each has its
+                                // score there.
+                                if !(on && m.picks_stems()) {
+                                    ui.label(
+                                        RichText::new(sep::sdr_text(m))
+                                            .monospace()
+                                            .size(10.0)
+                                            .color(c(th.accent)),
+                                    );
+                                }
                                 ui.label(dim(&sep::size_text(m.bytes)));
                                 if m.plugin().is_some() {
                                     // The Voice Denoise plug-in; no file of its own.
@@ -1066,6 +1105,9 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                                     }
                                 }
                             });
+                            if on && m.picks_stems() {
+                                stems_setting(ui, st, m);
+                            }
                         });
                     }
                     ui.add_space(4.0);
@@ -1351,6 +1393,52 @@ fn parts_setting(ui: &mut egui::Ui, st: &mut State) {
     ui.label(dim(tr("Auto gives every part the model hears. Fewer adds together the parts closest in pitch.")));
 }
 
+/// Which of a model's stems to make, on its card while it is picked: a
+/// tick for each, and (with some off) one for the rest as a single file.
+fn stems_setting(ui: &mut egui::Ui, st: &mut State, m: &Model) {
+    let th = st.theme.clone();
+    let dim = |t: &str| RichText::new(t).size(11.0).color(c(th.text_dim));
+    let mut off = st.separation.stems_off.get(&m.id).cloned().unwrap_or_default();
+    let mut rest = st.separation.everything_else;
+    let was = (off.clone(), rest);
+    ui.horizontal_wrapped(|ui| {
+        for s in &m.stems {
+            let mut on = !off.contains(&s.name);
+            // Its published score beside it (higher is better).
+            let label = match s.sdr {
+                Some(v) if v > 0.0 => format!("{} ({v:.1} dB)", s.name),
+                _ => s.name.clone(),
+            };
+            if ui.checkbox(&mut on, label).changed() {
+                off.retain(|n| n != &s.name);
+                if !on {
+                    off.push(s.name.clone());
+                }
+            }
+        }
+        if ui.small_button(tr("All")).clicked() {
+            off.clear();
+        }
+        if ui.small_button(tr("None")).clicked() {
+            off = m.stems.iter().map(|s| s.name.clone()).collect();
+        }
+    });
+    if off.len() >= m.stems.len() {
+        ui.label(dim(tr("Tick at least one to separate.")));
+    } else if !off.is_empty() {
+        ui.checkbox(&mut rest, tr("Also everything else, as one file"));
+    }
+    if (&off, rest) != (&was.0, was.1) {
+        if off.is_empty() {
+            st.separation.stems_off.remove(&m.id);
+        } else {
+            st.separation.stems_off.insert(m.id.clone(), off);
+        }
+        st.separation.everything_else = rest;
+        st.separation.save();
+    }
+}
+
 /// Whether a model's Drums stem is split into the kit pieces afterwards,
 /// shown while a model with a Drums stem is picked.
 fn drums_setting(ui: &mut egui::Ui, st: &mut State) {
@@ -1360,7 +1448,7 @@ fn drums_setting(ui: &mut egui::Ui, st: &mut State) {
         .catalog
         .as_ref()
         .and_then(|c| c.iter().find(|m| Some(&m.id) == picked.as_ref()))
-        .is_some_and(|m| m.has_drums_stem());
+        .is_some_and(|m| st.separation.picked(m).has_drums_stem());
     if !has {
         return;
     }
@@ -1696,6 +1784,16 @@ mod tests {
         let (req, _, drums) = ask(&mut st);
         assert_eq!(drums.map(|d| d.id).as_deref(), Some(sep::DRUM_SPLITTER));
         assert_eq!(req.model.then_drums.as_deref().map(|d| d.id.as_str()), Some(sep::DRUM_SPLITTER));
+        // With the drums unticked there is nothing for it to split.
+        let all_but = |keep: &str| six.output_names().into_iter().filter(|n| n != keep).collect::<Vec<_>>();
+        st.separation.stems_off.insert(six.id.clone(), all_but("Piano"));
+        separate(&mut st, six.clone());
+        let (req, _, drums) = ask(&mut st);
+        assert!(drums.is_none() && req.model.then_drums.is_none());
+        assert_eq!(req.model.output_names(), ["Piano"]);
+        st.separation.stems_off.insert(six.id.clone(), all_but("Drums"));
+        separate(&mut st, six.clone());
+        assert!(ask(&mut st).2.is_some());
         // A model without a Drums stem ignores it.
         let vocals = catalog.iter().find(|m| m.id == "mel-roformer-kim").unwrap().clone();
         separate(&mut st, vocals);
