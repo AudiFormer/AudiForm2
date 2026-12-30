@@ -80,7 +80,7 @@ editor (public pages), **A1** = Audiform 1. Status: ✅ have · 🟡 partly ·
 | Export ranges as separate files | C | ⬜ | Plan: Export > Ranges as Files |
 | Publish package (episode metadata, notes, MP3) | U, A1 | ⬜ | Plan: MP3 export is done; needs a metadata editor |
 
-## Clean-room notes
+## Where these come from
 
 - The new effects use Audiform's `.audfrm` slot ids and saved control keys
   (`altaudio.speech_leveler` and so on), so voice chains in Audiform sessions

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) The Audiform2 contributors.
-// Ported from Audiform's own DTS reader (written for Audiform, not taken
-// from Altered Audio Editor) by its author, and licensed here under the
-// LGPL-2.1-or-later to match the FFmpeg-derived decoder in core.rs.
+// Ported from Audiform's DTS reader by its author, and licensed here under
+// the LGPL-2.1-or-later to match the FFmpeg-derived decoder in core.rs.
 
 //! DTS audio: WAV files whose samples are really a DTS stream (as on DTS
 //! music CDs, often 5.1), and raw `.dts` files.

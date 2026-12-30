@@ -230,6 +230,7 @@ fn gpu_matmul_speed() {
 #[ignore]
 fn the_graphics_card_is_found() {
     eprintln!("card: {:?}", crate::gpu::card());
+    eprintln!("{:#?}", crate::gpu::device().identity());
 }
 
 /// Worst difference and signal-to-difference ratio (dB) of `a` against `r`.
@@ -728,7 +729,7 @@ fn roformer_denoise_matches_the_original() {
     roformer_case("denoise", "mel-denoise.ckpt");
 }
 
-/// The models that ran on the separation engine before: those named in
+/// The models moved to this engine last: those named in
 /// `AF2_ROFORMER_CASES` (ids, commas between), or every one below.
 #[test]
 #[ignore]

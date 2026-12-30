@@ -3,7 +3,7 @@
 
 //! Band-Split and Mel-Band RoFormer (lucidrains' networks, as Music Source
 //! Separation Training and UVR run them) with the community variants that
-//! the separation engine can't run: models trained without the DC bin
+//! other engines often can't run: models trained without the DC bin
 //! (`zero_dc`), a normalised STFT, and other mask estimators: four more
 //! axial transformer blocks before the heads ("Large"), a Fourier neural
 //! operator per band ("FNO"), polar positions ("PolarFormer", `polar.rs`) and a convolutional HyperACE branch beside
@@ -657,6 +657,9 @@ impl Roformer {
     }
 
     pub(crate) fn from_weights(w: W, spec: &Value, device: Device, gpu: bool) -> R<Roformer> {
+        if spec["mid_side"].as_bool() == Some(true) {
+            return Err("This model works on the middle and side, which AudiForm 2 doesn't run yet.".into());
+        }
         let d = &device;
         let mel = spec["arch"].as_str() == Some("mel-roformer");
         let n_fft = spec_usize(spec, "n_fft", 2048);

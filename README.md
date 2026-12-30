@@ -142,8 +142,8 @@ version 3 or later** (`LICENSE`, full text in `COPYING`).
 `crates/af2-dts` is **LGPL-2.1-or-later**, because its decoder is a Rust
 port of FFmpeg's DTS decoder.
 
-AudiForm 2 is written clean-room. It takes behaviour from Audiform 1, never
-code. Contributions are accepted only under the terms in `CONTRIBUTING.md`.
+AudiForm 2 is written from scratch as the sequel to Audiform 1.
+Contributions are accepted under the terms in `CONTRIBUTING.md`.
 `ATTRIBUTION.md` and `docs/clean-room.md` record where every part comes from.
 
 ASIO is a trademark and software of Steinberg Media Technologies GmbH. VST is

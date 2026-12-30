@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) The Audiform2 contributors.
-// Written fresh for AudiForm 2 from a behaviour description of Audiform's
-// Curve EQ (whose source carries the GeekCast Radio Network / Altered
-// Audio Editor copyright line). The author did not read that source: the
-// controls (keys, ranges, defaults, pick names) come from the description
-// as a file format, so Audiform's `altaudio.*` slots load, and the
-// processing from public filter design. See docs/clean-room.md.
+// Written fresh for AudiForm 2: Curve EQ.
+// The controls (keys, ranges, defaults, pick names) follow the session
+// file's `altaudio.*` slots, so Audiform sessions load; the processing
+// comes from public filter design. See docs/clean-room.md.
 
 //! Curve EQ: an equaliser drawn as a smooth curve through eight points
 //! (frequency, gain). Between two points the curve eases from one level

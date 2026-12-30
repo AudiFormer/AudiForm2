@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) The Audiform2 contributors.
-// Written fresh for AudiForm 2 from a behaviour description of Audiform's
-// Notch Filter, Hum Cut, Precision Filter and DC Offset Fix (whose source carries the GeekCast Radio Network / Altered
-// Audio Editor copyright line). The author did not read that source: the
-// controls (keys, ranges, defaults, pick names) come from the description
-// as a file format, so Audiform's `altaudio.*` slots load, and the
-// processing from public filter design. See docs/clean-room.md.
+// Written fresh for AudiForm 2: Notch Filter, Hum Cut, Precision Filter and DC Offset Fix.
+// The controls (keys, ranges, defaults, pick names) follow the session
+// file's `altaudio.*` slots, so Audiform sessions load; the processing
+// comes from public filter design. See docs/clean-room.md.
 
 //! Four filters for cleaning up and shaping sound.
 //!

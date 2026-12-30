@@ -3,24 +3,19 @@
 
 //! AI stem separation.
 //!
-//! The neural network runs in the separation engine 1.0
-//! (`audiform-separate`), a separate, privately licensed program. AudiForm
-//! 2 talks to it through `audiform-separate-client` (protocol 2): one
-//! engine is started on the first Separate and kept for the session, the
-//! model is loaded once and reused for every file until another is
-//! loaded, and Cancel stops a run between chunks with the engine still
-//! ready. The engine accepts only programs named `audiform2…` (this one is
-//! `audiform2.exe`) whose handshake says version 2 or later.
+//! The neural networks run in AudiForm 2's own AI engine
+//! (`audiform2-enhance`, see [`enhance_engine`]): the listed models and the
+//! ones the user imports alike. It is started on the first Separate and
+//! kept for the session, with the model it loaded last.
 //!
 //! Where things live: Audiform2 keeps its own folder, and also finds the
-//! engine and models an existing Audiform install already downloaded, so
-//! nothing is fetched twice. `AUDIFORM_SEPARATE` points at a local engine
-//! build for development.
+//! models an existing Audiform install already downloaded, so nothing is
+//! fetched twice.
 //!
-//! The model list grouping and score text, the engine checksum check and
-//! update check, and removal are ported from Audiform's Audio Separation
-//! (`src-tauri/src/separation/`, `src/app/separation.ts`; the project
-//! lead's own files, see docs/clean-room.md).
+//! The model list grouping and score text, the checksum check, and removal
+//! are ported from Audiform's Audio Separation
+//! (`src-tauri/src/separation/`, `src/app/separation.ts`; see
+//! docs/clean-room.md).
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -32,14 +27,6 @@ use af2_core::AudioBuffer;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-
-pub const MIN_ENGINE: (u32, u32, u32) = (1, 0, 0);
-/// The GitHub release that publishes engine 1.0 and its manifest.
-pub const ENGINE_TAG: &str = "engine-v1.0.0";
-/// What the handshake says AudiForm 2's version is.
-pub const HOST_VERSION: &str = env!("CARGO_PKG_VERSION");
-
-use audiform_separate_client as client;
 
 pub mod enhance_engine;
 pub mod import;
@@ -84,8 +71,8 @@ pub struct Model {
     /// job as `spec.input_cutoff_hz`.
     #[serde(default)]
     pub cutoff: Option<CutoffRange>,
-    /// "native": AudiForm 2 runs it itself (`af2-enhance`, kind
-    /// `spec.arch`); otherwise the separation engine does.
+    /// "native": AudiForm 2's engine runs it (`af2-enhance`, kind
+    /// `spec.arch`); "plugin": a plug-in does (see [`Model::plugin`]).
     #[serde(default)]
     pub runner: String,
     /// Not listed: one of another entry's [`Model::variants`].
@@ -181,6 +168,28 @@ impl Model {
     /// download.
     pub fn plugin(&self) -> Option<&str> {
         (self.runner == "plugin").then(|| self.spec["plugin"].as_str()).flatten()
+    }
+
+    /// An imported model as the list describes its own: those saved before
+    /// AudiForm 2's engine ran them name their kind "mel" or "bs", and a
+    /// two-way one has no stems, only a target and the rest.
+    pub(crate) fn brought_up_to_date(mut self) -> Model {
+        if !self.runner.is_empty() {
+            return self;
+        }
+        let arch = match self.spec["arch"].as_str() {
+            Some("mel") => "mel-roformer",
+            Some("bs") => "bs-roformer",
+            _ => return self,
+        };
+        self.runner = "native".into();
+        self.spec["arch"] = json!(arch);
+        if self.stems.is_empty() {
+            self.stems = [&self.target_name, &self.rest_name].map(|n| Stem { name: n.clone(), sdr: None }).into();
+            self.spec["rest"] = json!(true);
+            self.spec["keep"] = json!([0]);
+        }
+        self
     }
 
     /// Names of the results, in output order.
@@ -280,7 +289,7 @@ pub fn catalog(dirs: &Dirs) -> Vec<Model> {
     for extra in dirs.search_roots().iter().map(|r| r.join("models.json")) {
         if let Ok(text) = std::fs::read_to_string(&extra) {
             if let Ok(more) = serde_json::from_str::<Vec<Model>>(&text) {
-                for m in more {
+                for m in more.into_iter().map(Model::brought_up_to_date) {
                     match list.iter_mut().find(|x| x.id == m.id) {
                         Some(slot) => *slot = m,
                         None => list.push(m),
@@ -360,24 +369,6 @@ impl Dirs {
         v
     }
 
-    fn engine_file() -> &'static str {
-        client::install::EXE
-    }
-
-    /// The engine to run: the env override, then ours (`engine2`). Audiform
-    /// 1's engine 0.2 does not serve AudiForm 2, so it is not used; its
-    /// downloaded models are.
-    pub fn engine(&self) -> Option<PathBuf> {
-        if let Some(p) = std::env::var_os("AUDIFORM_SEPARATE") {
-            return Some(PathBuf::from(p));
-        }
-        Some(self.own_engine_path()).filter(|p| p.is_file())
-    }
-
-    pub fn own_engine_path(&self) -> PathBuf {
-        client::engine::engine_dir(&self.own).join(Self::engine_file())
-    }
-
     /// A downloaded checkpoint for `m`, wherever it is.
     pub fn model(&self, m: &Model) -> Option<PathBuf> {
         self.search_roots()
@@ -391,118 +382,6 @@ impl Dirs {
     }
 }
 
-/// Parses `0.2.0`-style versions and checks them against [`MIN_ENGINE`].
-pub fn engine_is_new_enough(version: &str) -> bool {
-    let mut parts = version.trim().split('.').map(|p| p.trim().parse::<u32>());
-    match (parts.next(), parts.next()) {
-        (Some(Ok(a)), Some(Ok(b))) => {
-            let c = parts.next().and_then(Result::ok).unwrap_or(0);
-            (a, b, c) >= MIN_ENGINE
-        }
-        _ => false,
-    }
-}
-
-pub fn engine_version(engine: &Path) -> Result<String, String> {
-    let mut cmd = Command::new(engine);
-    cmd.arg("--version")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null());
-    hide_window(&mut cmd);
-    let out = cmd
-        .output()
-        .map_err(|e| format!("Could not start the separation engine: {e}"))?;
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-}
-
-pub fn engine_asset() -> Option<&'static str> {
-    if cfg!(all(windows, target_arch = "x86_64")) {
-        Some("audiform-separate-windows-x64.zip")
-    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        Some("audiform-separate-linux-x64.zip")
-    } else {
-        None
-    }
-}
-
-/// The engine release's manifest (version, protocol, each build's file,
-/// size and SHA-256).
-pub fn manifest_url() -> String {
-    engine_url(client::MANIFEST_FILE)
-}
-
-pub fn engine_url(asset: &str) -> String {
-    format!("https://github.com/AudiFormer/Audiform/releases/download/{ENGINE_TAG}/{asset}")
-}
-
-/// The job file for one run. `outputs` are the raw result files in
-/// [`Model::output_names`] order.
-pub fn job(
-    m: &Model,
-    checkpoint: &Path,
-    input: &Path,
-    outputs: &[PathBuf],
-    gpu: bool,
-    overlap: Option<u32>,
-) -> Value {
-    let mut spec = m.spec.clone();
-    if let Some(o) = overlap {
-        spec["num_overlap"] = json!(o.clamp(1, 8));
-    }
-    let files: Vec<Value> = if m.stems.is_empty() {
-        vec![
-            json!({ "path": outputs[0], "stems": [0] }),
-            json!({ "path": outputs[1], "stems": [0], "rest": true }),
-        ]
-    } else {
-        outputs
-            .iter()
-            .enumerate()
-            .map(|(k, p)| json!({ "path": p, "stems": [k] }))
-            .collect()
-    };
-    json!({
-        "spec": spec,
-        "checkpoint": checkpoint,
-        "input": input,
-        "outputs": files,
-        "device": if gpu { "gpu" } else { "cpu" },
-    })
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum Line {
-    Progress(f32),
-    Done,
-    Error { gpu: bool, message: String },
-    Other(String),
-}
-
-pub fn parse_line(line: &str) -> Line {
-    let line = line.trim();
-    if let Some(p) = line.strip_prefix("progress ") {
-        if let Ok(v) = p.trim().parse() {
-            return Line::Progress(v);
-        }
-    }
-    if line == "done" {
-        return Line::Done;
-    }
-    if let Some(rest) = line.strip_prefix("error ") {
-        return match rest.strip_prefix("gpu ") {
-            Some(m) => Line::Error {
-                gpu: true,
-                message: m.into(),
-            },
-            None => Line::Error {
-                gpu: false,
-                message: rest.into(),
-            },
-        };
-    }
-    Line::Other(line.into())
-}
-
 /// Live state of a job, shared with the UI.
 #[derive(Debug, Default)]
 pub struct Progress {
@@ -512,11 +391,8 @@ pub struct Progress {
     pub status: String,
     pub done: bool,
     pub error: Option<String>,
-    /// The engine said `error gpu`: the graphics card could not be used,
-    /// so the caller can offer the processor instead.
-    pub gpu_error: bool,
-    /// A yes or no answer from a check (an engine update is published, a
-    /// model file no longer matches its pinned checksum).
+    /// A yes or no answer from a check (a model file no longer matches
+    /// its pinned checksum).
     pub flag: bool,
     /// (stem name, file) once finished.
     pub outputs: Vec<(String, PathBuf)>,
@@ -779,47 +655,7 @@ fn run_one(
     if m.native() {
         return run_native(dirs, m, &ckpt, source, name, out_dir, gpu, cancel, p, channels);
     }
-    let engine = dirs
-        .engine()
-        .ok_or("The separation engine is not installed. Use Download Engine first.")?;
-    let groups =
-        multichannel::channel_groups(source.num_channels(), channels.mask, &channels.enabled);
-    if groups.is_empty() {
-        return Err("No channels are switched on to separate.".into());
-    }
-    let work = std::env::temp_dir().join(format!("af2-separate-{}", std::process::id()));
-    std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
-    let names = m.output_names();
-    let total = groups.len();
-    // Each pass through the model, as stereo; the results come back at
-    // the source's rate.
-    let result = multichannel::separate_grouped(source, &groups, names.len(), |k, input| {
-        if total > 1 {
-            let line = format!("Pass {} of {total}: {}", k + 1, groups[k].label);
-            set(p, |g| g.notes = vec![line]);
-        }
-        let span = (k as f32 / total as f32, (k + 1) as f32 / total as f32);
-        let pass = Pass {
-            engine: &engine,
-            m,
-            ckpt: &ckpt,
-            gpu,
-            overlap,
-            cancel,
-            p,
-            work: &work,
-            names: &names,
-        };
-        let r = pass.run(input, span);
-        if total > 1 {
-            set(p, |g| g.notes.clear());
-        }
-        r
-    });
-    let _ = std::fs::remove_dir_all(&work);
-    let grouped = result?;
-    let (names, grouped, notes) = arrange_parts(m, names, grouped);
-    write_stems(&names, &grouped, name, out_dir, channels, source_depth(source), p, notes)
+    Err(format!("AudiForm 2 can't run {}.", m.name))
 }
 
 /// For a parts splitter, the parts the user asked for (see [`parts`]);
@@ -993,7 +829,7 @@ fn run_native_split(
         return Err("No stems are picked to separate.".into());
     }
     let names = m.output_names();
-    // The Overlap setting, as the separation engine takes it.
+    // The Overlap setting.
     let mut spec = m.spec.clone();
     if let Some(o) = overlap {
         spec["num_overlap"] = json!(o.clamp(1, 8));
@@ -1046,7 +882,8 @@ fn run_native_split(
         }
         Ok(stems)
     })?;
-    write_stems(&names, &grouped, name, out_dir, channels, source_depth(source), p, Vec::new())
+    let (names, grouped, notes) = arrange_parts(m, names, grouped);
+    write_stems(&names, &grouped, name, out_dir, channels, source_depth(source), p, notes)
 }
 
 /// `input` less every one of `stems` (stereo; a single-channel input counts
@@ -1067,104 +904,16 @@ fn what_is_left(input: &AudioBuffer, stems: &[AudioBuffer]) -> AudioBuffer {
     AudioBuffer { rate: input.rate, channels: af2_core::chans(sides) }
 }
 
-/// What one run of the model needs.
-struct Pass<'a> {
-    engine: &'a Path,
-    m: &'a Model,
-    ckpt: &'a Path,
-    gpu: bool,
-    overlap: Option<u32>,
-    cancel: &'a AtomicBool,
-    p: &'a Shared,
-    work: &'a Path,
-    names: &'a [String],
-}
-
-impl Pass<'_> {
-    /// One run of the model over the stereo `input`: its stems at the
-    /// input's rate and length. Progress moves through `span` of the bar.
-    fn run(&self, input: &AudioBuffer, span: (f32, f32)) -> Result<Vec<AudioBuffer>, String> {
-        let (m, p) = (self.m, self.p);
-        let model_in = af2_dsp::resample::resample(input, m.sample_rate());
-        let input_file = self.work.join("input.wav");
-        af2_io::write_wav(&input_file, &model_in, af2_io::WavFormat::Float32)?;
-        drop(model_in);
-        let raw: Vec<PathBuf> = (0..self.names.len())
-            .map(|k| self.work.join(format!("out{k}.wav")))
-            .collect();
-        let outputs: Vec<client::Output> = if m.stems.is_empty() {
-            vec![
-                client::Output::stems(&raw[0], &[0]),
-                client::Output::without(&raw[1], &[0]),
-            ]
-        } else {
-            raw.iter()
-                .enumerate()
-                .map(|(k, f)| client::Output::stems(f, &[k]))
-                .collect()
-        };
-        let result = with_engine(self.engine, |eng| {
-            let device = if self.gpu { "gpu" } else { "cpu" };
-            let ready = eng
-                .loaded()
-                .is_some_and(|l| l.model == m.id && l.device == device);
-            if !ready {
-                set(p, |g| {
-                    g.status = "Loading the model".into();
-                    g.indeterminate = true;
-                });
-                eng.load(&m.id, &m.spec, self.ckpt, self.gpu)?;
-            }
-            set(p, |g| {
-                g.status = "Separating".into();
-                g.indeterminate = false;
-            });
-            eng.run(
-                &input_file,
-                &outputs,
-                self.overlap.map(|o| o.clamp(1, 8) as usize),
-                |f| {
-                    let f = span.0 + (span.1 - span.0) * f.clamp(0.0, 1.0);
-                    set(p, |g| g.fraction = f * 0.95)
-                },
-                self.cancel,
-            )
-        });
-        match result {
-            Ok(client::RunEnd::Done { .. }) => {}
-            Ok(client::RunEnd::Cancelled) => return Err("Separation cancelled.".into()),
-            Err(client::Error::Gpu(message)) => {
-                set(p, |g| g.gpu_error = true);
-                return Err(format!("The graphics card could not be used ({message})."));
-            }
-            Err(e) => return Err(e.to_string()),
-        }
-        let mut stems = Vec::with_capacity(raw.len());
-        for file in &raw {
-            let buf = af2_io::decode_file(file)?;
-            let mut back = af2_dsp::resample::resample(&buf, input.rate);
-            for c in &mut back.channels {
-                c.resize(input.frames(), 0.0);
-            }
-            stems.push(back);
-        }
-        Ok(stems)
-    }
-}
-
-/// The engine kept for the session (started on first use).
-static ENGINE: Mutex<Option<client::Engine>> = Mutex::new(None);
-
-/// When either engine last started or finished a job.
+/// When the engine last started or finished a job.
 static LAST_USED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 
-/// How long both engines may sit unused before they are stopped. Each
-/// holds its model and working memory on the graphics card (gigabytes)
-/// for as long as it runs; the next job starts it again in a few seconds.
+/// How long the engine may sit unused before it is stopped. It holds its
+/// model and working memory on the graphics card (gigabytes) for as long as
+/// it runs; the next job starts it again in a few seconds.
 const IDLE_STOP: std::time::Duration = std::time::Duration::from_secs(120);
 
-/// Marks the engines as just used, and on first use starts the watcher
-/// that stops them once they have been idle `IDLE_STOP`.
+/// Marks the engine as just used, and on first use starts the watcher that
+/// stops it once it has been idle `IDLE_STOP`.
 pub(crate) fn touch() {
     *LAST_USED.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
     static WATCHER: std::sync::Once = std::sync::Once::new();
@@ -1176,23 +925,21 @@ pub(crate) fn touch() {
     });
 }
 
-/// Stops both engines if neither is running a job and the last job ended
-/// at least `after` ago. True if they were stopped.
+/// Stops the engine if it is not running a job and the last job ended at
+/// least `after` ago. True if it was stopped.
 pub fn stop_idle_engines(after: std::time::Duration) -> bool {
     let mut last = LAST_USED.lock().unwrap_or_else(|e| e.into_inner());
     if !last.is_some_and(|t| t.elapsed() >= after) {
         return false;
     }
-    // A job holds its engine's lock from start to end: busy, so wait.
-    let Ok(mut sep) = ENGINE.try_lock() else { return false };
+    // A job holds the engine's lock from start to end: busy, so wait.
     let Ok(mut enh) = enhance_engine::ENGINE.try_lock() else { return false };
-    *sep = None;
     enhance_engine::clear(&mut enh);
     *last = None;
     true
 }
 
-/// Touches the engines' clock when a job ends, however it ends.
+/// Touches the engine's clock when a job ends, however it ends.
 struct Using;
 
 impl Drop for Using {
@@ -1201,51 +948,8 @@ impl Drop for Using {
     }
 }
 
-/// Runs `f` with the session's engine, starting it first if it is not
-/// running. An engine that went away is started again once.
-fn with_engine<T>(
-    exe: &Path,
-    mut f: impl FnMut(&mut client::Engine) -> Result<T, client::Error>,
-) -> Result<T, client::Error> {
-    let mut guard = ENGINE.lock().unwrap_or_else(|e| e.into_inner());
-    touch();
-    let _using = Using;
-    for attempt in 0..2 {
-        let alive = guard.as_mut().is_some_and(|e| e.alive());
-        if !alive {
-            *guard = Some(client::Engine::start(exe, HOST_VERSION)?);
-        }
-        match f(guard.as_mut().unwrap()) {
-            Err(client::Error::Stopped(m)) => {
-                *guard = None;
-                if attempt == 1 {
-                    return Err(client::Error::Stopped(m));
-                }
-            }
-            other => return other,
-        }
-    }
-    unreachable!()
-}
-
-/// Frees the loaded model's memory (after a while idle); the engine keeps
-/// running for the next Separate.
-pub fn unload_engine_model() {
-    enhance_engine::stop();
-    if let Ok(mut g) = ENGINE.lock() {
-        if let Some(e) = g.as_mut() {
-            if e.loaded().is_some() {
-                let _ = e.unload();
-            }
-        }
-    }
-}
-
 /// Stops the session's engine (when the app closes).
 pub fn stop_engine() {
-    if let Ok(mut g) = ENGINE.lock() {
-        *g = None;
-    }
     enhance_engine::stop();
 }
 
@@ -1461,17 +1165,6 @@ pub fn parse_sha256(text: &str) -> Option<String> {
         .then(|| first.to_ascii_lowercase())
 }
 
-/// Whether the published engine differs from the installed one, from the
-/// installed record (`engine.sha256`, written at install) and the
-/// published checksum file. An engine with no record counts as out of
-/// date, as in Audiform.
-pub fn engine_update_available(installed_record: &str, published: &str) -> bool {
-    match parse_sha256(published) {
-        Some(latest) => parse_sha256(installed_record).as_deref() != Some(latest.as_str()),
-        None => false,
-    }
-}
-
 /// Human file sizes: "102 MB", "1.2 GB".
 pub fn size_text(bytes: u64) -> String {
     let mb = bytes as f64 / 1_000_000.0;
@@ -1578,10 +1271,6 @@ impl Dirs {
         self.legacy.as_ref().is_some_and(|l| path.starts_with(l))
     }
 
-    /// The installed record beside an engine.
-    pub fn engine_record(engine: &Path) -> PathBuf {
-        engine.with_file_name("engine.sha256")
-    }
 }
 
 /// Removes every downloaded copy of a model.
@@ -1590,46 +1279,6 @@ pub fn remove_model(dirs: &Dirs, m: &Model) -> Result<(), String> {
         std::fs::remove_file(&p).map_err(|e| format!("Could not remove {}: {e}", p.display()))?;
     }
     Ok(())
-}
-
-/// Removes the installed engine (every copy found, not a development
-/// build named by `AUDIFORM_SEPARATE`) and its install records.
-pub fn remove_engine(dirs: &Dirs) -> Result<(), String> {
-    for r in dirs.search_roots() {
-        let exe = r.join("engine").join(Dirs::engine_file());
-        if exe.is_file() {
-            std::fs::remove_file(&exe)
-                .map_err(|e| format!("Could not remove {}: {e}", exe.display()))?;
-        }
-        let _ = std::fs::remove_file(Dirs::engine_record(&exe));
-    }
-    Ok(())
-}
-
-/// Asks whether a newer engine is published: reads the small manifest and
-/// compares its version with the installed engine's. Sets `flag` on the
-/// progress when one is.
-pub fn check_engine_update(dirs: &Dirs, cancel: &AtomicBool, p: &Shared) -> Result<bool, String> {
-    let engine = dirs
-        .engine()
-        .ok_or("The separation engine is not installed.")?;
-    let manifest = fetch_manifest(dirs, cancel, p)?;
-    let installed = engine_version(&engine)?;
-    let newer = manifest.is_newer_than(&installed);
-    set(p, |g| g.flag = newer);
-    Ok(newer)
-}
-
-fn fetch_manifest(
-    dirs: &Dirs,
-    cancel: &AtomicBool,
-    p: &Shared,
-) -> Result<client::Manifest, String> {
-    let tmp = dirs.own.join("engine2-manifest.json");
-    download(&manifest_url(), &tmp, "", cancel, p, 0)?;
-    let bytes = std::fs::read(&tmp).map_err(|e| e.to_string())?;
-    let _ = std::fs::remove_file(&tmp);
-    client::Manifest::parse(&bytes).map_err(|e| e.to_string())
 }
 
 /// Checks a downloaded model against its pinned checksum. Sets `flag` when
@@ -1649,34 +1298,6 @@ pub fn check_model(dirs: &Dirs, m: &Model, p: &Shared) -> Result<bool, String> {
     let stale = !sha256_file(&path)?.eq_ignore_ascii_case(&m.sha256);
     set(p, |g| g.flag = stale);
     Ok(stale)
-}
-
-/// Downloads and installs engine 1.0 into `separation/engine2`: the
-/// manifest names this computer's build, its size and SHA-256; the zip is
-/// checked against it and unpacked by the client.
-pub fn install_engine(dirs: &Dirs, cancel: &AtomicBool, p: &Shared) -> Result<(), String> {
-    let manifest = fetch_manifest(dirs, cancel, p)?;
-    let asset = manifest.asset().map_err(|e| e.to_string())?.clone();
-    let zip = dirs.own.join(&asset.file);
-    download(
-        &engine_url(&asset.file),
-        &zip,
-        &asset.sha256,
-        cancel,
-        p,
-        asset.bytes,
-    )?;
-    set(p, |g| g.status = "Checking the engine".into());
-    client::install::verify(&zip, &asset.sha256).map_err(|e| e.to_string())?;
-    set(p, |g| g.status = "Unpacking the engine".into());
-    // A running engine holds its program open: stop it first.
-    stop_engine();
-    let dir = client::engine::engine_dir(&dirs.own);
-    let r = client::install::unpack(&zip, &dir).map_err(|e| e.to_string());
-    let _ = std::fs::remove_file(&zip);
-    r?;
-    let _ = std::fs::write(Dirs::engine_record(&dirs.own_engine_path()), &asset.sha256);
-    Ok(())
 }
 
 #[cfg(test)]
@@ -1823,7 +1444,7 @@ mod tests {
             "cutoff": {"min_hz": 2000, "max_hz": 16000},
             "spec": {"sample_rate": 48000}}]"#;
         let m = &serde_json::from_str::<Vec<Model>>(entry).unwrap()[0];
-        let j = |hz| job(&m.with_cutoff(hz), Path::new("c"), Path::new("i"), &[PathBuf::from("o")], true, None);
+        let j = |hz| json!({ "spec": m.with_cutoff(hz).spec });
         assert_eq!(j(Some(11_025.4))["spec"]["input_cutoff_hz"], 11_025.0);
         assert_eq!(j(Some(22_050.0))["spec"]["input_cutoff_hz"], 16_000.0, "kept to what it takes");
         assert!(j(None)["spec"].get("input_cutoff_hz").is_none());
@@ -1983,48 +1604,23 @@ mod tests {
     }
 
     #[test]
-    fn job_shape_matches_the_engine_interface() {
-        let dirs = Dirs {
-            own: std::env::temp_dir().join("af2-none"),
-            legacy: None,
+    fn models_imported_before_run_on_our_engine() {
+        let entry = |stems: &str, arch: &str| {
+            let t = format!(
+                r#"{{"id": "custom-x", "name": "X", "category": "Vocals", "sdr": null, "custom": true,
+                "target_name": "Vocals", "rest_name": "Instrumental", "stems": {stems},
+                "spec": {{"arch": "{arch}", "sample_rate": 44100}}}}"#
+            );
+            serde_json::from_str::<Model>(&t).unwrap().brought_up_to_date()
         };
-        let c = catalog(&dirs);
-        // An imported two-way model, which the separation engine still runs.
-        let mut kim = c.iter().find(|m| m.id == "mel-roformer-kim").unwrap().clone();
-        (kim.runner, kim.stems, kim.custom) = (String::new(), Vec::new(), true);
-        let outs = vec![PathBuf::from("a.wav"), PathBuf::from("b.wav")];
-        let j = job(
-            &kim,
-            Path::new("k.ckpt"),
-            Path::new("in.wav"),
-            &outs,
-            true,
-            Some(12),
-        );
-        assert_eq!(j["device"], "gpu");
-        assert_eq!(j["spec"]["num_overlap"], 8);
-        assert_eq!(j["outputs"][1]["rest"], true);
-        assert_eq!(j["outputs"][0]["stems"][0], 0);
-    }
-
-    #[test]
-    fn engine_lines_and_versions() {
-        assert_eq!(parse_line("progress 0.5"), Line::Progress(0.5));
-        assert_eq!(parse_line("done\r\n"), Line::Done);
-        assert_eq!(
-            parse_line("error gpu no CUDA"),
-            Line::Error {
-                gpu: true,
-                message: "no CUDA".into()
-            }
-        );
-        assert!(
-            !engine_is_new_enough("0.2.0\n"),
-            "engine 0.2 does not serve AudiForm 2"
-        );
-        assert!(engine_is_new_enough("1.0"));
-        assert!(engine_is_new_enough("1.0.0\n"));
-        assert!(!engine_is_new_enough("junk"));
+        let two = entry("[]", "mel");
+        assert!(two.native() && two.splits() && two.spec["arch"] == "mel-roformer");
+        assert_eq!(two.output_names(), ["Vocals", "Instrumental"]);
+        assert!(two.spec["rest"] == true && two.spec["keep"] == json!([0]));
+        let parts = entry(r#"[{"name": "High"}, {"name": "Mid"}, {"name": "Low"}]"#, "bs");
+        assert!(parts.native() && parts.spec["arch"] == "bs-roformer" && parts.spec.get("rest").is_none());
+        assert_eq!(parts.output_names(), ["High", "Mid", "Low"]);
+        assert_eq!(two.clone().brought_up_to_date(), two);
     }
 
     fn test_catalog() -> Vec<Model> {
@@ -2137,15 +1733,13 @@ mod tests {
             assert!(m.spec["chunk_size"].as_u64().is_some() && m.sha256.len() == 64, "{id}");
             assert!(!mode_label(m).starts_with("Drum kit"), "{id}");
         }
-        // Two mask estimators in the file: only the first is used, as the
-        // separation engine did, and the rest is the mix less it.
+        // Two mask estimators in the file: only the first is used, and the rest is the mix less it.
         for id in ["mel-karaoke-becruily", "aspiration-sucial"] {
             assert_eq!(get(id).spec["keep"], json!([0]), "{id}");
         }
         // Deux gives its instrumental itself.
         let deux = get("mel-roformer-deux");
         assert!(deux.native() && deux.stems.len() == 2 && deux.spec.get("rest").is_none());
-        // Nothing listed needs the separation engine: only imported models do.
         assert!(c.iter().all(|m| m.native() || m.plugin().is_some()));
         assert_eq!(get("gabox-inst-flowers-v10").spec["stft_normalized"], true);
         assert_eq!(mode_label(get("mel-denoise")), "Clean and removed noise");
@@ -2220,7 +1814,7 @@ mod tests {
     }
 
     #[test]
-    fn checksum_files_and_engine_updates() {
+    fn checksum_files() {
         let h = "668559afdb7760fa72298cc5052e73923c7df753f900112cfc76b5524348364f";
         assert_eq!(
             parse_sha256(&format!("{}  x.zip\n", h.to_uppercase())),
@@ -2228,43 +1822,16 @@ mod tests {
         );
         assert_eq!(parse_sha256("nope"), None);
         assert_eq!(parse_sha256(""), None);
-        assert!(!engine_update_available(h, h));
-        assert!(engine_update_available(h, &"0".repeat(64)));
-        // No record: out of date. Unreadable published file: no claim.
-        assert!(engine_update_available("", h));
-        assert!(!engine_update_available(h, "<html>"));
     }
 
     #[test]
-    fn six_stem_job_writes_one_file_per_stem_in_model_order() {
+    fn the_six_stem_model_names_its_stems_in_order() {
         let c = test_catalog();
         let m = c.iter().find(|m| m.id == "bs-roformer-sw").unwrap();
-        let outs: Vec<PathBuf> = (0..6).map(|k| PathBuf::from(format!("o{k}.wav"))).collect();
-        let j = job(
-            m,
-            Path::new("m.ckpt"),
-            Path::new("in.wav"),
-            &outs,
-            false,
-            None,
-        );
-        let files = j["outputs"].as_array().unwrap();
-        assert_eq!(files.len(), 6);
-        assert_eq!(files[3]["stems"], json!([3]));
-        assert!(files[3].get("rest").is_none());
-        assert_eq!(j["device"], "cpu");
         assert_eq!(
             m.output_names(),
             ["Bass", "Drums", "Other", "Vocals", "Guitar", "Piano"]
         );
-        assert_eq!(
-            parse_line("error bad file"),
-            Line::Error {
-                gpu: false,
-                message: "bad file".into()
-            }
-        );
-        assert_eq!(parse_line("progress x"), Line::Other("progress x".into()));
     }
 
     #[test]

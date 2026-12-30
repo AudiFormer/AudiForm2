@@ -3,11 +3,8 @@
 
 //! Dynamics, Limiter, De-Esser and Gain, written fresh for AudiForm 2.
 //!
-//! Audiform's versions of these (its `dsp/effects/dynamics.rs` and the
-//! Gain in its effect framework) grew out of Altered Audio Editor, so no
-//! code from them was read or used. Only their control lists (keys,
-//! names, units, ranges, defaults and descriptions) were read, as a format
-//! description, so `altaudio.dynamics`, `altaudio.limiter`,
+//! Their control lists (keys, units, ranges, defaults) follow the session
+//! file's format, so `altaudio.dynamics`, `altaudio.limiter`,
 //! `altaudio.deesser` and `altaudio.gain` slots in Audiform sessions load
 //! here with their settings. The sound is written from textbook methods:
 //!

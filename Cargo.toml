@@ -17,7 +17,6 @@ af2-io = { path = "crates/af2-io" }
 af2-dsp = { path = "crates/af2-dsp" }
 af2-engine = { path = "crates/af2-engine" }
 af2-separation = { path = "crates/af2-separation" }
-audiform-separate-client = { path = "crates/af2-separation-client" }
 af2-interop = { path = "crates/af2-interop" }
 af2-dts = { path = "crates/af2-dts" }
 af2-osdecode = { path = "crates/af2-osdecode" }

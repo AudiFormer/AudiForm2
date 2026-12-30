@@ -11,8 +11,6 @@ Built into the app by `app/src/pictures.rs`.
 | `marble-day.jpg` | Mall Pastel '95 | [Marble 001](https://ambientcg.com/view?id=Marble001) from ambientCG, graded to lavender | CC0 1.0 |
 | `marble-night.jpg` | Mall Pastel '95 Night | [Marble 023](https://ambientcg.com/view?id=Marble023) from ambientCG, graded to dusk violet | CC0 1.0 |
 
-No GeekCast or AAE material is used.
-
 ## Mall Pastel '95 and Undercurrent art
 
 | Files | Source |

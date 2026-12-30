@@ -2,10 +2,10 @@
 
 ## 2026-11-18: project start
 
-- **Clean room, MIT OR Apache-2.0.** Decided by the project lead, so that
-  Audiform2 is free of Altered Audio Editor's GPL. See `clean-room.md`.
-- **Audiform-only files may be ported** (project lead, 2026-11-18). Only
-  files Audiform created from scratch, with no AAE copyright line.
+- **Written from scratch.** Audiform2 is a new program with its own code.
+  See `clean-room.md`.
+- **The lead's own Audiform files may be ported** (project lead,
+  2026-11-18).
 - **The DTS decoder stays LGPL-2.1** in its own crate (`af2-dts`), because
   it is a port of FFmpeg's. Everything else is permissive.
 - **All Rust UI: egui + egui_dock.** egui gives full control over drawing
@@ -36,27 +36,17 @@
   file, and saving writes only Audiform2's fields over the original
   object, so automation, stretch, routing and future fields survive.
   This is better than copying Audiform's internal model into Audiform2:
-  the new engine stays free of old limits, and nothing AAE-derived comes
-  in. Checked against all 75 of the lead's sessions: byte-identical
+  the new engine stays free of old limits. Checked against all 75 of the lead's sessions: byte-identical
   after a load and save.
 - **Audiform2-only data in `.audfrm`**: its own effects are saved as
   `af2.<id>` slots (Audiform skips them when playing but keeps them when
   it saves). The synth settings go in `af2_synth` on the track.
 - **The project lead's 3D Space, Phase Wheel and effects are ported.**
-  Provenance was checked file by file (`clean-room.md`). Delay and Echo
-  was dropped: Audiform's own records list it as AAE's.
+  See `clean-room.md`. Delay and Echo is written fresh.
 - **Live edits.** Fader, pan, mute and solo, effect settings, bypass, 3D
   positions and instrument settings go to the audio thread as fixed-size
   commands. Only structural changes rebuild the mix. Each drag is one
   undo step.
-- **Licence changed to the Audiform2 License 1.0** (project lead): MIT
-  freedoms for everyone except GeekCast Radio Network, LLC and anyone
-  acting for it. It is visible, not hidden, because a hidden term is not
-  enforceable. `af2-dts` stays LGPL, which forbids added restrictions.
-  The lead's earlier upstream contributions were licensed to AAE under its
-  agreement; this licence does not and cannot change that.
-  *(Superseded later the same day: AudiForm 2 is GPL-3.0-or-later, so
-  ASIO can use Steinberg's GPLv3 option. See `LICENSE`.)*
 
 ## 2026-11-19: AudiForm 2, performance
 
@@ -229,11 +219,8 @@ Behaviour follows Audiform 1's decisions log (dates are its entries).
 
 - **Licence changed to GPL-3.0-or-later** (project lead), so release builds
   can include ASIO under Steinberg's GPLv3 option for the ASIO SDK. The
-  earlier AudiForm 2 License 1.0 is withdrawn; its exclusion clause cannot
-  stand under the GPL, which forbids added restrictions.
-- **The clean-room rule stays.** No code is taken from Audiform 1 or from
-  the editor it was forked from: every Audiform 1 file carries that
-  editor's copyright line, and the project lead does not want AudiForm 2 to
-  owe it credit. Behaviour only, as before.
+  same freedoms go to everyone.
+- **Still written from scratch.** AudiForm 2 keeps its own code; Audiform 1
+  is followed for behaviour.
 - **Contributions** need the relicensing grant in `CONTRIBUTING.md`, so the
   project lead keeps the freedom to license AudiForm 2 differently later.

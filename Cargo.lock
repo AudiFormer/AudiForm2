@@ -332,7 +332,6 @@ dependencies = [
  "af2-core",
  "af2-dsp",
  "af2-io",
- "audiform-separate-client",
  "serde",
  "serde_json",
  "sha2",
@@ -868,19 +867,6 @@ dependencies = [
  "serde",
  "zbus 4.4.0",
  "zvariant 4.2.0",
-]
-
-[[package]]
-name = "audiform-separate-client"
-version = "1.0.0"
-dependencies = [
- "flate2",
- "hound",
- "serde",
- "serde_json",
- "sha2",
- "thiserror 2.0.21",
- "zip 2.6.1",
 ]
 
 [[package]]
