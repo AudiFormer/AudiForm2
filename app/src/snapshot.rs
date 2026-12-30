@@ -1792,3 +1792,23 @@ fn a_stopped_oscilloscope_rests() {
     }
     assert!(rests, "still asking for pictures");
 }
+
+/// Pictures of a long edit's progress panel in every theme, into
+/// `AF2_EDIT_SHOTS`; its text must be readable in each.
+#[test]
+#[ignore]
+fn edit_progress_shots() {
+    let dir = PathBuf::from(std::env::var("AF2_EDIT_SHOTS").expect("AF2_EDIT_SHOTS"));
+    for theme in crate::theme::Theme::builtins() {
+        let name = theme.name.clone();
+        let mut s = Shooter::new(Scene::Waveform, &Look { key: "", theme, phase: "day" });
+        let _hold = crate::edit_job::demo(&mut s.app.st);
+        let p = s.shoot();
+        for t in p.texts.iter().filter(|t| t.text.contains("Noise Reduction") || t.text == "37%" || t.text == "Cancel") {
+            eprintln!("{name:<24} {:<28} {:.1}", t.text, t.contrast());
+        }
+        let (w, h) = p.image.dimensions();
+        let part = image::imageops::crop_imm(&p.image, w / 4, h * 3 / 4, w / 2, h / 4).to_image();
+        save_png(&part, &dir.join(format!("{}.png", name.replace(['/', '\''], ""))));
+    }
+}

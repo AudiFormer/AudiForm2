@@ -170,39 +170,22 @@ pub fn apply(st: &mut State, db: f64) -> bool {
         return false;
     }
     let fft = crate::spectral_select::edit_fft(st);
-    let Some(doc) = st.doc_mut() else {
+    let Some(doc) = st.doc() else {
         return false;
     };
+    // (With a spectral selection, only the sounds it covers.)
     let r = doc.fx_target(fft);
-    if r.is_empty() {
-        return false;
-    }
+    let total = r.len() * doc.buf.num_channels();
     let g = db_gain(db);
-    if doc.spectral_area().is_some() {
-        // A spectral selection: only the sounds it covers.
-        let mut seg = doc.buf.slice(r);
+    let gain = move |mut seg: af2_core::AudioBuffer, _: &_, _: &_| {
         for ch in &mut seg.channels {
             for x in ch.iter_mut() {
                 *x *= g;
             }
         }
-        let Some(b) = doc.fx_merge(r, &seg, fft) else {
-            return false;
-        };
-        doc.set_buffer_on(&label(db), b);
-        return true;
-    }
-    let mut b = (*doc.buf).clone();
-    for ch in doc.chans.on() {
-        if let Some(data) = b.channels.get_mut(ch) {
-            let end = r.end.min(data.len());
-            for x in &mut data[r.start.min(end)..end] {
-                *x *= g;
-            }
-        }
-    }
-    doc.set_buffer_on(&label(db), b);
-    true
+        seg
+    };
+    crate::edit_job::on_range(st, &label(db), r, total, gain, |_| {})
 }
 
 /// The loudest sample (linear) of what the HUD changes, from the cached

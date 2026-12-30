@@ -329,48 +329,36 @@ pub fn is_fx(id: &str) -> bool {
 /// more than two channels is processed on every channel by its speaker
 /// (pairs by name, lone speakers alone, the LFE left alone by delays and
 /// tone shapers, Width and the mixer on L and R only; see
-/// `af2_dsp::wide`).
+/// `af2_dsp::wide`). False when it cannot run (the audio is left alone).
+pub fn process_in_place(
+    slot: &EffectSlot,
+    buf: &mut af2_core::AudioBuffer,
+    watch: &af2_dsp::watch::Watch,
+) -> bool {
+    if buf.num_channels() > 2 {
+        return af2_dsp::wide::process_in_place(slot, buf, af2_engine::BLOCK, watch);
+    }
+    let Some(mut p) = af2_dsp::live::build_slot(slot, buf.rate) else {
+        return false;
+    };
+    // Plug-ins start a copy of their own that waits for every block.
+    p.set_offline(true);
+    let lat = p.latency();
+    if let Some((l, r)) = buf.channels.split_first_mut() {
+        let r = r.first_mut().map(|r| &mut r[..]);
+        af2_dsp::watch::stream_pair(l, r, lat, af2_engine::BLOCK, watch, |x, y| p.process(x, y));
+    }
+    true
+}
+
+/// [`process_in_place`] on a copy.
+#[cfg(test)]
 pub fn process_offline(
     slot: &EffectSlot,
     input: &af2_core::AudioBuffer,
 ) -> Option<af2_core::AudioBuffer> {
-    if input.num_channels() > 2 {
-        return af2_dsp::wide::process_buffer(slot, input, af2_engine::BLOCK);
-    }
-    let mut p = af2_dsp::live::build_slot(slot, input.rate)?;
-    // Plug-ins start a copy of their own that waits for every block.
-    p.set_offline(true);
     let mut out = input.clone();
-    let frames = out.frames();
-    let lat = p.latency();
-    let n = out.num_channels();
-    let mut c = 0;
-    while c < n {
-        let mut l = out.channels[c].clone();
-        let mut r = if c + 1 < n {
-            out.channels[c + 1].clone()
-        } else {
-            l.clone()
-        };
-        l.resize(frames + lat, 0.0);
-        r.resize(frames + lat, 0.0);
-        for (x, y) in l
-            .chunks_mut(af2_engine::BLOCK)
-            .zip(r.chunks_mut(af2_engine::BLOCK))
-        {
-            p.process(x, y);
-        }
-        out.channels[c].copy_from_slice(&l[lat..lat + frames]);
-        if c + 1 < n {
-            out.channels[c + 1].copy_from_slice(&r[lat..lat + frames]);
-        }
-        c += 2;
-        if c < n {
-            p = af2_dsp::live::build_slot(slot, input.rate)?;
-            p.set_offline(true);
-        }
-    }
-    Some(out)
+    process_in_place(slot, &mut out, &Default::default()).then_some(out)
 }
 
 #[cfg(test)]

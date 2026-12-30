@@ -30,6 +30,8 @@ pub struct QuitFlow {
     waiting: Option<Item>,
     /// Yes To All was chosen.
     yes_all: bool,
+    /// A long edit was still being applied.
+    edit: bool,
 }
 
 /// How a frame of the close went.
@@ -122,10 +124,11 @@ impl QuitFlow {
     /// None when nothing is unsaved.
     pub fn start(st: &State) -> Option<QuitFlow> {
         let queue = unsaved(st);
-        (!queue.is_empty()).then_some(QuitFlow {
+        (!queue.is_empty() || st.edit_job.is_some()).then_some(QuitFlow {
             queue,
             waiting: None,
             yes_all: false,
+            edit: false,
         })
     }
 }
@@ -143,6 +146,14 @@ fn step(
     flow: &mut QuitFlow,
     ask: impl FnOnce(&State, Item, bool) -> Option<Answer>,
 ) -> Outcome {
+    // A long edit lands (or is cancelled) first; its file is then unsaved.
+    if st.edit_job.is_some() {
+        flow.edit = true;
+        return Outcome::Asking;
+    }
+    if std::mem::take(&mut flow.edit) {
+        flow.queue = unsaved(st);
+    }
     if let Some(it) = flow.waiting {
         if busy(st) {
             return Outcome::Asking;

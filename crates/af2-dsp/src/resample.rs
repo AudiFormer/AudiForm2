@@ -26,44 +26,82 @@ pub fn resample_channel_with(
     let out_len = ((input.len() as f64) * ratio).round() as usize;
     let cutoff = ratio.min(1.0) * 0.97;
     let step = 1.0 / ratio;
-    let width = RADIUS as f64 / cutoff.min(1.0);
-    let n = input.len() as i64;
     (0..out_len)
         .map(|i| {
             if i % 65_536 == 0 && !tick(i as f64 / out_len as f64) {
                 return None;
             }
-            let t = i as f64 * step;
-            let centre = t.floor() as i64;
-            let reach = width.ceil() as i64;
-            let mut acc = 0.0;
-            let mut wsum = 0.0;
-            for j in (centre - reach + 1)..=(centre + reach) {
-                let x = t - j as f64;
-                if x.abs() >= width {
-                    continue;
-                }
-                let arg = x * cutoff;
-                let sinc = if arg.abs() < 1e-12 {
-                    1.0
-                } else {
-                    (PI * arg).sin() / (PI * arg)
-                };
-                let wpos = 0.5 + x / (2.0 * width);
-                let win = 0.42 - 0.5 * (2.0 * PI * wpos).cos() + 0.08 * (4.0 * PI * wpos).cos();
-                let k = sinc * win;
-                wsum += k;
-                if (0..n).contains(&j) {
-                    acc += input[j as usize] as f64 * k;
-                }
-            }
-            Some(if wsum.abs() > 1e-12 {
-                (acc / wsum) as f32
-            } else {
-                0.0
-            })
+            Some(sample_at(input, i as f64 * step, cutoff))
         })
         .collect()
+}
+
+/// [`resample_channel`] on every processor at once (the same samples).
+pub fn resample_long(input: &[f32], ratio: f64, watch: &crate::watch::Watch) -> Vec<f32> {
+    const PIECE: usize = 1 << 16;
+    let out_len = ((input.len() as f64) * ratio).round() as usize;
+    if (ratio - 1.0).abs() < 1e-12 || input.is_empty() {
+        watch.add(input.len());
+        return input.to_vec();
+    }
+    let cutoff = ratio.min(1.0) * 0.97;
+    let step = 1.0 / ratio;
+    let mut out = vec![0.0f32; out_len];
+    let pieces = std::sync::Mutex::new(out.chunks_mut(PIECE).enumerate());
+    let workers = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .min(out_len.div_ceil(PIECE));
+    std::thread::scope(|sc| {
+        for _ in 0..workers {
+            sc.spawn(|| loop {
+                let Some((k, part)) = pieces.lock().ok().and_then(|mut p| p.next()) else {
+                    return;
+                };
+                for (i, o) in part.iter_mut().enumerate() {
+                    *o = sample_at(input, (k * PIECE + i) as f64 * step, cutoff);
+                }
+                if !watch.add((part.len() as f64 * step) as usize) {
+                    return;
+                }
+            });
+        }
+    });
+    out
+}
+
+/// The input at the (fractional) frame `t`.
+#[inline]
+fn sample_at(input: &[f32], t: f64, cutoff: f64) -> f32 {
+    let width = RADIUS as f64 / cutoff.min(1.0);
+    let n = input.len() as i64;
+    let centre = t.floor() as i64;
+    let reach = width.ceil() as i64;
+    let mut acc = 0.0;
+    let mut wsum = 0.0;
+    for j in (centre - reach + 1)..=(centre + reach) {
+        let x = t - j as f64;
+        if x.abs() >= width {
+            continue;
+        }
+        let arg = x * cutoff;
+        let sinc = if arg.abs() < 1e-12 {
+            1.0
+        } else {
+            (PI * arg).sin() / (PI * arg)
+        };
+        let wpos = 0.5 + x / (2.0 * width);
+        let win = 0.42 - 0.5 * (2.0 * PI * wpos).cos() + 0.08 * (4.0 * PI * wpos).cos();
+        let k = sinc * win;
+        wsum += k;
+        if (0..n).contains(&j) {
+            acc += input[j as usize] as f64 * k;
+        }
+    }
+    if wsum.abs() > 1e-12 {
+        (acc / wsum) as f32
+    } else {
+        0.0
+    }
 }
 
 pub fn resample(buf: &AudioBuffer, rate: u32) -> AudioBuffer {
@@ -76,7 +114,7 @@ pub fn resample(buf: &AudioBuffer, rate: u32) -> AudioBuffer {
         channels: buf
             .channels
             .iter()
-            .map(|c| resample_channel(c, ratio))
+            .map(|c| resample_long(c, ratio, &Default::default()))
             .map(af2_core::Chan::from).collect(),
     }
 }

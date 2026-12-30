@@ -343,7 +343,7 @@ fn audiform_effects(ui: &mut egui::Ui, st: &mut State) {
         };
         let chain = vec![slot];
         let rack = af2_core::Rack::default();
-        if crate::rack::run_chain(st, &chain, rack, &crate::fx::name(&id)) {
+        if crate::rack::run_chain(st, &chain, rack, &crate::fx::name(&id), |_| {}) {
             st.last_chain = Some((chain, rack, false));
             st.last_effect = None;
             st.last_heal = None;

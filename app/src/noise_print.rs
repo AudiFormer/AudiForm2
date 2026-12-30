@@ -55,21 +55,6 @@ pub fn capture(st: &mut State) {
     st.toast(format!("Noise print captured from {:.2} s", b - a));
 }
 
-/// Reduces the noise in `ch` (one channel per print; extra channels use
-/// the first print).
-pub fn reduce_all(
-    channels: &mut [af2_core::Chan],
-    prints: &[NoisePrint],
-    reduction: f32,
-    sensitivity: f32,
-) {
-    for (i, ch) in channels.iter_mut().enumerate() {
-        if let Some(p) = prints.get(i).or(prints.first()) {
-            noise::reduce(ch, p, reduction as f64, sensitivity as f64);
-        }
-    }
-}
-
 pub fn show(ctx: &egui::Context, st: &mut State) {
     if !st.noise_print.open {
         return;
@@ -116,7 +101,7 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
             return;
         };
         let fft = crate::spectral_select::edit_fft(st);
-        let Some(d) = st.doc_mut() else { return };
+        let Some(d) = st.doc() else { return };
         if d.buf.rate != rate {
             st.toast(tr(
                 "The print was captured at another sample rate: capture one from this file.",
@@ -125,12 +110,13 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
         }
         // (With a spectral selection, only the sounds it covers.)
         let r = d.fx_target(fft);
-        let mut seg = d.buf.slice(r);
-        reduce_all(&mut seg.channels, &prints, red, sens);
-        let seg = d.chans.fit_len(seg, r.end - r.start);
-        if let Some(b) = d.fx_merge(r, &seg, fft) {
-            d.set_buffer_on("Noise Reduction (print)", b);
-        }
+        let total = r.len() * d.buf.num_channels();
+        let run = move |mut seg: af2_core::AudioBuffer, _: &_, watch: &_| {
+            let (red, sens) = (red as f64, sens as f64);
+            noise::reduce_channels(&mut seg.channels, Some(&prints), red, sens, watch);
+            seg
+        };
+        crate::edit_job::on_range(st, "Noise Reduction (print)", r, total, run, |_| {});
         open = false;
     }
     st.noise_print.open = open;
@@ -152,7 +138,7 @@ mod tests {
         let hiss: Vec<f32> = (0..48_000).map(|_| rng() * 0.02).collect();
         let prints = vec![noise::learn(&hiss)];
         let mut chans = af2_core::chans(vec![hiss.clone(), hiss.clone(), hiss.clone()]);
-        reduce_all(&mut chans, &prints, 20.0, 1.5);
+        noise::reduce_channels(&mut chans, Some(&prints), 20.0, 1.5, &Default::default());
         let rms = |v: &[f32]| (v.iter().map(|x| x * x).sum::<f32>() / v.len() as f32).sqrt();
         for ch in &chans {
             assert!(rms(&ch[4000..44_000]) < rms(&hiss[4000..44_000]) * 0.3);

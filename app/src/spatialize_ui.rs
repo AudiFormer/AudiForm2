@@ -336,13 +336,15 @@ pub fn apply(st: &mut State) {
         return;
     }
     let (layout, pos, up) = (st.spatialize.layout, st.spatialize.pos, st.spatialize.up);
-    if let Some(d) = st.doc_mut() {
-        let out = render(&d.buf, layout, &pos, &up);
-        d.set_buffer(&tr!("Spatialize to {0}", layout.label()), out);
+    let Some(id) = st.doc().map(|d| d.id) else { return };
+    let label = tr!("Spatialize to {0}", layout.label());
+    let work = move |b: &AudioBuffer| render(b, layout, &pos, &up);
+    crate::edit_job::on_file(st, &label, work, move |st| {
+        let Some(d) = st.docs.iter_mut().find(|d| d.id == id) else { return };
         d.channel_mask = Some(af2_space::pan::channel_mask(layout));
         // Every channel of the new layout heard and edited.
         d.chans = crate::wave_channels::ChannelSet::all(d.buf.num_channels());
-    }
+    });
 }
 
 /// Plays a stretch as the original, the upmix on headphones, or the

@@ -576,6 +576,9 @@ pub fn place_generated(
     chans: &[bool],
 ) {
     st.mode = Mode::Waveform;
+    if crate::edit_job::refuse(st) {
+        return;
+    }
     if st.doc().is_none() {
         let n = st.docs.len() + 1;
         let id = st.add_doc(

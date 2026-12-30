@@ -257,6 +257,8 @@ enum Then {
     SaveDoc {
         doc: DocId,
         path: PathBuf,
+        /// The file's version that is being written.
+        version: u64,
     },
     Files,
     /// A mixdown: when written, it opens in the Waveform editor.
@@ -538,6 +540,9 @@ pub fn open_stems(st: &mut State) {
 /// its rate and with its channels. A file AudiForm 2 has no writer for
 /// (Ogg, AAC and the like), or one never saved, goes through Save Audio As.
 pub fn save_in_place(st: &mut State) {
+    if crate::edit_job::refuse(st) {
+        return;
+    }
     let Some(d) = st.doc() else { return };
     let Some(path) = d.path.clone() else {
         open_save_as(st);
@@ -927,6 +932,7 @@ fn start_save_doc(st: &mut State, id: DocId, path: PathBuf, mut opts: Options) {
         return;
     }
     let Some(d) = st.doc_by_id(id) else { return };
+    let version = d.version;
     let buf = d.buf.clone();
     // The file's own speaker layout (5.1.2 and 7.1 both have eight
     // channels), while its channels are kept.
@@ -961,6 +967,7 @@ fn start_save_doc(st: &mut State, id: DocId, path: PathBuf, mut opts: Options) {
         Then::SaveDoc {
             doc: id,
             path: path.clone(),
+            version,
         },
         float,
         move |done, cancel| {
@@ -1403,16 +1410,20 @@ pub fn poll(st: &mut State, ctx: &egui::Context) {
         }
     }
     match job.then {
-        Then::SaveDoc { doc, path } => {
+        Then::SaveDoc { doc, path, version } => {
             if let Some(d) = st.docs.iter_mut().find(|d| d.id == doc) {
-                if let Some(b) = done.reload {
-                    d.set_buffer("Save As conversion", b);
-                }
                 d.path = Some(path.clone());
                 d.name = prefs_name(&path);
-                d.dirty = false;
-                // On disk now: the copies made while recording can go.
-                d.copies.clear();
+                // Edited while it was being written: those edits stay, and
+                // still need saving.
+                if d.version == version {
+                    if let Some(b) = done.reload {
+                        d.set_buffer("Save As conversion", b);
+                    }
+                    d.dirty = false;
+                    // On disk now: the copies made while recording can go.
+                    d.copies.clear();
+                }
             }
             st.toast(format!("Saved {}", prefs_name(&path)));
         }

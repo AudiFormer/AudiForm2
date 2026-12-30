@@ -376,6 +376,10 @@ pub fn fix(
             // crossfade where the two sides meet.
             let mut b = buf.clone();
             let mut removed = Vec::new();
+            // The frames going, taken out together at the end: one copy of
+            // the file however many pauses there are.
+            let mut cuts: Vec<af2_core::Range> = Vec::new();
+            let mut left = b.frames();
             let keep = set.keep_ms as f64 / 1000.0;
             let xf = (0.005 * rate) as usize;
             for (a, l) in items.iter().rev() {
@@ -383,10 +387,12 @@ pub fn fix(
                 let cut_a = a + k / 2.0;
                 let cut_b = a + l - k / 2.0;
                 let (s, e) = (fr(cut_a), fr(cut_b));
+                // (Pauses never overlap; a later one's start bounds this.)
+                let e = cuts.last().map_or(e, |c| e.min(c.start));
                 if e <= s {
                     continue;
                 }
-                let x = xf.min(s).min(b.frames() - e);
+                let x = xf.min(s).min(left - e);
                 for ch in &mut b.channels {
                     for i in 0..x {
                         let t = (i as f32 + 0.5) / x as f32;
@@ -395,10 +401,22 @@ pub fn fix(
                         ch[s - x + i] = out_side * (1.0 - t) + in_side * t;
                     }
                 }
-                b.cut(af2_core::Range::new(s, e));
+                cuts.push(af2_core::Range::new(s, e));
+                left -= e - s;
                 removed.push((cut_a, (e - s) as f64 / rate));
             }
             removed.reverse();
+            cuts.reverse();
+            let b = b.build(|_, ch| {
+                let mut v = Vec::with_capacity(left);
+                let mut from = 0;
+                for c in &cuts {
+                    v.extend_from_slice(&ch[from..c.start]);
+                    from = c.end;
+                }
+                v.extend_from_slice(&ch[from..]);
+                v
+            });
             Outcome {
                 buf: Some(b),
                 removed,
@@ -589,7 +607,7 @@ fn apply(st: &mut State, d: &mut Diagnostics, all: bool, verb: &str) {
         .filter(|(_, f)| !f.fixed && (all || f.picked))
         .map(|(i, _)| i)
         .collect();
-    if idx.is_empty() {
+    if idx.is_empty() || crate::edit_job::refuse(st) {
         return;
     }
     let items: Vec<(f64, f64)> = idx

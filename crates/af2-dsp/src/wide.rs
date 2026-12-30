@@ -515,37 +515,60 @@ pub fn build_wide_chain(
 
 /// Runs one slot over a whole buffer of any channel count (Waveform
 /// editor Apply), with the file's channel names; takes away the effect's
-/// latency so the result lines up with the input. None when the effect
-/// cannot run live.
+/// latency so the result lines up with the input. False when the effect
+/// cannot run live (the audio is then left alone).
+pub fn process_in_place(
+    slot: &EffectSlot,
+    buf: &mut af2_core::AudioBuffer,
+    block: usize,
+    watch: &crate::watch::Watch,
+) -> bool {
+    let ch = buf.num_channels();
+    if ch == 0 {
+        return true;
+    }
+    let names = labels(ch);
+    let Some(mut w) = build_wide(slot, buf.rate, &names, block) else {
+        return false;
+    };
+    let frames = buf.frames();
+    let lat = w.latency();
+    let block = block.max(1);
+    let mut inter = vec![0.0f32; block * ch];
+    let mut data: Vec<&mut [f32]> = buf.channels.iter_mut().map(|c| &mut c[..]).collect();
+    let mut at = 0;
+    // (What is written is never ahead of what was read.)
+    while at < frames + lat {
+        let n = block.min(frames + lat - at);
+        let part = &mut inter[..n * ch];
+        for (c, d) in data.iter().enumerate() {
+            for i in 0..n {
+                part[i * ch + c] = d.get(at + i).copied().unwrap_or(0.0);
+            }
+        }
+        w.process(part);
+        for (c, d) in data.iter_mut().enumerate() {
+            for i in lat.saturating_sub(at).min(n)..n {
+                d[at + i - lat] = part[i * ch + c];
+            }
+        }
+        at += n;
+        if !watch.add(n * ch) {
+            break;
+        }
+    }
+    true
+}
+
+/// [`process_in_place`] on a copy; None when the effect cannot run live.
+#[cfg(test)]
 pub fn process_buffer(
     slot: &EffectSlot,
     input: &af2_core::AudioBuffer,
     block: usize,
 ) -> Option<af2_core::AudioBuffer> {
-    let ch = input.num_channels();
-    if ch == 0 {
-        return Some(input.clone());
-    }
-    let names = labels(ch);
-    let mut w = build_wide(slot, input.rate, &names, block)?;
-    let frames = input.frames();
-    let lat = w.latency();
-    let mut inter = vec![0.0f32; (frames + lat) * ch];
-    for (c, data) in input.channels.iter().enumerate() {
-        for (i, s) in data.iter().enumerate() {
-            inter[i * ch + c] = *s;
-        }
-    }
-    for part in inter.chunks_mut(block.max(1) * ch) {
-        w.process(part);
-    }
     let mut out = input.clone();
-    for (c, data) in out.channels.iter_mut().enumerate() {
-        for (i, s) in data.iter_mut().enumerate() {
-            *s = inter[(i + lat) * ch + c];
-        }
-    }
-    Some(out)
+    process_in_place(slot, &mut out, block, &Default::default()).then_some(out)
 }
 
 #[cfg(test)]

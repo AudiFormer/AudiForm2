@@ -89,34 +89,50 @@ pub fn integrated_loudness(buf: &AudioBuffer) -> Option<f64> {
     if buf.frames() < block || block == 0 {
         return None;
     }
-    // Squared, K-weighted signal per channel.
-    let weighted: Vec<Vec<f64>> = buf
-        .channels
-        .iter()
-        .map(|c| {
-            let mut f = k_weighting(fs);
-            c.iter()
-                .map(|&s| {
-                    let a = f[0].process(s as f64);
-                    let y = f[1].process(a);
-                    y * y
+    // Each channel's squared, K-weighted signal, summed block by block
+    // (only the block being summed is held).
+    let n = buf.channels.len();
+    let sums: Vec<Vec<f64>> = std::thread::scope(|sc| {
+        let jobs: Vec<_> = buf
+            .channels
+            .iter()
+            .map(|c| {
+                sc.spawn(move || {
+                    let mut f = k_weighting(fs);
+                    let mut piece = [0.0f32; 4096];
+                    let mut held: Vec<f64> = Vec::with_capacity(block + piece.len());
+                    let mut sums = Vec::new();
+                    let len = c.frames();
+                    for at in (0..len).step_by(piece.len()) {
+                        let k = piece.len().min(len - at);
+                        c.read(at, &mut piece[..k]);
+                        held.extend(piece[..k].iter().map(|&s| {
+                            let a = f[0].process(s as f64);
+                            let y = f[1].process(a);
+                            y * y
+                        }));
+                        let mut from = 0;
+                        while from + block <= held.len() {
+                            sums.push(held[from..from + block].iter().sum::<f64>());
+                            from += hop;
+                        }
+                        held.drain(..from);
+                    }
+                    sums
                 })
-                .collect()
+            })
+            .collect();
+        jobs.into_iter().map(|j| j.join().unwrap_or_default()).collect()
+    });
+    let count = sums.iter().map(Vec::len).min().unwrap_or(0);
+    let blocks: Vec<f64> = (0..count)
+        .map(|k| {
+            sums.iter()
+                .enumerate()
+                .map(|(ch, s)| channel_weight(n, ch) * s[k] / block as f64)
+                .sum()
         })
         .collect();
-    let n = buf.channels.len();
-    let weight = |ch: usize| channel_weight(n, ch);
-    let mut blocks = Vec::new();
-    let mut start = 0;
-    while start + block <= buf.frames() {
-        let z: f64 = weighted
-            .iter()
-            .enumerate()
-            .map(|(ch, w)| weight(ch) * w[start..start + block].iter().sum::<f64>() / block as f64)
-            .sum();
-        blocks.push(z);
-        start += hop;
-    }
     let lufs = |z: f64| -0.691 + 10.0 * z.max(1e-20).log10();
     let abs: Vec<f64> = blocks.into_iter().filter(|&z| lufs(z) > -70.0).collect();
     if abs.is_empty() {

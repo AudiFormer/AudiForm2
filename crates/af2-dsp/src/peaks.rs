@@ -76,28 +76,36 @@ impl PeaksBuilder {
 
 impl Peaks {
     pub fn build(buf: &AudioBuffer) -> Self {
-        let levels = buf
-            .channels
-            .iter()
-            .map(|ch| {
-                // Read in blocks (a packed channel stays packed).
-                let n = ch.frames();
-                let mut piece = [0.0f32; BLOCK];
-                let mut first = Vec::with_capacity(n.div_ceil(BLOCK));
-                let mut at = 0;
-                while at < n {
-                    let k = BLOCK.min(n - at);
-                    ch.read(at, &mut piece[..k]);
-                    first.push(
-                        piece[..k]
-                            .iter()
-                            .fold((f32::MAX, f32::MIN), |(lo, hi), &s| (lo.min(s), hi.max(s))),
-                    );
-                    at += k;
-                }
-                levels_from(first)
+        let one = |ch: &af2_core::Chan| {
+            // Read in blocks (a packed channel stays packed).
+            let n = ch.frames();
+            let mut piece = [0.0f32; BLOCK];
+            let mut first = Vec::with_capacity(n.div_ceil(BLOCK));
+            let mut at = 0;
+            while at < n {
+                let k = BLOCK.min(n - at);
+                ch.read(at, &mut piece[..k]);
+                first.push(
+                    piece[..k]
+                        .iter()
+                        .fold((f32::MAX, f32::MIN), |(lo, hi), &s| (lo.min(s), hi.max(s))),
+                );
+                at += k;
+            }
+            levels_from(first)
+        };
+        // A long file's channels side by side.
+        let levels = if buf.num_channels() > 1 && buf.frames() >= 1 << 21 {
+            std::thread::scope(|sc| {
+                let one = &one;
+                let jobs: Vec<_> = buf.channels.iter().map(|ch| sc.spawn(move || one(ch))).collect();
+                jobs.into_iter()
+                    .map(|j| j.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+                    .collect()
             })
-            .collect();
+        } else {
+            buf.channels.iter().map(one).collect()
+        };
         Peaks { levels }
     }
 

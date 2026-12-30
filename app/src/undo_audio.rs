@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use af2_core::AudioBuffer;
+use af2_core::{AudioBuffer, Chan, Range};
 
 /// Files smaller than this keep whole copies (no time spent comparing).
 const SMALL: usize = 4 << 20;
@@ -48,8 +48,8 @@ impl Before {
         let ends = |c: usize| {
             let (a, b) = (&old.channels[c], &new.channels[c]);
             (
-                move || same_from_start(&a[..short], &b[..short]),
-                move || same_from_end(&a[n_old - short..], &b[n_new - short..]),
+                move || same_from_start(a, b, short),
+                move || same_from_end(a, b, short),
             )
         };
         let (mut at, mut tail) = (short, short);
@@ -82,7 +82,7 @@ impl Before {
         Before::Span {
             at,
             tail,
-            part: Arc::new(slice(old, at, n_old - tail)),
+            part: Arc::new(old.slice(Range::new(at, n_old - tail))),
         }
     }
 
@@ -95,25 +95,11 @@ impl Before {
             Before::Span { at, tail, part } => {
                 let n = now.frames();
                 let (at, tail) = (at.min(n), tail.min(n - at.min(n)));
-                let back = AudioBuffer {
-                    rate: now.rate,
-                    channels: now
-                        .channels
-                        .iter()
-                        .zip(&part.channels)
-                        .map(|(c, p)| {
-                            let mut v = Vec::with_capacity(at + p.len() + tail);
-                            v.extend_from_slice(&c[..at]);
-                            v.extend_from_slice(p);
-                            v.extend_from_slice(&c[n - tail..]);
-                            v
-                        })
-                        .map(af2_core::Chan::from).collect(),
-                };
+                let back = now.replaced(Range::new(at, n - tail), (*part).clone());
                 let keep = Before::Span {
                     at,
                     tail,
-                    part: Arc::new(slice(now, at, n - tail)),
+                    part: Arc::new(now.slice(Range::new(at, n - tail))),
                 };
                 (Arc::new(back), keep)
             }
@@ -131,15 +117,13 @@ impl Before {
     }
 }
 
-fn slice(b: &AudioBuffer, from: usize, to: usize) -> AudioBuffer {
-    AudioBuffer {
-        rate: b.rate,
-        channels: b.channels.iter().map(|c| c[from..to].to_vec()).map(af2_core::Chan::from).collect(),
-    }
-}
+/// Bit-for-bit comparison, a block at a time (vectorises). The channels
+/// are read, not borrowed whole: a packed one stays packed.
+const BLOCK: usize = 4096;
 
-/// Bit-for-bit comparison, a block at a time (vectorises).
-const BLOCK: usize = 64;
+fn same(x: &f32, y: &f32) -> bool {
+    x.to_bits() == y.to_bits()
+}
 
 fn block_same(a: &[f32], b: &[f32]) -> bool {
     a.iter()
@@ -148,40 +132,38 @@ fn block_same(a: &[f32], b: &[f32]) -> bool {
         == 0
 }
 
-/// How many samples from the start are the same in `a` and `b` (equal
-/// lengths).
-fn same_from_start(a: &[f32], b: &[f32]) -> usize {
+/// How many of the first `n` samples of `a` and `b` are the same.
+fn same_from_start(a: &Chan, b: &Chan, n: usize) -> usize {
+    let (mut x, mut y) = ([0.0f32; BLOCK], [0.0f32; BLOCK]);
     let mut i = 0;
-    for (x, y) in a.chunks_exact(BLOCK).zip(b.chunks_exact(BLOCK)) {
-        if !block_same(x, y) {
-            break;
+    while i < n {
+        let k = BLOCK.min(n - i);
+        a.read(i, &mut x[..k]);
+        b.read(i, &mut y[..k]);
+        if !block_same(&x[..k], &y[..k]) {
+            return i + x[..k].iter().zip(&y[..k]).take_while(|(x, y)| same(x, y)).count();
         }
-        i += BLOCK;
+        i += k;
     }
-    i + a[i..]
-        .iter()
-        .zip(&b[i..])
-        .take_while(|(x, y)| x.to_bits() == y.to_bits())
-        .count()
+    n
 }
 
-/// How many samples from the end are the same in `a` and `b` (equal
-/// lengths).
-fn same_from_end(a: &[f32], b: &[f32]) -> usize {
+/// How many of the last `n` samples of `a` and `b` are the same.
+fn same_from_end(a: &Chan, b: &Chan, n: usize) -> usize {
+    let (mut x, mut y) = ([0.0f32; BLOCK], [0.0f32; BLOCK]);
+    let (na, nb) = (a.frames(), b.frames());
     let mut i = 0;
-    for (x, y) in a.rchunks_exact(BLOCK).zip(b.rchunks_exact(BLOCK)) {
-        if !block_same(x, y) {
-            break;
+    while i < n {
+        let k = BLOCK.min(n - i);
+        a.read(na - i - k, &mut x[..k]);
+        b.read(nb - i - k, &mut y[..k]);
+        if !block_same(&x[..k], &y[..k]) {
+            let last = x[..k].iter().rev().zip(y[..k].iter().rev());
+            return i + last.take_while(|(x, y)| same(x, y)).count();
         }
-        i += BLOCK;
+        i += k;
     }
-    let (a, b) = (&a[..a.len() - i], &b[..b.len() - i]);
-    i + a
-        .iter()
-        .rev()
-        .zip(b.iter().rev())
-        .take_while(|(x, y)| x.to_bits() == y.to_bits())
-        .count()
+    n
 }
 
 #[cfg(test)]

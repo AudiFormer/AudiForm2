@@ -146,7 +146,7 @@ impl ChannelSet {
         }
         for (k, ch) in edited.channels.iter_mut().enumerate() {
             if !self.is_on(k) {
-                ch.copy_from_slice(&old.channels[k]);
+                *ch = old.channels[k].clone();
             }
         }
         edited
@@ -188,18 +188,13 @@ impl ChannelSet {
     }
 
     /// The channels that are on, alone (what Copy takes).
-    pub fn pick(&self, buf: &AudioBuffer) -> AudioBuffer {
-        if self.all_on() {
-            return buf.clone();
-        }
-        AudioBuffer {
-            rate: buf.rate,
-            channels: self
-                .on()
-                .into_iter()
-                .filter_map(|k| buf.channels.get(k).cloned())
-                .collect(),
-        }
+    pub fn pick(&self, mut buf: AudioBuffer) -> AudioBuffer {
+        let mut k = 0;
+        buf.channels.retain(|_| {
+            k += 1;
+            self.is_on(k - 1)
+        });
+        buf
     }
 
     /// Paste with channels off: `clip` (one channel per channel that is
@@ -347,7 +342,7 @@ mod tests {
     fn copy_then_paste_into_another_channel() {
         let src = buf(2, 4);
         let left = ChannelSet::all(2).toggle(1);
-        let clip = left.pick(&src.slice(Range::new(1, 3)));
+        let clip = left.pick(src.slice(Range::new(1, 3)));
         assert_eq!(clip.num_channels(), 1);
         assert_eq!(clip.channels[0], vec![1.0, 2.0]);
         let right = ChannelSet::all(2).toggle(0);

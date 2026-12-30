@@ -90,18 +90,11 @@ impl AudioBuffer {
     /// A copy of the frames in `r`.
     pub fn slice(&self, r: Range) -> AudioBuffer {
         let r = r.clamp(self.frames());
-        AudioBuffer {
-            rate: self.rate,
-            channels: self
-                .channels
-                .iter()
-                .map(|c| {
-                    let mut v = vec![0.0; r.len()];
-                    c.read(r.start, &mut v);
-                    crate::Chan::from(v)
-                })
-                .collect(),
-        }
+        self.build(|_, c| {
+            let mut v = vec![0.0; r.len()];
+            c.read(r.start, &mut v);
+            v
+        })
     }
 
     /// Removes the frames in `r` and returns them.
@@ -137,6 +130,64 @@ impl AudioBuffer {
         let r = r.clamp(self.frames());
         self.cut(r);
         self.insert(r.start, other);
+    }
+
+    /// This audio with `other` in place of the frames in `r`: what
+    /// [`AudioBuffer::replace`] gives, made in one go. This buffer stays as
+    /// it is (packed too), and when `r` is all of it nothing is copied.
+    pub fn replaced(&self, r: Range, mut other: AudioBuffer) -> AudioBuffer {
+        let n = self.frames();
+        let r = r.clamp(n);
+        if r.len() == n && other.num_channels() >= self.num_channels() {
+            other.channels.truncate(self.num_channels());
+            other.rate = self.rate;
+            return other;
+        }
+        let last = other.num_channels().saturating_sub(1);
+        self.build(|c, ch| {
+            let put = other.channels.get(c.min(last));
+            let len = put.map_or(0, crate::Chan::frames);
+            let mut v = vec![0.0; n - r.len() + len];
+            ch.read(0, &mut v[..r.start]);
+            if let Some(p) = put {
+                p.read(0, &mut v[r.start..r.start + len]);
+            }
+            ch.read(r.end, &mut v[r.start + len..]);
+            v
+        })
+    }
+
+    /// A buffer whose channels `f` makes from this one's, side by side on
+    /// threads when there is a lot of audio.
+    pub fn build(&self, f: impl Fn(usize, &crate::Chan) -> Vec<f32> + Sync) -> AudioBuffer {
+        let channels = if self.num_channels() > 1 && self.frames() * self.num_channels() >= 1 << 22
+        {
+            std::thread::scope(|sc| {
+                let f = &f;
+                let jobs: Vec<_> = self
+                    .channels
+                    .iter()
+                    .enumerate()
+                    .map(|(c, ch)| sc.spawn(move || f(c, ch)))
+                    .collect();
+                jobs.into_iter()
+                    .map(|j| match j.join() {
+                        Ok(v) => crate::Chan::from(v),
+                        Err(e) => std::panic::resume_unwind(e),
+                    })
+                    .collect()
+            })
+        } else {
+            self.channels
+                .iter()
+                .enumerate()
+                .map(|(c, ch)| crate::Chan::from(f(c, ch)))
+                .collect()
+        };
+        AudioBuffer {
+            rate: self.rate,
+            channels,
+        }
     }
 
     /// Mono or stereo view of one frame, for metering and playback.
@@ -194,10 +245,18 @@ impl AudioBuffer {
 
     /// Peak absolute sample value over all channels.
     pub fn peak(&self) -> f32 {
-        self.channels
-            .iter()
-            .flat_map(|c| c.iter())
-            .fold(0.0f32, |m, s| m.max(s.abs()))
+        // Read in blocks (a packed channel stays packed).
+        let mut piece = [0.0f32; 4096];
+        let mut m = 0.0f32;
+        for c in &self.channels {
+            let n = c.frames();
+            for at in (0..n).step_by(piece.len()) {
+                let k = piece.len().min(n - at);
+                c.read(at, &mut piece[..k]);
+                m = piece[..k].iter().fold(m, |m, s| m.max(s.abs()));
+            }
+        }
+        m
     }
 }
 
@@ -225,6 +284,35 @@ mod tests {
         let silence = AudioBuffer::new(8, 1, 1);
         b.replace(Range::new(2, 5), &silence);
         assert_eq!(b.channels[0], vec![0., 1., 0., 5.]);
+    }
+
+    /// `replaced` gives what `replace` does, whatever the lengths and the
+    /// channel counts, and leaves a packed file packed.
+    #[test]
+    fn replaced_is_replace_without_the_copies() {
+        let long = |n: usize, ch: usize| AudioBuffer {
+            rate: 48_000,
+            channels: (0..ch)
+                .map(|c| (0..n).map(|i| ((i * 7 + c) % 999) as f32 / 32768.0).collect())
+                .collect(),
+        };
+        for (n, ch) in [(0, 1), (10, 1), (5_000, 2), (1_500_000, 3)] {
+            let mut a = long(n, ch);
+            a.pack();
+            let packed = a.is_packed();
+            for r in [(0, n), (0, 0), (n / 3, n / 2), (n / 2, n), (n, n + 9), (0, n / 4)] {
+                for (m, och) in [(0, 1), (7, 1), (n / 2, 2), (n, ch)] {
+                    let r = Range::new(r.0, r.1);
+                    let other = long(m, och);
+                    let mut want = a.plain_copy();
+                    want.replace(r, &other);
+                    let got = a.replaced(r, other);
+                    assert_eq!(got.num_channels(), want.num_channels());
+                    assert!(got == want, "{n} {ch} {r:?} {m} {och}");
+                }
+            }
+            assert_eq!(a.is_packed(), packed);
+        }
     }
 
     #[test]

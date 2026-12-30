@@ -1077,7 +1077,7 @@ pub fn repeat_effect(st: &mut State) {
                 }
                 st.mode = Mode::Waveform;
                 let label = crate::rack::chain_label(&chain);
-                crate::rack::run_chain(st, &chain, rack, &label);
+                crate::rack::run_chain(st, &chain, rack, &label, |_| {});
             }
             None => st.toast(tr("No effect to repeat yet")),
         },
@@ -4265,6 +4265,7 @@ impl App {
         crate::podcast_tools::show(ctx, &mut self.st);
         crate::voice_denoise::show(ctx, &mut self.st);
         crate::noise_print::show(ctx, &mut self.st);
+        crate::edit_job::show(ctx, &self.st);
         crate::spectral_repair::show(ctx, &mut self.st);
         let docked_now = self.dock.find_tab(&Tab::Pitch).is_some();
         if self.st.pitch_editor.docked && !docked_now && !self.st.pitch_editor.want_undock {
@@ -4351,6 +4352,7 @@ impl App {
             || !self.st.jobs.is_empty()
             || self.st.separation.job.is_some()
             || self.st.spectral_job.is_some()
+            || self.st.edit_job.is_some()
             || self.st.levels.active(&self.st.prefs.meters)
         {
             ctx.request_repaint();

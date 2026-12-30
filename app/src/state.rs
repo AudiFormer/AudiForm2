@@ -95,6 +95,15 @@ pub struct Doc {
     pub copies: Vec<Arc<af2_engine::safety::SafetyCopy>>,
 }
 
+/// `clip` at `rate` with `channels` channels, ready to put into a file.
+fn fitted(clip: &AudioBuffer, rate: u32, channels: usize) -> AudioBuffer {
+    if clip.rate == rate {
+        af2_dsp::resample::remix(clip, channels)
+    } else {
+        af2_dsp::resample::remix(&af2_dsp::resample::resample(clip, rate), channels)
+    }
+}
+
 impl Doc {
     #[cfg(test)]
     pub fn new(id: DocId, name: String, path: Option<PathBuf>, buf: AudioBuffer) -> Doc {
@@ -176,6 +185,18 @@ impl Doc {
     pub fn set_buffer_peaks(&mut self, label: &str, buf: AudioBuffer, peaks: Peaks) {
         let buf = Arc::new(buf);
         let before = crate::undo_audio::Before::of(&self.buf, &buf);
+        self.set_ready(label, buf, peaks, before);
+    }
+
+    /// [`Doc::set_buffer`] with everything already made: `before` is what
+    /// undo keeps of the audio there is now.
+    pub fn set_ready(
+        &mut self,
+        label: &str,
+        buf: Arc<AudioBuffer>,
+        peaks: Peaks,
+        before: crate::undo_audio::Before,
+    ) {
         self.history
             .push(label, (before, self.markers.clone(), self.channel_mask));
         self.trim_history();
@@ -256,25 +277,6 @@ impl Doc {
     /// [`Doc::set_buffer`] for an edit of the channels that are on: the
     /// channels switched off keep their audio, and the history names the
     /// channels edited.
-    /// Puts `out`, an effect's result for `r`, into the file as one
-    /// undoable edit named `label` (on the channels switched on), with the
-    /// markers and the selection following a change of length.
-    pub fn land_effect(&mut self, label: &str, r: Range, out: AudioBuffer) {
-        let mut b = (*self.buf).clone();
-        let out = self.chans.fit_len(out, r.len());
-        let new_len = out.frames();
-        b.replace(r, &out);
-        let before = self.markers.clone();
-        self.markers_follow(r, new_len);
-        let moved = std::mem::replace(&mut self.markers, before);
-        self.set_buffer_on(label, b);
-        self.markers = moved;
-        if self.sel.is_some() {
-            let rate = self.buf.rate as f64;
-            self.sel = Some((r.start as f64 / rate, (r.start + new_len) as f64 / rate));
-        }
-    }
-
     pub fn set_buffer_on(&mut self, label: &str, buf: AudioBuffer) {
         let buf = self.chans.merge(&self.buf, buf);
         let label = format!("{label}{}", self.chans.edit_suffix());
@@ -674,6 +676,8 @@ pub struct State {
     pub spec_colors: Option<[[u8; 3]; 2]>,
     /// A spectral edit running in the background.
     pub spectral_job: Option<crate::spectral_select::SpecJob>,
+    /// A long edit being made in the background.
+    pub edit_job: Option<crate::edit_job::EditJob>,
     /// The spectral selection's sounds alone, for playback.
     pub spec_play: Option<crate::spectral_select::SpecPlay>,
     /// The tempo window and a `.mid` import waiting for an answer.
@@ -1032,6 +1036,7 @@ impl State {
             spec_split: 0.5,
             spec_colors: None,
             spectral_job: None,
+            edit_job: None,
             spec_play: None,
             sessions: crate::sessions::Sessions::load(),
             files_ui: Default::default(),
@@ -1459,6 +1464,9 @@ impl State {
             self.error(tr(
                 "That file is used in an open session. Remove its clips first.",
             ));
+            return;
+        }
+        if crate::edit_job::refuse_doc(self, id) {
             return;
         }
         if self.current == Some(id) && self.mode == Mode::Waveform && self.is_playing() {
@@ -2405,6 +2413,7 @@ impl State {
         let t1 = Instant::now();
         crate::separation::poll(self);
         crate::spectral_select::poll(self);
+        crate::edit_job::poll(self);
         self.prerender_poll();
         // While notes are dragged: a new mix a few times a second, not
         // every frame (the last one follows the moment the drag rests).
@@ -2732,28 +2741,13 @@ impl State {
             self.error(tr("Open a file in the Waveform editor first."));
             return;
         }
+        // (With a spectral selection, over its stretch of time.)
         let fft = crate::spectral_select::edit_fft(self);
-        let Some(doc) = self.doc_mut() else { return };
-        if doc.spectral_area().is_some() {
-            // A spectral selection: the effect runs over its stretch of
-            // time and only the sounds it covers take the result.
-            let r = doc.fx_target(fft);
-            if r.is_empty() {
-                return;
-            }
-            let out = e.process(&doc.buf.slice(r), &vals);
-            match doc.fx_merge(r, &out, fft) {
-                Some(b) => doc.set_buffer_on(e.name(), b),
-                None => self.toast(tr!("{0} changes the length, so it can't keep to a spectral selection.", tr(e.name()))),
-            }
-            return;
-        }
-        let r = doc.target();
-        if r.is_empty() {
-            return;
-        }
-        let out = e.process(&doc.buf.slice(r), &vals);
-        doc.land_effect(e.name(), r, out);
+        let Some(doc) = self.doc() else { return };
+        let r = doc.fx_target(fft);
+        let total = e.work(r.len() * doc.buf.num_channels());
+        let run = move |seg, _: &AudioBuffer, watch: &_| e.process_with(seg, &vals, watch);
+        crate::edit_job::on_range(self, e.name(), r, total, run, |_| {});
     }
 
     pub fn edit_copy(&mut self) {
@@ -2766,7 +2760,7 @@ impl State {
         if let Some(d) = self.doc() {
             if d.sel.is_some() {
                 // Only the channels switched on.
-                let c = d.chans.pick(&d.buf.slice(d.target()));
+                let c = d.chans.pick(d.buf.slice(d.target()));
                 self.clipboards[self.clip_slot] = Some(c);
                 self.copies += 1;
             }
@@ -2781,20 +2775,23 @@ impl State {
             }
             return;
         }
+        if crate::edit_job::refuse(self) {
+            return;
+        }
         if let Some(d) = self.doc_mut() {
             if d.sel.is_none() {
                 return;
             }
             let r = d.target();
-            let mut b = (*d.buf).clone();
             if d.chans.some_off() {
+                let mut b = (*d.buf).clone();
                 // Channels switched off keep their audio, so the length
                 // stays: the channels on fall silent there instead.
                 d.chans.silence(&mut b, r);
                 d.set_buffer_on(label, b);
                 return;
             }
-            b.cut(r);
+            let b = d.buf.replaced(r, AudioBuffer::new(d.buf.rate, 1, 0));
             d.set_buffer_moving(label, b, r, 0);
             d.cursor = r.start as f64 / d.buf.rate as f64;
             d.sel = None;
@@ -2815,9 +2812,18 @@ impl State {
             crate::clip_ops::paste(self);
             return;
         }
-        let Some(clip) = self.clipboards[self.clip_slot].clone() else {
+        if crate::edit_job::refuse(self) {
             return;
-        };
+        }
+        // (Taken out while it is pasted, not copied.)
+        let slot = self.clip_slot;
+        if let Some(clip) = self.clipboards[slot].take() {
+            self.paste_clip(&clip);
+            self.clipboards[slot] = Some(clip);
+        }
+    }
+
+    fn paste_clip(&mut self, clip: &AudioBuffer) {
         let Some(d) = self.doc_mut() else { return };
         // The playhead moved away from the selection (a click on the
         // ruler keeps it): paste at the playhead, as a fresh insert,
@@ -2828,8 +2834,8 @@ impl State {
                 d.sel = None;
             }
         }
-        let mut c = af2_dsp::resample::resample(&clip, d.buf.rate);
         if d.chans.some_off() {
+            let mut c = af2_dsp::resample::resample(clip, d.buf.rate);
             // Over the channels switched on, from the selection's start
             // (or the cursor); the others keep their audio.
             let on = d.chans.on().len();
@@ -2847,26 +2853,26 @@ impl State {
             d.sel = Some((at as f64 / rate, (at + c.frames()) as f64 / rate));
             return;
         }
-        c = af2_dsp::resample::remix(&c, d.buf.num_channels());
-        let mut b = (*d.buf).clone();
-        let (at, over) = match d.sel {
-            Some(_) => {
-                let r = d.target();
-                b.cut(r);
-                (r.start, r)
-            }
+        let c = fitted(clip, d.buf.rate, d.buf.num_channels());
+        let len = c.frames();
+        let over = match d.sel {
+            Some(_) => d.target(),
             None => {
                 let at = ((d.cursor * d.buf.rate as f64) as usize).min(d.buf.frames());
-                (at, Range::new(at, at))
+                Range::new(at, at)
             }
         };
-        b.insert(at, &c);
+        let at = over.start;
+        let b = d.buf.replaced(over, c);
         let rate = b.rate as f64;
-        d.set_buffer_moving("Paste", b, over, c.frames());
-        d.sel = Some((at as f64 / rate, (at + c.frames()) as f64 / rate));
+        d.set_buffer_moving("Paste", b, over, len);
+        d.sel = Some((at as f64 / rate, (at + len) as f64 / rate));
     }
 
     pub fn edit_crop(&mut self) {
+        if crate::edit_job::refuse(self) {
+            return;
+        }
         if let Some(d) = self.doc_mut() {
             if d.sel.is_some() && d.chans.some_off() {
                 // The channels switched off keep their audio, so the
@@ -2901,17 +2907,17 @@ impl State {
             );
             self.current = Some(id);
         }
+        if crate::edit_job::refuse(self) {
+            return;
+        }
         let d = self.doc_mut().unwrap();
-        let c = af2_dsp::resample::remix(
-            &af2_dsp::resample::resample(&buf, d.buf.rate),
-            d.buf.num_channels(),
-        );
-        let mut b = (*d.buf).clone();
+        let c = fitted(&buf, d.buf.rate, d.buf.num_channels());
+        let len = c.frames();
         let at = ((d.cursor * d.buf.rate as f64) as usize).min(d.buf.frames());
-        b.insert(at, &c);
+        let b = d.buf.replaced(Range::new(at, at), c);
         let rate = b.rate as f64;
-        d.set_buffer_moving(label, b, Range::new(at, at), c.frames());
-        d.sel = Some((at as f64 / rate, (at + c.frames()) as f64 / rate));
+        d.set_buffer_moving(label, b, Range::new(at, at), len);
+        d.sel = Some((at as f64 / rate, (at + len) as f64 / rate));
         d.view = View::fit(d.duration());
     }
 
@@ -2947,6 +2953,9 @@ impl State {
     pub fn undo(&mut self) {
         match self.mode {
             Mode::Waveform => {
+                if crate::edit_job::refuse(self) {
+                    return;
+                }
                 if let Some(d) = self.doc_mut() {
                     let applied = d
                         .history
@@ -2984,6 +2993,9 @@ impl State {
     pub fn redo(&mut self) {
         match self.mode {
             Mode::Waveform => {
+                if crate::edit_job::refuse(self) {
+                    return;
+                }
                 if let Some(d) = self.doc_mut() {
                     let applied = d
                         .history

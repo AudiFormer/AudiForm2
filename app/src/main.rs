@@ -25,6 +25,7 @@ mod dropouts;
 mod drum_roll;
 mod drums_ui;
 mod eq_editor;
+mod edit_job;
 mod export;
 mod favorites;
 #[cfg(test)]
@@ -53,6 +54,10 @@ mod loudness_meter;
 mod mall_life;
 mod marker;
 mod mem_bench;
+#[cfg(test)]
+mod edit_bench;
+#[cfg(test)]
+mod edit_prints;
 mod memstat;
 mod meters;
 mod midi_in;

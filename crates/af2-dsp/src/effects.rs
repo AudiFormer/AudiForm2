@@ -6,6 +6,7 @@
 //! `process` that turns an input buffer into an output buffer, which may
 //! be a different length (Speed, Reverb tails).
 
+use crate::watch::Watch;
 use crate::{noise, resample};
 use af2_core::time::db_to_gain;
 use af2_core::AudioBuffer;
@@ -313,9 +314,15 @@ impl Effect {
     /// Runs the effect. `v` holds one value per parameter (missing ones
     /// take defaults).
     pub fn process(self, input: &AudioBuffer, v: &[f32]) -> AudioBuffer {
+        self.process_with(input.clone(), v, &Watch::default())
+    }
+
+    /// [`Effect::process`] on audio that is given away (so there is never
+    /// a second copy of it), telling `watch` how far it is: about
+    /// [`Effect::work`] samples in all. Stopped, the result is not whole.
+    pub fn process_with(self, mut out: AudioBuffer, v: &[f32], watch: &Watch) -> AudioBuffer {
         let specs = self.params();
         let val = |i: usize| v.get(i).copied().unwrap_or(specs[i].default);
-        let mut out = input.clone();
         let frames = out.frames();
         match self {
             Effect::Amplify => gain_all(&mut out, db_to_gain(val(0))),
@@ -330,19 +337,27 @@ impl Effect {
                     gain_all(&mut out, db_to_gain((val(0) as f64 - l) as f32));
                     let ceiling = db_to_gain(val(1));
                     if out.peak() > ceiling {
-                        out = Effect::Limiter.process(&out, &[val(1), 0.0, 5.0, 100.0]);
+                        run_live(Effect::Limiter, &mut out, &[val(1), 0.0, 5.0, 100.0], watch);
                     }
                 }
             }
             Effect::GainEnvelope => {
                 let env = Envelope::from_values(v);
                 let n = frames.max(1) as f32;
-                let gains: Vec<f32> = (0..frames)
-                    .map(|i| db_to_gain(env.db_at(i as f32 / n)))
-                    .collect();
-                for c in &mut out.channels {
-                    for (s, g) in c.iter_mut().zip(&gains) {
-                        *s *= g;
+                let mut data: Vec<&mut [f32]> = out.channels.iter_mut().map(|c| &mut c[..]).collect();
+                let mut gains = [0.0f32; 4096];
+                for at in (0..frames).step_by(gains.len()) {
+                    let k = gains.len().min(frames - at);
+                    for (i, g) in gains[..k].iter_mut().enumerate() {
+                        *g = db_to_gain(env.db_at((at + i) as f32 / n));
+                    }
+                    for c in &mut data {
+                        for (s, g) in c[at..at + k].iter_mut().zip(&gains) {
+                            *s *= g;
+                        }
+                    }
+                    if !watch.add(k * data.len()) {
+                        break;
                     }
                 }
             }
@@ -375,33 +390,35 @@ impl Effect {
             | Effect::Compressor
             | Effect::Limiter
             | Effect::NoiseGate
-            | Effect::DeEsser => run_live(self, &mut out, v),
+            | Effect::DeEsser => run_live(self, &mut out, v, watch),
             Effect::NoiseReduction => {
-                for c in &mut out.channels {
-                    let print = noise::estimate(c);
-                    noise::reduce(c, &print, val(0) as f64, val(1) as f64);
-                }
+                noise::reduce_channels(&mut out.channels, None, val(0) as f64, val(1) as f64, watch);
             }
-            Effect::Echo | Effect::Reverb => run_live(self, &mut out, v),
+            Effect::Echo | Effect::Reverb => run_live(self, &mut out, v, watch),
             Effect::StereoWidth => {
                 if out.num_channels() >= 2 {
-                    run_live(self, &mut out, v)
+                    run_live(self, &mut out, v, watch)
                 }
             }
             Effect::Speed => {
                 let s = val(0).clamp(0.25, 4.0) as f64;
                 // Play faster = fewer samples at the same rate.
-                out = AudioBuffer {
-                    rate: input.rate,
-                    channels: input
-                        .channels
-                        .iter()
-                        .map(|c| resample::resample_channel(c, 1.0 / s))
-                        .map(af2_core::Chan::from).collect(),
-                };
+                for c in &mut out.channels {
+                    *c = resample::resample_long(c, 1.0 / s, watch).into();
+                }
             }
         }
         out
+    }
+
+    /// How many samples of work [`Effect::process_with`] tells its watch
+    /// about, for `samples` samples of audio.
+    pub fn work(self, samples: usize) -> usize {
+        match self {
+            // Listened to first, then reduced.
+            Effect::NoiseReduction => samples * 2,
+            _ => samples,
+        }
     }
 }
 
@@ -517,7 +534,7 @@ fn shape(x: f32, curve: f32) -> f32 {
 /// Runs an effect's live processor over a whole buffer, a channel pair at
 /// a time (a lone last channel is run as both sides), and takes away the
 /// processor's latency so the result lines up with the input.
-fn run_live(e: Effect, b: &mut AudioBuffer, vals: &[f32]) {
+fn run_live(e: Effect, b: &mut AudioBuffer, vals: &[f32], watch: &Watch) {
     let n = b.num_channels();
     if n > 2 {
         // A surround file: every channel by its speaker (see `wide`).
@@ -530,34 +547,16 @@ fn run_live(e: Effect, b: &mut AudioBuffer, vals: &[f32]) {
             data: None,
             ext_id: None,
         };
-        if let Some(out) = crate::wide::process_buffer(&slot, b, 4096) {
-            *b = out;
-        }
+        crate::wide::process_in_place(&slot, b, 4096, watch);
         return;
     }
-    let frames = b.frames();
-    let mut c = 0;
-    while c < n {
-        let Some(mut p) = crate::live::build(e, b.rate, vals) else {
-            return;
-        };
-        let lat = p.latency();
-        let mut l = b.channels[c].clone();
-        let mut r = if c + 1 < n {
-            b.channels[c + 1].clone()
-        } else {
-            l.clone()
-        };
-        l.resize(frames + lat, 0.0);
-        r.resize(frames + lat, 0.0);
-        for (x, y) in l.chunks_mut(4096).zip(r.chunks_mut(4096)) {
-            p.process(x, y);
-        }
-        b.channels[c].copy_from_slice(&l[lat..lat + frames]);
-        if c + 1 < n {
-            b.channels[c + 1].copy_from_slice(&r[lat..lat + frames]);
-        }
-        c += 2;
+    let Some(mut p) = crate::live::build(e, b.rate, vals) else {
+        return;
+    };
+    let lat = p.latency();
+    if let Some((l, r)) = b.channels.split_first_mut() {
+        let r = r.first_mut().map(|r| &mut r[..]);
+        crate::watch::stream_pair(l, r, lat, 4096, watch, |x, y| p.process(x, y));
     }
 }
 

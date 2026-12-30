@@ -1818,39 +1818,9 @@ impl crate::state::Doc {
     /// (soft-edged as the spectral edits are, on the channels switched
     /// on); the rest stays the original exactly. None when, with a
     /// spectral selection, the effect changed the length or channels.
+    #[cfg(test)]
     pub fn fx_merge(&self, r: af2_core::Range, out: &AudioBuffer, fft: usize) -> Option<AudioBuffer> {
-        let mut b = (*self.buf).clone();
-        let Some(regions) = self.spectral_area() else {
-            b.replace(r, out);
-            return Some(b);
-        };
-        if out.frames() != r.len() || out.num_channels() != b.num_channels() {
-            return None;
-        }
-        let Some(grid) = edit_grid(regions, b.rate as f64, b.frames(), fft) else {
-            return Some(b);
-        };
-        let mut proc = b.clone();
-        proc.replace(r, out);
-        for ch in self.chans.on() {
-            let (Some(orig), Some(wet)) = (self.buf.channels.get(ch), proc.channels.get(ch)) else {
-                continue;
-            };
-            // Each without the area: the original keeps that, and the
-            // effect's result gives back only the area.
-            let none = &mut |_| {};
-            let ro = edit_channel(orig, &grid, Action::Gain(0.0), none);
-            let rw = edit_channel(wet, &grid, Action::Gain(0.0), none);
-            let (Some((first, ro)), Some((first_w, rw))) = (ro, rw) else {
-                continue;
-            };
-            debug_assert_eq!((first, ro.len()), (first_w, rw.len()));
-            let dst = &mut b.channels[ch];
-            for (i, (o, w)) in ro.iter().zip(&rw).enumerate() {
-                dst[first + i] = o + wet[first + i] - w;
-            }
-        }
-        Some(b)
+        crate::edit_job::put(&self.buf, &self.chans, self.spectral_area(), r, out.clone(), fft)
     }
 }
 
@@ -1884,6 +1854,9 @@ pub fn start(
 ) {
     if st.spectral_job.is_some() {
         st.error(tr("A spectral edit is already running."));
+        return;
+    }
+    if crate::edit_job::refuse(st) {
         return;
     }
     let Some(d) = st.doc() else {

@@ -1155,16 +1155,21 @@ pub fn apply_file_rack(st: &mut State) {
     if rack.bypass {
         return;
     }
-    if !run_chain(st, &chain, rack, APPLIED) {
+    let Some(doc) = st.doc().map(|d| d.id) else { return };
+    let ran = chain.clone();
+    if !run_chain(st, &chain, rack, APPLIED, move |st| applied(st, doc, ran, rack)) {
         return;
     }
-    st.last_chain = Some((chain.clone(), rack, true));
+    st.last_chain = Some((chain, rack, true));
     st.last_effect = None;
     st.last_heal = None;
-    let Some(d) = st.doc() else { return };
-    let doc = d.id;
+}
+
+/// The rack's effects are in the file `doc` now.
+fn applied(st: &mut State, doc: crate::state::DocId, chain: Vec<EffectSlot>, rack: Rack) {
     // Applied, the effects leave the rack (they're in the file now); Undo
     // puts them back with the sound as it was, Redo takes them out again.
+    let same = st.file_chain == chain;
     st.file_rack_undo
         .entry(doc)
         .or_default()
@@ -1172,6 +1177,10 @@ pub fn apply_file_rack(st: &mut State) {
         .push((chain, rack));
     if let Some((_, redo)) = st.file_rack_undo.get_mut(&doc) {
         redo.clear();
+    }
+    // (A rack changed while a long Apply ran is left as it is.)
+    if !same {
+        return;
     }
     st.file_chain.clear();
     st.file_rack = af2_core::Rack {
@@ -1194,48 +1203,44 @@ pub fn chain_label(chain: &[af2_core::EffectSlot]) -> String {
 
 /// Runs the open file's selection (or the whole file) through `chain`
 /// with the rack's levels, as one undo step named `label`. False if
-/// nothing was changed.
+/// nothing was started; `then` runs once the result is in the file.
 pub fn run_chain(
     st: &mut State,
     chain: &[af2_core::EffectSlot],
     rack: af2_core::Rack,
     label: &str,
+    then: impl FnOnce(&mut State) + Send + 'static,
 ) -> bool {
     let fft = crate::spectral_select::edit_fft(st);
-    let Some(d) = st.doc_mut() else { return false };
+    let Some(d) = st.doc() else { return false };
     // (With a spectral selection, only the sounds it covers.)
     let r = d.fx_target(fft);
-    if r.is_empty() {
-        return false;
-    }
-    let dry = d.buf.slice(r);
+    let on: Vec<EffectSlot> = chain.iter().filter(|s| !s.bypass).cloned().collect();
+    let total = r.len() * d.buf.num_channels() * on.len();
     let gin = af2_core::time::db_to_gain(rack.input_db);
     let gout = af2_core::time::db_to_gain(rack.output_db);
-    let mut seg = dry.clone();
-    for ch in &mut seg.channels {
-        for s in ch.iter_mut() {
-            *s *= gin;
+    let run = move |mut seg: af2_core::AudioBuffer, file: &af2_core::AudioBuffer, watch: &_| {
+        for ch in &mut seg.channels {
+            for s in ch.iter_mut() {
+                *s *= gin;
+            }
         }
-    }
-    let dry_in = seg.clone();
-    for slot in chain.iter().filter(|s| !s.bypass) {
-        if let Some(out) = crate::fx::process_offline(slot, &seg) {
-            seg = out;
+        for slot in &on {
+            crate::fx::process_in_place(slot, &mut seg, watch);
         }
-    }
-    for (ch, dch) in seg.channels.iter_mut().zip(&dry_in.channels) {
-        for (s, d) in ch.iter_mut().zip(dch) {
-            *s = (*s * rack.mix + *d * (1.0 - rack.mix)) * gout;
+        // The dry sound comes from the file again, a block at a time.
+        let mut dry = [0.0f32; 4096];
+        for (ch, src) in seg.channels.iter_mut().zip(&file.channels) {
+            for (k, part) in ch.chunks_mut(dry.len()).enumerate() {
+                src.read(r.start + k * dry.len(), &mut dry[..part.len()]);
+                for (s, d) in part.iter_mut().zip(&dry) {
+                    *s = (*s * rack.mix + *d * gin * (1.0 - rack.mix)) * gout;
+                }
+            }
         }
-    }
-    let seg = d.chans.fit_len(seg, r.len());
-    let Some(b) = d.fx_merge(r, &seg, fft) else {
-        let who = chain_label(chain);
-        st.toast(tr!("{0} changes the length, so it can't keep to a spectral selection.", tr(&who)));
-        return false;
+        seg
     };
-    d.set_buffer_on(label, b);
-    true
+    crate::edit_job::on_range(st, label, r, total, run, then)
 }
 
 /// The undo step Apply makes in the Waveform editor.
