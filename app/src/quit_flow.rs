@@ -129,7 +129,7 @@ impl QuitFlow {
     /// None when nothing is unsaved or running.
     pub fn start(st: &State) -> Option<QuitFlow> {
         let queue = unsaved(st);
-        let busy = st.edit_job.is_some() || st.separation.active();
+        let busy = st.edit_job.is_some() || st.sync_rec.running() || st.separation.active();
         (!queue.is_empty() || busy).then_some(QuitFlow {
             queue,
             waiting: None,
@@ -246,7 +246,7 @@ fn step(
     ask: impl FnOnce(&State, Item, bool) -> Option<Answer>,
 ) -> Outcome {
     // A long edit lands (or is cancelled) first; its file is then unsaved.
-    if st.edit_job.is_some() {
+    if st.edit_job.is_some() || st.sync_rec.running() {
         flow.edit = true;
         return Outcome::Asking;
     }

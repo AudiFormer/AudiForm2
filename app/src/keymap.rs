@@ -109,6 +109,7 @@ pub enum Cmd {
     GenerateTones,
     GenerateSilence,
     InsertSessionClip,
+    SyncRecordings,
     ResetLayout,
     ReportProblem,
     About,
@@ -242,6 +243,7 @@ impl Cmd {
         Cmd::GenerateTones,
         Cmd::GenerateSilence,
         Cmd::InsertSessionClip,
+        Cmd::SyncRecordings,
         Cmd::ResetLayout,
         Cmd::ReportProblem,
         Cmd::About,
@@ -375,6 +377,7 @@ impl Cmd {
             Cmd::GenerateTones => "Generate Tones...",
             Cmd::GenerateSilence => "Generate Silence (5 s)",
             Cmd::InsertSessionClip => "Insert Session as Clip...",
+            Cmd::SyncRecordings => "Sync Recordings...",
             Cmd::ResetLayout => "Reset Layout",
             Cmd::ReportProblem => "Report a Problem...",
             Cmd::About => "About AudiForm 2",
@@ -507,6 +510,7 @@ impl Cmd {
             Cmd::GenerateTones => "Effects",
             Cmd::GenerateSilence => "Effects",
             Cmd::InsertSessionClip => "Multitrack",
+            Cmd::SyncRecordings => "Multitrack",
             Cmd::ResetLayout => "View",
             Cmd::ReportProblem => "Help",
             Cmd::About => "Help",
@@ -736,6 +740,7 @@ impl Cmd {
             | Cmd::GenerateTones
             | Cmd::GenerateSilence
             | Cmd::InsertSessionClip
+            | Cmd::SyncRecordings
             | Cmd::ResetLayout
             | Cmd::ReportProblem
             | Cmd::About

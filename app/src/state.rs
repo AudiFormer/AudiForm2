@@ -509,6 +509,7 @@ pub struct State {
     pub loudness: crate::loudness_meter::Meter,
     /// Auto Duck and Speaker Balance (Multitrack > Spoken Word).
     pub podcast: crate::podcast_tools::Dialogs,
+    pub sync_rec: crate::sync_recordings::Dialog,
     /// The kind new markers get (Markers panel).
     pub marker_kind: af2_core::session::MarkerKind,
     /// Capture Noise Print / Reduce Noise with Print.
@@ -953,6 +954,7 @@ impl State {
             diag: Default::default(),
             loudness: Default::default(),
             podcast: Default::default(),
+            sync_rec: Default::default(),
             marker_kind: Default::default(),
             noise_print: Default::default(),
             pitch_editor: Default::default(),
@@ -2453,6 +2455,7 @@ impl State {
         crate::separation::poll(self);
         crate::spectral_select::poll(self);
         crate::edit_job::poll(self);
+        crate::sync_recordings::poll(self);
         self.prerender_poll();
         // While notes are dragged: a new mix a few times a second, not
         // every frame (the last one follows the moment the drag rests).

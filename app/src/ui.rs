@@ -676,6 +676,7 @@ impl App {
             Cmd::GenerateTones => st.generate.tones_open = true,
             Cmd::GenerateSilence => generate_silence(st),
             Cmd::InsertSessionClip => crate::linked::insert_dialog(st),
+            Cmd::SyncRecordings => crate::sync_recordings::open(st),
             Cmd::ReportProblem => ctx.open_url(egui::OpenUrl::new_tab(
                 "https://github.com/AudiFormer/AudiForm2/issues/new",
             )),
@@ -1631,6 +1632,8 @@ fn menus(app: &mut App, ui: &mut egui::Ui) {
             crate::lane_menu::multitrack_menu_top(ui, st);
             cmd_item(ui, km, Cmd::InsertSessionClip, "Insert Session as Clip...", true, &mut cmd)
                 .on_hover_text(tr("Another session's whole mix as one clip, at the playhead on the picked track. It follows that session's saves."));
+            cmd_item(ui, km, Cmd::SyncRecordings, "Sync Recordings...", true, &mut cmd)
+                .on_hover_text(tr("Two versions of one recording, from different tapes: makes a copy of one that keeps in step with the other"));
             let has_clips = !crate::clip_ops::selected(st).is_empty();
             ui.menu_button(tr("Nudge"), |ui| {
                 for c in [Cmd::NudgeLeft, Cmd::NudgeRight, Cmd::NudgeLeft5, Cmd::NudgeRight5] {
@@ -2138,6 +2141,8 @@ fn effects_menu(
     });
     ui.separator();
     cmd_item(ui, km, Cmd::MatchLoudness, "Match Loudness", true, cmd);
+    cmd_item(ui, km, Cmd::SyncRecordings, "Sync Recordings...", true, cmd)
+        .on_hover_text(tr("Two versions of one recording, from different tapes: makes a copy of one that keeps in step with the other"));
     cmd_item(
         ui,
         km,
@@ -4266,6 +4271,7 @@ impl App {
         crate::rack::windows(ctx, &mut self.st);
         crate::new_dialogs::show(ctx, &mut self.st);
         crate::podcast_tools::show(ctx, &mut self.st);
+        crate::sync_recordings::show(ctx, &mut self.st);
         crate::voice_denoise::show(ctx, &mut self.st);
         crate::separation::windows(ctx, &mut self.st);
         crate::noise_print::show(ctx, &mut self.st);
@@ -4357,6 +4363,7 @@ impl App {
             || self.st.separation.active()
             || self.st.spectral_job.is_some()
             || self.st.edit_job.is_some()
+            || self.st.sync_rec.running()
             || self.st.levels.active(&self.st.prefs.meters)
         {
             ctx.request_repaint();

@@ -110,6 +110,7 @@ mod spectral_select;
 mod splash;
 mod state;
 mod sun;
+mod sync_recordings;
 mod synth_ui;
 mod system_look;
 mod tempo;

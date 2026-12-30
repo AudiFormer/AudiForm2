@@ -660,6 +660,8 @@ enum Action {
     /// The AI Stems panel, for the picked files (this one in front when it
     /// is the only one).
     Stems(DocId),
+    /// Sync Recordings on the two picked files.
+    Sync,
     Close(Vec<Item>),
     RemoveUnused,
     SelectAll,
@@ -1041,6 +1043,7 @@ pub fn files(ui: &mut egui::Ui, st: &mut State) {
             }
             st.want_stems = true;
         }
+        Some(Action::Sync) => crate::sync_recordings::open_files(st),
         Some(Action::Close(items)) => {
             close_items(st, items);
         }
@@ -1367,6 +1370,15 @@ fn draw_row(
                 .clicked()
             {
                 *act = Some(Action::Stems(id));
+                ui.close_menu();
+            }
+            if n == 2
+                && ui
+                    .button(tr("Sync Recordings..."))
+                    .on_hover_text(tr("Two versions of one recording, from different tapes: makes a copy of one that keeps in step with the other"))
+                    .clicked()
+            {
+                *act = Some(Action::Sync);
                 ui.close_menu();
             }
             ui.separator();

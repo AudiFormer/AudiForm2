@@ -347,6 +347,17 @@ fn clip_items(ui: &mut egui::Ui, st: &mut State, clip: ClipId) {
         toggle(st, "Lock clip", |c| c.props.locked = !c.props.locked);
         ui.close_menu();
     }
+    let two = crate::clip_ops::selected(st);
+    if two.len() == 2 && two.contains(&clip) && two.iter().all(|&c| st.session.find_clip(c).is_some()) {
+        if ui
+            .button(tr("Sync Recordings..."))
+            .on_hover_text(tr("Two versions of one recording, from different tapes: makes a copy of one that keeps in step with the other"))
+            .clicked()
+        {
+            crate::sync_recordings::open(st);
+            ui.close_menu();
+        }
+    }
     if ui.button(tr("Clip Properties...")).clicked() {
         st.selected_clip = Some(clip);
         st.want_properties = true;

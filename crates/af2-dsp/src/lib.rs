@@ -25,6 +25,7 @@ pub mod resample;
 pub mod reverb;
 pub mod spectral_edit;
 pub mod stretch;
+pub mod sync;
 pub mod watch;
 pub mod wide;
 

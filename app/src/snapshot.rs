@@ -1864,3 +1864,24 @@ fn edit_progress_shots() {
         save_png(&part, &dir.join(format!("{}.png", name.replace(['/', '\''], ""))));
     }
 }
+
+/// Pictures of Sync Recordings, at work and with its result, in every
+/// theme, into `AF2_SYNC_SHOTS`; its text must be readable in each.
+#[test]
+#[ignore]
+fn sync_recordings_shots() {
+    let dir = PathBuf::from(std::env::var("AF2_SYNC_SHOTS").expect("AF2_SYNC_SHOTS"));
+    for theme in crate::theme::Theme::builtins() {
+        let name = theme.name.clone();
+        for (done, scene) in [(false, Scene::Waveform), (true, Scene::Multitrack)] {
+            let mut s = Shooter::new(scene, &Look { key: "", theme: theme.clone(), phase: "day" });
+            let _hold = crate::sync_recordings::demo(&mut s.app.st, done);
+            let p = s.shoot();
+            for t in p.texts.iter().filter(|t| t.contrast() < 3.0) {
+                eprintln!("{name:<24} {done} {:<40} {:.1}", t.text, t.contrast());
+            }
+            let file = format!("{} {}.png", name.replace(['/', '\''], ""), if done { "done" } else { "busy" });
+            save_png(&p.image, &dir.join(file));
+        }
+    }
+}

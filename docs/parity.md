@@ -62,7 +62,7 @@ our own feature names.
 **Restoration**: ✅ Noise Reduction (adaptive estimate) · ✅ Hum Remover · ✅ Remove DC Offset ·
 ✅ Noise reduction from a captured noise print · ✅ Live noise reducer (learns as it plays) ·
 ✅ Declicker (Click Repair) · ✅ Clip restorer (Clip Repair) · ✅ Silence remover (Diagnostics, Strip Silence) · ✅ Auto marker (Diagnostics: Mark Sound) · ✅ Reverb reducer (Room Reducer) ·
-✅ Hiss remover (Hiss Reducer) · ⬜ Learned sound removal · ⬜ Auto phase align
+✅ Hiss remover (Hiss Reducer) · ⬜ Learned sound removal · ⬜ Auto phase align · ✅ Sync Recordings (two transfers of one recording: start, speed, drift and cuts)
 
 **Reverb**: ✅ Reverb · ✅ Convolution reverb · ✅ Room, Hall, Plate, Spring and Tape reverb · ✅ Surround reverb (the Reverb and Convolution Reverb fill a speaker bed, a different room in every speaker, none in the LFE)
 
