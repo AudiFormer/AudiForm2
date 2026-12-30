@@ -577,6 +577,11 @@ pub struct State {
     pub rack_preset_name: Option<String>,
     /// Bring the Effects panel to the front.
     pub want_effects: bool,
+    /// Bring up the AI Stems panel.
+    pub want_stems: bool,
+    /// Files loading that stay out of the editor (see
+    /// [`State::load_quietly`]).
+    pub quiet_loads: Vec<PathBuf>,
     /// Bring the Loudness panel to the front.
     pub want_loudness: bool,
     /// The Effects menu's apply window is open.
@@ -979,6 +984,8 @@ impl State {
             master_row_picked: false,
             rack_preset_name: None,
             want_effects: false,
+            want_stems: false,
+            quiet_loads: Vec::new(),
             want_loudness: false,
             effect_dialog: false,
             favorites_cmd: None,
@@ -1216,6 +1223,15 @@ impl State {
         });
     }
 
+    /// [`State::load_file`] for a file that must not take the editor from
+    /// what is in front.
+    pub fn load_quietly(&mut self, path: PathBuf) {
+        self.quiet_loads.push(path.clone());
+        let front = self.current;
+        self.load_file(path, None);
+        self.current = front;
+    }
+
     /// Decodes a file for an import batch, copying it into the session
     /// folder first when `copy` says so (on the loading thread).
     pub fn load_into(
@@ -1268,6 +1284,8 @@ impl State {
         });
         let any = !done.is_empty();
         for (path, r, place, batch) in done {
+            let quiet = self.quiet_loads.iter().position(|p| *p == path);
+            let quiet = quiet.map(|i| self.quiet_loads.remove(i)).is_some();
             match r {
                 Ok(opened) => {
                     // Opened before (a copy found again, or a second drop).
@@ -1352,6 +1370,7 @@ impl State {
                         self.place_doc(id, track, at);
                     } else if self.focus_on_load.is_none()
                         && !session_media
+                        && !quiet
                         && (self.current.is_none() || self.mode == Mode::Waveform)
                     {
                         self.current = Some(id);

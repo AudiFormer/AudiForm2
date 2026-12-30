@@ -657,6 +657,9 @@ enum Action {
     OpenDoc(DocId),
     AtPlayhead,
     AsTracks,
+    /// The AI Stems panel, for the picked files (this one in front when it
+    /// is the only one).
+    Stems(DocId),
     Close(Vec<Item>),
     RemoveUnused,
     SelectAll,
@@ -1031,6 +1034,13 @@ pub fn files(ui: &mut egui::Ui, st: &mut State) {
             let picked = st.files_ui.picked_in(&doc_order);
             st.import_docs(picked, Layout::AsTracks);
         }
+        Some(Action::Stems(id)) => {
+            if st.files_ui.selected.len() < 2 {
+                st.current = Some(id);
+                st.mode = Mode::Waveform;
+            }
+            st.want_stems = true;
+        }
         Some(Action::Close(items)) => {
             close_items(st, items);
         }
@@ -1349,6 +1359,14 @@ fn draw_row(
                 .clicked()
             {
                 *act = Some(Action::AsTracks);
+                ui.close_menu();
+            }
+            if ui
+                .button(tr("Separate into Stems…"))
+                .on_hover_text(tr("Opens the AI Stems panel, to pick a model for the picked files"))
+                .clicked()
+            {
+                *act = Some(Action::Stems(id));
                 ui.close_menu();
             }
             ui.separator();

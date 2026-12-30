@@ -614,6 +614,7 @@ pub fn spawn_channels(
             &p,
             &channels,
         );
+        let r = unless_cancelled(r, &cancel);
         set(&p, |g| match r {
             Ok(outs) => {
                 g.outputs = outs;
@@ -628,6 +629,21 @@ pub fn spawn_channels(
         });
     });
     progress
+}
+
+/// A run's result, or that it was cancelled: also when that came while the
+/// results were being written (they go again).
+fn unless_cancelled(
+    r: Result<Vec<(String, PathBuf)>, String>,
+    cancel: &AtomicBool,
+) -> Result<Vec<(String, PathBuf)>, String> {
+    if !cancel.load(Ordering::Relaxed) {
+        return r;
+    }
+    for (_, file) in r.unwrap_or_default() {
+        let _ = std::fs::remove_file(file);
+    }
+    Err("Separation cancelled.".into())
 }
 
 /// One pass of a model AudiForm 2 runs in its own process: the stereo
@@ -687,6 +703,7 @@ pub fn spawn_in_process(
             let (names, grouped, notes) = arrange_parts(&model, names, grouped);
             write_stems(&names, &grouped, &source_name, &out_dir, &channels, source_depth(&source), &p, notes)
         })();
+        let r = unless_cancelled(r, &cancel);
         set(&p, |g| match r {
             Ok(outs) => {
                 g.outputs = outs;
@@ -1395,7 +1412,11 @@ pub fn download(
     }
     if !sha256.is_empty() {
         set(p, |g| g.status = "Checking the download".into());
-        let actual = sha256_file(&part)?;
+        let actual = sha256_until(&part, cancel)?;
+        if cancel.load(Ordering::Relaxed) {
+            let _ = std::fs::remove_file(&part);
+            return Err("Download cancelled.".into());
+        }
         if !actual.eq_ignore_ascii_case(sha256) {
             let _ = std::fs::remove_file(&part);
             return Err(
@@ -1407,12 +1428,17 @@ pub fn download(
 }
 
 pub fn sha256_file(path: &Path) -> Result<String, String> {
+    sha256_until(path, &AtomicBool::new(false))
+}
+
+/// [`sha256_file`], given up (with a wrong answer) once `cancel` is set.
+fn sha256_until(path: &Path, cancel: &AtomicBool) -> Result<String, String> {
     let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mut h = Sha256::new();
     let mut buf = vec![0u8; 1 << 20];
     loop {
         let n = f.read(&mut buf).map_err(|e| e.to_string())?;
-        if n == 0 {
+        if n == 0 || cancel.load(Ordering::Relaxed) {
             break;
         }
         h.update(&buf[..n]);

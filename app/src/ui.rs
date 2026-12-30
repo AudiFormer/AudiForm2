@@ -4257,6 +4257,9 @@ impl App {
         if std::mem::take(&mut self.st.want_loudness) {
             self.show_tab(Tab::Loudness);
         }
+        if std::mem::take(&mut self.st.want_stems) {
+            self.show_tab(Tab::AiSeparation);
+        }
         if std::mem::take(&mut self.st.want_effects) {
             self.show_tab(Tab::Effects);
         }
@@ -4264,6 +4267,7 @@ impl App {
         crate::new_dialogs::show(ctx, &mut self.st);
         crate::podcast_tools::show(ctx, &mut self.st);
         crate::voice_denoise::show(ctx, &mut self.st);
+        crate::separation::windows(ctx, &mut self.st);
         crate::noise_print::show(ctx, &mut self.st);
         crate::edit_job::show(ctx, &self.st);
         crate::spectral_repair::show(ctx, &mut self.st);
@@ -4350,7 +4354,7 @@ impl App {
         if self.st.is_playing()
             || self.st.is_recording()
             || !self.st.jobs.is_empty()
-            || self.st.separation.job.is_some()
+            || self.st.separation.active()
             || self.st.spectral_job.is_some()
             || self.st.edit_job.is_some()
             || self.st.levels.active(&self.st.prefs.meters)

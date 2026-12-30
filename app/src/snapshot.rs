@@ -1565,10 +1565,13 @@ fn stems_panel_contrast() {
     let _ = std::fs::create_dir_all(&dir);
     let mut report = Vec::new();
     for (th, picking) in Theme::builtins().into_iter().flat_map(|t| [(t.clone(), false), (t, true)]) {
+        // (With the stems to pick, a queue under way too.)
         let mut st = State::new();
         st.engine = None;
         if picking {
             st.separation.picking_for_picture();
+            let dirs = st.sep_dirs.clone();
+            st.separation.queue_for_picture(&dirs);
         }
         st.theme = th.clone();
         let ctx = egui::Context::default();

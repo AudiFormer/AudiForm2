@@ -25,6 +25,12 @@
 //! For clips, the panel then offers new tracks under each clip's track,
 //! copying that track's effects and settings, with copies of the clips
 //! playing the results. One undo removes them.
+//!
+//! Several files queue up: Queue Files, the files picked in the Files
+//! panel, or Separate again while one runs. Each keeps the model and
+//! settings it was queued with; one that fails or is cancelled does not
+//! stop the rest. Downloads run beside a separation, and only the files
+//! that need that model wait for it.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -67,8 +73,60 @@ pub struct Source {
 pub struct Request {
     pub model: Model,
     pub source: Source,
-    pub gpu: bool,
+    set: Set,
 }
+
+/// The panel's settings as they were when Separate was pressed (a queued
+/// file keeps them, whatever is changed for the next one).
+#[derive(Clone, Copy)]
+struct Set {
+    gpu: bool,
+    overlap: u32,
+    /// The input cutoff, Hz: the user's, or once read, the file's own.
+    cutoff: Option<f32>,
+    steps: Option<u32>,
+    parts: Option<usize>,
+}
+
+/// Where a queued separation's sound comes from.
+#[derive(Clone)]
+enum Origin {
+    /// Open already, as it was when it was queued.
+    Open(Source),
+    /// A file on disk, read when its turn comes.
+    Disk(PathBuf),
+}
+
+/// One separation waiting its turn.
+#[derive(Clone)]
+struct Want {
+    id: u64,
+    label: String,
+    from: Origin,
+    model: Model,
+    set: Set,
+    /// Downloading what is missing for it was agreed to.
+    agreed: bool,
+}
+
+/// A download (or check, or import) under way: they have a lane of their
+/// own, so they run beside a separation.
+struct Load {
+    step: Step,
+    title: String,
+    shared: Shared,
+    cancel: Arc<AtomicBool>,
+}
+
+/// How a queued separation ended: its first file, or why there are none.
+struct Done {
+    label: String,
+    model: String,
+    result: Result<PathBuf, String>,
+}
+
+/// A file read for its turn, and where its sound stops (when wanted).
+type ReadSlot = Arc<Mutex<Option<(Arc<AudioBuffer>, Option<f32>)>>>;
 
 /// One background job.
 #[derive(Clone)]
@@ -77,6 +135,8 @@ enum Step {
     CheckEngine,
     DownloadModel(Model),
     CheckModel(Model),
+    /// Reads a queued file from disk, and measures it when its model asks.
+    Read(Want, ReadSlot),
     Separate(Request),
     /// Copies a model the user picked into the models folder and lists it.
     Import(Model, PathBuf),
@@ -84,14 +144,9 @@ enum Step {
 
 /// A question waiting for the user.
 enum Ask {
-    /// Download what is missing, then separate.
-    DownloadFirst {
-        req: Request,
-        engine: bool,
-        model: bool,
-        /// The drum kit splitter, when it runs afterwards and is missing.
-        drums: Option<Model>,
-    },
+    /// Download what these need, then separate them; `front` puts them
+    /// ahead of what is waiting (it was their turn).
+    DownloadFirst { wants: Vec<Want>, front: bool },
     /// A Download button in the list.
     Download(Step),
     /// The graphics card failed: try the processor.
@@ -137,6 +192,13 @@ struct Prefs {
     /// With some stems off: also the rest of the recording as one file.
     #[serde(default)]
     everything_else: bool,
+    /// The results of several files in a row open in the Files panel too.
+    #[serde(default = "yes")]
+    open_results: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Default for Prefs {
@@ -152,6 +214,7 @@ impl Default for Prefs {
             split_drums: false,
             stems_off: HashMap::new(),
             everything_else: false,
+            open_results: true,
         }
     }
 }
@@ -173,14 +236,30 @@ pub struct SeparationUi {
     stems_off: HashMap<String, Vec<String>>,
     /// With some stems off: also the rest of the recording as one file.
     everything_else: bool,
+    /// The results of several files in a row open in the Files panel too.
+    open_results: bool,
+    /// Separations waiting their turn, first one next.
+    waiting: Vec<Want>,
+    /// The one whose turn it is.
+    now: Option<(u64, String, String)>,
+    /// How the ones before it ended (until cleared).
+    done: Vec<Done>,
+    /// Done and failed since the queue last ran empty.
+    tally: (usize, usize),
+    next_id: u64,
+    /// Tracks to offer, once nothing else is being asked.
+    offers: Vec<Ask>,
     /// The current file's measured cutoff, by its id and version.
     measured: Option<((crate::state::DocId, u64), Option<f32>)>,
-    /// The running download, check or separation (the window keeps
-    /// repainting while it is set).
+    /// The download under way, and the ones after it.
+    load: Option<Load>,
+    loads: Vec<Step>,
+    /// The running separation.
     pub job: Option<Shared>,
     job_title: String,
     step: Option<Step>,
-    /// What runs after the current job succeeds.
+    /// What runs after the current job succeeds (one separation's own
+    /// steps: reading its file, then itself).
     queue: Vec<Step>,
     cancel: Arc<AtomicBool>,
     engine_version: Option<String>,
@@ -233,7 +312,16 @@ impl SeparationUi {
             split_drums: p.split_drums,
             stems_off: p.stems_off,
             everything_else: p.everything_else,
+            open_results: p.open_results,
+            waiting: Vec::new(),
+            now: None,
+            done: Vec::new(),
+            tally: (0, 0),
+            next_id: 1,
+            offers: Vec::new(),
             measured: None,
+            load: None,
+            loads: Vec::new(),
             job: None,
             job_title: String::new(),
             step: None,
@@ -261,6 +349,7 @@ impl SeparationUi {
             split_drums: self.split_drums,
             stems_off: self.stems_off.clone(),
             everything_else: self.everything_else,
+            open_results: self.open_results,
         };
         let _ = std::fs::create_dir_all(data_dir());
         if let Ok(t) = serde_json::to_string_pretty(&p) {
@@ -274,6 +363,34 @@ impl SeparationUi {
         m.with_stems(off, self.everything_else)
     }
 
+    /// A queue under way (for the pictures).
+    #[cfg(test)]
+    pub(crate) fn queue_for_picture(&mut self, dirs: &sep::Dirs) {
+        let all = sep::catalog(dirs);
+        let six = all.iter().find(|m| m.id == "bs-roformer-sw").unwrap().clone();
+        let done = |label: &str, result| Done { label: label.into(), model: six.name.clone(), result };
+        self.done = vec![
+            done("01 Opening.flac", Ok(PathBuf::from("a.flac"))),
+            done("02 Interlude.mp3", Err("The file could not be read".into())),
+        ];
+        self.job = Some(Arc::new(Mutex::new(sep::Progress {
+            fraction: 0.4,
+            status: "Separating".into(),
+            ..Default::default()
+        })));
+        self.job_title = format!("Separating 03 Harbour.flac with {}", six.name);
+        for (i, name) in ["04 A Rather Long Title That Has To Be Cut Short Somewhere.flac", "05 Lamp.wav"].iter().enumerate() {
+            self.waiting.push(Want {
+                id: i as u64,
+                label: name.to_string(),
+                from: Origin::Disk(PathBuf::from(name)),
+                model: six.clone(),
+                set: self.set(),
+                agreed: true,
+            });
+        }
+    }
+
     /// The six-stem model with only its piano ticked (for the pictures).
     #[cfg(test)]
     pub(crate) fn picking_for_picture(&mut self) {
@@ -281,6 +398,56 @@ impl SeparationUi {
         self.model = Some("bs-roformer-sw".into());
         let off = ["Bass", "Drums", "Other", "Vocals", "Guitar"].map(String::from).to_vec();
         self.stems_off.insert("bs-roformer-sw".into(), off);
+    }
+
+    fn set(&self) -> Set {
+        Set {
+            gpu: self.gpu,
+            overlap: self.overlap,
+            cutoff: self.cutoff,
+            steps: self.steps,
+            parts: self.parts,
+        }
+    }
+
+    /// Anything under way, downloads too (the window keeps repainting).
+    pub fn active(&self) -> bool {
+        self.busy() || self.load.is_some() || !self.loads.is_empty()
+    }
+
+    /// `m` is downloading, or about to.
+    fn loading(&self, m: &Model) -> bool {
+        let is = |s: &Step| matches!(s, Step::DownloadModel(x) if x.id == m.id);
+        self.load.as_ref().is_some_and(|l| is(&l.step)) || self.loads.iter().any(is)
+    }
+
+    fn loading_engine(&self) -> bool {
+        let is = |s: &Step| matches!(s, Step::InstallEngine);
+        self.load.as_ref().is_some_and(|l| is(&l.step)) || self.loads.iter().any(is)
+    }
+
+    /// Downloads what is missing, once.
+    fn fetch(&mut self, engine: bool, models: Vec<Model>) {
+        if engine && !self.loading_engine() {
+            self.loads.push(Step::InstallEngine);
+        }
+        for m in models {
+            if !self.loading(&m) {
+                self.loads.push(Step::DownloadModel(m));
+            }
+        }
+    }
+
+    /// A separation is running or waiting to.
+    pub fn busy(&self) -> bool {
+        self.job.is_some() || !self.waiting.is_empty()
+    }
+
+    /// Asks `ask`; tracks being offered wait for their answer until later.
+    fn put(&mut self, ask: Ask) {
+        if let Some(old @ Ask::AddTracks { .. }) = self.ask.replace(ask) {
+            self.offers.insert(0, old);
+        }
     }
 
     fn refresh(&mut self) {
@@ -525,7 +692,9 @@ fn start(st: &mut State, step: Step) {
         ..Default::default()
     }));
     let ui = &mut st.separation;
-    ui.cancel = cancel.clone();
+    let lane = !matches!(step, Step::Read(..) | Step::Separate(_));
+    let stop = cancel.clone();
+    let running = ui.job_title.clone();
     let shared = match &step {
         Step::InstallEngine => {
             ui.job_title = tr("Downloading the separation engine").into();
@@ -562,6 +731,25 @@ fn start(st: &mut State, step: Step) {
             background(&shared, move || sep::import::import(&dirs, &ckpt, m).map(|_| ()));
             shared
         }
+        Step::Read(want, slot) => {
+            ui.job_title = tr!("Reading {0}", want.label);
+            let (want, slot) = (want.clone(), slot.clone());
+            background(&shared, move || {
+                let buf = match &want.from {
+                    Origin::Open(s) => s.buf.clone(),
+                    Origin::Disk(p) => Arc::new(af2_io::open_file(p)?.buf),
+                };
+                let hz = want.wants_cutoff().then(|| measured_cutoff(&buf));
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(tr("Separation cancelled.").into());
+                }
+                if let Ok(mut s) = slot.lock() {
+                    *s = Some((buf, hz));
+                }
+                Ok(())
+            });
+            shared
+        }
         Step::Separate(req) if req.model.plugin().is_some() => {
             ui.job_title = tr!("Separating {0} with {1}", req.source.label, req.model.name);
             sep::spawn_in_process(
@@ -575,7 +763,7 @@ fn start(st: &mut State, step: Step) {
             )
         }
         Step::Separate(req) => {
-            ui.job_title = if req.gpu {
+            ui.job_title = if req.set.gpu {
                 tr!("Separating {0} with {1}", req.source.label, req.model.name)
             } else {
                 tr!(
@@ -586,77 +774,157 @@ fn start(st: &mut State, step: Step) {
             };
             // Super-resolution: where the sound stops, the user's or measured.
             let model = if req.model.cutoff.is_some() {
-                let hz = ui.cutoff.or_else(|| Some(measured_cutoff(&req.source.buf)));
+                let hz = req.set.cutoff.or_else(|| Some(measured_cutoff(&req.source.buf)));
                 req.model.with_cutoff(hz)
             } else {
                 req.model.clone()
             };
-            let model = model.with_steps(ui.steps).with_parts(ui.parts);
+            let model = model.with_steps(req.set.steps).with_parts(req.set.parts);
             sep::spawn_channels(
                 dirs,
                 model,
                 req.source.buf.clone(),
                 req.source.name.clone(),
                 req.source.out_dir.clone(),
-                req.gpu,
-                Some(ui.overlap),
+                req.set.gpu,
+                Some(req.set.overlap),
                 cancel,
                 req.source.channels.clone(),
             )
         }
     };
-    ui.job = Some(shared);
-    ui.step = Some(step);
+    if lane {
+        let title = std::mem::replace(&mut ui.job_title, running);
+        ui.load = Some(Load { step, title, shared, cancel: stop });
+    } else {
+        ui.cancel = stop;
+        ui.job = Some(shared);
+        ui.step = Some(step);
+    }
 }
 
-/// Runs the next queued step, if nothing is running.
+/// Runs the next step, if nothing is running: the rest of the separation
+/// whose turn it is, or the next one waiting.
 fn next(st: &mut State) {
-    if st.separation.job.is_none() && !st.separation.queue.is_empty() {
-        let step = st.separation.queue.remove(0);
+    loop {
+        let s = &mut st.separation;
+        if s.job.is_some() {
+            return;
+        }
+        if !s.queue.is_empty() {
+            let step = s.queue.remove(0);
+            return start(st, step);
+        }
+        // (A question about the one whose turn it is holds the rest.)
+        if matches!(s.ask, Some(Ask::UseCpu(_) | Ask::DownloadFirst { front: true, .. })) {
+            return;
+        }
+        if s.now.is_some() {
+            // Its steps were taken away.
+            ended(st, Err(tr("Cancelled").into()));
+            continue;
+        }
+        if s.waiting.is_empty() {
+            let (ok, bad) = std::mem::take(&mut s.tally);
+            if ok + bad > 1 {
+                let msg = if bad == 0 {
+                    tr!("The queue is finished: {0} files separated.", ok)
+                } else {
+                    tr!("The queue is finished: {0} separated, {1} not.", ok, bad)
+                };
+                crate::linux_desktop::job_done(&msg);
+                st.toast(msg);
+            }
+            return;
+        }
+        let Some(i) = ready(st) else { return };
+        let want = st.separation.waiting.remove(i);
+        launch(st, want);
+    }
+}
+
+/// The first one waiting that can have its turn. One whose model is still
+/// downloading lets the others go first.
+fn ready(st: &mut State) -> Option<usize> {
+    for i in 0..st.separation.waiting.len() {
+        let w = &st.separation.waiting[i];
+        // (Which of a model's versions it needs is known once it is read.)
+        if !w.agreed || !w.model.variants.is_empty() {
+            return Some(i);
+        }
+        let (engine, models) = missing(st, &w.model);
+        if !engine && models.is_empty() {
+            return Some(i);
+        }
+        st.separation.fetch(engine, models);
+    }
+    None
+}
+
+/// Looks after the downloads: ends the one that is through, starts the next.
+fn poll_loads(st: &mut State) {
+    let over = st.separation.load.as_ref().and_then(|l| {
+        let g = l.shared.lock().ok()?;
+        g.done.then(|| (g.error.clone(), g.flag))
+    });
+    if let Some((error, flag)) = over {
+        let Some(Load { step, .. }) = st.separation.load.take() else { return };
+        st.separation.refresh();
+        match error {
+            None => loaded(st, step, flag),
+            Some(e) => {
+                // Those waiting for it can't have their turn.
+                let gone = e.contains("cancelled");
+                let why = if gone { tr("Cancelled").to_string() } else { e.clone() };
+                let waiting = std::mem::take(&mut st.separation.waiting);
+                for w in waiting {
+                    let (engine, models) = missing(st, &w.model);
+                    let stuck = w.agreed
+                        && match &step {
+                            Step::InstallEngine => engine,
+                            Step::DownloadModel(m) => models.iter().any(|x| x.id == m.id),
+                            _ => false,
+                        };
+                    let s = &mut st.separation;
+                    if stuck {
+                        // (What else it needed is asked for again by any
+                        // other one that needs it.)
+                        s.loads.retain(|l| match l {
+                            Step::DownloadModel(m) => models.iter().all(|x| x.id != m.id),
+                            _ => true,
+                        });
+                        s.tally.1 += 1;
+                        s.done.push(Done {
+                            label: w.label,
+                            model: w.model.name,
+                            result: Err(why.clone()),
+                        });
+                    } else {
+                        s.waiting.push(w);
+                    }
+                }
+                if gone {
+                    st.toast(e);
+                } else {
+                    st.error(e);
+                }
+            }
+        }
+    }
+    if st.separation.load.is_none() && !st.separation.loads.is_empty() {
+        let step = st.separation.loads.remove(0);
         start(st, step);
     }
 }
 
-/// Picks up a finished job. Called every frame (from `State::tick`), so a
-/// job finishes even while the panel is behind another tab.
-pub fn poll(st: &mut State) {
-    let Some(job) = st.separation.job.clone() else {
-        return;
-    };
-    let (error, gpu_error, flag, outputs, notes) = {
-        let Ok(g) = job.lock() else { return };
-        if !g.done {
-            return;
-        }
-        (
-            g.error.clone(),
-            g.gpu_error,
-            g.flag,
-            g.outputs.clone(),
-            g.notes.clone(),
-        )
-    };
-    st.separation.job = None;
-    let step = st.separation.step.take();
-    st.separation.refresh();
-    match (step, error) {
-        (Some(Step::Separate(req)), Some(_)) if gpu_error && req.gpu => {
-            st.separation.queue.clear();
-            st.separation.ask = Some(Ask::UseCpu(req));
-        }
-        (_, Some(e)) => {
-            st.separation.queue.clear();
-            if e.contains("cancelled") {
-                st.toast(e);
-            } else {
-                st.error(e);
-            }
-        }
-        (Some(Step::InstallEngine), None) => {
+/// A download, check or import went well.
+fn loaded(st: &mut State, step: Step, flag: bool) {
+    match step {
+        Step::InstallEngine => {
             st.separation.engine_update = EngineUpdate::Current;
             st.toast(tr("The separation engine is installed."));
         }
-        (Some(Step::CheckEngine), None) => {
+        Step::CheckEngine => {
             if flag {
                 st.separation.engine_update = EngineUpdate::Available;
                 st.toast(tr("A newer separation engine is published."));
@@ -665,11 +933,11 @@ pub fn poll(st: &mut State) {
                 st.toast(tr("The separation engine is up to date."));
             }
         }
-        (Some(Step::DownloadModel(m)), None) => {
+        Step::DownloadModel(m) => {
             st.separation.stale.remove(&m.id);
             st.toast(tr!("{0} is downloaded.", m.name));
         }
-        (Some(Step::CheckModel(m)), None) => {
+        Step::CheckModel(m) => {
             if flag {
                 st.separation.stale.insert(m.id.clone());
                 st.toast(tr!(
@@ -681,40 +949,191 @@ pub fn poll(st: &mut State) {
                 st.toast(tr!("{0} matches its published file.", m.name));
             }
         }
-        (Some(Step::Separate(req)), None) => finished(st, req, outputs, &notes),
-        (Some(Step::Import(m, _)), None) => {
+        Step::Import(m, _) => {
             st.separation.catalog = None;
             st.separation.tab = m.category.clone();
             st.separation.model = Some(m.id.clone());
             st.separation.save();
             st.toast(tr!("{0} is imported.", m.name));
         }
-        (None, None) => {}
+        Step::Read(..) | Step::Separate(_) => {}
+    }
+}
+
+/// The separation whose turn it was is over.
+fn ended(st: &mut State, result: Result<PathBuf, String>) {
+    let s = &mut st.separation;
+    if let Some((_, label, model)) = s.now.take() {
+        match result {
+            Ok(_) => s.tally.0 += 1,
+            Err(_) => s.tally.1 += 1,
+        }
+        s.done.push(Done {
+            label,
+            model,
+            result,
+        });
+    }
+}
+
+impl Want {
+    /// The model has to know where this sound stops, and nobody said.
+    fn wants_cutoff(&self) -> bool {
+        self.set.cutoff.is_none() && (self.model.cutoff.is_some() || !self.model.variants.is_empty())
+    }
+}
+
+/// The turn of `want`: straight to its steps, or read (and measured) first.
+fn launch(st: &mut State, want: Want) {
+    st.separation.now = Some((want.id, want.label.clone(), want.model.name.clone()));
+    match &want.from {
+        Origin::Open(source) if !want.wants_cutoff() => {
+            let (source, set) = (source.clone(), want.set);
+            prepare(st, want, source, set);
+        }
+        _ => st.separation.queue.push(Step::Read(want, ReadSlot::default())),
+    }
+}
+
+/// Queues what `want` still needs, then itself.
+fn prepare(st: &mut State, mut want: Want, source: Source, set: Set) {
+    // A model trained in versions for different cutoffs: the one for this
+    // recording (the user's cutoff, or where its sound is measured to stop).
+    if !want.model.variants.is_empty() {
+        let catalog = st.separation.catalog.clone().unwrap_or_default();
+        want.model = sep::pick_variant(&catalog, &want.model, set.cutoff);
+        want.model.variants.clear();
+        want.set = set;
+    }
+    want.from = Origin::Open(source.clone());
+    let (engine, models) = missing(st, &want.model);
+    if (engine || !models.is_empty()) && !want.agreed {
+        let wants = vec![want];
+        return st.separation.put(Ask::DownloadFirst { wants, front: true });
+    }
+    if engine || !models.is_empty() {
+        // Back in the line until that is here.
+        st.separation.fetch(engine, models);
+        st.separation.now = None;
+        st.separation.waiting.insert(0, want);
+        return;
+    }
+    let q = &mut st.separation.queue;
+    q.push(Step::Separate(Request {
+        model: want.model,
+        source,
+        set,
+    }));
+}
+
+/// What has to be downloaded before `m` can run: the engine, and models
+/// (itself, the drum kit splitter it runs afterwards).
+fn missing(st: &State, m: &Model) -> (bool, Vec<Model>) {
+    if m.plugin().is_some() {
+        return (false, Vec::new());
+    }
+    let models = std::iter::once(m)
+        .chain(m.then_drums.as_deref())
+        .filter(|m| st.sep_dirs.model(m).is_none())
+        .cloned()
+        .collect();
+    (!m.native() && st.sep_dirs.engine().is_none(), models)
+}
+
+/// Picks up a finished job. Called every frame (from `State::tick`), so a
+/// job finishes even while the panel is behind another tab.
+pub fn poll(st: &mut State) {
+    poll_loads(st);
+    let Some(job) = st.separation.job.clone() else {
+        return next(st);
+    };
+    let (error, gpu_error, outputs, notes) = {
+        let Ok(g) = job.lock() else { return };
+        if !g.done {
+            return;
+        }
+        (
+            g.error.clone(),
+            g.gpu_error,
+            g.outputs.clone(),
+            g.notes.clone(),
+        )
+    };
+    st.separation.job = None;
+    let step = st.separation.step.take();
+    st.separation.refresh();
+    match (step, error) {
+        (Some(Step::Separate(req)), Some(e)) if gpu_error && req.set.gpu && !e.contains("cancelled") => {
+            st.separation.queue.clear();
+            if !st.separation.waiting.is_empty() {
+                st.error(tr("The graphics card could not be used: the queue waits for your answer."));
+            }
+            st.separation.put(Ask::UseCpu(req));
+        }
+        (_, Some(e)) => {
+            st.separation.queue.clear();
+            if e.contains("cancelled") {
+                ended(st, Err(tr("Cancelled").into()));
+                st.toast(e);
+            } else {
+                ended(st, Err(e.clone()));
+                st.error(e);
+            }
+        }
+        (Some(Step::Read(want, slot)), None) => {
+            let read = slot.lock().ok().and_then(|mut s| s.take());
+            if let Some((buf, hz)) = read {
+                let mut set = want.set;
+                set.cutoff = set.cutoff.or(hz);
+                let source = match &want.from {
+                    Origin::Open(s) => s.clone(),
+                    Origin::Disk(p) => disk_source(p, buf),
+                };
+                prepare(st, want, source, set);
+            }
+        }
+        (Some(Step::Separate(req)), None) => finished(st, req, outputs, &notes),
+        (_, None) => {}
     }
     next(st);
 }
 
 fn finished(st: &mut State, req: Request, outputs: Vec<(String, PathBuf)>, notes: &[String]) {
+    // One of several: its results come in quietly, not to the front, and
+    // only if they are wanted there.
+    let several = !st.separation.waiting.is_empty() || st.separation.tally != (0, 0);
+    let first = outputs.first().map(|(_, p)| p);
+    ended(st, Ok(first.unwrap_or(&req.source.out_dir).clone()));
     if outputs.is_empty() {
         return;
     }
-    for (_, p) in &outputs {
-        st.load_file(p.clone(), None);
+    let open = !several || st.separation.open_results || !req.source.clips.is_empty();
+    if open {
+        for (_, p) in &outputs {
+            if several {
+                st.load_quietly(p.clone());
+            } else {
+                st.load_file(p.clone(), None);
+            }
+        }
     }
     let names: Vec<&str> = outputs.iter().map(|(n, _)| n.as_str()).collect();
-    let mut msg = tr!(
-        "Separated {0} into {1}; the results are in the Files panel.",
-        req.source.label,
-        names.join(", ")
-    );
+    let names = names.join(", ");
+    let mut msg = if open {
+        tr!("Separated {0} into {1}; the results are in the Files panel.", req.source.label, names)
+    } else {
+        tr!("Separated {0} into {1}.", req.source.label, names)
+    };
     for n in notes {
         msg.push(' ');
         msg.push_str(n);
     }
-    crate::linux_desktop::job_done(&msg);
+    if !several {
+        crate::linux_desktop::job_done(&msg);
+    }
     st.toast(msg);
     if let (false, Some(media)) = (req.source.clips.is_empty(), req.source.media) {
-        st.separation.ask = Some(Ask::AddTracks {
+        st.separation.offers.push(Ask::AddTracks {
             clips: req.source.clips,
             media,
             outputs,
@@ -751,63 +1170,126 @@ fn add_tracks(st: &mut State, clips: &[ClipId], media: MediaId, outputs: &[(Stri
     st.mode = Mode::Multitrack;
 }
 
-/// Separate pressed: asks to download what is missing first.
+/// Separate pressed, for what is in front.
 fn separate(st: &mut State, model: Model) {
-    let Some(source) = source(st) else { return };
-    // A model trained in versions for different cutoffs: the one for this
-    // recording (the user's cutoff, or where its sound is measured to stop).
-    let model = if model.variants.is_empty() {
-        model
-    } else {
-        let hz = st.separation.cutoff.or_else(|| Some(measured_cutoff(&source.buf)));
-        let catalog = st.separation.catalog.clone().unwrap_or_default();
-        sep::pick_variant(&catalog, &model, hz)
-    };
-    let model = st.separation.picked(&model);
-    // The drum kit splitter afterwards, when asked for and the model
-    // gives a Drums stem.
-    let drums = (st.separation.split_drums && model.has_drums_stem())
-        .then(|| {
-            st.separation
-                .catalog
-                .as_ref()
-                .and_then(|c| c.iter().find(|m| m.id == sep::DRUM_SPLITTER).cloned())
+    if let Some(s) = source(st) {
+        add(st, vec![(s.label.clone(), Origin::Open(s))], &model);
+    }
+}
+
+/// The whole of each of the open files `ids`.
+fn separate_docs(st: &mut State, ids: &[crate::state::DocId], model: &Model) {
+    let all = ids
+        .iter()
+        .filter_map(|id| st.doc_by_id(*id))
+        .map(|d| {
+            let s = Source {
+                label: d.name.clone(),
+                name: base_name(&d.name),
+                buf: d.buf.clone(),
+                out_dir: beside(d.path.as_deref()),
+                clips: Vec::new(),
+                media: None,
+                channels: sep::Channels {
+                    mask: d.speaker_mask(),
+                    enabled: vec![true; d.buf.num_channels()],
+                },
+            };
+            (s.label.clone(), Origin::Open(s))
         })
-        .flatten();
-    let missing_drums = drums.clone().filter(|d| st.sep_dirs.model(d).is_none());
-    let model = model.with_drum_split(drums);
-    let req = Request {
-        model: model.clone(),
-        source,
-        gpu: st.separation.gpu,
-    };
-    if model.plugin().is_some() {
-        // Runs on the Voice Denoise plug-in: installing it is the download.
-        if crate::voice_denoise::installed().is_some() {
-            start(st, Step::Separate(req));
-        } else {
-            crate::voice_denoise::ask();
-        }
+        .collect();
+    add(st, all, model);
+}
+
+/// Files from disk: they are read one at a time, when their turn comes,
+/// and never opened themselves.
+fn separate_paths(st: &mut State, paths: Vec<PathBuf>, model: &Model) {
+    let all = paths
+        .into_iter()
+        .map(|p| {
+            let name = p.file_name().map(|n| n.to_string_lossy().to_string());
+            (name.unwrap_or_default(), Origin::Disk(p))
+        })
+        .collect();
+    add(st, all, model);
+}
+
+/// The `Separated` folder beside `path`.
+fn beside(path: Option<&std::path::Path>) -> PathBuf {
+    path.and_then(|p| p.parent())
+        .map(|p| p.join("Separated"))
+        .unwrap_or_else(|| data_dir().join("Separated"))
+}
+
+fn disk_source(p: &std::path::Path, buf: Arc<AudioBuffer>) -> Source {
+    let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    Source {
+        name: base_name(&name),
+        label: name,
+        buf,
+        out_dir: beside(Some(p)),
+        clips: Vec::new(),
+        media: None,
+        channels: sep::Channels::default(),
+    }
+}
+
+/// Puts separations at the end of the queue (the first starts at once when
+/// nothing is running), asking first to download what they need.
+fn add(st: &mut State, all: Vec<(String, Origin)>, model: &Model) {
+    if all.is_empty() {
         return;
     }
-    let engine = !model.native() && st.sep_dirs.engine().is_none();
-    let missing_model = st.sep_dirs.model(&model).is_none();
+    let ui = &st.separation;
+    let model = ui.picked(model);
+    // The drum kit splitter afterwards, when asked for and the model
+    // gives a Drums stem.
+    let drums = (ui.split_drums && model.has_drums_stem())
+        .then(|| {
+            let c = ui.catalog.as_ref()?;
+            c.iter().find(|m| m.id == sep::DRUM_SPLITTER).cloned()
+        })
+        .flatten();
+    let model = model.with_drum_split(drums);
+    if model.plugin().is_some() && crate::voice_denoise::installed().is_none() {
+        // Runs on the Voice Denoise plug-in: installing it is the download.
+        crate::voice_denoise::ask();
+        return;
+    }
+    let (engine, models) = missing(st, &model);
     if engine && sep::engine_asset().is_none() {
         st.error(tr(
             "Imported models can't run on this computer yet.",
         ));
         return;
     }
-    if engine || missing_model || missing_drums.is_some() {
-        st.separation.ask = Some(Ask::DownloadFirst {
-            req,
-            engine,
-            model: missing_model,
-            drums: missing_drums,
+    let set = st.separation.set();
+    let mut wants = Vec::new();
+    for (label, from) in all {
+        let id = st.separation.next_id;
+        st.separation.next_id += 1;
+        wants.push(Want {
+            id,
+            label,
+            from,
+            model: model.clone(),
+            set,
+            agreed: false,
         });
-    } else {
-        start(st, Step::Separate(req));
     }
+    // (Which of a model's versions a file needs is known once it is read.)
+    if model.variants.is_empty() && (engine || !models.is_empty()) {
+        st.separation.put(Ask::DownloadFirst {
+            wants,
+            front: false,
+        });
+        return;
+    }
+    if !st.separation.busy() && st.separation.now.is_none() {
+        st.separation.done.clear();
+    }
+    st.separation.waiting.extend(wants);
+    next(st);
 }
 
 // ------------------------------------------------------------- drawing
@@ -831,7 +1313,9 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
         );
     }
     let installed = st.separation.installed.clone().unwrap_or_default();
-    let busy = st.separation.job.is_some();
+    let busy = st.separation.busy();
+    // (Files in use, or being written, are left alone.)
+    let active = st.separation.active();
     let dirs = st.sep_dirs.clone();
     let engine = dirs.engine();
     if let (Some(p), None) = (&engine, &st.separation.engine_version) {
@@ -860,27 +1344,36 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                 .inner_margin(8.0),
         )
         .show_inside(ui, |ui| {
+            if let Some(l) = &st.separation.load {
+                let after = st.separation.loads.len();
+                let title = if after > 0 {
+                    format!("{} ({})", l.title, tr!("{0} more after it", after))
+                } else {
+                    l.title.clone()
+                };
+                job_bar(ui, &th, &title, &l.shared, &l.cancel, |_| {});
+            }
             if let Some(job) = st.separation.job.clone() {
-                let (f, ind, status, notes) = job
-                    .lock()
-                    .map(|g| (g.fraction, g.indeterminate, g.status.clone(), g.notes.clone()))
-                    .unwrap_or_default();
-                ui.label(RichText::new(&st.separation.job_title).color(c(th.text)));
-                ui.horizontal(|ui| {
-                    if ui.button(tr("Cancel")).clicked() {
-                        st.separation.cancel.store(true, Ordering::Relaxed);
-                        st.separation.queue.clear();
-                    }
-                    let bar = egui::ProgressBar::new(if ind { 0.0 } else { f })
-                        .fill(c(th.accent))
-                        .animate(true);
-                    ui.add(if ind { bar } else { bar.show_percentage() });
+                let more = !st.separation.waiting.is_empty();
+                let mut all = false;
+                let cancel = st.separation.cancel.clone();
+                job_bar(ui, &th, &st.separation.job_title, &job, &cancel, |ui| {
+                    all = more
+                        && ui
+                            .button(tr("Cancel All"))
+                            .on_hover_text(tr("The ones waiting too"))
+                            .clicked();
                 });
-                ui.label(dim(&status));
-                for n in &notes {
-                    ui.label(dim(n));
+                if all {
+                    st.separation.waiting.clear();
+                    cancel.store(true, Ordering::Relaxed);
                 }
-            } else {
+                if cancel.load(Ordering::Relaxed) {
+                    st.separation.queue.clear();
+                }
+            }
+            queue_list(ui, st, &th);
+            {
                 let src = describe(st);
                 let native = model.as_ref().is_some_and(|m| m.native() && !m.splits());
                 let in_plugin = model.as_ref().is_some_and(|m| m.plugin().is_some());
@@ -888,6 +1381,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                     .as_ref()
                     .is_some_and(|m| st.separation.picked(m).keep.is_some_and(|k| k.is_empty()));
                 ui.label(match &src {
+                    Some(s) if busy => tr!("Next: {0}.", s.label),
                     Some(s) if native => tr!("Enhances {0}.", s.label),
                     Some(s) => tr!("Separates {0}.", s.label),
                     None => tr("Open a file in the Waveform editor, or select a clip or a file, to separate it.")
@@ -895,7 +1389,13 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                 });
                 ui.horizontal_wrapped(|ui| {
                     let b = egui::Button::new(
-                        RichText::new(if native { tr("Enhance") } else { tr("Separate") })
+                        RichText::new(if busy {
+                            tr("Add to Queue")
+                        } else if native {
+                            tr("Enhance")
+                        } else {
+                            tr("Separate")
+                        })
                             .strong()
                             .color(th.on_accent()),
                     )
@@ -907,6 +1407,30 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                         if let Some(m) = model.clone() {
                             action = Some(Box::new(move |st| separate(st, m)));
                         }
+                    }
+                    let ready = model.is_some() && !none_picked;
+                    let picked = st.files_ui.selected.clone();
+                    if picked.len() > 1
+                        && ui
+                            .add_enabled(ready, egui::Button::new(tr!("Queue {0} Picked Files", picked.len())))
+                            .on_hover_text(tr("Each file picked in the Files panel, whole, one after another with this model"))
+                            .clicked()
+                    {
+                        if let Some(m) = model.clone() {
+                            action = Some(Box::new(move |st| separate_docs(st, &picked, &m)));
+                        }
+                    }
+                    if ui
+                        .add_enabled(ready, egui::Button::new(tr("Queue Files…")))
+                        .on_hover_text(tr("Pick any number of files on this computer: they are separated one after another with this model, without opening them. The results go into a Separated folder beside each."))
+                        .clicked()
+                    {
+                        if let Some(m) = model.clone() {
+                            action = Some(Box::new(move |st| pick_paths(st, &m)));
+                        }
+                    }
+                    if busy {
+                        return;
                     }
                     ui.label(dim(if in_plugin {
                         tr("Inside AudiForm 2, on the processor. A song takes a few seconds.")
@@ -956,7 +1480,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                                         tr("Too old for this version")
                                     })
                                     .color(c(th.accent_alt)));
-                                    if ui.add_enabled(!busy, egui::Button::new(tr("Update"))).clicked() {
+                                    if ui.add_enabled(!active, egui::Button::new(tr("Update"))).clicked() {
                                         action = Some(Box::new(|st| {
                                             st.separation.ask =
                                                 Some(Ask::Download(Step::InstallEngine))
@@ -968,12 +1492,12 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                                     } else {
                                         tr("Check for Update")
                                     };
-                                    if ui.add_enabled(!busy, egui::Button::new(label)).clicked() {
-                                        action = Some(Box::new(|st| start(st, Step::CheckEngine)));
+                                    if ui.add_enabled(!active, egui::Button::new(label)).clicked() {
+                                        action = Some(Box::new(|st| st.separation.loads.push(Step::CheckEngine)));
                                     }
                                 }
                                 if std::env::var_os("AUDIFORM_SEPARATE").is_none()
-                                    && ui.add_enabled(!busy, egui::Button::new(tr("Remove"))).clicked()
+                                    && ui.add_enabled(!active, egui::Button::new(tr("Remove"))).clicked()
                                 {
                                     action = Some(Box::new(|st| {
                                         st.separation.ask = Some(Ask::RemoveEngine)
@@ -982,7 +1506,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                             }
                             None => {
                                 ui.label(dim(tr("About 10 MB")));
-                                let can = !busy && sep::engine_asset().is_some();
+                                let can = !st.separation.loading_engine() && sep::engine_asset().is_some();
                                 if ui.add_enabled(can, egui::Button::new(tr("Download"))).clicked() {
                                     action = Some(Box::new(|st| {
                                         st.separation.ask = Some(Ask::Download(Step::InstallEngine))
@@ -1047,7 +1571,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                                         ui.label(dim(tr("also in Effects, to run live")));
                                     } else if crate::voice_denoise::asset().is_some()
                                         && ui
-                                            .add_enabled(!busy, egui::Button::new(tr("Download")).small())
+                                            .add_enabled(!active, egui::Button::new(tr("Download")).small())
                                             .clicked()
                                     {
                                         action = Some(Box::new(|_| crate::voice_denoise::ask()));
@@ -1055,7 +1579,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                                 } else if copies.is_empty() && m.custom {
                                     ui.label(RichText::new(tr("File missing")).size(11.0).color(c(th.accent_alt)));
                                     if ui
-                                        .add_enabled(!busy, egui::Button::new(tr("Remove")).small())
+                                        .add_enabled(!active, egui::Button::new(tr("Remove")).small())
                                         .clicked()
                                     {
                                         let m = m.clone();
@@ -1064,9 +1588,10 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                                         }));
                                     }
                                 } else if copies.is_empty() {
-                                    let can = !busy && (m.native() || sep::engine_asset().is_some());
+                                    let waits = st.separation.loading(m);
+                                    let can = !waits && (m.native() || sep::engine_asset().is_some());
                                     if ui
-                                        .add_enabled(can, egui::Button::new(tr("Download")).small())
+                                        .add_enabled(can, egui::Button::new(if waits { tr("Downloading") } else { tr("Download") }).small())
                                         .clicked()
                                     {
                                         let m = m.clone();
@@ -1082,7 +1607,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                                     }
                                     if st.separation.stale.contains(&m.id) {
                                         if ui
-                                            .add_enabled(!busy, egui::Button::new(tr("Update")).small())
+                                            .add_enabled(!active, egui::Button::new(tr("Update")).small())
                                             .clicked()
                                         {
                                             let m = m.clone();
@@ -1092,15 +1617,15 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                                             }));
                                         }
                                     } else if ui
-                                        .add_enabled(!busy, egui::Button::new(tr("Check")).small())
+                                        .add_enabled(!active, egui::Button::new(tr("Check")).small())
                                         .on_hover_text(tr("Check the file against its published checksum; offers Update when it no longer matches"))
                                         .clicked()
                                     {
                                         let m = m.clone();
-                                        action = Some(Box::new(move |st| start(st, Step::CheckModel(m))));
+                                        action = Some(Box::new(move |st| st.separation.loads.push(Step::CheckModel(m))));
                                     }
                                     if ui
-                                        .add_enabled(!busy, egui::Button::new(tr("Remove")).small())
+                                        .add_enabled(!active, egui::Button::new(tr("Remove")).small())
                                         .clicked()
                                     {
                                         let m = m.clone();
@@ -1119,7 +1644,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                 }
                 if tab != "Enhance"
                     && ui
-                        .add_enabled(!busy, egui::Button::new(tr("Import Model…")))
+                        .add_enabled(!active, egui::Button::new(tr("Import Model…")))
                         .on_hover_text(tr("Add a Mel-Band or BS-Roformer model you have: its .ckpt file and the .yaml settings file published with it"))
                         .clicked()
                 {
@@ -1166,8 +1691,165 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
     if let Some(f) = action {
         f(st);
     }
-    dialogs(ui.ctx(), st);
-    import_form(ui.ctx(), st);
+}
+
+/// The panel's questions, drawn whether or not it is in front (a queue can
+/// need an answer while something else is).
+pub fn windows(ctx: &egui::Context, st: &mut State) {
+    if st.separation.ask.is_none() && !st.separation.offers.is_empty() {
+        st.separation.ask = Some(st.separation.offers.remove(0));
+    }
+    dialogs(ctx, st);
+    import_form(ctx, st);
+}
+
+/// A job's title, Cancel, bar and status. Cancel says it was heard.
+fn job_bar(
+    ui: &mut egui::Ui,
+    th: &crate::theme::Theme,
+    title: &str,
+    job: &Shared,
+    cancel: &AtomicBool,
+    beside: impl FnOnce(&mut egui::Ui),
+) {
+    let dim = |t: &str| RichText::new(t).size(11.0).color(c(th.text_dim));
+    let (f, ind, status, notes) = job
+        .lock()
+        .map(|g| (g.fraction, g.indeterminate, g.status.clone(), g.notes.clone()))
+        .unwrap_or_default();
+    ui.label(RichText::new(title).color(c(th.text)));
+    ui.horizontal(|ui| {
+        if cancel.load(Ordering::Relaxed) {
+            ui.add_enabled(false, egui::Button::new(tr("Cancelling…")));
+        } else {
+            if ui.button(tr("Cancel")).clicked() {
+                cancel.store(true, Ordering::Relaxed);
+            }
+            beside(ui);
+        }
+        let bar = egui::ProgressBar::new(if ind { 0.0 } else { f }).fill(c(th.accent)).animate(true);
+        ui.add(bar);
+    });
+    // (Beside the bar's words: on the bar it can't be read in most themes.)
+    ui.label(dim(&if ind { status } else { format!("{:.0}%  {status}", f * 100.0) }));
+    for n in &notes {
+        ui.label(dim(n));
+    }
+    ui.add_space(4.0);
+}
+
+/// The system's dialog for the files to queue.
+fn pick_paths(st: &mut State, model: &Model) {
+    let picked = crate::file_dialog::FileDialog::new()
+        .add_filter(tr("Audio"), af2_io::EXTENSIONS)
+        .set_title(tr("Files to Separate"))
+        .pick_files();
+    if let Some(paths) = picked {
+        separate_paths(st, paths, model);
+    }
+}
+
+/// What is waiting, in order, and how the ones before went.
+fn queue_list(ui: &mut egui::Ui, st: &mut State, th: &crate::theme::Theme) {
+    let s = &mut st.separation;
+    let n = s.waiting.len();
+    if n == 0 && s.done.len() < 2 && s.done.iter().all(|d| d.result.is_ok()) {
+        return;
+    }
+    let small = |t: String, col| RichText::new(t).size(11.0).color(c(col));
+    let mut clear = false;
+    ui.horizontal(|ui| {
+        let ok = s.done.iter().filter(|d| d.result.is_ok()).count();
+        let mut t = tr!("Queue: {0} waiting, {1} done", n, ok);
+        if s.done.len() > ok {
+            t = format!("{t}, {}", tr!("{0} not separated", s.done.len() - ok));
+        }
+        ui.label(RichText::new(t).strong().color(c(th.text)));
+        if !s.done.is_empty() {
+            clear = ui
+                .small_button(tr("Clear Finished"))
+                .on_hover_text(tr("Takes the finished ones off this list. Their files stay."))
+                .clicked();
+        }
+    });
+    let mut change: Option<(usize, i32)> = None;
+    egui::ScrollArea::vertical()
+        .id_salt("separation_queue")
+        .max_height(130.0)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            let row = |ui: &mut egui::Ui, buttons: &mut dyn FnMut(&mut egui::Ui), text: RichText, tip: String| {
+                let size = egui::vec2(ui.available_width(), 18.0);
+                ui.allocate_ui_with_layout(size, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    buttons(ui);
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(text).truncate()).on_hover_text(tip);
+                    });
+                });
+            };
+            for d in &s.done {
+                let line = format!("{}  ({})", d.label, d.model);
+                match &d.result {
+                    Ok(file) => row(
+                        ui,
+                        &mut |ui| {
+                            if ui.small_button(tr("Show")).on_hover_text(tr("Show it in the file manager")).clicked() {
+                                crate::sessions::reveal(file);
+                            }
+                        },
+                        small(format!("✔ {line}"), th.text_dim),
+                        line.clone(),
+                    ),
+                    Err(e) => row(ui, &mut |_| {}, small(format!("✖ {line}: {e}"), th.text), format!("{line}
+{e}")),
+                }
+            }
+            for (i, w) in s.waiting.iter().enumerate() {
+                let mut line = format!("{}. {}  ({})", i + 1, w.label, w.model.name);
+                if s.loading(&w.model) {
+                    line = format!("{line}: {}", tr("waits for its download"));
+                }
+                let tip = match &w.from {
+                    Origin::Disk(p) => format!("{}
+{}", p.display(), w.model.name),
+                    Origin::Open(_) => line.clone(),
+                };
+                row(
+                    ui,
+                    &mut |ui| {
+                        if ui.small_button("×").on_hover_text(tr("Take it out of the queue")).clicked() {
+                            change = Some((i, 0));
+                        }
+                        if ui.add_enabled(i + 1 < n, egui::Button::new("⏷").small()).on_hover_text(tr("Later")).clicked() {
+                            change = Some((i, 1));
+                        }
+                        if ui.add_enabled(i > 0, egui::Button::new("⏶").small()).on_hover_text(tr("Sooner")).clicked() {
+                            change = Some((i, -1));
+                        }
+                    },
+                    small(line, th.text),
+                    tip,
+                );
+            }
+        });
+    match change {
+        Some((i, 0)) => {
+            s.waiting.remove(i);
+        }
+        Some((i, by)) => s.waiting.swap(i, i.saturating_add_signed(by as isize).min(n - 1)),
+        None => {}
+    }
+    if clear {
+        s.done.clear();
+    }
+    let mut open = s.open_results;
+    ui.checkbox(&mut open, tr("Open the results in the Files panel"))
+        .on_hover_text(tr("Off, a long queue takes less memory: the results are only written to their folders"));
+    if open != s.open_results {
+        s.open_results = open;
+        s.save();
+    }
+    ui.separator();
 }
 
 /// The settings file for `ckpt`: one beside it with the same name, else
@@ -1310,7 +1992,7 @@ fn import_form(ctx: &egui::Context, st: &mut State) {
             let id = sep::import::new_id(&f.name, &catalog);
             let mut m = sep::import::entry(&f.draft, &id, &f.name, &f.category, &f.outputs, "", 0);
             m.parts_splitter = f.parts_splitter && f.draft.target.is_none() && f.outputs.len() >= 3;
-            start(st, Step::Import(m, f.ckpt));
+            st.separation.loads.push(Step::Import(m, f.ckpt));
         }
     }
 }
@@ -1577,37 +2259,49 @@ fn card(ui: &mut egui::Ui, th: &crate::theme::Theme, on: bool, body: impl FnOnce
     ui.add_space(3.0);
 }
 
+enum Answer {
+    Yes,
+    /// Download, and leave it at that.
+    Only,
+    No,
+}
+
 fn dialogs(ctx: &egui::Context, st: &mut State) {
     let Some(ask) = st.separation.ask.take() else {
         return;
     };
     let size = |b: u64| sep::size_text(b);
     let (title, text, yes, no) = match &ask {
-        Ask::DownloadFirst { req, engine, model, drums } => {
-            let mut parts = Vec::new();
-            if *model {
-                parts.push(format!("{} ({})", req.model.name, size(req.model.bytes)));
+        Ask::DownloadFirst { wants, .. } => {
+            let (mut engine, mut models) = (false, Vec::<Model>::new());
+            for w in wants {
+                let (e, all) = missing(st, &w.model);
+                engine |= e;
+                for m in all {
+                    if models.iter().all(|x| x.id != m.id) {
+                        models.push(m);
+                    }
+                }
             }
-            if let Some(d) = drums {
-                parts.push(format!("{} ({})", d.name, size(d.bytes)));
-            }
-            if *engine {
+            let mut parts: Vec<String> =
+                models.iter().map(|m| format!("{} ({})", m.name, size(m.bytes))).collect();
+            if engine {
                 parts.push(tr("the separation engine (about 10 MB, once)").into());
             }
-            let both = match parts.len() {
-                2 => tr!("{0} and {1}", parts[0], parts[1]),
-                3 => tr!("{0} and {1}", format!("{}, {}", parts[0], parts[1]), parts[2]),
-                _ => parts.join(""),
+            let both = match parts.pop() {
+                Some(last) if !parts.is_empty() => tr!("{0} and {1}", parts.join(", "), last),
+                last => last.unwrap_or_default(),
             };
+            let name = wants.first().map(|w| w.model.name.clone()).unwrap_or_default();
             (
                 tr("Download first?").to_string(),
                 tr!(
                     "To separate with {0}, AudiForm 2 needs to download {1} into its own files, where it is kept for next time.\n\n{2}",
-                    req.model.name,
+                    name,
                     both,
                     tr(CONSENT)
                 ),
-                tr("Download"),
+                tr("Download, Then Separate"),
                 tr("Cancel"),
             )
         }
@@ -1698,36 +2392,66 @@ fn dialogs(ctx: &egui::Context, st: &mut State) {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 if ui.button(RichText::new(yes).strong()).clicked() {
-                    answer = Some(true);
+                    answer = Some(Answer::Yes);
+                }
+                if matches!(ask, Ask::DownloadFirst { .. })
+                    && ui
+                        .button(tr("Download Only"))
+                        .on_hover_text(tr("Nothing is separated afterwards"))
+                        .clicked()
+                {
+                    answer = Some(Answer::Only);
                 }
                 if ui.button(no).clicked() {
-                    answer = Some(false);
+                    answer = Some(Answer::No);
                 }
             });
         });
     match answer {
         None => st.separation.ask = Some(ask),
-        Some(false) => {}
-        Some(true) => match ask {
-            Ask::DownloadFirst { req, engine, model, drums } => {
-                let q = &mut st.separation.queue;
-                q.clear();
-                if engine {
-                    q.push(Step::InstallEngine);
+        Some(Answer::No) => {}
+        Some(Answer::Only) => {
+            if let Ask::DownloadFirst { wants, .. } = ask {
+                for w in wants {
+                    let (engine, models) = missing(st, &w.model);
+                    st.separation.fetch(engine, models);
                 }
-                if model {
-                    q.push(Step::DownloadModel(req.model.clone()));
+                poll(st);
+            }
+        }
+        Some(Answer::Yes) => match ask {
+            Ask::DownloadFirst { mut wants, front } => {
+                for w in &mut wants {
+                    w.agreed = true;
                 }
-                if let Some(d) = drums {
-                    q.push(Step::DownloadModel(d));
+                let s = &mut st.separation;
+                // (The same for files already waiting for that model.)
+                for w in &mut s.waiting {
+                    w.agreed |= wants.iter().any(|x| x.model.id == w.model.id);
                 }
-                q.push(Step::Separate(req));
+                if front {
+                    s.now = None;
+                    s.waiting.splice(0..0, wants);
+                } else {
+                    if !s.busy() && s.now.is_none() {
+                        s.done.clear();
+                    }
+                    s.waiting.extend(wants);
+                }
                 next(st);
             }
-            Ask::Download(step) => start(st, step),
+            Ask::Download(step) => {
+                st.separation.loads.push(step);
+                poll(st);
+            }
             Ask::UseCpu(mut req) => {
-                req.gpu = false;
-                start(st, Step::Separate(req));
+                req.set.gpu = false;
+                // The card fails the rest just the same.
+                for w in &mut st.separation.waiting {
+                    w.set.gpu = false;
+                }
+                st.separation.queue.push(Step::Separate(req));
+                next(st);
             }
             Ask::AddTracks {
                 clips,
@@ -1763,6 +2487,219 @@ fn dialogs(ctx: &egui::Context, st: &mut State) {
 mod tests {
     use super::*;
 
+    /// A state with two short open files and one downloaded-looking model.
+    fn two_files(tag: &str) -> (State, Vec<crate::state::DocId>, Model, PathBuf) {
+        let root = std::env::temp_dir().join(format!("af2-sep-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut st = State::new();
+        st.sep_dirs = sep::Dirs { own: root.join("separation"), legacy: None };
+        let catalog = sep::catalog(&st.sep_dirs);
+        let m = catalog.iter().find(|m| m.id == "mel-roformer-kim").unwrap().clone();
+        st.separation.catalog = Some(catalog);
+        let ids = ["one.wav", "two.wav"]
+            .map(|n| st.add_doc(n.into(), Some(root.join(n)), AudioBuffer::new(44_100, 2, 4_410)))
+            .to_vec();
+        (st, ids, m, root)
+    }
+
+    /// The running job, ended as said.
+    fn end(st: &mut State, error: Option<&str>, gpu_error: bool) {
+        st.separation.job = Some(Arc::new(Mutex::new(sep::Progress {
+            done: true,
+            error: error.map(String::from),
+            gpu_error,
+            ..Default::default()
+        })));
+        poll(st);
+    }
+
+    #[test]
+    fn a_queue_goes_on_past_a_file_that_fails_and_one_that_is_cancelled() {
+        let (mut st, ids, m, root) = two_files("queue");
+        let mut all = ids.clone();
+        all.extend(&ids);
+        separate_docs(&mut st, &all, &m);
+        // The model is missing: asked once, for all of them.
+        let Some(Ask::DownloadFirst { wants, front: false }) = st.separation.ask.take() else {
+            panic!("expected one download question");
+        };
+        assert_eq!(wants.len(), 4);
+        assert!(!st.separation.busy());
+        // Now a file is there (not a model: a run that starts fails at
+        // once, and nothing is downloaded).
+        let file = st.sep_dirs.own_model_path(&m);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"no model").unwrap();
+        assert_eq!(missing(&st, &m).1.len(), 0);
+        st.separation.waiting = wants;
+        st.separation.open_results = false;
+        let turn = |st: &mut State| {
+            assert!(matches!(st.separation.step, Some(Step::Separate(_))));
+            st.separation.cancel.store(true, Ordering::Relaxed);
+            st.separation.now.clone().unwrap().1
+        };
+        poll(&mut st);
+        assert_eq!(turn(&mut st), "one.wav");
+        end(&mut st, Some("broken"), false);
+        assert_eq!(turn(&mut st), "two.wav");
+        end(&mut st, Some("Separation cancelled."), false);
+        assert_eq!(turn(&mut st), "one.wav");
+        end(&mut st, None, false);
+        assert_eq!(turn(&mut st), "two.wav");
+        assert_eq!(st.separation.tally, (1, 2));
+        end(&mut st, None, false);
+        assert!(!st.separation.busy() && st.separation.now.is_none());
+        let ok: Vec<bool> = st.separation.done.iter().map(|d| d.result.is_ok()).collect();
+        assert_eq!(ok, [false, false, true, true]);
+        assert_eq!(st.separation.tally, (0, 0));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_download_lets_the_others_go_first_and_takes_its_own_down_with_it() {
+        let (mut st, ids, m, root) = two_files("lane");
+        let other = st.separation.catalog.as_ref().unwrap().iter();
+        let other = other.filter(|x| x.native() && x.variants.is_empty()).find(|x| x.id != m.id).unwrap().clone();
+        let file = st.sep_dirs.own_model_path(&m);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"no model").unwrap();
+        // A download under way (never a real one: it only says it is).
+        let slow = Shared::default();
+        st.separation.load = Some(Load {
+            step: Step::DownloadModel(other.clone()),
+            title: String::new(),
+            shared: slow.clone(),
+            cancel: Arc::default(),
+        });
+        separate_docs(&mut st, &ids[..1], &other);
+        let Some(Ask::DownloadFirst { mut wants, .. }) = st.separation.ask.take() else { panic!() };
+        wants[0].agreed = true;
+        st.separation.waiting = wants;
+        separate_docs(&mut st, &ids[1..], &m);
+        // The one whose model is here runs, beside the download.
+        assert_eq!(st.separation.now.clone().unwrap().1, "two.wav");
+        assert!(st.separation.loads.is_empty(), "downloaded once");
+        end(&mut st, None, false);
+        assert!(st.separation.job.is_none() && st.separation.waiting.len() == 1);
+        {
+            let mut g = slow.lock().unwrap();
+            g.done = true;
+            g.error = Some("Download cancelled.".into());
+        }
+        poll(&mut st);
+        assert!(!st.separation.active());
+        let ok: Vec<bool> = st.separation.done.iter().map(|d| d.result.is_ok()).collect();
+        assert_eq!(ok, [true, false]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Cancel at several moments of a real separation: how long until it
+    /// is over, and that nothing is left behind (by hand, as below).
+    #[test]
+    #[ignore]
+    fn a_real_cancel_is_prompt() {
+        let dir = PathBuf::from(std::env::var("AF2_QUEUE_DIR").expect("AF2_QUEUE_DIR"));
+        for (id, at) in [("mel-roformer-kim", 0.0), ("mel-roformer-kim", 0.3), ("mel-roformer-kim", 0.9), ("mel-roformer-kim", 9.0), ("ap-bwe", 0.2)] {
+            let mut st = State::new();
+            st.engine = None;
+            let catalog = sep::catalog(&st.sep_dirs);
+            let m = catalog.iter().find(|m| m.id == id).unwrap().clone();
+            st.separation.catalog = Some(catalog);
+            let out = dir.join("Separated");
+            let count = || std::fs::read_dir(&out).map_or(0, |d| d.count());
+            let before = count();
+            // (Given, so the version already here is the one that runs.)
+            st.separation.cutoff = Some(8_000.0);
+            separate_paths(&mut st, vec![dir.join("long.wav")], &m);
+            assert!(st.separation.ask.is_none(), "the model is not on this computer");
+            let t = std::time::Instant::now();
+            let mut pressed = None;
+            while st.separation.busy() || st.separation.now.is_some() {
+                assert!(t.elapsed().as_secs() < 120);
+                poll(&mut st);
+                let g = st.separation.job.as_ref().map(|j| j.lock().map(|g| (g.fraction, g.status.clone())).unwrap());
+                if let (None, Some((f, s))) = (pressed, g) {
+                    // (9: while the results are written.)
+                    if if at > 1.0 { s.starts_with("Writing") } else { f >= at && s != "Preparing" } {
+                        st.separation.cancel.store(true, Ordering::Relaxed);
+                        pressed = Some(std::time::Instant::now());
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            eprintln!("{id} at {at}: over after {:?}, {:?}", pressed.map(|p| p.elapsed()), st.separation.done.last().map(|d| &d.result));
+            assert_eq!(count(), before, "left files behind");
+            assert!(pressed.is_some() && st.separation.done.last().unwrap().result.is_err());
+        }
+    }
+
+    #[test]
+    fn a_card_failure_holds_the_queue_until_it_is_answered() {
+        let (mut st, ids, m, root) = two_files("card");
+        let set = Set { gpu: true, ..st.separation.set() };
+        let src = |st: &State, id| {
+            let d = st.doc_by_id(id).unwrap();
+            Source {
+                label: d.name.clone(),
+                name: d.name.clone(),
+                buf: d.buf.clone(),
+                out_dir: root.clone(),
+                clips: Vec::new(),
+                media: None,
+                channels: sep::Channels::default(),
+            }
+        };
+        let source = src(&st, ids[0]);
+        st.separation.waiting = vec![Want {
+            id: 9,
+            label: "two.wav".into(),
+            from: Origin::Open(src(&st, ids[1])),
+            model: m.clone(),
+            set,
+            agreed: true,
+        }];
+        st.separation.now = Some((8, "one.wav".into(), m.name.clone()));
+        st.separation.step = Some(Step::Separate(Request { model: m, source, set }));
+        end(&mut st, Some("no card"), true);
+        poll(&mut st);
+        assert!(matches!(st.separation.ask, Some(Ask::UseCpu(_))));
+        assert!(st.separation.job.is_none() && st.separation.waiting.len() == 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Three real files (one of them not audio) through a real model, from
+    /// disk (by hand: `AF2_QUEUE_DIR=<folder>`, `-- --ignored`).
+    #[test]
+    #[ignore]
+    fn a_real_queue_from_disk() {
+        let dir = PathBuf::from(std::env::var("AF2_QUEUE_DIR").expect("AF2_QUEUE_DIR"));
+        let mut st = State::new();
+        st.engine = None;
+        st.separation.open_results = true;
+        let catalog = sep::catalog(&st.sep_dirs);
+        let m = catalog.iter().find(|m| m.id == "mel-roformer-kim").unwrap().clone();
+        st.separation.catalog = Some(catalog);
+        let front = st.add_doc("front.wav".into(), None, AudioBuffer::new(44_100, 2, 4_410));
+        st.current = Some(front);
+        separate_paths(&mut st, ["a.wav", "bad.wav", "b.wav"].map(|n| dir.join(n)).to_vec(), &m);
+        assert!(st.separation.ask.is_none(), "the model is not on this computer");
+        let t = std::time::Instant::now();
+        while st.separation.busy() || st.separation.now.is_some() || !st.jobs.is_empty() {
+            assert!(t.elapsed().as_secs() < 300);
+            st.poll_jobs();
+            poll(&mut st);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        for d in &st.separation.done {
+            eprintln!("{} {:?}", d.label, d.result);
+        }
+        eprintln!("{:?}, {} files open", t.elapsed(), st.docs.len());
+        let ok: Vec<bool> = st.separation.done.iter().map(|d| d.result.is_ok()).collect();
+        assert_eq!(ok, [true, false, true]);
+        assert_eq!(st.current, Some(front));
+        assert!(st.docs.len() > 3);
+    }
+
     #[test]
     fn splitting_the_drums_downloads_and_queues_the_kit_splitter() {
         let root = std::env::temp_dir().join(format!("af2-sep-drums-{}", std::process::id()));
@@ -1776,7 +2713,13 @@ mod tests {
         st.mode = Mode::Waveform;
         let six = catalog.iter().find(|m| m.id == "bs-roformer-sw").unwrap().clone();
         let ask = |st: &mut State| match st.separation.ask.take() {
-            Some(Ask::DownloadFirst { req, model, drums, .. }) => (req, model, drums),
+            Some(Ask::DownloadFirst { mut wants, front: false }) => {
+                let w = wants.pop().unwrap();
+                let (engine, need) = missing(st, &w.model);
+                assert!(!engine && wants.is_empty());
+                let drums = need.iter().find(|m| m.id == sep::DRUM_SPLITTER).cloned();
+                (w.clone(), need.iter().any(|m| m.id == w.model.id), drums)
+            }
             _ => panic!("expected a download question"),
         };
         // Off: the model alone.
@@ -1841,11 +2784,11 @@ training:
         let m = sep::import::entry(&draft, "custom-choir", "Choir", "Instruments", &outputs, "", 0);
         start(&mut st, Step::Import(m, ckpt.clone()));
         let t = std::time::Instant::now();
-        while st.separation.job.is_some() && t.elapsed().as_secs() < 10 {
+        while st.separation.active() && t.elapsed().as_secs() < 10 {
             poll(&mut st);
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert!(st.separation.job.is_none());
+        assert!(!st.separation.active());
         assert_eq!(st.separation.tab, "Instruments");
         assert_eq!(st.separation.model.as_deref(), Some("custom-choir"));
         let catalog = sep::catalog(&st.sep_dirs);
