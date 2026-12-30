@@ -438,6 +438,23 @@ impl SeparationUi {
         }
     }
 
+    /// How many files are being separated or waiting to be.
+    pub fn unfinished(&self) -> usize {
+        usize::from(self.job.is_some()) + self.waiting.len()
+    }
+
+    /// Stops everything (AudiForm 2 is closing).
+    pub fn cancel_all(&mut self) {
+        self.waiting.clear();
+        self.queue.clear();
+        self.loads.clear();
+        self.ask = None;
+        self.cancel.store(true, Ordering::Relaxed);
+        if let Some(l) = &self.load {
+            l.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
     /// A separation is running or waiting to.
     pub fn busy(&self) -> bool {
         self.job.is_some() || !self.waiting.is_empty()

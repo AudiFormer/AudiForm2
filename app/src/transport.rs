@@ -65,6 +65,9 @@ pub fn fresh_start(cursor: f64, len: f64) -> f64 {
 /// on a file or session `len` long. Returns the start and the plan.
 ///
 /// - Recording never stops at the end and never jumps (back or on).
+/// - An endless one (`len` infinite: an empty session, played for its
+///   metronome) has no end to stop at or loop from; a selection still
+///   does what it does.
 /// - Normal, starting inside the selection: to the selection's end.
 ///   Otherwise to the end of the file or of the last clip.
 /// - Loop: the selection repeats (no selection: 0 to the end). Starting
@@ -84,6 +87,7 @@ pub fn plan_for(
     let sel = sel.filter(|(a, b)| b - a > 1e-6);
     let plan = match (mode, sel) {
         (PlayMode::Normal, Some((a, b))) if from >= a && from < b => Plan::new(b, Region::None),
+        (PlayMode::Loop, None) if len.is_infinite() => Plan::default(),
         (PlayMode::Loop, _) => {
             let (a, b) = sel.unwrap_or((0.0, len));
             Plan::new(len.max(b), Region::Loop { start: a, end: b })
@@ -536,6 +540,24 @@ mod tests {
         assert_eq!(from, 50.0);
         assert_eq!(p2.advance(50.0, 60.0), Some(210.0));
         assert_eq!(p.stop, LEN);
+    }
+
+    #[test]
+    fn an_empty_session_plays_on_without_an_end() {
+        let len = f64::INFINITY;
+        for m in PlayMode::ALL {
+            let (from, p) = plan_for(m, None, 3.0, len, false);
+            assert_eq!((from, p), (3.0, Plan::default()));
+            assert_eq!(p.advance(3.0, 9000.0), Some(9003.0));
+        }
+        assert_eq!(fresh_start(40.0, len), 40.0);
+        // A selection still loops, or is where Play stops.
+        let sel = Some((2.0, 4.0));
+        let (_, p) = plan_for(PlayMode::Loop, sel, 2.0, len, false);
+        assert_eq!(p.advance(2.0, 3.0), Some(3.0));
+        assert_eq!(plan_for(PlayMode::Normal, sel, 2.0, len, false).1.stop, 4.0);
+        // A clip put down meanwhile doesn't stop it.
+        assert_eq!(Plan::default().follow_end(0.0, 8.0, 20.0, true), None);
     }
 
     #[test]

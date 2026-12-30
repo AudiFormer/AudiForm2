@@ -64,8 +64,11 @@ pub(crate) struct Recorder {
     /// A copy that stopped early (a full disk).
     copy_ended: Option<safety::SafetyCopy>,
     /// The take so far as min/max pairs, one per [`LIVE_BIN`] frames, for
-    /// each target (drawn behind the playhead while recording).
-    live: Vec<Vec<[f32; 2]>>,
+    /// each channel of each target (drawn behind the playhead while
+    /// recording).
+    live: Vec<Vec<Vec<[f32; 2]>>>,
+    /// The loudest each channel of `live` has been.
+    tops: Vec<Vec<f32>>,
     /// Frames already summed into `live`.
     scanned: usize,
     pub(crate) rate: u32,
@@ -256,6 +259,7 @@ impl Recorder {
             copy: safety::Writer::start(rate, 2),
             copy_ended: None,
             live: Vec::new(),
+            tops: Vec::new(),
             scanned: 0,
             peak,
             power: (0.0, 0),
@@ -304,6 +308,7 @@ impl Recorder {
             copy: safety::Writer::start(rate, channels),
             copy_ended: None,
             live: Vec::new(),
+            tops: Vec::new(),
             scanned: 0,
             rate,
             channels,
@@ -463,11 +468,19 @@ impl Recorder {
     fn scan(&mut self) {
         if self.live.len() != self.targets.len() {
             self.live = vec![Vec::new(); self.targets.len()];
+            self.tops = vec![Vec::new(); self.targets.len()];
         }
         while self.scanned + LIVE_BIN <= self.frames() {
             let b = self.scanned / LIVE_BIN;
-            for (t, out) in self.targets.iter().zip(self.live.iter_mut()) {
-                out.push(bin(&self.peaks, b, t.channels.as_deref()));
+            for ((t, out), tops) in self.targets.iter().zip(&mut self.live).zip(&mut self.tops) {
+                let chans = target_channels(t.channels.as_deref(), self.peaks.len());
+                out.resize_with(chans.len(), Vec::new);
+                tops.resize(chans.len(), 0.0);
+                for ((c, out), top) in chans.into_iter().zip(out).zip(tops) {
+                    let v = bin(&self.peaks, b, c);
+                    *top = top.max(v[1]).max(-v[0]);
+                    out.push(v);
+                }
             }
             self.scanned += LIVE_BIN;
         }
@@ -481,12 +494,16 @@ impl Recorder {
     /// Takes one more source from this input's stream, from the start of
     /// the take (the stream already holds every channel of the device).
     pub(crate) fn add_target(&mut self, index: usize, source: RecordSource, channels: Option<Vec<u16>>) {
-        let live = (0..self.scanned / LIVE_BIN)
-            .map(|b| bin(&self.peaks, b, channels.as_deref()))
+        let live: Vec<Vec<_>> = target_channels(channels.as_deref(), self.peaks.len())
+            .into_iter()
+            .map(|c| (0..self.scanned / LIVE_BIN).map(|b| bin(&self.peaks, b, c)).collect())
             .collect();
+        let top = |v: &Vec<[f32; 2]>| v.iter().fold(0.0f32, |t, b| t.max(b[1]).max(-b[0]));
+        let tops = live.iter().map(top).collect();
         self.scan();
         self.targets.push(Target { index, source, channels });
         self.live.push(live);
+        self.tops.push(tops);
     }
 
     /// Silence for the first `secs` of the take: a source opened after
@@ -502,6 +519,7 @@ impl Recorder {
             .collect();
         self.peaks.clear();
         self.live.clear();
+        self.tops.clear();
         self.scanned = 0;
         if had > 0 && self.copy.take().map(safety::Writer::finish).is_some() {
             self.copy = safety::Writer::start(self.rate, self.channels);
@@ -520,11 +538,22 @@ impl Recorder {
 
     /// The take so far for each target: (source index, min/max per
     /// [`LIVE_BIN`] frames).
-    pub(crate) fn live(&self) -> impl Iterator<Item = (usize, &[[f32; 2]])> {
-        self.targets
-            .iter()
-            .zip(&self.live)
-            .map(|(t, l)| (t.index, l.as_slice()))
+    /// Each target's index and its channels so far. The plain input with a
+    /// mic in one side of a stereo device is kept mono, so it shows as one.
+    pub(crate) fn live(&self) -> impl Iterator<Item = (usize, &[Vec<[f32; 2]>])> {
+        self.targets.iter().zip(&self.live).zip(&self.tops).map(|((t, l), tops)| {
+            let one = match (&t.source, tops.as_slice()) {
+                (RecordSource::Input, &[a, b]) if t.channels.is_none() => {
+                    if self.twin || b < SILENT_PEAK {
+                        Some(0)
+                    } else {
+                        (a < SILENT_PEAK).then_some(1)
+                    }
+                }
+                _ => None,
+            };
+            (t.index, one.map_or(l.as_slice(), |k| &l[k..=k]))
+        })
     }
 
     pub(crate) fn len_secs(&self) -> f64 {
@@ -711,22 +740,28 @@ pub(crate) fn monitor_stream(
     })
 }
 
-/// Min/max of `channels` (None: all) over live bin `b`, from the takes'
-/// peaks (which are finer).
-fn bin(peaks: &[PeaksBuilder], b: usize, channels: Option<&[u16]>) -> [f32; 2] {
+/// Below this peak a channel counts as silent (-66 dBFS: an unplugged
+/// input's hiss, well under any real signal).
+pub const SILENT_PEAK: f32 = 0.0005;
+
+/// The device channels a target keeps (None: all `n` of them).
+fn target_channels(channels: Option<&[u16]>, n: usize) -> Vec<usize> {
+    match channels {
+        None => (0..n).collect(),
+        Some(cs) => cs.iter().map(|&c| usize::from(c)).collect(),
+    }
+}
+
+/// Min/max of device channel `c` over live bin `b`, from the takes' peaks
+/// (which are finer).
+fn bin(peaks: &[PeaksBuilder], b: usize, c: usize) -> [f32; 2] {
     const PER: usize = LIVE_BIN / PEAK_BLOCK;
     let (mut lo, mut hi) = (0.0f32, 0.0f32);
-    let mut each = |c: usize| {
-        if let Some(p) = peaks.get(c) {
-            for &(l, h) in &p.blocks()[b * PER..(b + 1) * PER] {
-                lo = lo.min(l);
-                hi = hi.max(h);
-            }
+    if let Some(p) = peaks.get(c) {
+        for &(l, h) in &p.blocks()[b * PER..(b + 1) * PER] {
+            lo = lo.min(l);
+            hi = hi.max(h);
         }
-    };
-    match channels {
-        None => (0..peaks.len()).for_each(&mut each),
-        Some(cs) => cs.iter().for_each(|&c| each(usize::from(c))),
     }
     [lo, hi]
 }
@@ -826,9 +861,33 @@ mod tests {
         let mut r = fake(targets, 2, data);
         r.scan();
         let live: Vec<_> = r.live().map(|(i, l)| (i, l.to_vec())).collect();
-        assert_eq!(live[0].1, vec![[0.0, 0.5], [0.0, 0.0]]);
-        assert_eq!(live[1].1, vec![[-0.25, 0.0], [-0.25, 0.0]]);
+        assert_eq!(live[0].1, vec![vec![[0.0, 0.5], [0.0, 0.0]]]);
+        assert_eq!(live[1].1, vec![vec![[-0.25, 0.0], [-0.25, 0.0]]]);
         assert_eq!(r.scanned, LIVE_BIN * 2);
+    }
+
+    #[test]
+    fn a_stereo_take_shows_both_sides_and_one_mic_shows_one() {
+        let feed = |l: f32, r: f32| (0..LIVE_BIN).flat_map(|_| [l, r]).collect::<Vec<f32>>();
+        let live = |source: RecordSource, channels, data| {
+            let mut r = fake(vec![Target { index: 0, source, channels }], 2, data);
+            r.scan();
+            let v = r.live().next().unwrap().1.to_vec();
+            v
+        };
+        let pair = RecordSource::Channels(crate::routing::InputPick {
+            device: Some("SSL".into()),
+            channels: vec![0, 1],
+        });
+        let both = vec![vec![[0.0, 0.5]], vec![[-0.25, 0.0]]];
+        assert_eq!(live(pair.clone(), Some(vec![0, 1]), feed(0.5, -0.25)), both);
+        assert_eq!(live(RecordSource::Input, None, feed(0.5, -0.25)), both);
+        // A pair picked on purpose stays two, whatever is on it.
+        assert_eq!(live(pair, Some(vec![0, 1]), feed(0.5, 0.0)).len(), 2);
+        // The plain input keeps one signal as mono, so it shows one.
+        assert_eq!(live(RecordSource::Input, None, feed(0.5, 0.0)), [[[0.0, 0.5]]]);
+        assert_eq!(live(RecordSource::Input, None, feed(0.0, 0.5)), [[[0.0, 0.5]]]);
+        assert_eq!(live(RecordSource::Input, None, feed(0.5, 0.5)), [[[0.0, 0.5]]]);
     }
 
     #[test]
@@ -854,8 +913,8 @@ mod tests {
         a.fresh_in.extend((0..LIVE_BIN).flat_map(|_| [0.0, 0.75]));
         a.take_in();
         let live: Vec<_> = a.live().map(|(i, l)| (i, l.to_vec())).collect();
-        assert_eq!(live[1], (1, vec![[-0.25, 0.0], [-0.25, 0.0], [0.0, 0.75]]));
-        assert_eq!(live[0].1.len(), 3);
+        assert_eq!(live[1], (1, vec![vec![[-0.25, 0.0], [-0.25, 0.0], [0.0, 0.75]]]));
+        assert_eq!(live[0].1[0].len(), 3);
         // Another device opened one bin in: silent before, then its sound.
         let mut b = fake(
             vec![Target { index: 2, source: RecordSource::Input, channels: None }],
@@ -863,7 +922,7 @@ mod tests {
             vec![0.5; LIVE_BIN],
         );
         b.lead_in(LIVE_BIN as f64 / 48_000.0);
-        assert_eq!(b.live().next().unwrap().1, &[[0.0, 0.0], [0.0, 0.5]]);
+        assert_eq!(b.live().next().unwrap().1, &[vec![[0.0, 0.0], [0.0, 0.5]]]);
         let takes = finish_all(vec![b, a]);
         assert_eq!(takes.len(), 3);
         assert_eq!(takes[1].buf.frames(), frames + LIVE_BIN);
@@ -892,6 +951,7 @@ mod tests {
             copy: None,
             copy_ended: None,
             live: Vec::new(),
+            tops: Vec::new(),
             scanned: 0,
             rate: 48_000,
             channels,

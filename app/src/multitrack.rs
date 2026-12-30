@@ -3631,12 +3631,13 @@ fn live_takes(p: &egui::Painter, st: &State, lanes: Rect, scroll: f32, x_of: &dy
         tops.insert(t.id, (y, t.height));
         y += t.height;
     }
-    e.recording_live(|i, rate, peaks| {
-        if peaks.is_empty() || rate == 0 {
+    e.recording_live(|i, rate, chans| {
+        let bins = chans.first().map_or(0, Vec::len);
+        if bins == 0 || rate == 0 {
             return;
         }
         let bin = af2_engine::RECORD_LIVE_BIN as f64 / rate as f64;
-        let len = peaks.len() as f64 * bin;
+        let len = bins as f64 * bin;
         // The take's start and end on screen; each track draws its stretch
         // of it (all of it, or from and to where R punched it in and out).
         let x0 = x_of(at);
@@ -3658,38 +3659,11 @@ fn live_takes(p: &egui::Painter, st: &State, lanes: Rect, scroll: f32, x_of: &dy
             p.rect_filled(r, Rounding::same(4.0), rec.gamma_multiply(0.18));
             p.rect_stroke(r, Rounding::same(4.0), Stroke::new(1.0_f32, rec));
             let body = r.shrink2(vec2(0.0, 4.0));
-            let mid = body.center().y;
-            let half = body.height() * 0.5;
-            let wave = c(th.wave_centre);
-            let left = r.left().max(lanes.left()).floor() as i32;
-            let right = r.right().min(lanes.right()).ceil() as i32;
-            let px_secs = if x1 > x0 { len / (x1 - x0) as f64 } else { len };
-            for px in left..right {
-                let t0 = (px as f32 - x0) as f64 * px_secs;
-                let a = ((t0 / bin).floor().max(0.0)) as usize;
-                // Past what has been recorded so far (checked before the
-                // range below, which would otherwise run backwards: that
-                // panicked the moment recording started).
-                if a >= peaks.len() {
-                    break;
-                }
-                let b = (((t0 + px_secs) / bin).ceil() as usize)
-                    .max(a + 1)
-                    .min(peaks.len());
-                let (mut lo, mut hi) = (0.0f32, 0.0f32);
-                for pk in &peaks[a..b] {
-                    lo = lo.min(pk[0]);
-                    hi = hi.max(pk[1]);
-                }
-                let (y0, y1) = (mid - hi.min(1.0) * half, mid - lo.max(-1.0) * half);
-                p.line_segment(
-                    [
-                        pos2(px as f32 + 0.5, y0),
-                        pos2(px as f32 + 0.5, y1.max(y0 + 1.0)),
-                    ],
-                    Stroke::new(1.0_f32, wave),
-                );
-            }
+            // Every channel, stacked, as the clip will be (up to eight).
+            let rows: Vec<Vec<&[[f32; 2]]>> = chans.iter().take(8).map(|c| vec![c.as_slice()]).collect();
+            let seen = body.intersect(Rect::from_x_y_ranges(lanes.x_range(), body.y_range()));
+            let wave = Stroke::new(1.0_f32, c(th.wave_centre));
+            crate::waveform::draw_live(p, seen, (x0, x1), (len, bin), &rows, 0.5, wave);
             p.text(
                 r.left_top() + vec2(6.0, 3.0),
                 Align2::LEFT_TOP,

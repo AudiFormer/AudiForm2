@@ -376,9 +376,7 @@ impl RecordInputs {
     }
 }
 
-/// Below this peak a channel counts as silent (-66 dBFS: an unplugged
-/// input's hiss, well under any real signal).
-const SILENT_PEAK: f32 = 0.0005;
+use af2_engine::SILENT_PEAK;
 
 /// A two-channel take that holds one signal, as one channel: one side
 /// silent while the other has sound (that side is kept), or both sides

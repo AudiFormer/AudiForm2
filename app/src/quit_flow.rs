@@ -5,7 +5,8 @@
 //! in turn asks "Save changes to '...' before closing?" with Yes, Yes To
 //! All, No, No To All and Cancel. Yes saves it (through Save As first when
 //! it needs a name or a format) and waits until the save has finished;
-//! the app closes once every one has been answered and saved.
+//! the app closes once every one has been answered and saved. Last, with
+//! AI Stems still separating or downloading, it asks whether to stop that.
 
 use egui::{Align2, RichText};
 
@@ -32,6 +33,10 @@ pub struct QuitFlow {
     yes_all: bool,
     /// A long edit was still being applied.
     edit: bool,
+    /// The unsaved work is seen to.
+    saved: bool,
+    /// Close Anyway: AI Stems was told to stop, then.
+    stopping: Option<std::time::Instant>,
 }
 
 /// How a frame of the close went.
@@ -121,14 +126,17 @@ fn busy(st: &State) -> bool {
 }
 
 impl QuitFlow {
-    /// None when nothing is unsaved.
+    /// None when nothing is unsaved or running.
     pub fn start(st: &State) -> Option<QuitFlow> {
         let queue = unsaved(st);
-        (!queue.is_empty() || st.edit_job.is_some()).then_some(QuitFlow {
+        let busy = st.edit_job.is_some() || st.separation.active();
+        (!queue.is_empty() || busy).then_some(QuitFlow {
             queue,
             waiting: None,
             yes_all: false,
             edit: false,
+            saved: false,
+            stopping: None,
         })
     }
 }
@@ -136,7 +144,98 @@ impl QuitFlow {
 /// Runs the close each frame: asks about the next unsaved item, or waits
 /// for the save of the last one.
 pub fn run(ctx: &egui::Context, st: &mut State, flow: &mut QuitFlow) -> Outcome {
-    step(st, flow, |st, it, more| ask(ctx, st, it, more))
+    if !flow.saved {
+        match step(st, flow, |st, it, more| ask(ctx, st, it, more)) {
+            Outcome::Done => flow.saved = true,
+            other => return other,
+        }
+    }
+    stems(st, flow, |st| ask_stems(ctx, st))
+}
+
+/// How long closing waits for AI Stems to stop (it takes a moment to put
+/// away what it was writing).
+const STOPPING: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// One frame of closing with AI Stems at work: `ask` puts the question
+/// (None while it is unanswered, true to close anyway). Finished
+/// meanwhile, there is nothing to ask.
+fn stems(st: &mut State, flow: &mut QuitFlow, ask: impl FnOnce(&State) -> Option<bool>) -> Outcome {
+    if !st.separation.active() || flow.stopping.is_some_and(|t| t.elapsed() > STOPPING) {
+        return Outcome::Done;
+    }
+    if flow.stopping.is_none() {
+        match ask(st) {
+            Some(false) => return Outcome::Cancelled,
+            Some(true) => {
+                st.separation.cancel_all();
+                flow.stopping = Some(std::time::Instant::now());
+            }
+            None => {}
+        }
+    }
+    Outcome::Asking
+}
+
+fn ask_stems(ctx: &egui::Context, st: &State) -> Option<bool> {
+    let n = st.separation.unfinished();
+    let text = match n {
+        0 => tr("AI Stems is still downloading. Close anyway? The download starts again next time.").to_string(),
+        1 => tr("AI Stems is still separating a file. Close anyway? It won't be finished.").to_string(),
+        _ => tr!("AI Stems still has {0} files to finish. Close anyway? They won't be separated.", n),
+    };
+    let mut answer = None;
+    question(ctx, st, &text, |ui, th| {
+        let b = egui::Button::new(tr("Close Anyway")).min_size(egui::vec2(84.0, 26.0));
+        if ui.add(main_button(th, tr("Keep Open"))).clicked() {
+            answer = Some(false);
+        }
+        if ui.add(b).clicked() {
+            answer = Some(true);
+        }
+    });
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Enter)) {
+        answer = answer.or(Some(false));
+    }
+    answer
+}
+
+/// A question in the middle of the dimmed window, with its `buttons`.
+fn question(
+    ctx: &egui::Context,
+    st: &State,
+    text: &str,
+    buttons: impl FnOnce(&mut egui::Ui, &crate::theme::Theme),
+) {
+    let th = &st.theme;
+    egui::Area::new(egui::Id::new("af2-quit-dim"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(egui::Pos2::ZERO)
+        .show(ctx, |ui| {
+            let r = ctx.screen_rect();
+            ui.painter()
+                .rect_filled(r, 0.0, egui::Color32::from_black_alpha(110));
+            ui.allocate_rect(r, egui::Sense::click());
+        });
+    egui::Window::new("AudiForm 2")
+        .id(egui::Id::new("af2-quit-ask"))
+        .order(egui::Order::Foreground)
+        .anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .collapsible(false)
+        .resizable(false)
+        .show(ctx, |ui| {
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("⚠").size(26.0).color(c(th.meter_mid)));
+                ui.add_space(8.0);
+                ui.label(text);
+            });
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                buttons(ui, th);
+            });
+            ui.add_space(4.0);
+        });
 }
 
 /// One frame of the close, with `ask` putting the question (None while
@@ -225,58 +324,33 @@ enum Answer {
 
 /// The question for one item.
 fn ask(ctx: &egui::Context, st: &State, it: Item, more: bool) -> Option<Answer> {
-    let th = st.theme.clone();
     let mut answer = None;
-    egui::Area::new(egui::Id::new("af2-quit-dim"))
-        .order(egui::Order::Foreground)
-        .fixed_pos(egui::Pos2::ZERO)
-        .show(ctx, |ui| {
-            let r = ctx.screen_rect();
-            ui.painter()
-                .rect_filled(r, 0.0, egui::Color32::from_black_alpha(110));
-            ui.allocate_rect(r, egui::Sense::click());
-        });
-    egui::Window::new("AudiForm 2")
-        .id(egui::Id::new("af2-quit-ask"))
-        .order(egui::Order::Foreground)
-        .anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-        .collapsible(false)
-        .resizable(false)
-        .show(ctx, |ui| {
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("⚠").size(26.0).color(c(th.meter_mid)));
-                ui.add_space(8.0);
-                ui.label(tr!("Save changes to '{0}' before closing?", name(st, it)));
-            });
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                let b = |ui: &mut egui::Ui, t: &str, main: bool| {
-                    if main {
-                        ui.add(main_button(&th, t)).clicked()
-                    } else {
-                        ui.add(egui::Button::new(t).min_size(egui::vec2(84.0, 26.0)))
-                            .clicked()
-                    }
-                };
-                if b(ui, tr("Yes"), true) {
-                    answer = Some(Answer::Yes);
-                }
-                if more && b(ui, tr("Yes To All"), false) {
-                    answer = Some(Answer::YesAll);
-                }
-                if b(ui, tr("No"), false) {
-                    answer = Some(Answer::No);
-                }
-                if more && b(ui, tr("No To All"), false) {
-                    answer = Some(Answer::NoAll);
-                }
-                if b(ui, tr("Cancel"), false) {
-                    answer = Some(Answer::Cancel);
-                }
-            });
-            ui.add_space(4.0);
-        });
+    let text = tr!("Save changes to '{0}' before closing?", name(st, it));
+    question(ctx, st, &text, |ui, th| {
+        let b = |ui: &mut egui::Ui, t: &str, main: bool| {
+            if main {
+                ui.add(main_button(th, t)).clicked()
+            } else {
+                ui.add(egui::Button::new(t).min_size(egui::vec2(84.0, 26.0)))
+                    .clicked()
+            }
+        };
+        if b(ui, tr("Yes"), true) {
+            answer = Some(Answer::Yes);
+        }
+        if more && b(ui, tr("Yes To All"), false) {
+            answer = Some(Answer::YesAll);
+        }
+        if b(ui, tr("No"), false) {
+            answer = Some(Answer::No);
+        }
+        if more && b(ui, tr("No To All"), false) {
+            answer = Some(Answer::NoAll);
+        }
+        if b(ui, tr("Cancel"), false) {
+            answer = Some(Answer::Cancel);
+        }
+    });
     if answer.is_none() {
         ctx.input(|i| {
             if i.key_pressed(egui::Key::Enter) {
@@ -316,6 +390,24 @@ mod tests {
     }
 
     use af2_core::AudioBuffer;
+
+    #[test]
+    fn a_running_queue_is_asked_about_last_and_stopped() {
+        let mut st = State::new();
+        st.separation.queue_for_picture(&st.sep_dirs.clone());
+        let mut flow = QuitFlow::start(&st).expect("asked about");
+        assert_eq!(st.separation.unfinished(), 3);
+        assert!(matches!(stems(&mut st, &mut flow, |_| None), Outcome::Asking));
+        assert!(matches!(stems(&mut st, &mut flow, |_| Some(false)), Outcome::Cancelled));
+        assert_eq!(st.separation.unfinished(), 3, "kept open: nothing is stopped");
+        assert!(matches!(stems(&mut st, &mut flow, |_| Some(true)), Outcome::Asking));
+        assert_eq!(st.separation.unfinished(), 1, "the running one is stopping");
+        // Not asked again; once it is over, the app closes.
+        assert!(matches!(stems(&mut st, &mut flow, |_| panic!()), Outcome::Asking));
+        st.separation.job = None;
+        assert!(matches!(stems(&mut st, &mut flow, |_| panic!()), Outcome::Done));
+        assert!(QuitFlow::start(&st).is_none());
+    }
 
     /// A folder of its own for one test's files (under the temp folder).
     fn folder(test: &str) -> std::path::PathBuf {

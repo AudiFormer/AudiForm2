@@ -1556,6 +1556,55 @@ fn fx_gallery() {
     }
 }
 
+/// Closing with a demix queue running, over a stereo take being recorded,
+/// in every built-in theme (by hand: `-- --ignored`).
+#[test]
+#[ignore]
+fn closing_with_a_queue_and_a_stereo_take() {
+    let dir = out_dir().join("closing");
+    let _ = std::fs::create_dir_all(&dir);
+    let wave = |f: f32| -> Vec<[f32; 2]> {
+        (0..900).map(|i| { let v = (i as f32 * f).sin().abs() * 0.8; [-v, v * 0.7] }).collect()
+    };
+    let (l, r) = (wave(0.01), wave(0.047));
+    for th in Theme::builtins() {
+        let mut st = State::new();
+        st.engine = None;
+        st.theme = th.clone();
+        let dirs = st.sep_dirs.clone();
+        st.separation.queue_for_picture(&dirs);
+        let mut flow = crate::quit_flow::QuitFlow::start(&st).unwrap();
+        let ctx = egui::Context::default();
+        th.apply(&ctx);
+        fixed_fonts(&ctx);
+        ctx.style_mut(|s| s.animation_time = 0.0);
+        let mut textures = Textures::default();
+        let mut out = None;
+        for _ in 0..3 {
+            let o = ui_frame(&ctx, vec2(700.0, 420.0), |ctx| {
+                crate::widgets::set_theme(ctx, &th);
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let area = egui::Rect::from_min_size(egui::pos2(20.0, 20.0), vec2(500.0, 120.0));
+                    let p = ui.painter();
+                    let pen = egui::Stroke::new(1.0_f32, crate::theme::c(th.wave_centre));
+                    let lanes = [vec![l.as_slice()], vec![r.as_slice()]];
+                    crate::waveform::draw_live(p, area, (20.0, 620.0), (9.0, 0.01), &lanes, 0.5, pen);
+                });
+                let _ = crate::quit_flow::run(ctx, &mut st, &mut flow);
+            });
+            textures.set(&o.textures_delta);
+            out = Some(o);
+        }
+        let o = out.unwrap();
+        let painted = paint(&ctx, o.shapes, o.pixels_per_point, &textures, [700, 420], &th);
+        let file: String = th.name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+        save_png(&painted.image, &dir.join(format!("{file}.png")));
+        for t in painted.texts.iter().filter(|t| t.contrast() < MIN_CONTRAST) {
+            eprintln!("LOW {} {:.2} {:?}", th.name, t.contrast(), t.text);
+        }
+    }
+}
+
 /// The AI Stems panel in every built-in theme: texts under 3:1 listed,
 /// pictures in `<target>/snapshots/stems/` (by hand: `-- --ignored`).
 #[test]

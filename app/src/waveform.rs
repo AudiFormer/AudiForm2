@@ -2173,18 +2173,60 @@ fn live_take(p: &egui::Painter, st: &State, wave: Rect, v: &View) {
     live_take_at(p, st, wave, v, at);
 }
 
+/// A take being recorded: each of `lanes` (one or more channels drawn as
+/// one) stacked in `r`, the part of it on screen. The take runs from `x0`
+/// to `x1`, `len` seconds in bins of `bin` seconds; `half` is how much of
+/// a lane's height full scale fills either way.
+pub(crate) fn draw_live(
+    p: &egui::Painter,
+    r: Rect,
+    (x0, x1): (f32, f32),
+    (len, bin): (f64, f64),
+    lanes: &[Vec<&[[f32; 2]]>],
+    half: f32,
+    stroke: Stroke,
+) {
+    let h = r.height() / lanes.len().max(1) as f32;
+    let px_secs = if x1 > x0 { len / f64::from(x1 - x0) } else { len };
+    for (k, chans) in lanes.iter().enumerate() {
+        let mid = r.top() + h * (k as f32 + 0.5);
+        for px in (r.left().floor() as i32)..(r.right().ceil() as i32) {
+            let t0 = f64::from(px as f32 - x0) * px_secs;
+            let a = (t0 / bin).floor().max(0.0) as usize;
+            let b = (((t0 + px_secs) / bin).ceil() as usize).max(a + 1);
+            let (mut lo, mut hi) = (0.0f32, 0.0f32);
+            let mut any = false;
+            for c in chans {
+                // (Past what has been recorded so far there is nothing.)
+                for pk in c.get(a..b.min(c.len())).unwrap_or_default() {
+                    lo = lo.min(pk[0]);
+                    hi = hi.max(pk[1]);
+                    any = true;
+                }
+            }
+            if !any {
+                break;
+            }
+            let (y0, y1) = (mid - hi.min(1.0) * h * half, mid - lo.max(-1.0) * h * half);
+            let x = px as f32 + 0.5;
+            p.line_segment([pos2(x, y0), pos2(x, y1.max(y0 + 1.0))], stroke);
+        }
+    }
+}
+
 /// The take being recorded, from `at` seconds on the view `v` over `wave`.
 fn live_take_at(p: &egui::Painter, st: &State, wave: Rect, v: &View, at: f64) {
     let Some(e) = st.engine.as_ref().filter(|e| e.is_recording()) else {
         return;
     };
     let rec = Color32::from_rgb(230, 70, 70);
-    e.recording_live(|i, rate, peaks| {
-        if i != 0 || peaks.is_empty() || rate == 0 {
+    e.recording_live(|i, rate, chans| {
+        let bins = chans.first().map_or(0, Vec::len);
+        if i != 0 || bins == 0 || rate == 0 {
             return;
         }
         let bin = af2_engine::RECORD_LIVE_BIN as f64 / rate as f64;
-        let len = peaks.len() as f64 * bin;
+        let len = bins as f64 * bin;
         let (x0, x1) = (time_to_x(v, wave, at), time_to_x(v, wave, at + len));
         let r = Rect::from_min_max(
             pos2(x0.max(wave.left()), wave.top()),
@@ -2196,37 +2238,15 @@ fn live_take_at(p: &egui::Painter, st: &State, wave: Rect, v: &View, at: f64) {
         // Covers what is being recorded over.
         p.rect_filled(r, Rounding::ZERO, Color32::from_black_alpha(170));
         p.rect_filled(r, Rounding::ZERO, rec.gamma_multiply(0.12));
-        let mid = wave.center().y;
-        let half = wave.height() * WAVE_HALF;
-        let px_secs = if x1 > x0 {
-            len / f64::from(x1 - x0)
+        // In the file's own lanes, as the take goes into them
+        // (record_input::fit_take).
+        let n = st.doc().map_or(1, |d| d.buf.num_channels().max(1));
+        let lanes: Vec<Vec<&[[f32; 2]]>> = if n == 1 {
+            vec![chans.iter().map(Vec::as_slice).collect()]
         } else {
-            len
+            (0..n).map(|k| vec![chans[k.min(chans.len() - 1)].as_slice()]).collect()
         };
-        let stroke = Stroke::new(1.0_f32, rec);
-        for px in (r.left().floor() as i32)..(r.right().ceil() as i32) {
-            let t0 = f64::from(px as f32 - x0) * px_secs;
-            let a = (t0 / bin).floor().max(0.0) as usize;
-            if a >= peaks.len() {
-                break;
-            }
-            let b = (((t0 + px_secs) / bin).ceil() as usize)
-                .max(a + 1)
-                .min(peaks.len());
-            let (mut lo, mut hi) = (0.0f32, 0.0f32);
-            for pk in &peaks[a..b] {
-                lo = lo.min(pk[0]);
-                hi = hi.max(pk[1]);
-            }
-            let (y0, y1) = (mid - hi.min(1.0) * half, mid - lo.max(-1.0) * half);
-            p.line_segment(
-                [
-                    pos2(px as f32 + 0.5, y0),
-                    pos2(px as f32 + 0.5, y1.max(y0 + 1.0)),
-                ],
-                stroke,
-            );
-        }
+        draw_live(p, r, (x0, x1), (len, bin), &lanes, WAVE_HALF, Stroke::new(1.0_f32, rec));
         p.text(
             r.left_top() + vec2(6.0, 4.0),
             Align2::LEFT_TOP,

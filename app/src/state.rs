@@ -1820,6 +1820,17 @@ impl State {
         }
     }
 
+    /// Where playback ends: the program's length, or never for a session
+    /// with nothing in it (played to hear the metronome).
+    fn play_len(&self) -> f64 {
+        let len = self.program_len();
+        if self.mode == Mode::Multitrack && len <= 0.0 && !self.no_session() {
+            f64::INFINITY
+        } else {
+            len
+        }
+    }
+
     /// Hands the audio thread a fresh program when what would play changed.
     /// Builds the playing program afresh on the next sync even though
     /// the session looks the same (a plug-in finished starting with
@@ -2104,7 +2115,7 @@ impl State {
         // Notes left sounding by the piano roll stop here.
         self.audition_all_off();
         self.sync_program();
-        let len = self.program_len();
+        let len = self.play_len();
         let rec = self.is_recording();
         let cursor = if self.paused || rec {
             self.cursor()
@@ -2203,7 +2214,7 @@ impl State {
         }
         let t = t.max(0.0);
         if self.transport_playing() {
-            let len = self.program_len();
+            let len = self.play_len();
             let (from, plan) =
                 crate::transport::plan_for(self.play_mode(), self.play_selection(), t, len, false);
             if let Some(e) = &mut self.engine {
@@ -2248,6 +2259,15 @@ impl State {
         let Some(old) = self.loop_watch.end_moved(len) else {
             return;
         };
+        if self.play_len().is_infinite() {
+            // The last clip went: play on, as an empty session does.
+            if self.loop_watch.whole() {
+                if let Some(e) = &mut self.engine {
+                    e.retarget(None, af2_engine::transport::Plan::default());
+                }
+            }
+            return;
+        }
         let whole = self.loop_watch.whole();
         if let Some(e) = &mut self.engine {
             e.follow_end(old, len, whole);
@@ -2265,7 +2285,7 @@ impl State {
         let Some(new) = self.loop_watch.update(sel, now) else {
             return;
         };
-        let len = self.program_len();
+        let len = self.play_len();
         let (a, b) = new.unwrap_or((0.0, len));
         let pos = self.position();
         let jump = takeover(pos, a, b);

@@ -427,3 +427,23 @@ fn device_pause_resume_latency() {
     }
     println!("worst {worst:.2} ms");
 }
+
+#[test]
+fn an_empty_session_plays_its_metronome_for_as_long_as_it_is_left() {
+    let mut s = session();
+    s.tempo.metronome = true;
+    let (mut c, mut tx) = core();
+    let _ = tx.push(Cmd::Program(Box::new(mix_program(&s, &|_| None, RATE))));
+    let _ = tx.push(Cmd::Play { from: 0.0, plan: Plan::default() });
+    let (hush, fault, stats) = (Hush::default(), AtomicBool::new(false), CallbackStats::default());
+    let mut out = vec![0.0f32; 480 * 2];
+    // Two minutes; every ten seconds of them has clicks.
+    for part in 0..12 {
+        let mut top = 0.0f32;
+        for _ in 0..1000 {
+            c.callback(&mut out, &hush, &fault, &stats);
+            top = out.iter().fold(top, |t, v| t.max(v.abs()));
+        }
+        assert!(top > 0.01, "silent in part {part}");
+    }
+}

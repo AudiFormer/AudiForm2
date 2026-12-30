@@ -25,7 +25,7 @@ pub mod monitor;
 pub mod plugin_inst;
 pub mod pool;
 mod record;
-pub use record::LIVE_BIN as RECORD_LIVE_BIN;
+pub use record::{LIVE_BIN as RECORD_LIVE_BIN, SILENT_PEAK};
 pub mod routing;
 pub mod safety;
 pub mod scope;
@@ -1841,8 +1841,9 @@ impl Engine {
 
     /// The takes so far, for drawing while recording: calls `f` with each
     /// source's index (as given to [`Engine::start_recording_from`]), its
-    /// rate, and min/max pairs of [`record::LIVE_BIN`] frames each.
-    pub fn recording_live(&self, mut f: impl FnMut(usize, u32, &[[f32; 2]])) {
+    /// rate, and for each of its channels min/max pairs of
+    /// [`record::LIVE_BIN`] frames each.
+    pub fn recording_live(&self, mut f: impl FnMut(usize, u32, &[Vec<[f32; 2]>])) {
         for r in &self.recorders {
             for (i, peaks) in r.live() {
                 f(i, r.rate, peaks);
