@@ -16,6 +16,7 @@ mod kern;
 pub mod mdx23c;
 pub mod mel;
 pub mod pth;
+mod polar;
 mod rope;
 pub mod roformer;
 pub mod demix;

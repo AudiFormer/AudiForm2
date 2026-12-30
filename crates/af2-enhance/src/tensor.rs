@@ -137,6 +137,17 @@ impl<const N: usize> T<N> {
         }
     }
 
+    /// As [`T::split_rope`] for polar positions (`polar.rs`): the queries
+    /// and keys come out twice as wide as the values.
+    pub fn split_polar(&self, table: &T<3>, heads: usize, dh: usize) -> Option<[T<4>; 3]> {
+        match (self, table) {
+            (T::B(x), T::B(t)) if N == 3 => {
+                crate::polar::split(&x.clone().reshape::<3, _>(arr::<3>(&x.dims())), t, heads, dh).map(|a| a.map(T::B))
+            }
+            _ => None,
+        }
+    }
+
     /// The RMS norm over the last axis in one kernel on the card
     /// (`steps.rs`); `None` on the processor or where it can't run.
     pub fn one_pass_rms(&self, gamma: &T<1>) -> Option<T<N>> {

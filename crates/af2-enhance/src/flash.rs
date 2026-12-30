@@ -49,7 +49,8 @@ pub fn prepare(d: &burn::tensor::Device, dh: usize) {
 mod k {
     use cubecl::prelude::*;
 
-    /// `q`, `k`, `v` and `out` are (heads, n, dh), contiguous.
+    /// `q` and `k` are (heads, n, kw), `v` and `out` (heads, n, dh), all
+    /// contiguous.
     #[cube(launch)]
     pub fn flash_kernel<F: Float>(
         q: &Tensor<F>,
@@ -59,6 +60,7 @@ mod k {
         n: u32,
         scale: f32,
         #[comptime] dh: usize,
+        #[comptime] kw: usize,
         #[comptime] bc: usize,
         #[comptime] step: usize,
         #[define(F)] _dtype: ElemType,
@@ -71,14 +73,18 @@ mod k {
         if row >= n {
             r = 0;
         }
-        let mut qr = Array::<f32>::new(dh);
+        let kbase = head * nn * kw;
+        let mut qr = Array::<f32>::new(kw);
         let mut o = Array::<f32>::new(dh);
         #[unroll]
+        for d in 0..kw {
+            qr[d] = f32::cast_from(q[kbase + r * kw + d]) * scale;
+        }
+        #[unroll]
         for d in 0..dh {
-            qr[d] = f32::cast_from(q[base + r * dh + d]) * scale;
             o[d] = f32::new(0.0_f32);
         }
-        let mut ks = Shared::<[f32]>::new_slice(bc * dh);
+        let mut ks = Shared::<[f32]>::new_slice(bc * kw);
         let mut vs = Shared::<[f32]>::new_slice(bc * dh);
         let mut s = Array::<f32>::new(step);
         let mut m = f32::new(-3.0e38_f32);
@@ -86,13 +92,19 @@ mod k {
         let mut t0 = 0usize;
         while t0 < nn {
             let mut i = UNIT_POS_X as usize;
-            while i < bc * dh {
-                let j = t0 + i / dh;
-                if j < nn {
-                    ks[i] = f32::cast_from(k[base + t0 * dh + i]);
-                    vs[i] = f32::cast_from(v[base + t0 * dh + i]);
+            while i < bc * kw {
+                if t0 + i / kw < nn {
+                    ks[i] = f32::cast_from(k[kbase + t0 * kw + i]);
                 } else {
                     ks[i] = f32::new(0.0_f32);
+                }
+                i += CUBE_DIM_X as usize;
+            }
+            let mut i = UNIT_POS_X as usize;
+            while i < bc * dh {
+                if t0 + i / dh < nn {
+                    vs[i] = f32::cast_from(v[base + t0 * dh + i]);
+                } else {
                     vs[i] = f32::new(0.0_f32);
                 }
                 i += CUBE_DIM_X as usize;
@@ -108,8 +120,8 @@ mod k {
                 for j in 0..step {
                     let mut acc = f32::new(0.0_f32);
                     #[unroll]
-                    for d in 0..dh {
-                        acc += qr[d] * ks[(g + j) * dh + d];
+                    for d in 0..kw {
+                        acc += qr[d] * ks[(g + j) * kw + d];
                     }
                     if t0 + g + j >= nn {
                         acc = f32::new(-3.0e38_f32);
@@ -148,18 +160,18 @@ mod k {
     }
 }
 
-/// `softmax(q · kᵀ · scale) · v` for `q`, `k`, `v` of shape (…, n, dh):
-/// the output (…, n, dh). `None` when it can't run here (the caller then
+/// `softmax(q · kᵀ · scale) · v` for `q` and `k` of shape (…, n, kw) and
+/// `v` (…, n, dh): the output (…, n, dh). `None` when it can't run here (the caller then
 /// works it the usual way).
 pub fn attention<const N: usize>(q: &Tensor<N>, k: &Tensor<N>, v: &Tensor<N>, scale: f32) -> Option<Tensor<N>> {
     use burn_backend::TensorMetadata;
     use cubecl::prelude::{CubeCount, CubeDim};
-    let dims = q.dims();
-    if N < 2 || k.dims() != dims || v.dims() != dims {
+    let dims = v.dims();
+    if N < 2 || k.dims() != q.dims() || q.dims()[..N - 1] != dims[..N - 1] {
         return None;
     }
-    let (n, dh) = (dims[N - 2], dims[N - 1]);
-    if !matches!(dh, 32 | 64 | 128) || n == 0 || n >= u32::MAX as usize {
+    let (n, dh, kw) = (dims[N - 2], dims[N - 1], q.dims()[N - 1]);
+    if !matches!(dh, 32 | 64 | 128) || !matches!(kw, 32 | 64 | 128) || n == 0 || n >= u32::MAX as usize {
         return None;
     }
     let heads: usize = dims[..N - 2].iter().product();
@@ -171,7 +183,7 @@ pub fn attention<const N: usize>(q: &Tensor<N>, k: &Tensor<N>, v: &Tensor<N>, sc
     if qp.dtype != kp.dtype || qp.dtype != vp.dtype {
         return None;
     }
-    let out = burn_cubecl::ops::numeric::empty_device_dtype(qp.client.clone(), qp.device.clone(), qp.shape(), qp.dtype);
+    let out = burn_cubecl::ops::numeric::empty_device_dtype(qp.client.clone(), vp.device.clone(), vp.shape(), vp.dtype);
     let client = qp.client.clone();
     let dt = dtype_to_storage_type(qp.dtype);
     let rows = rows(n, client.properties().hardware.max_units_per_cube);
@@ -186,6 +198,7 @@ pub fn attention<const N: usize>(q: &Tensor<N>, k: &Tensor<N>, v: &Tensor<N>, sc
         n as u32,
         scale,
         dh,
+        kw,
         KEYS,
         STEP,
         dt,
@@ -219,6 +232,14 @@ mod tests {
             let e: f32 = (got - want.clone()).abs().max().into_scalar();
             let top: f32 = want.abs().max().into_scalar();
             assert!(e <= 2e-5 * top.max(1.0), "{shape:?}: {e}");
+        }
+        // Queries and keys wider than the values (polar positions).
+        for n in [1724, 62, 5] {
+            let r = |w: usize| Tensor::<4>::random([2, 8, n, w], Distribution::Normal(0.0, 1.0), &d);
+            let (q, k, v) = (r(128), r(128), r(64));
+            let e: f32 =
+                (attention(&q, &k, &v, 0.125).expect("runs on the card") - reference(&q, &k, &v, 0.125)).abs().max().into_scalar();
+            assert!(e < 2e-5, "n {n}: {e}");
         }
         // A transposed view is read correctly too.
         let r = |s: [usize; 4]| Tensor::<4>::random(s, Distribution::Normal(0.0, 1.0), &d);

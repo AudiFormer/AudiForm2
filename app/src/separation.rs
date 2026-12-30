@@ -794,7 +794,7 @@ fn separate(st: &mut State, model: Model) {
     let missing_model = st.sep_dirs.model(&model).is_none();
     if engine && sep::engine_asset().is_none() {
         st.error(tr(
-            "Audio Separation is not available for this computer yet.",
+            "Imported models can't run on this computer yet.",
         ));
         return;
     }
@@ -928,66 +928,71 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
         .frame(egui::Frame::none().inner_margin(egui::Margin::symmetric(6.0, 4.0)))
         .show_inside(ui, |ui| {
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                ui.label(RichText::new(tr("Separation engine")).strong().color(c(th.text_dim)));
-                card(ui, &th, false, |ui| {
-                    ui.label(RichText::new(tr("Engine (runs the models on this computer)")).strong());
-                    ui.horizontal_wrapped(|ui| match &engine {
-                        Some(p) => {
-                            let v = st.separation.engine_version.clone().unwrap_or_default();
-                            let ok = sep::engine_is_new_enough(&v);
-                            if let Ok(meta) = std::fs::metadata(p) {
-                                ui.label(dim(&sep::size_text(meta.len())));
-                            }
-                            ui.label(RichText::new(tr!("Downloaded, version {0}", v)).color(c(
-                                if ok { th.accent } else { th.accent_alt },
-                            )));
-                            if dirs.is_shared(p) {
-                                ui.label(dim(tr("shared with Audiform")));
-                            }
-                            let up = st.separation.engine_update;
-                            if !ok || up == EngineUpdate::Available {
-                                ui.label(RichText::new(if ok {
-                                    tr("Update available")
+                // The separation engine runs only imported models now: AudiForm 2
+                // runs the listed ones itself.
+                let imported = catalog.iter().any(|m| m.custom);
+                if engine.is_some() || imported {
+                    ui.label(RichText::new(tr("Separation engine")).strong().color(c(th.text_dim)));
+                    card(ui, &th, false, |ui| {
+                        ui.label(RichText::new(tr("Engine (runs imported models)")).strong());
+                        ui.horizontal_wrapped(|ui| match &engine {
+                            Some(p) => {
+                                let v = st.separation.engine_version.clone().unwrap_or_default();
+                                let ok = sep::engine_is_new_enough(&v);
+                                if let Ok(meta) = std::fs::metadata(p) {
+                                    ui.label(dim(&sep::size_text(meta.len())));
+                                }
+                                ui.label(RichText::new(tr!("Downloaded, version {0}", v)).color(c(
+                                    if ok { th.accent } else { th.accent_alt },
+                                )));
+                                if dirs.is_shared(p) {
+                                    ui.label(dim(tr("shared with Audiform")));
+                                }
+                                let up = st.separation.engine_update;
+                                if !ok || up == EngineUpdate::Available {
+                                    ui.label(RichText::new(if ok {
+                                        tr("Update available")
+                                    } else {
+                                        tr("Too old for this version")
+                                    })
+                                    .color(c(th.accent_alt)));
+                                    if ui.add_enabled(!busy, egui::Button::new(tr("Update"))).clicked() {
+                                        action = Some(Box::new(|st| {
+                                            st.separation.ask =
+                                                Some(Ask::Download(Step::InstallEngine))
+                                        }));
+                                    }
                                 } else {
-                                    tr("Too old for this version")
-                                })
-                                .color(c(th.accent_alt)));
-                                if ui.add_enabled(!busy, egui::Button::new(tr("Update"))).clicked() {
+                                    let label = if up == EngineUpdate::Current {
+                                        tr("Up to date. Check again")
+                                    } else {
+                                        tr("Check for Update")
+                                    };
+                                    if ui.add_enabled(!busy, egui::Button::new(label)).clicked() {
+                                        action = Some(Box::new(|st| start(st, Step::CheckEngine)));
+                                    }
+                                }
+                                if std::env::var_os("AUDIFORM_SEPARATE").is_none()
+                                    && ui.add_enabled(!busy, egui::Button::new(tr("Remove"))).clicked()
+                                {
                                     action = Some(Box::new(|st| {
-                                        st.separation.ask =
-                                            Some(Ask::Download(Step::InstallEngine))
+                                        st.separation.ask = Some(Ask::RemoveEngine)
                                     }));
                                 }
-                            } else {
-                                let label = if up == EngineUpdate::Current {
-                                    tr("Up to date. Check again")
-                                } else {
-                                    tr("Check for Update")
-                                };
-                                if ui.add_enabled(!busy, egui::Button::new(label)).clicked() {
-                                    action = Some(Box::new(|st| start(st, Step::CheckEngine)));
+                            }
+                            None => {
+                                ui.label(dim(tr("About 10 MB")));
+                                let can = !busy && sep::engine_asset().is_some();
+                                if ui.add_enabled(can, egui::Button::new(tr("Download"))).clicked() {
+                                    action = Some(Box::new(|st| {
+                                        st.separation.ask = Some(Ask::Download(Step::InstallEngine))
+                                    }));
                                 }
                             }
-                            if std::env::var_os("AUDIFORM_SEPARATE").is_none()
-                                && ui.add_enabled(!busy, egui::Button::new(tr("Remove"))).clicked()
-                            {
-                                action = Some(Box::new(|st| {
-                                    st.separation.ask = Some(Ask::RemoveEngine)
-                                }));
-                            }
-                        }
-                        None => {
-                            ui.label(dim(tr("About 10 MB")));
-                            let can = !busy && sep::engine_asset().is_some();
-                            if ui.add_enabled(can, egui::Button::new(tr("Download"))).clicked() {
-                                action = Some(Box::new(|st| {
-                                    st.separation.ask = Some(Ask::Download(Step::InstallEngine))
-                                }));
-                            }
-                        }
+                        });
                     });
-                });
-                ui.add_space(6.0);
+                    ui.add_space(6.0);
+                }
 
                 // Tabs.
                 ui.horizontal(|ui| {
@@ -1121,8 +1126,8 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                     let tab = tab.clone();
                     action = Some(Box::new(move |st| pick_import(st, &tab)));
                 }
-                if sep::engine_asset().is_none() {
-                    ui.label(dim(tr("Audio Separation is not available for this computer yet.")));
+                if imported && sep::engine_asset().is_none() {
+                    ui.label(dim(tr("Imported models can't run on this computer yet.")));
                 }
 
                 ui.add_space(4.0);

@@ -78,7 +78,7 @@ cargo build --release -p audiform2 --features asio
 - **Analysis**:
   - Level Statistics (LUFS, true peak), the Phase Wheel and a spectrum analyzer.
   - Levels meters with adjustable sensitivity.
-- **AI Stems**: local stem separation through the AudiForm 2 separation engine, downloaded on demand and SHA-256 checked.
+- **AI Stems**: local stem separation on the graphics card or the processor; the models are downloaded on demand and SHA-256 checked.
 - **Audio devices**: WASAPI and, in ASIO builds, ASIO.
 - **Docking and themes**: every panel can be docked, tabbed or floated, and every colour comes from a theme.
 

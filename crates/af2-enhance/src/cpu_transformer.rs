@@ -9,6 +9,7 @@
 
 use rayon::prelude::*;
 
+use crate::polar::Positions;
 use crate::roformer::{R, W};
 
 /// Query rows per attention block: 64 rows of scores over a 2,000-frame
@@ -28,7 +29,7 @@ struct Layer {
     down: Vec<f32>, // (hidden, dim)
     down_b: Vec<f32>,
     hidden: usize,
-    freqs: Vec<f32>,
+    pos: Positions,
 }
 
 pub(crate) struct CpuTransformer {
@@ -215,7 +216,7 @@ impl CpuTransformer {
                 down,
                 down_b: db.unwrap_or_else(|| vec![0.0; dim]),
                 hidden,
-                freqs: w.arr(&format!("{lp}.0.rotary_embed.freqs"))?.data.clone(),
+                pos: Positions::load(w, &format!("{lp}.0"))?,
             });
         }
         let nk = format!("{p}.norm.gamma");
@@ -231,16 +232,21 @@ impl CpuTransformer {
     /// `x`: `b` sequences of `n` tokens of `dim`, in place.
     pub fn forward(&self, x: &mut [f32], n: usize) {
         let dim = self.dim;
-        // Rotary tables per layer: (n, dh) cos and sin, pairs interleaved.
+        // Position tables per layer: rotary ones (n, dh) cos and sin, pairs
+        // interleaved; polar ones as `polar::table` gives them, and nothing.
         let tables: Vec<(Vec<f32>, Vec<f32>)> = self
             .layers
             .iter()
             .map(|l| {
-                let w = l.freqs.len() * 2;
+                let freqs = match &l.pos {
+                    Positions::Rotary(f) => f,
+                    Positions::Polar { inv, bias } => return (crate::polar::table(inv, bias, self.heads, n), Vec::new()),
+                };
+                let w = freqs.len() * 2;
                 let mut c = vec![0f32; n * w];
                 let mut s = vec![0f32; n * w];
                 for p in 0..n {
-                    for (j, &f) in l.freqs.iter().enumerate() {
+                    for (j, &f) in freqs.iter().enumerate() {
                         let (sa, ca) = (p as f32 * f).sin_cos();
                         c[p * w + 2 * j] = ca;
                         c[p * w + 2 * j + 1] = ca;
@@ -264,7 +270,10 @@ impl CpuTransformer {
         let mut o = vec![0f32; n * inner];
         let mut scores = vec![0f32; QUERY_BLOCK.min(n) * n];
         for (l, (cos, sin)) in self.layers.iter().zip(tables) {
-            let rot = l.freqs.len() * 2;
+            let (rot, polar) = match &l.pos {
+                Positions::Rotary(f) => (f.len() * 2, false),
+                Positions::Polar { .. } => (0, true),
+            };
             for t in 0..n {
                 rms(&x[t * dim..(t + 1) * dim], &l.norm, &mut xn[t * dim..(t + 1) * dim]);
             }
@@ -286,16 +295,32 @@ impl CpuTransformer {
                 }
             }
             for hh in 0..h {
-                let k = &qkv[inner + hh * dh..];
+                // Where the head's queries and keys are: in place, or, with
+                // polar positions, written out twice as wide.
+                let turned = polar.then(|| {
+                    let part = |first: usize, row: usize| {
+                        let mut out = vec![0f32; n * 2 * dh];
+                        for (t, o) in out.chunks_mut(2 * dh).enumerate() {
+                            let from = t * 3 * inner + first + hh * dh;
+                            crate::polar::turn(&qkv[from..from + dh], &cos[(row * n + t) * 2 * dh..], o);
+                        }
+                        out
+                    };
+                    (part(0, 0), part(inner, hh + 1))
+                });
+                let (qs, k, wide, stride) = match &turned {
+                    Some((q, k)) => (&q[..], &k[..], 2 * dh, 2 * dh),
+                    None => (&qkv[hh * dh..], &qkv[inner + hh * dh..], dh, 3 * inner),
+                };
                 let v = &qkv[2 * inner + hh * dh..];
                 // A block of query rows at a time, so the scores stay in
                 // the core's cache however long the sequence.
                 for q0 in (0..n).step_by(QUERY_BLOCK) {
                     let rows = QUERY_BLOCK.min(n - q0);
-                    let q = &qkv[q0 * 3 * inner + hh * dh..];
+                    let q = &qs[q0 * stride..];
                     let sc = &mut scores[..rows * n];
                     // scores = q kᵀ
-                    mm_t(rows, n, dh, q, 3 * inner, k, 1, (3 * inner) as isize, sc, n, false, gemm::Parallelism::None);
+                    mm_t(rows, n, wide, q, stride, k, 1, stride as isize, sc, n, false, gemm::Parallelism::None);
                     for r in sc.chunks_mut(n) {
                         softmax_row(r, scale);
                     }

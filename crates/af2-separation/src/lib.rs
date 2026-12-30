@@ -1963,10 +1963,12 @@ mod tests {
             legacy: None,
         };
         let c = catalog(&dirs);
-        let kim = c.iter().find(|m| m.id == "mel-roformer-kim").unwrap();
+        // An imported two-way model, which the separation engine still runs.
+        let mut kim = c.iter().find(|m| m.id == "mel-roformer-kim").unwrap().clone();
+        (kim.runner, kim.stems, kim.custom) = (String::new(), Vec::new(), true);
         let outs = vec![PathBuf::from("a.wav"), PathBuf::from("b.wav")];
         let j = job(
-            kim,
+            &kim,
             Path::new("k.ckpt"),
             Path::new("in.wav"),
             &outs,
@@ -2079,6 +2081,26 @@ mod tests {
             "anvuew-karaoke",
             "mel-denoise",
             "mel-denoise-aggressive",
+            "bs-polarformer",
+            "mel-roformer-kim",
+            "xlance-synth",
+            "xlance-percussion",
+            "xlance-orchestra",
+            "bs-resurrection-inst",
+            "bs-resurrection-vocals",
+            "gabox-inst-fv9",
+            "gabox-inst-fvx",
+            "becruily-inst",
+            "mel-karaoke-becruily",
+            "bs-karaoke-becruily",
+            "dereverb-bs-anvuew",
+            "dereverb-mel-anvuew",
+            "dereverb-echo-sucial",
+            "xlance-denoise",
+            "xlance-dereverb",
+            "aspiration-sucial",
+            "mel-crowd-aufr33-viperx",
+            "guitar-becruily",
         ] {
             let m = get(id);
             assert!(m.native() && m.splits(), "{id}");
@@ -2089,6 +2111,16 @@ mod tests {
             assert!(m.spec["chunk_size"].as_u64().is_some() && m.sha256.len() == 64, "{id}");
             assert!(!mode_label(m).starts_with("Drum kit"), "{id}");
         }
+        // Two mask estimators in the file: only the first is used, as the
+        // separation engine did, and the rest is the mix less it.
+        for id in ["mel-karaoke-becruily", "aspiration-sucial"] {
+            assert_eq!(get(id).spec["keep"], json!([0]), "{id}");
+        }
+        // Deux gives its instrumental itself.
+        let deux = get("mel-roformer-deux");
+        assert!(deux.native() && deux.stems.len() == 2 && deux.spec.get("rest").is_none());
+        // Nothing listed needs the separation engine: only imported models do.
+        assert!(c.iter().all(|m| m.native() || m.plugin().is_some()));
         assert_eq!(get("gabox-inst-flowers-v10").spec["stft_normalized"], true);
         assert_eq!(mode_label(get("mel-denoise")), "Clean and removed noise");
         assert_eq!(sdr_text(get("mel-denoise")), "SDR 28.00 dB");

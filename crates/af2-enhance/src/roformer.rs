@@ -6,7 +6,7 @@
 //! the separation engine can't run: models trained without the DC bin
 //! (`zero_dc`), a normalised STFT, and other mask estimators: four more
 //! axial transformer blocks before the heads ("Large"), a Fourier neural
-//! operator per band ("FNO") and a convolutional HyperACE branch beside
+//! operator per band ("FNO"), polar positions ("PolarFormer", `polar.rs`) and a convolutional HyperACE branch beside
 //! the heads (v2). Which one a file is comes from its tensor names, as
 //! UVR tells them apart.
 //!
@@ -26,6 +26,7 @@ use crate::tensor::{gelu, sigmoid, Dev as Device, T as Tensor};
 use rustfft::num_complex::Complex32;
 use serde_json::Value;
 
+use crate::polar::Positions;
 use crate::pth::{Arr, Tensors};
 use crate::stft::{Spec, Stft};
 
@@ -106,12 +107,23 @@ pub(crate) fn rms(x: Tensor<3>, gamma: &Tensor<1>) -> Tensor<3> {
 const SCORE_BUDGET: usize = 96 << 20;
 const TOKEN_BUDGET: usize = 1 << 16;
 
+/// A position table on the network's device.
+#[derive(Clone)]
+enum Turn {
+    /// Cosines and sines, each (n, dh).
+    Rotary(Tensor<2>, Tensor<2>),
+    /// As `polar::table` lays it out.
+    Polar(Tensor<3>),
+}
+
 struct Attn {
     norm: Tensor<1>,
     qkv: Lin,
     gates: Lin,
     out: Lin,
-    freqs: Vec<f32>,
+    pos: Positions,
+    /// The position table last worked out, and for how many positions.
+    table: std::sync::Mutex<Option<(usize, Turn)>>,
     heads: usize,
     dim_head: usize,
 }
@@ -178,22 +190,61 @@ impl Attn {
             qkv: Lin::load(w, &format!("{p}.to_qkv"), d)?,
             gates: Lin::load(w, &format!("{p}.to_gates"), d)?,
             out: Lin::load(w, &format!("{p}.to_out.0"), d)?,
-            freqs: w.arr(&format!("{p}.rotary_embed.freqs"))?.data.clone(),
+            pos: Positions::load(w, p)?,
+            table: Default::default(),
             heads,
             dim_head,
         })
     }
 
+    /// The table that turns `n` positions; kept, as chunk after chunk has
+    /// the same length.
+    fn turn(&self, n: usize, d: &Device) -> Turn {
+        let mut kept = self.table.lock().unwrap_or_else(|e| e.into_inner());
+        match kept.as_ref() {
+            Some((m, t)) if *m == n => t.clone(),
+            _ => {
+                let t = match &self.pos {
+                    Positions::Rotary(f) => {
+                        let (c, s) = rotary(f, n, d);
+                        Turn::Rotary(c, s)
+                    }
+                    Positions::Polar { inv, bias } => Turn::Polar(Tensor::from_vec(
+                        crate::polar::table(inv, bias, self.heads, n),
+                        [self.heads + 1, n, 2 * self.dim_head],
+                        d,
+                    )),
+                };
+                *kept = Some((n, t.clone()));
+                t
+            }
+        }
+    }
+
+    /// Queries, keys and values (B, H, N, ·) out of the joined ones.
+    fn parts(&self, qkv: Tensor<3>, turn: &Turn) -> [Tensor<4>; 3] {
+        let [b, n, _] = qkv.dims();
+        let (h, dh) = (self.heads, self.dim_head);
+        let part = |i: usize| qkv.clone().narrow(2, i * h * dh, h * dh).reshape([b, n, h, dh]).swap_dims(1, 2);
+        match turn {
+            Turn::Rotary(c, s) => {
+                qkv.split_rope(c, s, h, dh).unwrap_or_else(|| [rope(part(0), c, s), rope(part(1), c, s), part(2)])
+            }
+            Turn::Polar(t) => qkv.split_polar(t, h, dh).unwrap_or_else(|| {
+                let d = qkv.device();
+                let (q, k) = crate::polar::split_plain(&qkv.clone().into_vec(), &t.clone().into_vec(), b, n, h, dh);
+                let wide = |v| Tensor::from_vec(v, [b, h, n, 2 * dh], &d);
+                [wide(q), wide(k), part(2)]
+            }),
+        }
+    }
+
     /// (B, N, dim) to the attention's output (B, N, dim), no residual.
-    fn forward(&self, x: Tensor<3>, rot: &(Tensor<2>, Tensor<2>)) -> Tensor<3> {
+    fn forward(&self, x: Tensor<3>, turn: &Turn) -> Tensor<3> {
         let [b, n, _] = x.dims();
         let (h, dh) = (self.heads, self.dim_head);
         let xn = rms(x, &self.norm);
-        let qkv = self.qkv.run(xn.clone());
-        let [q, k, v] = qkv.split_rope(&rot.0, &rot.1, h, dh).unwrap_or_else(|| {
-            let part = |i: usize| qkv.clone().narrow(2, i * h * dh, h * dh).reshape([b, n, h, dh]).swap_dims(1, 2);
-            [rope(part(0), &rot.0, &rot.1), rope(part(1), &rot.0, &rot.1), part(2)]
-        });
+        let [q, k, v] = self.parts(self.qkv.run(xn.clone()), turn);
         let scale = (dh as f32).powf(-0.5);
         let o = match q.flash_attention(&k, &v, scale) {
             Some(o) => {
@@ -289,11 +340,11 @@ impl Transformer {
             return Tensor::from_vec(v, [b, n, dim], &Device::Cpu);
         }
         let dev = x.device();
-        let rots: Vec<(Tensor<2>, Tensor<2>)> = self.layers.iter().map(|(a, _)| rotary(&a.freqs, n, &dev)).collect();
+        let turns: Vec<Turn> = self.layers.iter().map(|(a, _)| a.turn(n, &dev)).collect();
         let run = |s: usize, g: usize| {
             let mut y = x.clone().narrow(0, s, g);
-            for ((a, f), rot) in self.layers.iter().zip(&rots) {
-                y = a.forward(y.clone(), rot) + y;
+            for ((a, f), turn) in self.layers.iter().zip(&turns) {
+                y = a.forward(y.clone(), turn) + y;
                 y = f.forward(y.clone()) + y;
                 // As after the attention: keeps the card from slowing down.
                 if attn_wait() {

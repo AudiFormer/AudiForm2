@@ -701,6 +701,16 @@ fn roformer_case(case: &str, ckpt: &str) {
         let n = r[side].len().min(y[0][side].len());
         let e = db(&y[0][side][..n], &r[side][..n]);
         eprintln!("{case}: side {side} output {e:.1} dB");
+        if std::env::var_os("AF2_WHERE").is_some() {
+            // Where the difference sits: the worst tenths of a second, and very low sound.
+            let d: Vec<f32> = (0..n).map(|i| y[0][side][i] - r[side][i]).collect();
+            let mut b: Vec<(f64, usize)> = d.chunks(4410).enumerate().map(|(i, c)| (c.iter().map(|v| (*v as f64).powi(2)).sum(), i)).collect();
+            let all: f64 = b.iter().map(|x| x.0).sum();
+            b.sort_by(|p, q| q.0.total_cmp(&p.0));
+            let mean: f64 = d.iter().map(|v| *v as f64).sum::<f64>() / n as f64;
+            eprintln!("  of {} tenths, {:.1}% / {:.1}% in {} / {}; mean {mean:e}, rms {:e}", b.len(), 100.0 * b[0].0 / all, 100.0 * b[1].0 / all, b[0].1, b[1].1, (all / n as f64).sqrt());
+            eprintln!("  first {:?} last {:?}", &d[..4], &d[n - 4..]);
+        }
         worst = worst.max(e);
     }
     assert!(worst < if gpu { -80.0 } else { -100.0 }, "{case}: {worst:.1} dB");
@@ -716,6 +726,19 @@ fn roformer_fv7_matches_the_original() {
 #[ignore]
 fn roformer_denoise_matches_the_original() {
     roformer_case("denoise", "mel-denoise.ckpt");
+}
+
+/// The models that ran on the separation engine before: those named in
+/// `AF2_ROFORMER_CASES` (ids, commas between), or every one below.
+#[test]
+#[ignore]
+fn roformer_moved_models_match_the_originals() {
+    let all = "bs-polarformer,becruily-inst,bs-karaoke-becruily,bs-resurrection-inst,dereverb-bs-anvuew,\
+               dereverb-echo-sucial,dereverb-mel-anvuew,gabox-inst-fv9,gabox-inst-fvx,mel-karaoke-becruily,xlance-dereverb";
+    let ids = std::env::var("AF2_ROFORMER_CASES").unwrap_or(all.into());
+    for id in ids.split(',') {
+        roformer_case(id, &format!("{id}.ckpt"));
+    }
 }
 
 #[test]
