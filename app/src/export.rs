@@ -725,9 +725,12 @@ fn render_to_file(
         }
         let buf = AudioBuffer::from_interleaved(rate, ch, &inter);
         drop(inter);
-        let r = ex::export_buffer(path, &buf, opts, meta);
-        done.fetch_add(buf.frames() as u64 / 2, Ordering::Relaxed);
-        return r;
+        // The second half of the bar.
+        let (from, half) = (done.load(Ordering::Relaxed), buf.frames() as f64 / 2.0);
+        return ex::export_buffer_with(path, &buf, opts, meta, &mut |f| {
+            done.store(from + (f * half) as u64, Ordering::Relaxed);
+            !cancel.load(Ordering::Relaxed)
+        });
     }
     let mut w = ex::Exporter::create(
         path,
@@ -880,6 +883,44 @@ pub fn spawn_archive(
     );
 }
 
+/// Writes `buf` to `path` with the bar moving and Cancel working. It goes
+/// to a file beside it first and takes its place once it is whole and
+/// checked, so a save over a file that is cancelled or fails (a full
+/// disk) leaves that file as it was.
+fn write_buffer(
+    path: &Path,
+    buf: &AudioBuffer,
+    opts: &Options,
+    meta: &Meta,
+    total: u64,
+    done: &AtomicU64,
+    cancel: &AtomicBool,
+) -> Result<Report, String> {
+    let part = part_path(path);
+    let r = ex::export_buffer_with(&part, buf, opts, meta, &mut |f| {
+        done.store((f * total as f64) as u64, Ordering::Relaxed);
+        !cancel.load(Ordering::Relaxed)
+    })
+    .and_then(|mut rep| {
+        std::fs::rename(&part, path)
+            .map_err(|e| format!("Could not write {}: {e}", path.display()))?;
+        rep.path = path.to_path_buf();
+        Ok(rep)
+    });
+    if r.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    r
+}
+
+/// The file beside `path` a save is written to first (the same extension,
+/// which says how it is checked).
+fn part_path(path: &Path) -> PathBuf {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    path.with_file_name(format!("{stem}.saving-{}{ext}", std::process::id()))
+}
+
 fn start_save_doc(st: &mut State, id: DocId, path: PathBuf, mut opts: Options) {
     if st.export.job.is_some() {
         st.error(tr("An export is still running."));
@@ -922,8 +963,8 @@ fn start_save_doc(st: &mut State, id: DocId, path: PathBuf, mut opts: Options) {
             path: path.clone(),
         },
         float,
-        move |done, _| {
-            let rep = ex::export_buffer(&p2, &buf, &opts, &meta)?;
+        move |done, cancel| {
+            let rep = write_buffer(&p2, &buf, &opts, &meta, total, done, cancel)?;
             done.store(total, Ordering::Relaxed);
             let reload = if changes {
                 Some(af2_io::decode_file(&p2)?)
@@ -936,7 +977,9 @@ fn start_save_doc(st: &mut State, id: DocId, path: PathBuf, mut opts: Options) {
                 reload,
             })
         },
-        vec![path],
+        // `write_buffer` clears up after itself; `path` may hold an older
+        // file, which stays if this one does not get done.
+        Vec::new(),
     );
 }
 
@@ -986,8 +1029,8 @@ fn start_save_part(st: &mut State, id: DocId, r: Range, path: PathBuf, mut opts:
         total,
         Then::Files,
         float,
-        move |done, _| {
-            let rep = ex::export_buffer(&p2, &buf, &opts, &meta)?;
+        move |done, cancel| {
+            let rep = write_buffer(&p2, &buf, &opts, &meta, total, done, cancel)?;
             done.store(total, Ordering::Relaxed);
             Ok(Done {
                 note: None,
@@ -995,7 +1038,9 @@ fn start_save_part(st: &mut State, id: DocId, r: Range, path: PathBuf, mut opts:
                 reload: None,
             })
         },
-        vec![path],
+        // `write_buffer` clears up after itself; `path` may hold an older
+        // file, which stays if this one does not get done.
+        Vec::new(),
     );
 }
 
@@ -2849,6 +2894,30 @@ mod tests {
     }
 
     /// Runs a mixdown job to its end the way the app does each frame.
+    #[test]
+    fn a_cancelled_or_failed_save_leaves_the_file_it_was_going_over() {
+        let dir = std::env::temp_dir().join(format!("af2-over-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("song.flac");
+        std::fs::write(&p, b"the one from before").unwrap();
+        let buf = AudioBuffer::new(48_000, 2, 480_000);
+        let (done, cancel) = (AtomicU64::new(0), AtomicBool::new(true));
+        let save = |done: &AtomicU64, cancel: &AtomicBool| {
+            let o = Options { container: Container::Flac, ..Options::default() };
+            write_buffer(&p, &buf, &o, &Meta::default(), 480_000, done, cancel)
+        };
+        assert_eq!(save(&done, &cancel).err().as_deref(), Some("Cancelled."));
+        assert_eq!(std::fs::read(&p).unwrap(), b"the one from before");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "nothing left behind");
+        cancel.store(false, Ordering::Relaxed);
+        let rep = save(&done, &cancel).unwrap();
+        assert_eq!(rep.path, p);
+        assert_eq!(done.load(Ordering::Relaxed), 480_000);
+        assert_eq!(af2_io::decode_file(&p).unwrap().frames(), 480_000);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn finish_mixdown(st: &mut State, path: &Path, secs: usize) {
         let ctx = egui::Context::default();
         let p2 = path.to_path_buf();

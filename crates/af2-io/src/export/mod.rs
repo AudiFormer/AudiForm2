@@ -776,6 +776,16 @@ impl Exporter {
 
     /// Pushes a whole buffer in blocks.
     pub fn push_buffer(&mut self, buf: &AudioBuffer) -> Result<(), String> {
+        self.push_buffer_with(buf, &mut |_| true)
+    }
+
+    /// [`Exporter::push_buffer`], telling `tick` how far it is (0 to 1);
+    /// stops with [`CANCELLED`] when that answers false.
+    fn push_buffer_with(
+        &mut self,
+        buf: &AudioBuffer,
+        tick: &mut dyn FnMut(f64) -> bool,
+    ) -> Result<(), String> {
         const BLOCK: usize = 8192;
         let ch = buf.num_channels();
         let mut inter = Vec::with_capacity(BLOCK * ch);
@@ -793,6 +803,9 @@ impl Exporter {
             }
             self.push(&inter)?;
             at += n;
+            if !tick(at as f64 / buf.frames() as f64) {
+                return Err(CANCELLED.into());
+            }
         }
         Ok(())
     }
@@ -942,22 +955,45 @@ pub fn apply_loudness(buf: &mut AudioBuffer, target: LoudnessTarget) -> Loudness
 /// [`af2_dsp::resample::resample`] with each channel on its own thread:
 /// the same samples, in about half the time for stereo (a 3.5-minute
 /// 64 kHz mix took 16 s to convert for MP3 on one core).
+#[cfg(test)]
 fn resample(buf: &AudioBuffer, rate: u32) -> AudioBuffer {
-    if buf.rate == rate || buf.num_channels() < 2 {
-        return af2_dsp::resample::resample(buf, rate);
+    resample_with(buf, rate, &mut |_| true).expect("nothing cancels it")
+}
+
+/// [`resample`], telling `tick` how far it is (0 to 1); None when `tick`
+/// answers false.
+fn resample_with(
+    buf: &AudioBuffer,
+    rate: u32,
+    tick: &mut dyn FnMut(f64) -> bool,
+) -> Option<AudioBuffer> {
+    use af2_dsp::resample::resample_channel_with;
+    if buf.rate == rate {
+        return Some(buf.clone());
     }
     let ratio = rate as f64 / buf.rate as f64;
-    let channels = std::thread::scope(|sc| {
-        let hs: Vec<_> = buf
-            .channels
+    // The first channel (they all take as long) says how far it is.
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let going = &|| !stop.load(std::sync::atomic::Ordering::Relaxed);
+    let channels: Option<Vec<af2_core::Chan>> = std::thread::scope(|sc| {
+        let (first, rest) = buf.channels.split_first()?;
+        let hs: Vec<_> = rest
             .iter()
-            .map(|c| sc.spawn(move || af2_dsp::resample::resample_channel(c, ratio)))
+            .map(|c| sc.spawn(move || resample_channel_with(c, ratio, &mut |_| going())))
             .collect();
-        hs.into_iter()
-            .map(|h| h.join().expect("resampling a channel"))
-            .map(af2_core::Chan::from).collect()
+        let a = resample_channel_with(first, ratio, tick);
+        if a.is_none() {
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        std::iter::once(a)
+            .chain(hs.into_iter().map(|h| h.join().expect("resampling a channel")))
+            .map(|c| c.map(af2_core::Chan::from))
+            .collect()
     });
-    AudioBuffer { rate, channels }
+    Some(AudioBuffer {
+        rate,
+        channels: channels?,
+    })
 }
 
 pub fn prepare(buf: &AudioBuffer, opts: &Options) -> (AudioBuffer, Option<LoudnessResult>) {
@@ -971,6 +1007,16 @@ fn prepare_cow<'a>(
     buf: &'a AudioBuffer,
     opts: &Options,
 ) -> (std::borrow::Cow<'a, AudioBuffer>, Option<LoudnessResult>) {
+    prepare_with(buf, opts, &mut |_| true).expect("nothing cancels it")
+}
+
+/// [`prepare_cow`], telling `tick` how far it is; None when that answers
+/// false.
+fn prepare_with<'a>(
+    buf: &'a AudioBuffer,
+    opts: &Options,
+    tick: &mut dyn FnMut(f64) -> bool,
+) -> Option<(std::borrow::Cow<'a, AudioBuffer>, Option<LoudnessResult>)> {
     use std::borrow::Cow;
     let n = opts.out_channels(buf.num_channels());
     let mut out = if n == buf.num_channels() || buf.num_channels() == 0 {
@@ -981,14 +1027,14 @@ fn prepare_cow<'a>(
     let r = opts.out_rate(buf.rate);
     if r != out.rate {
         let want = (buf.frames() as f64 * r as f64 / buf.rate as f64).round() as usize;
-        let mut o = resample(&out, r);
+        let mut o = resample_with(&out, r, tick)?;
         for c in &mut o.channels {
             c.resize(want, 0.0);
         }
         out = Cow::Owned(o);
     }
     let loud = opts.loudness.map(|t| apply_loudness(out.to_mut(), t));
-    (out, loud)
+    Some((out, loud))
 }
 
 /// Writes `buf` to `path` as `opts` says, then checks the file reads
@@ -999,7 +1045,27 @@ pub fn export_buffer(
     opts: &Options,
     meta: &Meta,
 ) -> Result<Report, String> {
-    let (out, loud) = prepare_cow(buf, opts);
+    export_buffer_with(path, buf, opts, meta, &mut |_| true)
+}
+
+/// What a stopped export returns.
+pub const CANCELLED: &str = "Cancelled.";
+
+/// [`export_buffer`], telling `tick` how far it is (0 to 1, converting,
+/// writing and checking together); stops with [`CANCELLED`] when that
+/// answers false (the file is then partly written).
+pub fn export_buffer_with(
+    path: &Path,
+    buf: &AudioBuffer,
+    opts: &Options,
+    meta: &Meta,
+    tick: &mut dyn FnMut(f64) -> bool,
+) -> Result<Report, String> {
+    // About where the time goes.
+    let ready = if opts.out_rate(buf.rate) != buf.rate { 0.6 } else { 0.0 };
+    let written = ready + (1.0 - ready) * 0.85;
+    let (out, loud) =
+        prepare_with(buf, opts, &mut |f| tick(f * ready)).ok_or_else(|| CANCELLED.to_string())?;
     let format = opts.effective_format();
     let mut ex = Exporter::create(
         path,
@@ -1010,10 +1076,12 @@ pub fn export_buffer(
         opts,
         meta,
     )?;
-    ex.push_buffer(&out)?;
+    ex.push_buffer_with(&out, &mut |f| tick(ready + f * (written - ready)))?;
     let mut rep = ex.finish()?;
     rep.loudness = loud;
-    readback_check(path, rep.frames, rep.channels)?;
+    readback_with(path, rep.frames, rep.channels, &mut |f| {
+        tick(written + f * (1.0 - written))
+    })?;
     Ok(rep)
 }
 
@@ -1023,6 +1091,15 @@ pub fn export_buffer(
 /// it has to decode, to within two frames of the length (the encoder
 /// delay and padding trimmed by the LAME info tag).
 pub fn readback_check(path: &Path, frames: u64, channels: usize) -> Result<(), String> {
+    readback_with(path, frames, channels, &mut |_| true)
+}
+
+fn readback_with(
+    path: &Path,
+    frames: u64,
+    channels: usize,
+    tick: &mut dyn FnMut(f64) -> bool,
+) -> Result<(), String> {
     use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
     use symphonia::core::errors::Error as SymError;
     use symphonia::core::formats::FormatOptions;
@@ -1111,6 +1188,9 @@ pub fn readback_check(path: &Path, frames: u64, channels: usize) -> Result<(), S
         let d = dec.decode(&packet).map_err(|e| fail(e.to_string()))?;
         got += d.frames() as u64;
         got_ch = d.spec().channels.count();
+        if !tick((got as f64 / frames.max(1) as f64).min(1.0)) {
+            return Err(CANCELLED.into());
+        }
     }
     if frames > 0 && got_ch != channels {
         return Err(fail(format!("{got_ch} channels, expected {channels}")));
@@ -1424,6 +1504,36 @@ mod tests {
         // Full scale clamps.
         assert_eq!(plain.quantize(1.5), 32767);
         assert_eq!(plain.quantize(-1.5), -32768);
+    }
+
+    #[test]
+    fn an_export_says_how_far_it_is_and_stops_when_told() {
+        let dir = std::env::temp_dir().join(format!("af2-tick-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let b = tone(48_000, 2, 5.0, 0.5);
+        for (name, rate) in [("a.flac", None), ("b.wav", None), ("c.flac", Some(44_100))] {
+            let p = dir.join(name);
+            let opts = Options {
+                container: Container::from_path(&p).unwrap(),
+                rate,
+                ..Options::default()
+            };
+            let mut seen = Vec::new();
+            export_buffer_with(&p, &b, &opts, &Meta::default(), &mut |f| {
+                seen.push(f);
+                true
+            })
+            .unwrap();
+            assert!(seen.windows(2).all(|w| w[0] <= w[1]), "{name}: never back");
+            assert!(seen.last().unwrap() > &0.99, "{name}");
+            assert!(seen.windows(2).all(|w| w[1] - w[0] < 0.25), "{name}: no big jumps");
+            // Stopped while converting, writing and checking.
+            for at in [0.3, 0.95] {
+                let e = export_buffer_with(&p, &b, &opts, &Meta::default(), &mut |f| f < at);
+                assert_eq!(e.err().as_deref(), Some(CANCELLED), "{name} at {at}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -10,8 +10,18 @@ const RADIUS: i64 = 24;
 
 /// Resamples one channel by `ratio` = output rate / input rate.
 pub fn resample_channel(input: &[f32], ratio: f64) -> Vec<f32> {
+    resample_channel_with(input, ratio, &mut |_| true).unwrap_or_default()
+}
+
+/// [`resample_channel`], telling `tick` how far it is (0 to 1); None when
+/// `tick` answers false.
+pub fn resample_channel_with(
+    input: &[f32],
+    ratio: f64,
+    tick: &mut dyn FnMut(f64) -> bool,
+) -> Option<Vec<f32>> {
     if (ratio - 1.0).abs() < 1e-12 || input.is_empty() {
-        return input.to_vec();
+        return Some(input.to_vec());
     }
     let out_len = ((input.len() as f64) * ratio).round() as usize;
     let cutoff = ratio.min(1.0) * 0.97;
@@ -20,6 +30,9 @@ pub fn resample_channel(input: &[f32], ratio: f64) -> Vec<f32> {
     let n = input.len() as i64;
     (0..out_len)
         .map(|i| {
+            if i % 65_536 == 0 && !tick(i as f64 / out_len as f64) {
+                return None;
+            }
             let t = i as f64 * step;
             let centre = t.floor() as i64;
             let reach = width.ceil() as i64;
@@ -44,11 +57,11 @@ pub fn resample_channel(input: &[f32], ratio: f64) -> Vec<f32> {
                     acc += input[j as usize] as f64 * k;
                 }
             }
-            if wsum.abs() > 1e-12 {
+            Some(if wsum.abs() > 1e-12 {
                 (acc / wsum) as f32
             } else {
                 0.0
-            }
+            })
         })
         .collect()
 }
