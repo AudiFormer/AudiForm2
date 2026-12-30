@@ -5,13 +5,73 @@
 
 use af2_core::AudioBuffer;
 
-const BLOCK: usize = 64;
+/// Samples per entry of the finest level.
+pub const BLOCK: usize = 64;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Peaks {
     /// Per channel, per level: (min, max) per block. Level 0 covers
     /// `BLOCK` samples per entry; each next level covers twice as many.
     levels: Vec<Vec<Vec<(f32, f32)>>>,
+}
+
+/// The levels above `first` (the min/max of each [`BLOCK`] samples).
+fn levels_from(first: Vec<(f32, f32)>) -> Vec<Vec<(f32, f32)>> {
+    let mut lv: Vec<Vec<(f32, f32)>> = vec![first];
+    while lv.last().unwrap().len() > 1 {
+        let prev = lv.last().unwrap();
+        let next = prev
+            .chunks(2)
+            .map(|p| {
+                p.iter().fold((f32::MAX, f32::MIN), |(lo, hi), &(a, b)| {
+                    (lo.min(a), hi.max(b))
+                })
+            })
+            .collect();
+        lv.push(next);
+    }
+    lv
+}
+
+/// One channel's peaks gathered as its samples arrive (while recording).
+#[derive(Default)]
+pub struct PeaksBuilder {
+    first: Vec<(f32, f32)>,
+    part: Vec<f32>,
+}
+
+impl PeaksBuilder {
+    pub fn push(&mut self, mut x: &[f32]) {
+        while !x.is_empty() {
+            let n = (BLOCK - self.part.len()).min(x.len());
+            self.part.extend_from_slice(&x[..n]);
+            x = &x[n..];
+            if self.part.len() == BLOCK {
+                self.close();
+            }
+        }
+    }
+    fn close(&mut self) {
+        self.first.push(
+            self.part
+                .iter()
+                .fold((f32::MAX, f32::MIN), |(lo, hi), &s| (lo.min(s), hi.max(s))),
+        );
+        self.part.clear();
+    }
+    /// Min/max of each whole [`BLOCK`] samples so far.
+    pub fn blocks(&self) -> &[(f32, f32)] {
+        &self.first
+    }
+    /// One channel's peaks.
+    pub fn finish(mut self) -> Peaks {
+        if !self.part.is_empty() {
+            self.close();
+        }
+        Peaks {
+            levels: vec![levels_from(self.first)],
+        }
+    }
 }
 
 impl Peaks {
@@ -35,23 +95,33 @@ impl Peaks {
                     );
                     at += k;
                 }
-                let mut lv: Vec<Vec<(f32, f32)>> = vec![first];
-                while lv.last().unwrap().len() > 1 {
-                    let prev = lv.last().unwrap();
-                    let next = prev
-                        .chunks(2)
-                        .map(|p| {
-                            p.iter().fold((f32::MAX, f32::MIN), |(lo, hi), &(a, b)| {
-                                (lo.min(a), hi.max(b))
-                            })
-                        })
-                        .collect();
-                    lv.push(next);
-                }
-                lv
+                levels_from(first)
             })
             .collect();
         Peaks { levels }
+    }
+
+    /// The channels of several peaks, one after the other.
+    pub fn join<'a>(parts: impl IntoIterator<Item = &'a Peaks>) -> Peaks {
+        Peaks {
+            levels: parts.into_iter().flat_map(|p| p.levels.iter().cloned()).collect(),
+        }
+    }
+
+    /// Only the channels `pick`, in that order.
+    pub fn pick(&self, pick: &[usize]) -> Peaks {
+        Peaks {
+            levels: pick.iter().filter_map(|&c| self.levels.get(c).cloned()).collect(),
+        }
+    }
+
+    /// The largest absolute sample of channel `ch`.
+    pub fn peak(&self, ch: usize) -> f32 {
+        self.levels
+            .get(ch)
+            .and_then(|l| l.last())
+            .and_then(|l| l.first())
+            .map_or(0.0, |&(lo, hi)| lo.abs().max(hi.abs()))
     }
 
     /// (min, max) of `data[start..end]` for channel `ch`, using the raw

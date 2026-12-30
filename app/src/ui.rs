@@ -264,6 +264,8 @@ impl App {
     pub fn new(cc: &eframe::CreationContext, files: Vec<std::path::PathBuf>) -> App {
         let mut st = State::new();
         st.live_metronome();
+        // Takes are copied to disk as they record; any a crash left come back.
+        crate::record_input::guard_takes(&mut st);
         // Once, after an install: offer to bring Audiform 1's setup over.
         crate::af1_import::ask_once(&mut st);
         // A firewall choice made in Settings follows to a new copy of the
@@ -3827,6 +3829,7 @@ impl App {
                         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                     }
                     None => {
+                        crate::record_input::before_exit(&mut self.st);
                         crate::sessions::clean_exit();
                         self.quit_ok = true;
                     }
@@ -4316,6 +4319,7 @@ impl App {
                 Outcome::Asking => self.quit = Some(flow),
                 Outcome::Cancelled => {}
                 Outcome::Done => {
+                    crate::record_input::before_exit(&mut self.st);
                     crate::sessions::clean_exit();
                     self.quit_ok = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);

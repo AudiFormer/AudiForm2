@@ -257,8 +257,53 @@ impl Chan {
                     Some(_) => p.plain.into_inner().unwrap_or_default(),
                     None => p.unpack(),
                 },
-                Err(p) => p.plain().clone(),
+                // Shared: a copy of its own, nothing left behind in `p`.
+                Err(p) => p.plain.get().cloned().unwrap_or_else(|| p.unpack()),
             },
+        }
+    }
+}
+
+/// Takes shorter than this come out plain (unpacking them is instant).
+const PLAIN_BELOW: usize = 1 << 20;
+
+/// A channel built piece by piece, packed as it goes: a recording never
+/// has to copy or grow one huge `Vec`, and is ready the moment it stops.
+#[derive(Default)]
+pub struct ChanBuilder {
+    blocks: Vec<Block>,
+    tail: Vec<f32>,
+}
+
+impl ChanBuilder {
+    pub fn push(&mut self, mut x: &[f32]) {
+        while !x.is_empty() {
+            let n = (BLOCK - self.tail.len()).min(x.len());
+            self.tail.extend_from_slice(&x[..n]);
+            x = &x[n..];
+            if self.tail.len() == BLOCK {
+                self.blocks.push(pack_block(&self.tail));
+                self.tail.clear();
+            }
+        }
+    }
+    pub fn frames(&self) -> usize {
+        self.blocks.len() * BLOCK + self.tail.len()
+    }
+    pub fn finish(mut self) -> Chan {
+        let len = self.frames();
+        if !self.tail.is_empty() {
+            self.blocks.push(pack_block(&self.tail));
+        }
+        let p = Packed {
+            len,
+            blocks: self.blocks,
+            plain: OnceLock::new(),
+        };
+        if len < PLAIN_BELOW {
+            Chan(Repr::Plain(p.unpack()))
+        } else {
+            Chan(Repr::Packed(Arc::new(p)))
         }
     }
 }
@@ -353,10 +398,8 @@ impl Deref for Chan {
 
 impl DerefMut for Chan {
     fn deref_mut(&mut self) -> &mut Vec<f32> {
-        if let Repr::Packed(p) = &self.0 {
-            let v = (**self).clone();
-            let _ = p;
-            self.0 = Repr::Plain(v);
+        if matches!(self.0, Repr::Packed(_)) {
+            self.0 = Repr::Plain(std::mem::take(self).into_vec());
         }
         match &mut self.0 {
             Repr::Plain(v) => v,
@@ -394,6 +437,37 @@ impl std::fmt::Debug for Chan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_channel_built_in_pieces_is_the_same_samples() {
+        for n in [0usize, 10, BLOCK, BLOCK * 3 + 7, PLAIN_BELOW + 5] {
+            // 24-bit steps, silence, and plain floats in turn.
+            let x: Vec<f32> = (0..n)
+                .map(|i| match i / 9000 % 3 {
+                    0 => (i as f32 % 5000.0) / I24_SCALE,
+                    1 => 0.0,
+                    _ => (i as f32 * 0.37).sin(),
+                })
+                .collect();
+            let mut b = ChanBuilder::default();
+            for piece in x.chunks(777) {
+                b.push(piece);
+            }
+            assert_eq!(b.frames(), n);
+            let c = b.finish();
+            assert_eq!(c.is_packed(), n >= PLAIN_BELOW);
+            let mut back = vec![9.0; n];
+            c.read(0, &mut back);
+            assert!(same(&x, &back), "{n}");
+            // Changing a shared copy leaves the other packed.
+            let mut d = c.clone();
+            if n > 0 {
+                d[0] = 0.5;
+                assert_eq!(c.is_packed(), n >= PLAIN_BELOW);
+                assert_eq!(c.at(0), Some(x[0]));
+            }
+        }
+    }
 
     fn same(a: &[f32], b: &[f32]) -> bool {
         a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())

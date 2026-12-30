@@ -518,11 +518,21 @@ fn create_session(st: &mut State, d: NewSessionDraft) {
 /// and compressed), or 32-bit float WAV when the audio goes past full
 /// scale, which FLAC's whole numbers would clip.
 pub fn lossless_ext(buf: &af2_core::AudioBuffer) -> &'static str {
-    let over = buf
-        .channels
-        .iter()
-        .any(|ch| ch.iter().any(|s| s.abs() > 1.0));
-    if over {
+    let mut b = [0.0f32; 4096];
+    let over = buf.channels.iter().any(|ch| {
+        // Read in blocks: a packed channel stays packed.
+        (0..ch.frames()).step_by(b.len()).any(|at| {
+            ch.read(at, &mut b);
+            b.iter().any(|s| s.abs() > 1.0)
+        })
+    });
+    lossless_ext_for(over, buf.num_channels())
+}
+
+/// [`lossless_ext`] knowing whether any sample is `over` full scale (FLAC
+/// holds neither that nor more than eight channels).
+pub fn lossless_ext_for(over: bool, channels: usize) -> &'static str {
+    if over || channels > 8 {
         "wav"
     } else {
         "flac"

@@ -1983,6 +1983,7 @@ impl State {
                 Answer::Cancel => return false,
             }
         }
+        crate::record_input::before_exit(self);
         clean_exit();
         true
     }

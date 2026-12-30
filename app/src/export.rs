@@ -1366,6 +1366,8 @@ pub fn poll(st: &mut State, ctx: &egui::Context) {
                 d.path = Some(path.clone());
                 d.name = prefs_name(&path);
                 d.dirty = false;
+                // On disk now: the copies made while recording can go.
+                d.copies.clear();
             }
             st.toast(format!("Saved {}", prefs_name(&path)));
         }

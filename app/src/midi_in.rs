@@ -886,7 +886,7 @@ mod tests {
         let take = af2_engine::Take {
             source: af2_engine::RecordSource::Input,
             buf: AudioBuffer::new(st.session.rate.max(1), 1, 4_800),
-            note: None,
+            note: None, ready: None, copy: None,
         };
         crate::record_input::finish(&mut st, vec![take], Some(RecordTarget::Track(a, 0.0)));
 

@@ -10,12 +10,13 @@
 //! chat on another); tracks that share a source share one capture.
 
 use std::collections::HashMap;
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use af2_core::{AudioBuffer, TrackId};
+use af2_engine::safety::SafetyCopy;
 use af2_engine::{
-    AudioApp, CaptureSupport, DeviceInfo, InputPick, OutputDevice, RecordSource, Take,
+    AudioApp, CaptureSupport, DeviceInfo, InputPick, OutputDevice, Ready, RecordSource, Take,
 };
 use egui::{RichText, Ui};
 
@@ -383,28 +384,42 @@ const SILENT_PEAK: f32 = 0.0005;
 /// silent while the other has sound (that side is kept), or both sides
 /// the same. None when it really is stereo (or silent, or not two
 /// channels).
+#[cfg(test)]
 pub fn mono_if_one_sided(buf: &AudioBuffer) -> Option<AudioBuffer> {
+    let k = one_side(buf, &ready_for(buf))?;
+    Some(AudioBuffer {
+        rate: buf.rate,
+        channels: vec![buf.channels[k].clone()],
+    })
+}
+
+/// The side a two-channel take that holds one signal keeps.
+fn one_side(buf: &AudioBuffer, ready: &Ready) -> Option<usize> {
     if buf.num_channels() != 2 || buf.frames() == 0 {
         return None;
     }
-    let peak = |c: &[f32]| c.iter().fold(0.0f32, |m, x| m.max(x.abs()));
-    let (l, r) = (&buf.channels[0], &buf.channels[1]);
-    let (pl, pr) = (peak(l), peak(r));
-    let keep = if pl.max(pr) < SILENT_PEAK {
-        return None;
+    let (pl, pr) = (ready.peaks.peak(0), ready.peaks.peak(1));
+    if pl.max(pr) < SILENT_PEAK {
+        None
     } else if pr < SILENT_PEAK {
-        l
+        Some(0)
     } else if pl < SILENT_PEAK {
-        r
-    } else if l.iter().zip(r).all(|(a, b)| (a - b).abs() <= 1e-6) {
-        l
+        Some(1)
     } else {
-        return None;
-    };
-    Some(AudioBuffer {
-        rate: buf.rate,
-        channels: vec![keep.clone()],
-    })
+        ready.twin.then_some(0)
+    }
+}
+
+/// What the recorder works out as it goes, for a take that came without.
+fn ready_for(buf: &AudioBuffer) -> Ready {
+    Ready {
+        peaks: af2_dsp::Peaks::build(buf),
+        twin: buf.num_channels() == 2
+            && buf.channels[0]
+                .iter()
+                .zip(&buf.channels[1])
+                .all(|(a, b)| (a - b).abs() <= 1e-6),
+    }
 }
 
 /// Whether a take from `source` may become mono when it holds one signal:
@@ -437,41 +452,220 @@ pub fn fit_take(buf: AudioBuffer, rate: u32, channels: usize) -> AudioBuffer {
         }
         vec![m]
     } else {
-        (0..channels)
+        buf.channels = (0..channels)
             .map(|k| buf.channels[k.min(have - 1)].clone())
-            .map(af2_core::Chan::into_vec).collect()
+            .collect();
+        return buf;
     };
     buf.channels = af2_core::chans(chans);
     buf
 }
 
-/// The first take into the open file `doc` from `at` seconds: an empty
-/// file takes it whole, otherwise it records over what is there and runs
-/// on past the end. One undo step.
-fn take_into_file(st: &mut State, doc: crate::state::DocId, at: f64, take: AudioBuffer) -> bool {
+/// The most samples a take puts into its file while the window waits; a
+/// longer one that has to be converted or mixed in is worked out on a
+/// thread of its own.
+const AT_ONCE: usize = 4 << 20;
+
+/// A take on its way into an open file.
+pub struct FileTake {
+    doc: crate::state::DocId,
+    /// The file's version when the take ended: changed since, the take
+    /// opens as a file of its own.
+    version: u64,
+    take: Arc<AudioBuffer>,
+    copy: Option<Arc<SafetyCopy>>,
+    rx: std::sync::mpsc::Receiver<(AudioBuffer, af2_dsp::Peaks)>,
+}
+
+/// The file `old` with `take` recorded into it from `at` seconds: an empty
+/// file takes it whole, otherwise it goes over what is there and runs on
+/// past the end.
+fn recorded_into(old: &AudioBuffer, at: f64, take: AudioBuffer) -> AudioBuffer {
+    let rate = old.rate;
+    let take = fit_take(take, rate, old.num_channels());
+    if old.frames() == 0 {
+        return take;
+    }
+    let start = ((at.max(0.0) * rate as f64).round() as usize).min(old.frames());
+    let mut b = old.clone();
+    let end = start + take.frames();
+    for (c, src) in b.channels.iter_mut().zip(&take.channels) {
+        if c.frames() < end {
+            c.resize(end, 0.0);
+        }
+        src.read(0, &mut c[start..end]);
+    }
+    b
+}
+
+/// The first take into the open file `doc` from `at` seconds (see
+/// [`recorded_into`]). One undo step. False when the file is gone.
+fn take_into_file(st: &mut State, doc: crate::state::DocId, at: f64, take: Take) -> bool {
     let Some(d) = st.docs.iter_mut().find(|d| d.id == doc) else {
         return false;
     };
-    let rate = d.buf.rate;
-    let channels = d.buf.num_channels();
-    let take = fit_take(take, rate, channels);
-    if d.buf.frames() == 0 {
-        d.set_buffer("Record", take);
-    } else {
-        let start = ((at.max(0.0) * rate as f64).round() as usize).min(d.buf.frames());
-        let mut b = (*d.buf).clone();
-        let end = start + take.frames();
-        for (c, src) in b.channels.iter_mut().zip(&take.channels) {
-            if c.len() < end {
-                c.resize(end, 0.0);
-            }
-            c[start..end].copy_from_slice(src);
+    let Take { buf, ready, copy, .. } = take;
+    let (have, want) = (buf.num_channels(), d.buf.num_channels());
+    let as_is = d.buf.frames() == 0 && buf.rate == d.buf.rate && have > 0 && (want > 1 || have == 1);
+    let samples = buf.frames().max(d.buf.frames()) * have.max(want);
+    let mut later = None;
+    match ready {
+        // Its channels go straight in, with the waveform it already has.
+        Some(r) if as_is => {
+            let pick: Vec<usize> = (0..want).map(|k| k.min(have - 1)).collect();
+            let buf = fit_take(buf, d.buf.rate, want);
+            d.set_buffer_peaks("Record", buf, r.peaks.pick(&pick));
         }
-        d.set_buffer("Record", b);
+        _ if samples <= AT_ONCE => {
+            let b = recorded_into(&d.buf, at, buf);
+            d.set_buffer("Record", b);
+        }
+        _ => {
+            let (take, old) = (Arc::new(buf), d.buf.clone());
+            let (tx, rx) = std::sync::mpsc::channel();
+            let t = take.clone();
+            std::thread::spawn(move || {
+                let b = recorded_into(&old, at, (*t).clone());
+                let p = af2_dsp::Peaks::build(&b);
+                let _ = tx.send((b, p));
+            });
+            // Not saved: closing asks first.
+            d.dirty = true;
+            later = Some(FileTake { doc, version: d.version, take, copy: copy.clone(), rx });
+        }
+    }
+    match later {
+        Some(f) => {
+            st.file_takes.push(f);
+            st.toast("Putting the take into the file. You can keep working.");
+        }
+        None => d.copies.extend(copy),
     }
     st.current = Some(doc);
     st.mode = Mode::Waveform;
     true
+}
+
+/// Takes that are ready go into their files.
+fn poll_file_takes(st: &mut State) {
+    let mut left = Vec::new();
+    for f in std::mem::take(&mut st.file_takes) {
+        let done = match f.rx.try_recv() {
+            Ok(b) => Some(b),
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                left.push(f);
+                continue;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
+        };
+        let d = st.docs.iter_mut().find(|d| d.id == f.doc && d.version == f.version);
+        match (d, done) {
+            (Some(d), Some((b, p))) => {
+                d.set_buffer_peaks("Record", b, p);
+                d.copies.extend(f.copy);
+            }
+            _ => {
+                let n = st.docs.len() + 1;
+                let id = st.add_doc(take_name(n, &RecordSource::Input), None, (*f.take).clone());
+                if let Some(d) = st.docs.iter_mut().find(|d| d.id == id) {
+                    d.dirty = true;
+                    d.copies.extend(f.copy);
+                }
+                st.toast("The file changed meanwhile, so the take opened as a file of its own.");
+            }
+        }
+    }
+    st.file_takes = left;
+}
+
+/// Where takes are copied to while they record.
+fn copies_dir() -> std::path::PathBuf {
+    data_dir().join("recording-copies")
+}
+
+/// Copies takes to disk as they record from now on, and brings back any a
+/// crash left behind: each is saved with the recordings and opened.
+pub fn guard_takes(st: &mut State) {
+    let dir = copies_dir();
+    let lost = af2_engine::safety::find(&dir);
+    af2_engine::safety::keep_in(dir);
+    if !lost.is_empty() {
+        st.lost_takes = Some(bring_back(lost, data_dir().join("recordings")));
+    }
+}
+
+/// Saves the takes in `lost` into `dir` on a thread; each copy goes only
+/// once its take is safely written.
+fn bring_back(
+    lost: Vec<std::path::PathBuf>,
+    dir: std::path::PathBuf,
+) -> std::sync::mpsc::Receiver<Result<std::path::PathBuf, String>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for p in lost {
+            // Held by another AudiForm, or not a take: left alone.
+            let Ok(Some((buf, held))) = af2_engine::safety::read(&p) else {
+                continue;
+            };
+            if buf.frames() == 0 {
+                drop(held);
+                let _ = std::fs::remove_file(&p);
+                continue;
+            }
+            let _ = std::fs::create_dir_all(&dir);
+            let stamp = p.file_stem().and_then(|s| s.to_str()).unwrap_or("take");
+            let stamp = stamp.split('-').next().unwrap_or(stamp);
+            let ext = crate::new_dialogs::lossless_ext(&buf);
+            let to = reserve(&dir, &format!("Recovered recording {stamp}"), ext);
+            let res = crate::new_dialogs::write_lossless(&to, &buf, 24);
+            drop(held);
+            let _ = tx.send(match res {
+                Ok(()) => {
+                    let _ = std::fs::remove_file(&p);
+                    Ok(to)
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_file(&to);
+                    Err(e)
+                }
+            });
+        }
+    });
+    rx
+}
+
+fn poll_lost_takes(st: &mut State) {
+    let Some(rx) = st.lost_takes.take() else {
+        return;
+    };
+    loop {
+        match rx.try_recv() {
+            Ok(Ok(p)) => {
+                st.toast_file("AudiForm closed during a recording: the take was recovered.", p.clone());
+                st.load_file(p, None);
+            }
+            Ok(Err(e)) => st.error(format!("A lost recording could not be brought back: {e}")),
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                st.lost_takes = Some(rx);
+                return;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => return,
+        }
+    }
+}
+
+/// The app is closing with its work saved or thrown away: this run's
+/// copies go, except those of takes still being written.
+pub fn before_exit(st: &mut State) {
+    for c in st.file_takes.iter().filter_map(|f| f.copy.as_ref()) {
+        c.keep();
+    }
+    for (doc, ..) in &st.take_saves {
+        for c in st.docs.iter().filter(|d| d.id == *doc).flat_map(|d| &d.copies) {
+            c.keep();
+        }
+    }
+    af2_engine::safety::discard_mine();
 }
 
 /// Writes a take's file in the background: the take is open and playable
@@ -502,6 +696,8 @@ fn save_in_background(
 
 /// Takes whose files finished writing: the file takes its path.
 pub fn poll_saves(st: &mut State) {
+    poll_file_takes(st);
+    poll_lost_takes(st);
     if st.take_saves.is_empty() {
         return;
     }
@@ -513,12 +709,19 @@ pub fn poll_saves(st: &mut State) {
                     if d.path.is_none() {
                         d.path = Some(path);
                     }
+                    d.copies.clear();
                 }
                 if let Some(b) = conv {
                     take_converted(st, doc, b);
                 }
             }
-            Ok(Err(e)) => st.error(format!("The recording could not be saved: {e}")),
+            Ok(Err(e)) => {
+                // Its copy stays for the next start.
+                for c in st.docs.iter().filter(|d| d.id == doc).flat_map(|d| &d.copies) {
+                    c.keep();
+                }
+                st.error(format!("The recording could not be saved: {e}"));
+            }
             Err(std::sync::mpsc::TryRecvError::Empty) => left.push((doc, path, rx)),
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 st.error("The recording could not be saved.".to_string());
@@ -553,14 +756,20 @@ pub fn finish(st: &mut State, takes: Vec<Take>, target: Option<RecordTarget>) {
     // inputs, open as files of their own).
     if let Some(RecordTarget::File(doc, at)) = target {
         if !takes.is_empty() {
-            let first = takes.remove(0);
+            let mut first = takes.remove(0);
             if let Some(n) = &first.note {
                 st.toast(format!("{}: {n}", first.source.label()));
             }
-            if take_into_file(st, doc, at, first.buf) {
+            if st.docs.iter().any(|d| d.id == doc) {
+                first.note = None;
+                take_into_file(st, doc, at, first);
                 if takes.is_empty() {
                     return;
                 }
+            } else {
+                // Closed while it recorded: the take is a file of its own.
+                first.note = None;
+                takes.insert(0, first);
             }
         }
     }
@@ -578,14 +787,16 @@ pub fn finish(st: &mut State, takes: Vec<Take>, target: Option<RecordTarget>) {
             st.toast(format!("{}: {n}", take.source.label()));
         }
         let mut buf = take.buf;
+        let mut ready = take.ready.unwrap_or_else(|| ready_for(&buf));
         let to_track = matches!(target, Some(RecordTarget::Track(..)));
         // A mic in one input of a stereo interface recorded through the
         // plain default input: the other side is silent (or both are the
         // same), so the file is kept mono. A stereo pair or a whole device
         // picked on purpose keeps every channel it asked for.
         if to_track && folds_to_mono(&take.source) {
-            if let Some(m) = mono_if_one_sided(&buf) {
-                buf = m;
+            if let Some(k) = one_side(&buf, &ready) {
+                buf.channels = vec![buf.channels[k].clone()];
+                ready.peaks = ready.peaks.pick(&[k]);
             }
         }
         let convert = (to_track && buf.rate != st.session.rate && st.session.rate > 0 && buf.frames() > 0)
@@ -596,11 +807,15 @@ pub fn finish(st: &mut State, takes: Vec<Take>, target: Option<RecordTarget>) {
         } else {
             format!("-{}", i + 1)
         };
-        let ext = crate::new_dialogs::lossless_ext(&buf);
+        let over = (0..buf.num_channels()).any(|c| ready.peaks.peak(c) > 1.0);
+        let ext = crate::new_dialogs::lossless_ext_for(over, buf.num_channels());
         let path = reserve(&dir, &format!("Recording {stamp}{suffix}"), ext);
         let bits = if to_track { st.session.bit_depth } else { 24 };
         let chans = buf.channels.len();
-        let id = st.add_doc(take_name(n, &take.source), None, buf);
+        let id = st.add_doc_peaks(take_name(n, &take.source), None, buf, ready.peaks);
+        if let Some(d) = st.docs.iter_mut().find(|d| d.id == id) {
+            d.copies.extend(take.copy);
+        }
         save_in_background(st, id, path, bits, convert);
         first_doc.get_or_insert(id);
         if let Some(RecordTarget::Track(_, at)) = target {
@@ -1172,7 +1387,7 @@ mod tests {
         let take = af2_engine::Take {
             source: af2_engine::RecordSource::Input,
             buf: af2_core::AudioBuffer::new(48_000, 1, 48_000 * 8),
-            note: None,
+            note: None, ready: None, copy: None,
         };
         finish(&mut st, vec![take], Some(RecordTarget::Track(t1, 10.0)));
         let spans = |id| {
@@ -1218,7 +1433,7 @@ mod tests {
         assert!(st.rec_inputs.punch_at(t2, true, 3.0));
         assert_eq!(st.rec_inputs.spans_of_take(1), vec![(t2, 3.0, None)]);
         assert_eq!(st.rec_inputs.spans_of_take(0), vec![(t1, 0.0, None)]);
-        let take = |s| af2_engine::Take { source: s, buf: af2_core::AudioBuffer::new(48_000, 1, 48_000 * 8), note: None };
+        let take = |s| af2_engine::Take { source: s, buf: af2_core::AudioBuffer::new(48_000, 1, 48_000 * 8), note: None, ready: None, copy: None };
         finish(&mut st, vec![take(RecordSource::Input), take(mono(1))], Some(RecordTarget::Track(t1, 10.0)));
         let clips = |id| -> Vec<(f64, f64, f64)> {
             st.session.tracks.iter().find(|t| t.id == id).unwrap().clips.iter().map(|c| (c.start, c.offset, c.length)).collect()
@@ -1243,7 +1458,7 @@ mod tests {
         for (i, v) in buf.channels[0].iter_mut().enumerate() {
             *v = ((i as f32) * 0.01).sin() * 0.3;
         }
-        let take = af2_engine::Take { source: af2_engine::RecordSource::Input, buf, note: None };
+        let take = af2_engine::Take { source: af2_engine::RecordSource::Input, buf, note: None, ready: None, copy: None };
         finish(&mut st, vec![take], Some(RecordTarget::Track(tid, 1.0)));
         // On the track straight away, at the take's own rate.
         let clip = &st.session.tracks[0].clips[0];
@@ -1283,7 +1498,7 @@ mod tests {
             let take = af2_engine::Take {
                 source: af2_engine::RecordSource::Input,
                 buf,
-                note: None,
+                note: None, ready: None, copy: None,
             };
             let t = std::time::Instant::now();
             finish(&mut st, vec![take], Some(RecordTarget::Track(tid, 0.0)));
@@ -1477,7 +1692,7 @@ mod tests {
                 rate: 48_000,
                 channels: vec![af2_core::Chan::from(left.clone()), af2_core::Chan::from(vec![0.0; n])],
             },
-            note: None,
+            note: None, ready: None, copy: None,
         };
         finish(&mut st, vec![take], Some(RecordTarget::Track(t, 0.0)));
         let d = st.docs.last().unwrap();
@@ -1746,6 +1961,93 @@ mod into_file_tests {
         assert!((re.frames() as i64 - 88_200).abs() < 200, "{}", re.frames());
     }
 
+    /// A take as it comes without anything worked out.
+    fn plain(buf: AudioBuffer) -> Take {
+        Take { source: RecordSource::Input, buf, note: None, ready: None, copy: None }
+    }
+
+    fn settle(st: &mut State) {
+        let t = std::time::Instant::now();
+        while !st.file_takes.is_empty() || st.lost_takes.is_some() {
+            assert!(t.elapsed().as_secs() < 60);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            poll_saves(st);
+        }
+    }
+
+    #[test]
+    fn a_long_take_goes_into_a_file_without_holding_the_window() {
+        let n = AT_ONCE;
+        let mut st = State::new();
+        // An empty file at the take's rate: there at once, four inputs
+        // giving a stereo file its first two.
+        let id = st.add_doc("Empty".into(), None, AudioBuffer::new(48_000, 2, 0));
+        let mut four = tone(48_000, 4, n, 0.0);
+        for (k, c) in four.channels.iter_mut().enumerate() {
+            c.fill((k + 1) as f32 / 8.0);
+        }
+        let ready = Some(ready_for(&four));
+        assert!(take_into_file(&mut st, id, 0.0, Take { ready, ..plain(four) }));
+        assert!(st.file_takes.is_empty());
+        let d = st.docs.iter().find(|d| d.id == id).unwrap();
+        assert_eq!((d.buf.frames(), d.buf.num_channels()), (n, 2));
+        assert_eq!((d.buf.channels[0].at(9), d.buf.channels[1].at(9)), (Some(0.125), Some(0.25)));
+        assert!(*d.peaks == af2_dsp::Peaks::build(&d.buf));
+
+        // Over a full file: worked out behind, one undo step.
+        let id = st.add_doc("Full".into(), None, tone(48_000, 1, 48_000, 0.1));
+        assert!(take_into_file(&mut st, id, 0.5, plain(tone(48_000, 1, n + 1, 0.9))));
+        assert_eq!(st.file_takes.len(), 1);
+        assert!(st.docs.iter().any(|d| d.id == id && d.dirty), "closing asks first");
+        settle(&mut st);
+        let d = st.docs.iter_mut().find(|d| d.id == id).unwrap();
+        assert_eq!(d.buf.frames(), 24_000 + n + 1);
+        assert_eq!((d.buf.channels[0].at(1_000), d.buf.channels[0].at(30_000)), (Some(0.1), Some(0.9)));
+        assert!(d.undo());
+        assert_eq!(d.buf.frames(), 48_000);
+
+        // Edited before the take was in: nothing is lost on either side.
+        assert!(take_into_file(&mut st, id, 0.0, plain(tone(48_000, 1, n + 1, 0.9))));
+        let d = st.docs.iter_mut().find(|d| d.id == id).unwrap();
+        d.set_buffer("Edit", tone(48_000, 1, 100, 0.3));
+        let files = st.docs.len();
+        settle(&mut st);
+        assert_eq!(st.docs.len(), files + 1);
+        assert_eq!(st.docs.iter().find(|d| d.id == id).unwrap().buf.frames(), 100);
+        assert_eq!(st.docs.last().unwrap().buf.frames(), n + 1);
+        assert!(st.docs.last().unwrap().dirty);
+    }
+
+    #[test]
+    fn a_take_left_by_a_crash_is_saved_with_the_recordings() {
+        let dir = std::env::temp_dir().join(format!("af2-lost-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // What a crashed run leaves: the head, then the samples.
+        let mut b = b"AF2TAKE1".to_vec();
+        b.extend(48_000u32.to_le_bytes());
+        b.extend(2u32.to_le_bytes());
+        for i in 0..96_000 {
+            b.extend((((i % 100) as f32) / 256.0).to_le_bytes());
+        }
+        let lost = dir.join("1800000000-1-0.af2take");
+        std::fs::write(&lost, &b).unwrap();
+        let junk = dir.join("1800000001-1-0.af2take");
+        std::fs::write(&junk, b"something else entirely").unwrap();
+        let found = af2_engine::safety::find(&dir);
+        assert_eq!(found.len(), 2);
+        let got: Vec<_> = bring_back(found, dir.join("recordings")).iter().collect();
+        assert_eq!(got.len(), 1);
+        let p = got[0].as_ref().unwrap();
+        assert_eq!(p.file_name().unwrap(), "Recovered recording 1800000000.flac");
+        let back = af2_io::decode_file(p).unwrap();
+        assert_eq!((back.frames(), back.num_channels()), (48_000, 2));
+        assert_eq!(back.channels[1].at(0), Some(1.0 / 256.0));
+        assert!(!lost.exists(), "saved, so the copy went");
+        assert!(junk.exists(), "not a take: left alone");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn an_empty_file_takes_the_whole_take_and_a_full_one_is_recorded_over() {
         let mut st = State::new();
@@ -1754,7 +2056,7 @@ mod into_file_tests {
             &mut st,
             id,
             0.0,
-            tone(48_000, 2, 48_000, 0.5)
+            plain(tone(48_000, 2, 48_000, 0.5))
         ));
         let d = st.docs.iter().find(|d| d.id == id).unwrap();
         assert_eq!(d.buf.rate, 88_200, "the file keeps its rate");
@@ -1768,7 +2070,7 @@ mod into_file_tests {
             &mut st,
             id2,
             0.5,
-            tone(48_000, 1, 48_000, 0.9)
+            plain(tone(48_000, 1, 48_000, 0.9))
         ));
         let d = st.docs.iter_mut().find(|d| d.id == id2).unwrap();
         assert_eq!(d.buf.frames(), 72_000);

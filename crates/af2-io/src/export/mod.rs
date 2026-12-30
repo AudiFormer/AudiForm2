@@ -779,14 +779,17 @@ impl Exporter {
         const BLOCK: usize = 8192;
         let ch = buf.num_channels();
         let mut inter = Vec::with_capacity(BLOCK * ch);
+        // Read in blocks: a packed channel stays packed.
+        let mut block = vec![vec![0.0f32; BLOCK]; ch];
         let mut at = 0;
         while at < buf.frames() {
             let n = BLOCK.min(buf.frames() - at);
+            for (b, c) in block.iter_mut().zip(&buf.channels) {
+                c.read(at, &mut b[..n]);
+            }
             inter.clear();
-            for i in at..at + n {
-                for c in &buf.channels {
-                    inter.push(c[i]);
-                }
+            for i in 0..n {
+                inter.extend(block.iter().map(|b| b[i]));
             }
             self.push(&inter)?;
             at += n;

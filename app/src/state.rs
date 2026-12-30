@@ -90,16 +90,33 @@ pub struct Doc {
     /// (Spatialize to Surround sets it). Only used while it names as many
     /// channels as the file has.
     pub channel_mask: Option<u32>,
+    /// Takes recorded into it that are not saved yet: their copies on disk
+    /// (gone once the file is saved or closed).
+    pub copies: Vec<Arc<af2_engine::safety::SafetyCopy>>,
 }
 
 impl Doc {
+    #[cfg(test)]
     pub fn new(id: DocId, name: String, path: Option<PathBuf>, buf: AudioBuffer) -> Doc {
-        let peaks = Arc::new(Peaks::build(&buf));
+        let peaks = Peaks::build(&buf);
+        Doc::with_peaks(id, name, path, buf, peaks)
+    }
+
+    /// [`Doc::new`] with `buf`'s peaks already made.
+    pub fn with_peaks(
+        id: DocId,
+        name: String,
+        path: Option<PathBuf>,
+        buf: AudioBuffer,
+        peaks: Peaks,
+    ) -> Doc {
+        let peaks = Arc::new(peaks);
         let dur = buf.duration_secs();
         let chans = crate::wave_channels::ChannelSet::all(buf.num_channels());
         Doc {
             chans,
             channel_mask: None,
+            copies: Vec::new(),
             id,
             name,
             path,
@@ -151,13 +168,20 @@ impl Doc {
     /// Replaces the audio, keeping the old version (and the markers as
     /// they were) for undo.
     pub fn set_buffer(&mut self, label: &str, buf: AudioBuffer) {
+        let peaks = Peaks::build(&buf);
+        self.set_buffer_peaks(label, buf, peaks);
+    }
+
+    /// [`Doc::set_buffer`] with `buf`'s peaks already made.
+    pub fn set_buffer_peaks(&mut self, label: &str, buf: AudioBuffer, peaks: Peaks) {
         let buf = Arc::new(buf);
         let before = crate::undo_audio::Before::of(&self.buf, &buf);
         self.history
             .push(label, (before, self.markers.clone(), self.channel_mask));
         self.trim_history();
         self.buf = buf;
-        self.after_change();
+        self.peaks = Arc::new(peaks);
+        self.changed();
     }
 
     /// Forgets the oldest undo steps while the history holds more audio
@@ -258,8 +282,12 @@ impl Doc {
     }
 
     fn after_change(&mut self) {
-        self.chans = self.chans.fit(self.buf.num_channels());
         self.peaks = Arc::new(Peaks::build(&self.buf));
+        self.changed();
+    }
+
+    fn changed(&mut self) {
+        self.chans = self.chans.fit(self.buf.num_channels());
         self.dirty = true;
         self.version += 1;
         let d = self.duration();
@@ -506,6 +534,11 @@ pub struct State {
         PathBuf,
         std::sync::mpsc::Receiver<Result<Option<AudioBuffer>, String>>,
     )>,
+    /// Takes on their way into an open file (see
+    /// [`crate::record_input::FileTake`]).
+    pub file_takes: Vec<crate::record_input::FileTake>,
+    /// Takes a crash left behind, being saved.
+    pub lost_takes: Option<std::sync::mpsc::Receiver<Result<PathBuf, String>>>,
     /// Where recordings come from, per track.
     pub rec_inputs: crate::record_input::RecordInputs,
     /// The MIDI clip open in the Piano Roll.
@@ -925,6 +958,8 @@ impl State {
             last_autosave: Instant::now(),
             recording_target: None,
             take_saves: Vec::new(),
+            file_takes: Vec::new(),
+            lost_takes: None,
             rec_inputs: Default::default(),
             piano_clip: None,
             phase: crate::phasewheel::PhasePrefs::load(),
@@ -1099,9 +1134,21 @@ impl State {
     }
 
     pub fn add_doc(&mut self, name: String, path: Option<PathBuf>, buf: AudioBuffer) -> DocId {
+        let peaks = Peaks::build(&buf);
+        self.add_doc_peaks(name, path, buf, peaks)
+    }
+
+    /// [`State::add_doc`] with `buf`'s peaks already made.
+    pub fn add_doc_peaks(
+        &mut self,
+        name: String,
+        path: Option<PathBuf>,
+        buf: AudioBuffer,
+        peaks: Peaks,
+    ) -> DocId {
         let id = self.next_doc;
         self.next_doc += 1;
-        let mut d = Doc::new(id, name, path, buf);
+        let mut d = Doc::with_peaks(id, name, path, buf, peaks);
         // A surround WAV's own speaker mask (so 5.1.2 is not taken for 7.1).
         if d.buf.num_channels() > 2 {
             if let Some(p) = &d.path {

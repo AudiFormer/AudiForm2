@@ -27,6 +27,7 @@ pub mod pool;
 mod record;
 pub use record::LIVE_BIN as RECORD_LIVE_BIN;
 pub mod routing;
+pub mod safety;
 pub mod scope;
 pub mod soundfont;
 mod stream;
@@ -1921,6 +1922,18 @@ pub struct Take {
     pub buf: AudioBuffer,
     /// What went wrong while recording, or a note such as a fallback.
     pub note: Option<String>,
+    /// What was worked out while it recorded.
+    pub ready: Option<Ready>,
+    /// Its copy on disk: hold it until the take is saved.
+    pub copy: Option<Arc<safety::SafetyCopy>>,
+}
+
+/// What a take's end would otherwise have to go through all of it for.
+pub struct Ready {
+    /// The waveform of `buf`.
+    pub peaks: af2_dsp::Peaks,
+    /// Both of its two channels are the same.
+    pub twin: bool,
 }
 
 /// Program for a buffer playing both sides.

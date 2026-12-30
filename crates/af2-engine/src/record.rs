@@ -17,14 +17,18 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use af2_core::chan::ChanBuilder;
 use af2_core::AudioBuffer;
+use af2_dsp::peaks::{PeaksBuilder, BLOCK as PEAK_BLOCK};
+use af2_dsp::Peaks;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
 
 use crate::capture::{self, RecordSource};
 use crate::devices::{self, HostKind};
 use crate::health;
-use crate::{store_max_f32, Take};
+use crate::safety;
+use crate::{store_max_f32, Ready, Take};
 
 /// Restarts allowed in one take before the device counts as gone.
 const MAX_RESTARTS: u32 = 8;
@@ -48,11 +52,21 @@ pub(crate) struct Recorder {
     backend: Backend,
     targets: Vec<Target>,
     rx: rtrb::Consumer<f32>,
-    data: Vec<f32>,
+    /// Samples just taken from the ring (and a frame not whole yet).
+    fresh_in: Vec<f32>,
+    /// The take, a channel at a time, and its waveform: built as it comes
+    /// in, so a long one is ready when it stops.
+    chans: Vec<ChanBuilder>,
+    peaks: Vec<PeaksBuilder>,
+    /// Two channels that have been the same all along.
+    twin: bool,
+    copy: Option<safety::Writer>,
+    /// A copy that stopped early (a full disk).
+    copy_ended: Option<safety::SafetyCopy>,
     /// The take so far as min/max pairs, one per [`LIVE_BIN`] frames, for
     /// each target (drawn behind the playhead while recording).
     live: Vec<Vec<[f32; 2]>>,
-    /// Frames of `data` already summed into `live`.
+    /// Frames already summed into `live`.
     scanned: usize,
     pub(crate) rate: u32,
     pub(crate) channels: usize,
@@ -224,8 +238,9 @@ impl Recorder {
         let (tx, rx) = rtrb::RingBuffer::<f32>::new(192_000 * 2 * 10);
         let peak = Arc::new(AtomicU32::new(0));
         let cap = capture::LoopbackCapture::open(source, tx, peak.clone())?;
+        let rate = cap.rate;
         Ok(Recorder {
-            rate: cap.rate,
+            rate,
             channels: 2,
             backend: Backend::Loopback(cap),
             targets: vec![Target {
@@ -234,7 +249,12 @@ impl Recorder {
                 channels: None,
             }],
             rx,
-            data: Vec::new(),
+            fresh_in: Vec::new(),
+            chans: Vec::new(),
+            peaks: Vec::new(),
+            twin: true,
+            copy: safety::Writer::start(rate, 2),
+            copy_ended: None,
             live: Vec::new(),
             scanned: 0,
             peak,
@@ -266,6 +286,7 @@ impl Recorder {
         let tap = crate::monitor::new_tap();
         let (stream, rx) =
             input_stream(&device, &config, peak.clone(), reset.clone(), tap.clone())?;
+        let (rate, channels) = (config.sample_rate().0, (config.channels() as usize).max(1));
         health::log(&format!(
             "record: \"{name}\", {} Hz, {} channels, {:?}",
             config.sample_rate().0,
@@ -276,11 +297,16 @@ impl Recorder {
             backend: Backend::Device(stream),
             targets,
             rx,
-            data: Vec::new(),
+            fresh_in: Vec::new(),
+            chans: Vec::new(),
+            peaks: Vec::new(),
+            twin: true,
+            copy: safety::Writer::start(rate, channels),
+            copy_ended: None,
             live: Vec::new(),
             scanned: 0,
-            rate: config.sample_rate().0,
-            channels: (config.channels() as usize).max(1),
+            rate,
+            channels,
             peak,
             power: (0.0, 0),
             errors: Vec::new(),
@@ -304,7 +330,7 @@ impl Recorder {
     pub(crate) fn drain(&mut self) {
         let mut got = false;
         while let Ok(s) = self.rx.pop() {
-            self.data.push(s);
+            self.fresh_in.push(s);
             self.power.0 += (s as f64) * (s as f64);
             self.power.1 += 1;
             got = true;
@@ -312,7 +338,15 @@ impl Recorder {
         if got {
             self.heard = Instant::now();
         }
-        self.scan();
+        self.take_in();
+        if self.copy.as_ref().is_some_and(safety::Writer::failed) {
+            // What it holds so far stays until the take is saved.
+            self.fresh = Some(
+                "The recording goes on, but its safety copy on disk stopped (is the disk full?)."
+                    .into(),
+            );
+            self.copy_ended = self.copy.take().map(safety::Writer::finish);
+        }
         if self.reset.load(Ordering::Relaxed) && self.retry.due(Instant::now()) {
             self.reset.store(false, Ordering::Relaxed);
             self.restart();
@@ -332,7 +366,7 @@ impl Recorder {
         // Let go of the old stream before asking for a new one.
         self.backend = Backend::None;
         while let Ok(s) = self.rx.pop() {
-            self.data.push(s);
+            self.fresh_in.push(s);
         }
         self.restarts += 1;
         if self.restarts > MAX_RESTARTS {
@@ -368,7 +402,9 @@ impl Recorder {
             Ok((stream, rx)) => {
                 // Silence for the time no sound came, so the take stays in time.
                 let gap = gap_frames(self.heard.elapsed(), self.rate) * self.channels;
-                self.data.resize(self.data.len() + gap, 0.0);
+                let part = self.fresh_in.len() % self.channels;
+                let whole = if part > 0 { self.channels - part } else { 0 };
+                self.fresh_in.resize(self.fresh_in.len() + whole + gap, 0.0);
                 self.heard = Instant::now();
                 self.rx = rx;
                 self.backend = Backend::Device(stream);
@@ -391,18 +427,47 @@ impl Recorder {
         }
     }
 
+    /// Splits what came in into the take's channels (whole frames; the
+    /// rest waits) and brings the live overview up to date.
+    fn take_in(&mut self) {
+        let ch = self.channels.max(1);
+        self.chans.resize_with(ch, Default::default);
+        self.peaks.resize_with(ch, Default::default);
+        let n = self.fresh_in.len() / ch * ch;
+        if n > 0 {
+            let data = &self.fresh_in[..n];
+            if ch == 2 && self.twin {
+                self.twin = data.chunks_exact(2).all(|f| (f[0] - f[1]).abs() <= 1e-6);
+            }
+            let mut one = Vec::with_capacity(n / ch);
+            for (c, (out, pk)) in self.chans.iter_mut().zip(&mut self.peaks).enumerate() {
+                one.clear();
+                one.extend(data.iter().skip(c).step_by(ch));
+                out.push(&one);
+                pk.push(&one);
+            }
+            if let Some(w) = &self.copy {
+                w.push(data);
+            }
+            self.fresh_in.drain(..n);
+        }
+        self.scan();
+    }
+
+    fn frames(&self) -> usize {
+        self.chans.first().map_or(0, ChanBuilder::frames)
+    }
+
     /// Sums the frames that came in since the last call into `live`
     /// (whole bins only; the rest waits for more).
     fn scan(&mut self) {
-        let ch = self.channels.max(1);
-        let frames = self.data.len() / ch;
         if self.live.len() != self.targets.len() {
             self.live = vec![Vec::new(); self.targets.len()];
         }
-        while self.scanned + LIVE_BIN <= frames {
-            let block = &self.data[self.scanned * ch..(self.scanned + LIVE_BIN) * ch];
+        while self.scanned + LIVE_BIN <= self.frames() {
+            let b = self.scanned / LIVE_BIN;
             for (t, out) in self.targets.iter().zip(self.live.iter_mut()) {
-                out.push(bin(block, ch, t.channels.as_deref()));
+                out.push(bin(&self.peaks, b, t.channels.as_deref()));
             }
             self.scanned += LIVE_BIN;
         }
@@ -416,12 +481,8 @@ impl Recorder {
     /// Takes one more source from this input's stream, from the start of
     /// the take (the stream already holds every channel of the device).
     pub(crate) fn add_target(&mut self, index: usize, source: RecordSource, channels: Option<Vec<u16>>) {
-        let ch = self.channels.max(1);
         let live = (0..self.scanned / LIVE_BIN)
-            .map(|b| {
-                let block = &self.data[b * LIVE_BIN * ch..(b + 1) * LIVE_BIN * ch];
-                bin(block, ch, channels.as_deref())
-            })
+            .map(|b| bin(&self.peaks, b, channels.as_deref()))
             .collect();
         self.scan();
         self.targets.push(Target { index, source, channels });
@@ -432,12 +493,24 @@ impl Recorder {
     /// recording began lines up with the others.
     pub(crate) fn lead_in(&mut self, secs: f64) {
         let frames = (secs.max(0.0) * self.rate as f64).round() as usize;
-        let mut data = vec![0.0; frames * self.channels.max(1)];
-        data.append(&mut self.data);
-        self.data = data;
+        self.take_in();
+        // What it already took in moves behind the silence.
+        let had = self.frames();
+        let old: Vec<_> = std::mem::take(&mut self.chans)
+            .into_iter()
+            .map(ChanBuilder::finish)
+            .collect();
+        self.peaks.clear();
         self.live.clear();
         self.scanned = 0;
-        self.scan();
+        if had > 0 && self.copy.take().map(safety::Writer::finish).is_some() {
+            self.copy = safety::Writer::start(self.rate, self.channels);
+        }
+        let mut data = vec![0.0; frames * self.channels.max(1)];
+        data.extend((0..had).flat_map(|f| old.iter().map(move |c| c.at(f).unwrap_or(0.0))));
+        data.append(&mut self.fresh_in);
+        self.fresh_in = data;
+        self.take_in();
     }
 
     /// The sources this recorder records, by index.
@@ -455,7 +528,7 @@ impl Recorder {
     }
 
     pub(crate) fn len_secs(&self) -> f64 {
-        self.data.len() as f64 / (self.channels.max(1) as f64 * self.rate.max(1) as f64)
+        self.frames() as f64 / self.rate.max(1) as f64
     }
 
     pub(crate) fn take_error(&mut self) -> Option<String> {
@@ -478,26 +551,67 @@ impl Recorder {
         }
         self.backend = Backend::None;
         while let Ok(s) = self.rx.pop() {
-            self.data.push(s);
+            self.fresh_in.push(s);
         }
         if let Some(e) = self.errors.last() {
             note = Some(e.clone());
         }
-        let (rate, ch) = (self.rate, self.channels);
-        let data = std::mem::take(&mut self.data);
+        self.take_in();
+        let (rate, frames) = (self.rate, self.frames());
+        let twin = self.twin && self.channels == 2 && frames > 0;
+        let copy = self
+            .copy
+            .take()
+            .map(safety::Writer::finish)
+            .or(self.copy_ended.take())
+            .map(Arc::new);
+        let chans: Vec<af2_core::Chan> = std::mem::take(&mut self.chans)
+            .into_iter()
+            .map(ChanBuilder::finish)
+            .collect();
+        let peaks: Vec<Peaks> = std::mem::take(&mut self.peaks)
+            .into_iter()
+            .map(PeaksBuilder::finish)
+            .collect();
+        // A channel the device doesn't have records silence.
+        let silent = || {
+            let (mut c, mut p) = (ChanBuilder::default(), PeaksBuilder::default());
+            let z = [0.0; 4096];
+            let mut left = frames;
+            while left > 0 {
+                let n = left.min(z.len());
+                c.push(&z[..n]);
+                p.push(&z[..n]);
+                left -= n;
+            }
+            (c.finish(), p.finish())
+        };
         self.targets
             .into_iter()
             .map(|t| {
-                let buf = match &t.channels {
-                    None => AudioBuffer::from_interleaved(rate, ch, &data),
-                    Some(c) => crate::routing::pick_channels(&data, ch, rate, c),
+                let (channels, peaks): (Vec<_>, Vec<_>) = match &t.channels {
+                    None => (chans.clone(), peaks.clone()),
+                    Some(c) => c
+                        .iter()
+                        .map(|&c| match chans.get(usize::from(c)) {
+                            Some(x) => (x.clone(), peaks[usize::from(c)].clone()),
+                            None => silent(),
+                        })
+                        .unzip(),
                 };
+                let ready = Ready {
+                    peaks: Peaks::join(&peaks),
+                    twin: twin && t.channels.is_none(),
+                };
+                let buf = AudioBuffer { rate, channels };
                 (
                     t.index,
                     Take {
                         source: t.source,
                         buf,
                         note: note.clone(),
+                        ready: Some(ready),
+                        copy: copy.clone(),
                     },
                 )
             })
@@ -597,20 +711,21 @@ pub(crate) fn monitor_stream(
     })
 }
 
-/// Min/max of `channels` (None: all) over one block of `ch`-channel frames.
-fn bin(block: &[f32], ch: usize, channels: Option<&[u16]>) -> [f32; 2] {
+/// Min/max of `channels` (None: all) over live bin `b`, from the takes'
+/// peaks (which are finer).
+fn bin(peaks: &[PeaksBuilder], b: usize, channels: Option<&[u16]>) -> [f32; 2] {
+    const PER: usize = LIVE_BIN / PEAK_BLOCK;
     let (mut lo, mut hi) = (0.0f32, 0.0f32);
     let mut each = |c: usize| {
-        if c < ch {
-            for f in 0..block.len() / ch {
-                let s = block[f * ch + c];
-                lo = lo.min(s);
-                hi = hi.max(s);
+        if let Some(p) = peaks.get(c) {
+            for &(l, h) in &p.blocks()[b * PER..(b + 1) * PER] {
+                lo = lo.min(l);
+                hi = hi.max(h);
             }
         }
     };
     match channels {
-        None => (0..ch).for_each(&mut each),
+        None => (0..peaks.len()).for_each(&mut each),
         Some(cs) => cs.iter().for_each(|&c| each(usize::from(c))),
     }
     [lo, hi]
@@ -736,8 +851,8 @@ mod tests {
         );
         a.scan();
         a.add_target(1, mono(1), Some(vec![1]));
-        a.data.extend((0..LIVE_BIN).flat_map(|_| [0.0, 0.75]));
-        a.scan();
+        a.fresh_in.extend((0..LIVE_BIN).flat_map(|_| [0.0, 0.75]));
+        a.take_in();
         let live: Vec<_> = a.live().map(|(i, l)| (i, l.to_vec())).collect();
         assert_eq!(live[1], (1, vec![[-0.25, 0.0], [-0.25, 0.0], [0.0, 0.75]]));
         assert_eq!(live[0].1.len(), 3);
@@ -766,11 +881,16 @@ mod tests {
 
     fn fake(targets: Vec<Target>, channels: usize, data: Vec<f32>) -> Recorder {
         let (_tx, rx) = rtrb::RingBuffer::<f32>::new(4);
-        Recorder {
+        let mut r = Recorder {
             backend: Backend::None,
             targets,
             rx,
-            data,
+            fresh_in: data,
+            chans: Vec::new(),
+            peaks: Vec::new(),
+            twin: true,
+            copy: None,
+            copy_ended: None,
             live: Vec::new(),
             scanned: 0,
             rate: 48_000,
@@ -786,7 +906,56 @@ mod tests {
             fresh: None,
             tap: None,
             device_name: String::new(),
+        };
+        r.take_in();
+        r
+    }
+
+    /// A long take, as fast as it can be fed: stopping must not depend on
+    /// how long it ran. `AF2_TAKE_MIN` sets the minutes.
+    #[test]
+    fn a_long_take_is_ready_as_soon_as_it_stops() {
+        let min: usize = std::env::var("AF2_TAKE_MIN").ok().and_then(|v| v.parse().ok()).unwrap_or(2);
+        let target = Target { index: 0, source: RecordSource::Input, channels: None };
+        let mut r = fake(vec![target], 4, Vec::new());
+        // 24-bit sound on two inputs, nothing on the others.
+        let block: Vec<f32> = (0..800)
+            .flat_map(|i| {
+                let v = ((i * 7919) % 100_000) as f32 / 8_388_608.0;
+                [v, -v, 0.0, 0.0]
+            })
+            .collect();
+        let n = 48_000 * 60 * min / 800;
+        let t = Instant::now();
+        for _ in 0..n {
+            r.fresh_in.extend_from_slice(&block);
+            r.take_in();
         }
+        let fed = t.elapsed();
+        let t = Instant::now();
+        let takes = finish_all(vec![r]);
+        let stop = t.elapsed();
+        let buf = &takes[0].buf;
+        eprintln!(
+            "{min} min of 4 channels: fed in {fed:.1?} ({:.1?} a frame), stopped in {stop:.1?}, {} MB",
+            fed / n as u32,
+            buf.bytes() >> 20
+        );
+        assert_eq!(buf.frames(), n * 800);
+        assert!(stop < Duration::from_millis(500), "{stop:?}");
+        assert!(buf.bytes() * 2 < buf.frames() * 16, "held compactly");
+        assert_eq!(buf.channels[1].at(801), Some(-block[4]));
+        let ready = takes[0].ready.as_ref().unwrap();
+        assert!(ready.peaks == Peaks::build(buf), "the waveform is the same as one made after");
+    }
+
+    #[test]
+    fn a_take_knows_when_both_sides_are_the_same() {
+        let t = || vec![Target { index: 0, source: RecordSource::Input, channels: None }];
+        let same = finish_all(vec![fake(t(), 2, vec![0.1, 0.1, 0.2, 0.2])]);
+        assert!(same[0].ready.as_ref().unwrap().twin);
+        let not = finish_all(vec![fake(t(), 2, vec![0.1, 0.1, 0.2, 0.3])]);
+        assert!(!not[0].ready.as_ref().unwrap().twin);
     }
 
     #[test]
