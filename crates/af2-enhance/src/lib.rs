@@ -20,6 +20,7 @@ mod polar;
 mod rope;
 pub mod roformer;
 pub mod demix;
+pub mod mono_stereo;
 pub mod fno;
 pub mod cores;
 pub mod fused;

@@ -975,6 +975,10 @@ impl Roformer {
     /// A whole recording, in overlapping chunks cross-faded as the
     /// training code's inference does.
     pub fn run(&self, l: &[f32], r: &[f32], progress: &dyn Fn(f32) -> bool) -> R<Vec<[Vec<f32>; 2]>> {
+        if self.mono_in {
+            let pair = |x: &[f32]| self.chunk(x, x).map(|mut v| v.swap_remove(0));
+            return crate::mono_stereo::run(l, r, self.chunk, self.overlap, &pair, progress);
+        }
         crate::demix::demix(l, r, self.chunk, self.overlap, self.stems(), &|a, b| self.chunk(a, b), progress)
     }
 }
