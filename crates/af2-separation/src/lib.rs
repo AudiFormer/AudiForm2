@@ -404,6 +404,9 @@ pub struct Progress {
     /// Lines worth showing beside the status: the pass under way, and
     /// once finished what was left out (a silent channel not separated).
     pub notes: Vec<String>,
+    /// How far the loudest result goes over full scale, in dB (0 when none
+    /// does): such a result is kept as a float WAV.
+    pub over_db: f32,
 }
 
 pub type Shared = Arc<Mutex<Progress>>;
@@ -707,6 +710,8 @@ fn write_stems(
             .collect();
     });
     std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
+    let peak = grouped.stems.iter().map(peak_of).fold(0.0f32, f32::max);
+    set(p, |g| g.over_db = if peak > 1.0 { 20.0 * peak.log10() } else { 0.0 });
     let mut outs = Vec::new();
     for (stem, buf) in names.iter().zip(&grouped.stems) {
         let dest = write_result(out_dir, &format!("{name} ({stem})"), buf, depth, channels.mask)?;
@@ -997,6 +1002,11 @@ pub fn source_depth(source: &AudioBuffer) -> af2_io::export::SampleFormat {
     }
 }
 
+/// The loudest sample.
+fn peak_of(buf: &AudioBuffer) -> f32 {
+    buf.channels.iter().flat_map(|c| c.iter()).fold(0.0f32, |m, s| m.max(s.abs()))
+}
+
 /// Writes one result beside the others: FLAC at the source's depth and
 /// the result's rate. A result that peaks above full scale (integer
 /// FLAC would clip it), or has more channels or a speaker layout FLAC
@@ -1011,7 +1021,7 @@ fn write_result(
     use af2_io::export::{Container, Options, SampleFormat};
     let n = buf.num_channels();
     let mask = mask.filter(|mk| mk.count_ones() as usize == n);
-    let peak = buf.channels.iter().flat_map(|c| c.iter()).fold(0.0f32, |m, s| m.max(s.abs()));
+    let peak = peak_of(buf);
     let flac_ok = peak <= 1.0 && (n <= 2 || (n <= 8 && mask.is_none()));
     if flac_ok {
         let dest = unique(dir, stem, "flac");
@@ -1588,6 +1598,15 @@ mod tests {
         assert!(f.ends_with("song (Instrumental).wav"));
         let peak = af2_io::decode_file(&f).unwrap().channels[0].iter().fold(0.0f32, |m, s| m.max(s.abs()));
         assert!(peak > 1.2);
+        // And the job says by how much (1.3 is 2.28 dB over); not when nothing is.
+        for (buf, want) in [(&hot, 2.28), (&quiet, 0.0)] {
+            let p = Shared::default();
+            let g = multichannel::Grouped { stems: vec![buf.clone()], skipped: Vec::new() };
+            let any = Channels { mask: None, enabled: Vec::new() };
+            write_stems(&["Vocals".into()], &g, "over", &dir, &any, SampleFormat::I24, &p, Vec::new()).unwrap();
+            let over = p.lock().unwrap().over_db;
+            assert!((over - want).abs() < 0.01, "{over} against {want}");
+        }
         // A speaker layout FLAC can't carry: float WAV.
         let mut six = quiet.clone();
         six.channels = vec![quiet.channels[0].clone(); 6];
