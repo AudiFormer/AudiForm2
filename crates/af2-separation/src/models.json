@@ -6527,7 +6527,7 @@
   "name": "BS-Roformer De-effect (gilliaan, beta)",
   "category": "Enhancement",
   "sdr": null,
-  "sdr_note": "Takes reverb, delay and other effects off vocals. Give it vocals only. No public score.",
+  "sdr_note": "Takes chorus, doubling, echo and reverb off vocals, also when they are in mono. For stereo reverb the BS-Roformer Dereverb is cleaner. Doesn't undo distortion or flanging. Give it vocals only. No public score.",
   "target_name": "Dry vocals",
   "rest_name": "Effects",
   "stems": [
