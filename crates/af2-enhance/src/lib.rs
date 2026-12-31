@@ -32,6 +32,8 @@ mod scnet_gpu;
 pub mod tensor;
 mod cpu_transformer;
 pub mod stft;
+pub mod transkun;
+mod transkun_gpu;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -253,6 +255,28 @@ pub fn cached_separator(
     }
     *c = None;
     let m: Arc<dyn Separator> = Arc::from(load_separator(arch, path, gpu, spec)?);
+    *c = Some((key, m.clone()));
+    Ok(m)
+}
+
+/// Transkun as last loaded, kept for the next recording (see
+/// [`cached_separator`], whose model it takes the place of).
+pub fn cached_transkun(path: &Path, gpu: bool) -> Result<std::sync::Arc<transkun::Transkun>, String> {
+    use std::sync::{Arc, Mutex};
+    type Last = Option<((std::path::PathBuf, bool), Arc<transkun::Transkun>)>;
+    static CACHE: Mutex<Last> = Mutex::new(None);
+    let mut c = CACHE.lock().map_err(|_| "The model is busy.".to_string())?;
+    let key = (path.to_path_buf(), gpu);
+    if let Some((k, m)) = c.as_ref() {
+        if *k == key {
+            return Ok(m.clone());
+        }
+    }
+    *c = None;
+    if let Ok(mut k) = KEPT.lock() {
+        *k = None;
+    }
+    let m = Arc::new(transkun::Transkun::load(path, gpu)?);
     *c = Some((key, m.clone()));
     Ok(m)
 }

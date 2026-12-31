@@ -170,6 +170,55 @@ pub fn run(
     progress: &dyn Fn(f32),
 ) -> Result<Vec<Vec<f32>>, String> {
     let frames = channels.first().map_or(0, Vec::len);
+    let b = exchange(exe, job, channels, work, cancel, progress)?;
+    let outs = channels.len() * job.stems.unwrap_or(1);
+    let size = |outs: usize| frames * outs * 4;
+    // Only the stems asked for, or (an engine from before `keep`, or a kind
+    // of model that works all of them out at once) all, to pick from.
+    let pick = job.keep.filter(|_| b.len() == size(outs));
+    let outs = match job.keep {
+        Some(k) if pick.is_none() => channels.len() * k.len(),
+        _ => outs,
+    };
+    if b.len() != size(outs) {
+        return Err("The AI enhancement engine's result is the wrong length.".into());
+    }
+    let all: Vec<f32> = b.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+    let got: Vec<&[f32]> = all.chunks(frames.max(1)).take(outs).collect();
+    let per = channels.len();
+    Ok(match pick {
+        Some(k) => k.iter().flat_map(|&s| got.iter().skip(s * per).take(per)).map(|c| c.to_vec()).collect(),
+        None => got.into_iter().map(<[f32]>::to_vec).collect(),
+    })
+}
+
+/// A note a transcription heard: start and end in seconds, its key (or
+/// minus a pedal's controller number) and velocity.
+pub type Heard = (f64, f64, i32, u8);
+
+/// The notes in `channels` (at the model's rate), in order.
+pub fn notes(
+    exe: &Path,
+    job: &Job,
+    channels: &[Vec<f32>],
+    work: &Path,
+    cancel: &AtomicBool,
+    progress: &dyn Fn(f32),
+) -> Result<Vec<Heard>, String> {
+    let b = exchange(exe, job, channels, work, cancel, progress)?;
+    serde_json::from_slice(&b).map_err(|e| format!("The AI enhancement engine's notes can't be read: {e}"))
+}
+
+/// Gives the engine `channels` and `job`, and waits for its result file.
+fn exchange(
+    exe: &Path,
+    job: &Job,
+    channels: &[Vec<f32>],
+    work: &Path,
+    cancel: &AtomicBool,
+    progress: &dyn Fn(f32),
+) -> Result<Vec<u8>, String> {
+    let frames = channels.first().map_or(0, Vec::len);
     std::fs::create_dir_all(work).map_err(|e| e.to_string())?;
     let (inp, outp) = (work.join("enhance-in.f32"), work.join("enhance-out.f32"));
     let mut bytes = Vec::with_capacity(frames * channels.len() * 4);
@@ -226,25 +275,7 @@ pub fn run(
     result?;
     let b = std::fs::read(&outp).map_err(|e| format!("The AI enhancement engine's result is missing: {e}"))?;
     let _ = std::fs::remove_file(&outp);
-    let outs = channels.len() * job.stems.unwrap_or(1);
-    let size = |outs: usize| frames * outs * 4;
-    // Only the stems asked for, or (an engine from before `keep`, or a kind
-    // of model that works all of them out at once) all, to pick from.
-    let pick = job.keep.filter(|_| b.len() == size(outs));
-    let outs = match job.keep {
-        Some(k) if pick.is_none() => channels.len() * k.len(),
-        _ => outs,
-    };
-    if b.len() != size(outs) {
-        return Err("The AI enhancement engine's result is the wrong length.".into());
-    }
-    let all: Vec<f32> = b.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
-    let got: Vec<&[f32]> = all.chunks(frames.max(1)).take(outs).collect();
-    let per = channels.len();
-    Ok(match pick {
-        Some(k) => k.iter().flat_map(|&s| got.iter().skip(s * per).take(per)).map(|c| c.to_vec()).collect(),
-        None => got.into_iter().map(<[f32]>::to_vec).collect(),
-    })
+    Ok(b)
 }
 
 /// Reads the engine's lines to the end of a job. The reading happens on a
