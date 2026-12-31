@@ -1567,6 +1567,18 @@ mod tests {
         assert_eq!((y.num_channels(), y.frames()), (2, n));
         let apart: f32 = y.channels[0].iter().zip(y.channels[1].iter()).map(|(a, b)| (a - b).powi(2)).sum();
         assert!(apart > 1.0, "the sides are the same");
+        // Folded down, it is the recording again, at its own level (at
+        // another rate than the model's, but for the rate conversion).
+        let x = af2_io::decode_file(Path::new(&f)).unwrap();
+        let (mut off, mut all) = (0.0f64, 0.0f64);
+        for i in 0..n {
+            let v = x.channels[0][i];
+            off += (0.5 * (y.channels[0][i] + y.channels[1][i]) - v).powi(2) as f64;
+            all += v.powi(2) as f64;
+        }
+        let db = 10.0 * (off / all).log10();
+        eprintln!("fold-down off by {db:.1} dB, sides apart {apart:.1}");
+        assert!(db < if x.rate == 44_100 { -60.0 } else { -30.0 }, "fold-down off by {db:.1} dB");
         let _ = std::fs::remove_file(&g.outputs[0].1);
     }
 

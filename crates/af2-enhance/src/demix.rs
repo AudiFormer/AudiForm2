@@ -83,13 +83,30 @@ pub fn demix_batched(
     model: &dyn Fn(&[[Vec<f32>; 2]]) -> Result<Vec<Stems>, String>,
     progress: &dyn Fn(f32) -> bool,
 ) -> Result<Stems, String> {
+    demix_faded(l, r, chunk, overlap, chunk / 10, stems, batch, model, progress)
+}
+
+/// As [`demix_batched`], each chunk fading in and out over `fade` samples
+/// (at most half a chunk) instead of a tenth of it.
+#[allow(clippy::too_many_arguments)]
+pub fn demix_faded(
+    l: &[f32],
+    r: &[f32],
+    chunk: usize,
+    overlap: usize,
+    fade: usize,
+    stems: usize,
+    batch: usize,
+    model: &dyn Fn(&[[Vec<f32>; 2]]) -> Result<Vec<Stems>, String>,
+    progress: &dyn Fn(f32) -> bool,
+) -> Result<Stems, String> {
     let len = l.len();
     if len == 0 {
         return Ok(vec![[Vec::new(), Vec::new()]; stems]);
     }
     let step = (chunk / overlap.max(1)).max(1);
     let border = chunk - step;
-    let fade = (chunk / 10).max(2);
+    let fade = fade.min(chunk / 2).max(2);
     let padded = border > 0 && len > 2 * border;
     let mix: [Vec<f32>; 2] = if padded {
         [reflect_pad(l, border), reflect_pad(r, border)]
