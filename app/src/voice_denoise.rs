@@ -9,7 +9,7 @@
 //! this version's GitHub release (checked against its published SHA-256)
 //! into the plug-ins folder, where it loads like any native plug-in.
 //!
-//! The AI Stems panel (Demix) lists it too, in its Denoise tab: there it runs over a
+//! The AI Stems panel (Demix) lists it too, in its Enhancement section: there it runs over a
 //! whole file in this process ([`pass`]) and gives the clean voice and the
 //! noise it took out, like the other denoise models.
 
@@ -207,7 +207,7 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
                         ui.set_max_width(380.0);
                         ui.label(tr("Voice Denoise takes the noise out from under a voice as it plays: fans, hum, traffic, a busy room, even noise that changes. It is a neural network trained on speech (DeepFilterNet3), so it is made for talking, not singing."));
                         ui.add_space(6.0);
-                        ui.label(tr("It is an optional download of about 10 MB from AudiForm 2's GitHub release, so it is only on computers that want it. Once installed it is in the AI Stems panel's Denoise tab, and in Effects to run live in a rack."));
+                        ui.label(tr("It is an optional download of about 10 MB from AudiForm 2's GitHub release, so it is only on computers that want it. Once installed it is in the AI Stems panel's Enhancement section, and in Effects to run live in a rack."));
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
                             if ui.button(tr("Download")).clicked() {
@@ -267,7 +267,7 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
             Ok(()) => {
                 crate::native_plugins::reload(st);
                 if installed().is_some() {
-                    st.toast(tr("Voice Denoise is installed: in AI Stems > Denoise, and in Effects > Noise Reduction / Restoration."));
+                    st.toast(tr("Voice Denoise is installed: in AI Stems > Enhancement, and in Effects > Noise Reduction / Restoration."));
                 } else {
                     st.error(tr("Voice Denoise was downloaded but could not be loaded."));
                 }

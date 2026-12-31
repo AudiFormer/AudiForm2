@@ -1613,7 +1613,8 @@ fn stems_panel_contrast() {
     let dir = out_dir().join("stems");
     let _ = std::fs::create_dir_all(&dir);
     let mut report = Vec::new();
-    for (th, picking) in Theme::builtins().into_iter().flat_map(|t| [(t.clone(), false), (t, true)]) {
+    for (th, scene) in Theme::builtins().into_iter().flat_map(|t| ["", "-find", "-picking", "-list", "-enhancement", "-bass", "-percussion"].map(|s| (t.clone(), s))) {
+        let picking = scene == "-picking";
         // (With the stems to pick, a queue under way too.)
         let mut st = State::new();
         st.engine = None;
@@ -1621,6 +1622,18 @@ fn stems_panel_contrast() {
             st.separation.picking_for_picture();
             let dirs = st.sep_dirs.clone();
             st.separation.queue_for_picture(&dirs);
+        }
+        match scene {
+            "" => st.separation.home_for_picture(""),
+            "-find" => st.separation.home_for_picture("guitar"),
+            "-list" => {
+                st.separation.tab_for_picture("Vocals");
+                st.separation.list_open = true;
+            }
+            "-percussion" => st.separation.tab_for_picture("Percussion"),
+            "-enhancement" => st.separation.tab_for_picture("Enhancement"),
+            "-bass" => st.separation.tab_for_picture("Bass"),
+            _ => {}
         }
         st.theme = th.clone();
         let ctx = egui::Context::default();
@@ -1643,7 +1656,7 @@ fn stems_panel_contrast() {
         let o = out.unwrap();
         let painted = paint(&ctx, o.shapes, o.pixels_per_point, &textures, [460, 900], &th);
         let file: String = th.name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
-        save_png(&painted.image, &dir.join(format!("{file}{}.png", if picking { "-picking" } else { "" })));
+        save_png(&painted.image, &dir.join(format!("{file}{}.png", scene)));
         let mut low: Vec<String> = painted
             .texts
             .iter()
@@ -1652,7 +1665,7 @@ fn stems_panel_contrast() {
             .collect();
         low.sort();
         low.dedup();
-        report.push(format!("{} ({} low): {}", th.name, low.len(), low.join(" | ")));
+        report.push(format!("{}{scene} ({} low): {}", th.name, low.len(), low.join(" | ")));
     }
     eprintln!("{}", report.join("\n"));
 }

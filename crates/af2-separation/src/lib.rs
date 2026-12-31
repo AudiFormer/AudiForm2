@@ -174,6 +174,11 @@ impl Model {
     /// AudiForm 2's engine ran them name their kind "mel" or "bs", and a
     /// two-way one has no stems, only a target and the rest.
     pub(crate) fn brought_up_to_date(mut self) -> Model {
+        // (One instrument and the rest: that instrument's tab, if any.)
+        self.category = match self.output_names().as_slice() {
+            [first, _] if self.category == "Instruments" && TABS.contains(&first.as_str()) => first.clone(),
+            _ => tab_named(&self.category).into(),
+        };
         if !self.runner.is_empty() {
             return self;
         }
@@ -477,6 +482,14 @@ pub fn spawn_channels(
         ..Default::default()
     }));
     let p = progress.clone();
+    // A model that makes stereo out of mono gives a pair whatever comes in.
+    let (source, channels) = if model.spec["mono_in"] == json!(true) && source.num_channels() == 1 {
+        let one = source.channels[0].clone();
+        let both = AudioBuffer { rate: source.rate, channels: vec![one.clone(), one] };
+        (Arc::new(both), Channels { mask: None, enabled: Vec::new() })
+    } else {
+        (source, channels)
+    };
     std::thread::spawn(move || {
         let r = run(
             &dirs,
@@ -1177,55 +1190,193 @@ pub fn size_text(bytes: u64) -> String {
     }
 }
 
-/// The tabs of the model list, in order. Every catalog category is one.
-pub const TABS: [&str; 4] = ["Vocals", "Instruments", "Denoise", "Enhance"];
+/// The sections of the model list, in order. Every model's category is one.
+pub const TABS: [&str; 14] = [
+    "Vocals", "All Stems", "Drums", "Percussion", "Bass", "Guitar", "Piano", "Keys", "Synth", "Strings", "Plucked", "Wind",
+    "Enhancement", "Stereo",
+];
 
-/// What a model gives, for the headings in the list.
-pub fn mode_label(m: &Model) -> &'static str {
-    if m.custom {
-        return "Your imported models";
-    }
-    match m.category.as_str() {
-        "Denoise" => "Clean and removed noise",
-        "Enhance" if m.cutoff.is_some() => "Rebuild the missing top end (super-resolution)",
-        "Enhance" => "Restore damaged or compressed sound",
-        _ if m.splits() && m.spec["arch"] == "mdx23c" => "Drum kit pieces (run on a drums stem)",
-        _ if m.output_names().iter().any(|n| n == "Soprano") => "Choir voices: soprano, alto, tenor, bass",
-        _ if m.stems.len() > 2 => "Six stems: vocals, drums, bass, guitar, piano, other",
-        "Instruments" => "Single instrument and the rest",
-        // Trained for a full instrumental and scored on it: a group of
-        // their own, so instrumental scores aren't ranked against vocal ones.
-        "Vocals" if m.target_name == "Instrumental" => "Fuller instrumentals (scored on the instrumental)",
-        // Voices split from each other, not from the band.
-        "Vocals" if m.target_name == "Lead vocals" || m.target_name == "Singer 1" => {
-            "Vocal parts: lead and backing (karaoke), duets"
-        }
-        _ => "Vocals and instrumental",
+/// The tab for a category or saved tab by its name now or before 2.6.3
+/// ("Instruments", "Denoise", "Enhance").
+pub fn tab_named(name: &str) -> &'static str {
+    match TABS.iter().find(|t| **t == name) {
+        Some(t) => t,
+        None => match name {
+            "Instruments" => "All Stems",
+            "Denoise" | "Enhance" => "Enhancement",
+            _ => TABS[0],
+        },
     }
 }
 
-/// Models grouped by mode in first-seen order, best published score first
-/// within each, unscored last (as Audiform's list).
-pub fn by_mode<'a>(
-    models: impl IntoIterator<Item = &'a Model>,
-) -> Vec<(&'static str, Vec<&'a Model>)> {
-    let mut groups: Vec<(&'static str, Vec<&'a Model>)> = Vec::new();
-    for m in models {
-        let label = mode_label(m);
-        match groups.iter_mut().find(|(l, _)| *l == label) {
-            Some((_, v)) => v.push(m),
-            None => groups.push((label, vec![m])),
+/// The kind the models the user imported are listed under.
+pub const IMPORTED: &str = "Your imported models";
+
+/// The kinds of model in the sections, in the order their lists come.
+pub const KINDS: [&str; 28] = [
+    "Vocals and instrumental",
+    "Several voices",
+    "Six stems",
+    "Drums",
+    "Drum kit pieces",
+    "Percussion",
+    "Hand percussion",
+    "Tuned percussion and bells",
+    "Bass",
+    "Double bass",
+    "Guitar",
+    "Acoustic and electric",
+    "Lead and rhythm",
+    "Piano",
+    "Keyboards",
+    "Synthesizer",
+    "Bowed strings",
+    "Orchestra",
+    "Plucked strings",
+    "Woodwind",
+    "Brass",
+    "Denoise",
+    "Reverb, echo and effects",
+    "Breaths and crowd noise",
+    "Restore damaged or compressed sound",
+    "Super-resolution (rebuild the missing top end)",
+    "Center, width and mono to stereo",
+    IMPORTED,
+];
+
+/// The headings inside a kind's list, in order.
+pub const PARTS: [&str; 6] = [
+    "",
+    "Scored on the vocals",
+    "Fuller instrumentals, scored on the instrumental",
+    "Lead and backing (karaoke)",
+    "Duets",
+    "Choir: soprano, alto, tenor, bass",
+];
+
+/// The stem `m` is listed for in `tab`: a several-stem model is also in the
+/// tab of each instrument it gives, where it makes that one only.
+pub fn stem_for<'a>(m: &'a Model, tab: &str) -> Option<&'a str> {
+    if m.custom || m.category != "All Stems" || !["Drums", "Bass", "Guitar", "Piano"].contains(&tab) {
+        return None;
+    }
+    m.stems.iter().map(|s| s.name.as_str()).find(|n| *n == tab)
+}
+
+/// Its kind, and the heading inside that kind's list, in its own tab.
+fn kind_of(m: &Model) -> (&'static str, &'static str) {
+    if m.custom {
+        return (IMPORTED, "");
+    }
+    let plain = |k| (k, "");
+    match (m.category.as_str(), m.target_name.as_str()) {
+        ("All Stems", _) => plain("Six stems"),
+        ("Drums", _) if m.spec["arch"] == "mdx23c" => plain("Drum kit pieces"),
+        ("Drums", _) => plain("Drums"),
+        ("Bass", "Double bass") => plain("Double bass"),
+        ("Bass", _) => plain("Bass"),
+        ("Guitar", "Acoustic guitar" | "Electric guitar") => plain("Acoustic and electric"),
+        ("Guitar", "Lead guitar") => plain("Lead and rhythm"),
+        ("Guitar", _) => plain("Guitar"),
+        ("Keys", _) => plain("Keyboards"),
+        ("Plucked", _) => plain("Plucked strings"),
+        ("Stereo", _) => plain("Center, width and mono to stereo"),
+        ("Piano", _) => plain("Piano"),
+        ("Synth", _) => plain("Synthesizer"),
+        ("Strings", "Orchestra") => plain("Orchestra"),
+        ("Strings", _) => plain("Bowed strings"),
+        ("Wind", "Brass" | "Trumpet" | "Trombone" | "French horn" | "Tuba") => plain("Brass"),
+        ("Wind", _) => plain("Woodwind"),
+        ("Percussion", "Congas" | "Tambourine" | "Triangle") => plain("Hand percussion"),
+        ("Percussion", "Percussion") => plain("Percussion"),
+        ("Percussion", _) => plain("Tuned percussion and bells"),
+        ("Enhancement", _) if m.cutoff.is_some() => plain("Super-resolution (rebuild the missing top end)"),
+        ("Enhancement", "Dry vocals") => plain("Reverb, echo and effects"),
+        ("Enhancement", "Breaths" | "Crowd noise") => plain("Breaths and crowd noise"),
+        ("Enhancement", "Restored" | "De-limited") => plain("Restore damaged or compressed sound"),
+        ("Enhancement", _) => plain("Denoise"),
+        // Voices split from each other, not from the band.
+        (_, "Lead vocals") => ("Several voices", PARTS[3]),
+        (_, "Singer 1") => ("Several voices", PARTS[4]),
+        _ if m.output_names().iter().any(|n| n == "Soprano") => ("Several voices", PARTS[5]),
+        // Trained for a full instrumental and scored on it: apart, so
+        // instrumental scores aren't ranked against vocal ones.
+        (_, "Instrumental") => ("Vocals and instrumental", PARTS[2]),
+        _ => ("Vocals and instrumental", PARTS[1]),
+    }
+}
+
+/// The models of one kind in a tab, under the headings in its list.
+pub struct Group<'a> {
+    pub kind: &'static str,
+    pub parts: Vec<(&'static str, Vec<&'a Model>)>,
+}
+
+impl<'a> Group<'a> {
+    pub fn models(&self) -> impl Iterator<Item = &'a Model> + '_ {
+        self.parts.iter().flat_map(|p| p.1.iter().copied())
+    }
+}
+
+/// The published score that counts in `tab`.
+pub fn score_in(m: &Model, tab: &str) -> Option<f32> {
+    match stem_for(m, tab) {
+        Some(n) => m.stems.iter().find(|s| s.name == n).and_then(|s| s.sdr),
+        None => m.sdr,
+    }
+}
+
+/// How many models `tab` lists.
+pub fn count_in(models: &[Model], tab: &str) -> usize {
+    groups(models, tab).iter().map(|g| g.models().count()).sum()
+}
+
+/// Whether `m` answers a search for `words`: each is somewhere in its
+/// name, its section or what it makes.
+pub fn matches(m: &Model, words: &str) -> bool {
+    let all = format!("{} {} {} {}", m.name, m.category, m.output_names().join(" "), kind_of(m).0).to_lowercase();
+    words.to_lowercase().split_whitespace().all(|w| all.contains(w))
+}
+
+/// The kind a model is listed under in its own section.
+pub fn kind_name(m: &Model) -> &'static str {
+    kind_of(m).0
+}
+
+/// What `tab` lists: its kinds of model in order, the best published score
+/// first under each heading, unscored last.
+pub fn groups<'a>(models: &'a [Model], tab: &str) -> Vec<Group<'a>> {
+    let mut out: Vec<Group> = Vec::new();
+    for m in models.iter().filter(|m| !m.hidden) {
+        let (kind, part) = if tab_named(&m.category) == tab {
+            kind_of(m)
+        } else if stem_for(m, tab).is_some() {
+            (tab_named(tab), "")
+        } else {
+            continue;
+        };
+        let g = match out.iter().position(|g| g.kind == kind) {
+            Some(i) => &mut out[i],
+            None => {
+                out.push(Group { kind, parts: Vec::new() });
+                out.last_mut().unwrap()
+            }
+        };
+        match g.parts.iter_mut().find(|p| p.0 == part) {
+            Some(p) => p.1.push(m),
+            None => g.parts.push((part, vec![m])),
         }
     }
-    for (_, v) in &mut groups {
-        v.sort_by(|a, b| {
-            b.sdr
-                .unwrap_or(-1.0)
-                .partial_cmp(&a.sdr.unwrap_or(-1.0))
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
+    let at = |all: &[&str], x: &str| all.iter().position(|k| *k == x);
+    out.sort_by_key(|g| at(&KINDS, g.kind));
+    for g in &mut out {
+        g.parts.sort_by_key(|p| at(&PARTS, p.0));
+        for (_, v) in &mut g.parts {
+            let score = |m: &Model| score_in(m, tab).unwrap_or(-1.0);
+            v.sort_by(|a, b| score(b).total_cmp(&score(a)));
+        }
     }
-    groups
+    out
 }
 
 /// "SDR 11.00 dB", or "SDR not published". A several-stem model lists
@@ -1251,6 +1402,8 @@ pub fn sdr_text(m: &Model) -> String {
     }
     match m.sdr {
         Some(v) => format!("SDR {v:.2} dB"),
+        // (Rebuilt or remade sound has no separation score to publish.)
+        None if m.rest_name.is_empty() && m.stems.len() == 1 => String::new(),
         None => "SDR not published".into(),
     }
 }
@@ -1379,6 +1532,34 @@ mod tests {
         assert!(!stop_idle_engines(Duration::ZERO));
     }
 
+    /// `AF2_MONO` (a mono recording) through the mono-to-stereo model as the
+    /// app runs it: the result is a stereo file, its sides different.
+    #[test]
+    #[ignore]
+    fn a_mono_recording_comes_back_stereo() {
+        let Some(f) = std::env::var_os("AF2_MONO") else { return };
+        let mut b = af2_io::decode_file(Path::new(&f)).unwrap();
+        b.channels.truncate(1);
+        let n = b.frames().min(b.rate as usize * 25);
+        b.channels = vec![af2_core::Chan::from(b.channels[0][..n].to_vec())];
+        let dirs = Dirs::detect();
+        let m = catalog(&dirs).into_iter().find(|m| m.id == "stereoize-gilliaan").unwrap();
+        let out = std::env::temp_dir().join("af2-mono-test");
+        std::fs::create_dir_all(&out).unwrap();
+        let p = spawn_channels(dirs, m, Arc::new(b), "mono".into(), out, true, None, Default::default(), Default::default());
+        while !p.lock().unwrap().done {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let g = p.lock().unwrap();
+        assert!(g.error.is_none(), "{:?}", g.error);
+        assert_eq!(g.outputs.len(), 1);
+        let y = af2_io::decode_file(&g.outputs[0].1).unwrap();
+        assert_eq!((y.num_channels(), y.frames()), (2, n));
+        let apart: f32 = y.channels[0].iter().zip(y.channels[1].iter()).map(|(a, b)| (a - b).powi(2)).sum();
+        assert!(apart > 1.0, "the sides are the same");
+        let _ = std::fs::remove_file(&g.outputs[0].1);
+    }
+
     #[test]
     fn results_are_flac_at_the_source_depth_unless_that_would_lose_something() {
         use af2_io::export::SampleFormat;
@@ -1439,7 +1620,7 @@ mod tests {
 
     #[test]
     fn a_super_resolution_model_gets_its_cutoff_in_the_job() {
-        let entry = r#"[{"id": "sr", "name": "SR", "category": "Enhance", "sdr": null,
+        let entry = r#"[{"id": "sr", "name": "SR", "category": "Enhancement", "sdr": null,
             "target_name": "Restored", "rest_name": "", "stems": [{"name": "Restored", "sdr": 0}],
             "cutoff": {"min_hz": 2000, "max_hz": 16000},
             "spec": {"sample_rate": 48000}}]"#;
@@ -1650,43 +1831,86 @@ mod tests {
     }
 
     #[test]
-    fn tabs_hold_the_three_modes() {
+    fn every_model_is_listed_with_its_kind_in_its_tab() {
         let c = test_catalog();
-        let tab = |t: &str| by_mode(c.iter().filter(|m| m.category == t));
-        let vocals = tab("Vocals");
-        assert_eq!(vocals.len(), 4);
-        assert!(vocals[2].0.starts_with("Vocal parts"));
-        assert_eq!(vocals[2].1.len(), 4);
-        assert!(vocals[2].1.iter().any(|m| m.id == "duet-drypaintman"));
-        assert!(vocals[3].0.starts_with("Choir voices"));
-        assert_eq!(vocals[0].0, "Vocals and instrumental");
-        // Best score first.
-        assert_eq!(vocals[0].1[0].id, "unwa-hyperace-v2-voc");
-        assert_eq!(vocals[0].1[1].id, "mel-roformer-deux");
-        // Instrumental-first models in a group of their own.
-        assert!(vocals[1].0.starts_with("Fuller instrumentals"));
-        assert_eq!(vocals[1].1.len(), 8);
-        assert_eq!(vocals[1].1[0].id, "unwa-large-v2-inst");
-        assert!(vocals[1].1.iter().all(|m| m.target_name == "Instrumental"));
-        let inst = tab("Instruments");
-        let labels: Vec<_> = inst.iter().map(|g| g.0).collect();
-        assert!(labels[0].starts_with("Six stems"));
-        assert!(labels[1].starts_with("Single instrument"));
-        let singles: Vec<_> = inst[1].1.iter().map(|m| m.target_name.as_str()).collect();
-        for want in ["Strings", "Wind", "Brass", "Synthesizer", "Percussion", "Orchestra"] {
-            assert!(singles.contains(&want), "{want}");
-        }
-        // What the six-stem model gives as well or better isn't listed twice.
-        for gone in ["Bass", "Drums", "Piano and keys", "Vocals"] {
-            assert!(!singles.contains(&gone), "{gone}");
-        }
-        let six = &inst[0].1[0];
-        let mut names = six.output_names();
-        names.sort();
+        let kinds = |t: &str| groups(&c, t).iter().map(|g| g.kind).collect::<Vec<_>>();
+        assert_eq!(kinds("Vocals"), ["Vocals and instrumental", "Several voices"]);
+        assert_eq!(kinds("All Stems"), ["Six stems"]);
+        assert_eq!(kinds("Drums"), ["Drums", "Drum kit pieces"]);
+        assert_eq!(kinds("Strings"), ["Bowed strings", "Orchestra"]);
+        assert_eq!(kinds("Wind"), ["Woodwind", "Brass"]);
+        assert_eq!(kinds("Percussion"), ["Percussion", "Hand percussion", "Tuned percussion and bells"]);
+        assert_eq!(kinds("Guitar"), ["Guitar", "Acoustic and electric", "Lead and rhythm"]);
+        assert_eq!(kinds("Stereo"), ["Center, width and mono to stereo"]);
+        // The search finds a model by its instrument, its kind or its name.
+        let found = |w: &str| c.iter().filter(|m| matches(m, w)).map(|m| m.id.as_str()).collect::<Vec<_>>();
+        assert_eq!(found("TROMBONE"), ["mega53-trombone"]);
+        assert!(found("brass").contains(&"mega53-tuba") && found("reverb").contains(&"deeffect-gilliaan"));
+        assert!(found("xylophone").is_empty());
         assert_eq!(
-            names,
-            ["Bass", "Drums", "Guitar", "Other", "Piano", "Vocals"]
+            kinds("Enhancement"),
+            [
+                "Denoise",
+                "Reverb, echo and effects",
+                "Breaths and crowd noise",
+                "Restore damaged or compressed sound",
+                "Super-resolution (rebuild the missing top end)"
+            ]
         );
+        for t in TABS {
+            assert!(!kinds(t).is_empty(), "{t} is empty");
+            for g in groups(&c, t) {
+                assert!(KINDS.contains(&g.kind) && g.parts.iter().all(|p| PARTS.contains(&p.0)), "{}", g.kind);
+            }
+        }
+        for m in c.iter().filter(|m| !m.hidden) {
+            let n = groups(&c, &m.category).iter().flat_map(|g| g.models()).filter(|x| x.id == m.id).count();
+            assert_eq!(n, 1, "{}", m.id);
+        }
+        // Best score first; instrumental scores apart from vocal ones.
+        let vocals = groups(&c, "Vocals");
+        assert_eq!(vocals[0].parts[0].1[0].id, "unwa-hyperace-v2-voc");
+        assert_eq!(vocals[0].parts[0].1[1].id, "mel-roformer-deux");
+        assert_eq!(vocals[0].parts[1].1[0].id, "unwa-large-v2-inst");
+        assert!(vocals[0].parts[1].1.iter().all(|m| m.target_name == "Instrumental"));
+        let heads: Vec<_> = vocals[1].parts.iter().map(|p| p.0).collect();
+        assert_eq!(heads, PARTS[3..]);
+        let ids = |t: &str, k: usize| groups(&c, t)[k].models().map(|m| m.id.as_str()).collect::<Vec<_>>();
+        assert!(ids("Enhancement", 0).contains(&"voice-denoise"));
+        assert_eq!(ids("Enhancement", 1).len(), 5);
+    }
+
+    #[test]
+    fn the_six_stem_model_is_in_its_instruments_tabs_for_that_one() {
+        let c = test_catalog();
+        for t in ["Drums", "Bass", "Guitar", "Piano"] {
+            let g = &groups(&c, t)[0];
+            assert_eq!(g.kind, t);
+            let six = g.models().find(|m| m.id == "bs-roformer-sw").unwrap();
+            assert_eq!(stem_for(six, t), Some(t));
+            assert!(score_in(six, t).is_some() && score_in(six, t) != score_in(six, "All Stems"), "{t}");
+        }
+        let six = c.iter().find(|m| m.id == "bs-roformer-sw").unwrap();
+        assert!(stem_for(six, "All Stems").is_none() && stem_for(six, "Vocals").is_none());
+    }
+
+    #[test]
+    fn old_tab_names_lead_to_the_new_tabs() {
+        for (old, now) in [("Vocals", "Vocals"), ("Instruments", "All Stems"), ("Denoise", "Enhancement"), ("Enhance", "Enhancement"), ("?", "Vocals")] {
+            assert_eq!(tab_named(old), now);
+        }
+        let mine = |category: &str, first: &str| {
+            let t = format!(
+                r#"{{"id": "custom-x", "name": "X", "category": "{category}", "sdr": null, "custom": true, "runner": "native",
+                "target_name": "{first}", "rest_name": "The rest", "stems": [{{"name": "{first}"}}, {{"name": "The rest"}}],
+                "spec": {{"arch": "bs-roformer"}}}}"#
+            );
+            serde_json::from_str::<Model>(&t).unwrap().brought_up_to_date()
+        };
+        assert_eq!(mine("Instruments", "Guitar").category, "Guitar");
+        assert_eq!(mine("Instruments", "Banjo").category, "All Stems");
+        let list = [mine("Denoise", "Clean")];
+        assert_eq!(groups(&list, "Enhancement")[0].kind, IMPORTED);
     }
 
     #[test]
@@ -1731,7 +1955,6 @@ mod tests {
             assert_eq!(m.spec["rest"], true, "{id}");
             assert!(matches!(m.spec["arch"].as_str(), Some("bs-roformer" | "mel-roformer")), "{id}");
             assert!(m.spec["chunk_size"].as_u64().is_some() && m.sha256.len() == 64, "{id}");
-            assert!(!mode_label(m).starts_with("Drum kit"), "{id}");
         }
         // Two mask estimators in the file: only the first is used, and the rest is the mix less it.
         for id in ["mel-karaoke-becruily", "aspiration-sucial"] {
@@ -1742,16 +1965,11 @@ mod tests {
         assert!(deux.native() && deux.stems.len() == 2 && deux.spec.get("rest").is_none());
         assert!(c.iter().all(|m| m.native() || m.plugin().is_some()));
         assert_eq!(get("gabox-inst-flowers-v10").spec["stft_normalized"], true);
-        assert_eq!(mode_label(get("mel-denoise")), "Clean and removed noise");
         assert_eq!(sdr_text(get("mel-denoise")), "SDR 28.00 dB");
         assert_eq!(get("unwa-fno-inst").spec["zero_dc"], true);
-        assert_eq!(mode_label(get("anvuew-karaoke")), "Vocal parts: lead and backing (karaoke), duets");
-        assert_eq!(mode_label(get("duet-drypaintman")), mode_label(get("anvuew-karaoke")));
-        assert_eq!(mode_label(get("unwa-large-v2-inst")), "Fuller instrumentals (scored on the instrumental)");
         let choir = get("scnet-choir-satb");
         assert!(choir.splits() && choir.spec["arch"] == "scnet-masked");
         assert_eq!(choir.output_names(), ["Soprano", "Alto", "Tenor", "Bass"]);
-        assert!(mode_label(choir).starts_with("Choir voices"));
         assert!(!choir.has_drums_stem());
     }
 
@@ -1761,7 +1979,6 @@ mod tests {
         let d = c.iter().find(|m| m.id == DRUM_SPLITTER).expect("drum splitter listed");
         assert!(d.native() && d.splits() && d.spec["arch"] == "mdx23c");
         assert_eq!(d.output_names(), ["Kick", "Snare", "Toms", "Hi-hat", "Cymbals"]);
-        assert!(mode_label(d).starts_with("Drum kit pieces"));
         assert!(sdr_text(d).contains("16.66") || sdr_text(d).contains("16.7"), "{}", sdr_text(d));
         // Offered after models with a Drums stem, not after others or itself.
         let six = c.iter().find(|m| m.id == "bs-roformer-sw").unwrap();

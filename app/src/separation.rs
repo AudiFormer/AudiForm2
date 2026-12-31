@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) The Audiform2 contributors.
 
-//! The AI Stems panel (Audio Separation): the models to pick from, in Vocals, Instruments and Denoise tabs, each model with its
+//! The AI Stems panel (Audio Separation): the models to pick from, in a tab for each instrument and one for enhancement, with a list to pick from for each kind of model, each with its
 //! published quality score (SDR), size and whether it is downloaded;
 //! Download, Remove and Update for every model; and
 //! Separate, for the file in front, the selected clip or the file picked
@@ -158,7 +158,16 @@ enum Ask {
 #[derive(Serialize, Deserialize)]
 struct Prefs {
     tab: String,
+    /// The grid of sections is showing, not one of them.
+    #[serde(default)]
+    home: bool,
     model: Option<String>,
+    /// The kind of model picked in each tab, by tab.
+    #[serde(default)]
+    kinds: HashMap<String, String>,
+    /// The model picked for each kind, by "tab/kind".
+    #[serde(default)]
+    picks: HashMap<String, String>,
     gpu: bool,
     overlap: u32,
     /// Super-resolution models' input cutoff, Hz; None measures each file.
@@ -192,7 +201,10 @@ impl Default for Prefs {
     fn default() -> Self {
         Prefs {
             tab: sep::TABS[0].into(),
+            home: true,
             model: None,
+            kinds: HashMap::new(),
+            picks: HashMap::new(),
             gpu: true,
             overlap: 2,
             cutoff: None,
@@ -208,7 +220,19 @@ impl Default for Prefs {
 
 pub struct SeparationUi {
     tab: String,
+    /// The grid of sections is showing, not one of them.
+    home: bool,
+    /// What is typed in the grid's search.
+    find: String,
+    /// The model the panel would run now.
     model: Option<String>,
+    /// The kind of model picked in each tab, by tab.
+    kinds: HashMap<String, String>,
+    /// The model picked for each kind, by "tab/kind".
+    picks: HashMap<String, String>,
+    /// The first list is held open (for the pictures).
+    #[cfg(test)]
+    pub(crate) list_open: bool,
     gpu: bool,
     overlap: u32,
     /// Super-resolution models' input cutoff, Hz; None measures each file.
@@ -283,12 +307,14 @@ impl SeparationUi {
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default();
         SeparationUi {
-            tab: if sep::TABS.contains(&p.tab.as_str()) {
-                p.tab
-            } else {
-                sep::TABS[0].into()
-            },
+            tab: sep::tab_named(&p.tab).into(),
+            home: p.home,
+            find: String::new(),
             model: p.model,
+            kinds: p.kinds,
+            picks: p.picks,
+            #[cfg(test)]
+            list_open: false,
             gpu: p.gpu,
             overlap: p.overlap.clamp(1, 8),
             cutoff: p.cutoff,
@@ -323,7 +349,10 @@ impl SeparationUi {
     fn save(&self) {
         let p = Prefs {
             tab: self.tab.clone(),
+            home: self.home,
             model: self.model.clone(),
+            kinds: self.kinds.clone(),
+            picks: self.picks.clone(),
             gpu: self.gpu,
             overlap: self.overlap,
             cutoff: self.cutoff,
@@ -340,8 +369,41 @@ impl SeparationUi {
         }
     }
 
-    /// `m` making only the stems the user ticked for it.
+    /// Makes `id`, of the kind `kind`, the model `tab` runs.
+    fn pick(&mut self, tab: &str, kind: &str, id: &str) {
+        self.kinds.insert(tab.into(), kind.into());
+        self.picks.insert(format!("{tab}/{kind}"), id.into());
+        self.model = Some(id.into());
+        self.save();
+    }
+
+    /// The model `g`'s list in `tab` stands at: the one picked there, else
+    /// the one last run, else the best.
+    fn shown<'a>(&self, tab: &str, g: &sep::Group<'a>) -> Option<&'a Model> {
+        let find = |id: Option<&String>| id.and_then(|id| g.models().find(|m| &m.id == id));
+        find(self.picks.get(&format!("{tab}/{}", g.kind)))
+            .or_else(|| find(self.model.as_ref()))
+            .or_else(|| g.models().next())
+    }
+
+    /// Which of `tab`'s kinds is the one to run.
+    fn kind_in(&self, tab: &str, groups: &[sep::Group]) -> Option<&'static str> {
+        let has = |g: &&sep::Group| g.models().any(|m| Some(&m.id) == self.model.as_ref());
+        self.kinds
+            .get(tab)
+            .and_then(|k| groups.iter().find(|g| g.kind == k))
+            .or_else(|| groups.iter().find(has))
+            .or_else(|| groups.first())
+            .map(|g| g.kind)
+    }
+
+    /// `m` making only the stems the user ticked for it, or in one
+    /// instrument's tab that instrument's.
     fn picked(&self, m: &Model) -> Model {
+        if let Some(stem) = sep::stem_for(m, &self.tab) {
+            let off: Vec<String> = m.stems.iter().map(|s| s.name.clone()).filter(|n| n != stem).collect();
+            return m.with_stems(&off, self.everything_else);
+        }
         let off = self.stems_off.get(&m.id).map(Vec::as_slice).unwrap_or_default();
         m.with_stems(off, self.everything_else)
     }
@@ -374,10 +436,26 @@ impl SeparationUi {
         }
     }
 
+    /// Another tab in front (for the pictures).
+    #[cfg(test)]
+    pub(crate) fn tab_for_picture(&mut self, tab: &str) {
+        self.tab = tab.into();
+        self.home = false;
+        (self.kinds, self.picks, self.model) = Default::default();
+    }
+
+    /// The grid, with `find` typed (for the pictures).
+    #[cfg(test)]
+    pub(crate) fn home_for_picture(&mut self, find: &str) {
+        self.home = true;
+        self.find = find.into();
+    }
+
     /// The six-stem model with only its piano ticked (for the pictures).
     #[cfg(test)]
     pub(crate) fn picking_for_picture(&mut self) {
-        self.tab = "Instruments".into();
+        self.tab = "All Stems".into();
+        self.home = false;
         self.model = Some("bs-roformer-sw".into());
         let off = ["Bass", "Drums", "Other", "Vocals", "Guitar"].map(String::from).to_vec();
         self.stems_off.insert("bs-roformer-sw".into(), off);
@@ -915,8 +993,8 @@ fn loaded(st: &mut State, step: Step, flag: bool) {
         Step::Import(m, _) => {
             st.separation.catalog = None;
             st.separation.tab = m.category.clone();
-            st.separation.model = Some(m.id.clone());
-            st.separation.save();
+            st.separation.home = false;
+            st.separation.pick(&m.category, sep::IMPORTED, &m.id);
             st.toast(tr!("{0} is imported.", m.name));
         }
         Step::Read(..) | Step::Separate(_) => {}
@@ -1267,16 +1345,13 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
     let dirs = st.sep_dirs.clone();
     let dim = |t: &str| RichText::new(t).size(11.0).color(c(th.text_dim));
     let tab = st.separation.tab.clone();
-    let model = catalog
-        .iter()
-        .filter(|m| m.category == tab && !m.hidden)
-        .find(|m| st.separation.model.as_deref() == Some(m.id.as_str()))
-        .or_else(|| {
-            sep::by_mode(catalog.iter().filter(|m| m.category == tab && !m.hidden))
-                .first()
-                .and_then(|g| g.1.first().copied())
-        })
-        .cloned();
+    let groups = sep::groups(&catalog, &tab);
+    let kind = st.separation.kind_in(&tab, &groups);
+    // What each kind's list stands at, before a new pick this frame.
+    let shown: Vec<Option<&Model>> = groups.iter().map(|g| st.separation.shown(&tab, g)).collect();
+    let model = groups.iter().position(|g| Some(g.kind) == kind).and_then(|i| shown[i]).cloned();
+    // (The settings below ask it what the model can do.)
+    st.separation.model = model.as_ref().map(|m| m.id.clone());
     let mut action: Option<Action> = None;
 
     // ---- Footer: the job, or Separate.
@@ -1324,6 +1399,9 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                 let none_picked = model
                     .as_ref()
                     .is_some_and(|m| st.separation.picked(m).keep.is_some_and(|k| k.is_empty()));
+                if let Some(m) = &model {
+                    ui.label(dim(&tr!("Model: {0}", m.name)));
+                }
                 ui.label(match &src {
                     Some(s) if busy => tr!("Next: {0}.", s.label),
                     Some(s) if native => tr!("Enhances {0}.", s.label),
@@ -1396,46 +1474,45 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
         .frame(egui::Frame::none().inner_margin(egui::Margin::symmetric(6.0, 4.0)))
         .show_inside(ui, |ui| {
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                // Tabs.
+                if st.separation.home {
+                    sections(ui, st, &th, &catalog, &installed);
+                    ui.add_space(6.0);
+                    ui.label(dim(tr(CONSENT)));
+                    return;
+                }
                 ui.horizontal(|ui| {
-                    for t in sep::TABS {
-                        let on = tab == t;
-                        // Chosen: the text the theme's selection uses (a
-                        // marker theme's paper yellow on its accent).
-                        let col = if !on {
-                            c(th.text_dim)
-                        } else {
-                            ui.visuals().selection.stroke.color
-                        };
-                        let r = ui.add(egui::SelectableLabel::new(on, RichText::new(t).color(col)));
-                        if r.clicked() && !on {
-                            st.separation.tab = t.into();
-                            st.separation.save();
-                        }
+                    if ui.button(format!("\u{2039} {}", tr("All Sections"))).clicked() {
+                        st.separation.home = true;
+                        st.separation.save();
                     }
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
+                    section_icon(ui.painter(), r, &tab, c(th.accent));
+                    ui.label(RichText::new(tr(&tab)).size(15.0).strong());
                 });
                 ui.separator();
 
-                for (mode, models) in sep::by_mode(catalog.iter().filter(|m| m.category == tab && !m.hidden)) {
-                    ui.label(RichText::new(mode).size(11.0).strong().color(c(th.text_dim)));
-                    for m in models {
+                for (g, m) in groups.iter().zip(&shown) {
+                    let Some(m) = *m else { continue };
                         let copies = installed.get(&m.id).cloned().unwrap_or_default();
-                        let on = model.as_ref().is_some_and(|x| x.id == m.id);
+                        let on = kind == Some(g.kind);
+                        let stem = sep::stem_for(m, &tab);
                         card(ui, &th, on, |ui| {
-                            ui.horizontal(|ui| {
-                                let r = ui.radio(on, RichText::new(&m.name).strong());
-                                if r.clicked() {
-                                    st.separation.model = Some(m.id.clone());
-                                    st.separation.save();
-                                }
-                                r.on_hover_text(hover(m));
-                            });
+                            if ui.radio(on, RichText::new(tr(g.kind)).strong()).clicked() {
+                                st.separation.pick(&tab, g.kind, &m.id);
+                            }
+                            if let Some(id) = model_list(ui, st, &th, &tab, g, m, &installed) {
+                                st.separation.pick(&tab, g.kind, &id);
+                            }
                             ui.horizontal_wrapped(|ui| {
                                 // With its stems to pick below, each has its
                                 // score there.
-                                if !(on && m.picks_stems()) {
+                                if stem.is_some() || !(on && m.picks_stems()) {
+                                    let score = match stem {
+                                        Some(_) => score_text(m, &tab),
+                                        None => sep::sdr_text(m),
+                                    };
                                     ui.label(
-                                        RichText::new(sep::sdr_text(m))
+                                        RichText::new(score)
                                             .monospace()
                                             .size(10.0)
                                             .color(c(th.accent)),
@@ -1514,17 +1591,17 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                                 }
                             });
                             if on && m.picks_stems() {
-                                stems_setting(ui, st, m);
+                                match stem {
+                                    Some(n) => one_stem_setting(ui, st, n),
+                                    None => stems_setting(ui, st, m),
+                                }
                             }
                         });
-                    }
-                    ui.add_space(4.0);
                 }
-                if tab != "Enhance"
-                    && ui
-                        .add_enabled(!active, egui::Button::new(tr("Import Model…")))
-                        .on_hover_text(tr("Add a Mel-Band or BS-Roformer model you have: its .ckpt file and the .yaml settings file published with it"))
-                        .clicked()
+                if ui
+                    .add_enabled(!active, egui::Button::new(tr("Import Model…")))
+                    .on_hover_text(tr("Add a Mel-Band or BS-Roformer model you have: its .ckpt file and the .yaml settings file published with it"))
+                    .clicked()
                 {
                     let tab = tab.clone();
                     action = Some(Box::new(move |st| pick_import(st, &tab)));
@@ -1783,7 +1860,7 @@ fn pick_import(st: &mut State, tab: &str) {
                 yaml,
                 draft,
                 name,
-                category: if tab == "Enhance" { "Vocals".into() } else { tab.into() },
+                category: tab.into(),
                 parts_splitter: false,
             });
         }
@@ -1824,7 +1901,7 @@ fn import_form(ctx: &egui::Context, st: &mut State) {
                 egui::ComboBox::from_id_salt("separation_import_tab")
                     .selected_text(tr(&f.category))
                     .show_ui(ui, |ui| {
-                        for t in sep::TABS.iter().filter(|t| **t != "Enhance") {
+                        for t in sep::TABS {
                             ui.selectable_value(&mut f.category, t.to_string(), tr(t));
                         }
                     });
@@ -1952,6 +2029,80 @@ fn parts_setting(ui: &mut egui::Ui, st: &mut State) {
         st.separation.save();
     }
     ui.label(dim(tr("Auto gives every part the model hears. Fewer adds together the parts closest in pitch.")));
+}
+
+/// The score that counts in `tab`, for the lists: "11.4 dB".
+fn score_text(m: &Model, tab: &str) -> String {
+    match sep::score_in(m, tab) {
+        Some(v) => format!("SDR {v:.2} dB"),
+        None => tr("no published score").into(),
+    }
+}
+
+/// The list to pick one of `g`'s models from, `now` showing; the id of one
+/// picked.
+fn model_list(
+    ui: &mut egui::Ui,
+    st: &State,
+    th: &crate::theme::Theme,
+    tab: &str,
+    g: &sep::Group,
+    now: &Model,
+    installed: &HashMap<String, Vec<PathBuf>>,
+) -> Option<String> {
+    let mut picked = None;
+    let salt = ("separation_list", tab, g.kind);
+    #[cfg(test)]
+    if st.separation.list_open && st.separation.kind_in(tab, std::slice::from_ref(g)) == Some(sep::KINDS[0]) {
+        let id = ui.make_persistent_id(egui::Id::new(egui::Id::new(salt))).with("popup");
+        ui.memory_mut(|m| m.open_popup(id));
+    }
+    let r = egui::ComboBox::from_id_salt(egui::Id::new(salt))
+        .width(ui.available_width())
+        .height(460.0)
+        .truncate()
+        .selected_text(&now.name)
+        .show_ui(ui, |ui| {
+            for (part, models) in &g.parts {
+                if g.parts.len() > 1 {
+                    ui.label(RichText::new(tr(part)).size(11.0).strong().color(c(th.text_dim)));
+                }
+                for m in models {
+                    let here = match m.plugin() {
+                        Some(_) => crate::voice_denoise::installed().is_some(),
+                        None => installed.get(&m.id).is_some_and(|c| !c.is_empty()),
+                    };
+                    let mut text = m.name.clone();
+                    if let Some(v) = sep::score_in(m, tab) {
+                        text += &format!("  ·  {v:.1} dB");
+                    }
+                    if here {
+                        text += &format!("  ·  {}", tr("Downloaded"));
+                    }
+                    // Chosen: the text the theme's selection uses (a marker
+                    // theme's paper yellow on its accent).
+                    let on = m.id == now.id;
+                    let col = if on { ui.visuals().selection.stroke.color } else { c(th.text) };
+                    if ui.selectable_label(on, RichText::new(text).color(col)).on_hover_text(hover(m)).clicked() {
+                        picked = Some(m.id.clone());
+                    }
+                }
+            }
+        });
+    r.response.on_hover_text(hover(now));
+    picked
+}
+
+/// Under a several-stem model in one instrument's tab: it makes that stem
+/// only, and if asked the rest.
+fn one_stem_setting(ui: &mut egui::Ui, st: &mut State, stem: &str) {
+    let dim = c(st.theme.text_dim);
+    ui.label(RichText::new(tr!("Makes only the {0} stem here. All its stems are in the All Stems section.", tr(stem))).size(11.0).color(dim));
+    let mut rest = st.separation.everything_else;
+    if ui.checkbox(&mut rest, tr("Also everything else, as one file")).changed() {
+        st.separation.everything_else = rest;
+        st.separation.save();
+    }
 }
 
 /// Which of a model's stems to make, on its card while it is picked: a
@@ -2115,6 +2266,206 @@ fn hover(m: &Model) -> String {
         },
         m.page
     )
+}
+
+/// The grid of sections, or with something typed the models it finds.
+fn sections(
+    ui: &mut egui::Ui,
+    st: &mut State,
+    th: &crate::theme::Theme,
+    catalog: &[Model],
+    installed: &HashMap<String, Vec<PathBuf>>,
+) {
+    let here = |m: &Model| match m.plugin() {
+        Some(_) => crate::voice_denoise::installed().is_some(),
+        None => installed.get(&m.id).is_some_and(|c| !c.is_empty()),
+    };
+    let dim = |t: &str| RichText::new(t).size(11.0).color(c(th.text_dim));
+    let mut find = st.separation.find.clone();
+    ui.add(
+        egui::TextEdit::singleline(&mut find)
+            .hint_text(tr("Find an instrument or a model"))
+            .desired_width(f32::INFINITY),
+    );
+    st.separation.find = find.clone();
+    ui.add_space(4.0);
+    if !find.trim().is_empty() {
+        let mut found: Vec<&Model> = catalog.iter().filter(|m| !m.hidden && sep::matches(m, &find)).collect();
+        found.sort_by_key(|m| !here(m));
+        if found.is_empty() {
+            ui.label(dim(tr("No model has that in its name.")));
+        }
+        for m in found {
+            let mut text = format!("{}  \u{b7}  {}", m.name, tr(&m.category));
+            if here(m) {
+                text += &format!("  \u{b7}  {}", tr("Downloaded"));
+            }
+            if ui.selectable_label(false, text).on_hover_text(hover(m)).clicked() {
+                let tab = sep::tab_named(&m.category);
+                st.separation.tab = tab.into();
+                st.separation.home = false;
+                st.separation.find.clear();
+                st.separation.pick(tab, sep::kind_name(m), &m.id);
+            }
+        }
+        return;
+    }
+    let gap = 6.0;
+    let across = ui.available_width();
+    let columns = ((across + gap) / (140.0 + gap)).floor().clamp(2.0, 6.0);
+    let size = egui::vec2(((across - gap * (columns - 1.0)) / columns).floor(), 54.0);
+    let now = st.separation.tab.clone();
+    for row in sep::TABS.chunks(columns as usize) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for t in row {
+                let (r, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tr(t)));
+                let hot = resp.hovered() || resp.has_focus();
+                let edge = if hot || *t == now { th.accent } else { th.border };
+                let p = ui.painter();
+                p.rect(r, th.rounding, c(if hot { th.panel_raised } else { th.panel }), Stroke::new(1.0_f32, c(edge)));
+                let icon = egui::Rect::from_center_size(r.left_center() + egui::vec2(24.0, 0.0), egui::vec2(28.0, 28.0));
+                section_icon(p, icon, t, c(if hot { th.accent } else { th.text }));
+                let p = p.with_clip_rect(r.shrink(3.0));
+                let x = icon.right() + 8.0;
+                p.text(egui::pos2(x, r.center().y - 8.0), egui::Align2::LEFT_CENTER, tr(t), egui::FontId::proportional(14.0), c(th.text));
+                let groups = sep::groups(catalog, t);
+                let have = groups.iter().flat_map(|g| g.models()).filter(|m| here(m)).count();
+                let count = sep::count_in(catalog, t);
+                let line = if have > 0 { tr!("{0} of {1} here", have, count) } else { tr!("{0} to download", count) };
+                p.text(egui::pos2(x, r.center().y + 9.0), egui::Align2::LEFT_CENTER, line, egui::FontId::proportional(11.0), c(th.text_dim));
+                let names: Vec<&str> = groups.iter().map(|g| tr(g.kind)).collect();
+                if resp.on_hover_text(names.join("\n")).clicked() {
+                    st.separation.tab = t.to_string();
+                    st.separation.home = false;
+                    st.separation.save();
+                }
+            }
+        });
+        ui.add_space(gap - ui.spacing().item_spacing.y.min(gap));
+    }
+}
+
+/// A section's little line drawing, in `r`.
+fn section_icon(p: &egui::Painter, r: egui::Rect, tab: &str, col: egui::Color32) {
+    let k = r.width() / 24.0;
+    let s = Stroke::new((1.5 * k).max(1.0), col);
+    let at = |x: f32, y: f32| r.min + egui::vec2(x, y) * k;
+    let path = |pts: &[(f32, f32)]| {
+        p.add(egui::Shape::line(pts.iter().map(|q| at(q.0, q.1)).collect(), s));
+    };
+    let ring = |x: f32, y: f32, rad: f32| {
+        p.circle_stroke(at(x, y), rad * k, s);
+    };
+    let dot = |x: f32, y: f32, rad: f32| {
+        p.circle_filled(at(x, y), rad * k, col);
+    };
+    let oval = |x: f32, y: f32, w: f32, h: f32| {
+        p.add(egui::Shape::ellipse_stroke(at(x, y), egui::vec2(w, h) * k, s));
+    };
+    let frame = |x0: f32, y0: f32, x1: f32, y1: f32| {
+        p.rect_stroke(egui::Rect::from_min_max(at(x0, y0), at(x1, y1)), 1.5 * k, s);
+    };
+    match tab {
+        // A microphone.
+        "Vocals" => {
+            p.rect_stroke(egui::Rect::from_min_max(at(8.5, 2.0), at(15.5, 14.0)), 3.5 * k, s);
+            path(&[(5.0, 11.0), (5.6, 14.5), (8.2, 17.0), (12.0, 18.0), (15.8, 17.0), (18.4, 14.5), (19.0, 11.0)]);
+            path(&[(12.0, 18.0), (12.0, 22.0)]);
+            path(&[(8.0, 22.0), (16.0, 22.0)]);
+        }
+        // Layers.
+        "All Stems" => {
+            path(&[(12.0, 3.0), (21.0, 8.0), (12.0, 13.0), (3.0, 8.0), (12.0, 3.0)]);
+            path(&[(3.0, 12.0), (12.0, 17.0), (21.0, 12.0)]);
+            path(&[(3.0, 16.0), (12.0, 21.0), (21.0, 16.0)]);
+        }
+        // A drum and sticks.
+        "Drums" => {
+            oval(12.0, 11.0, 9.0, 3.0);
+            path(&[(3.0, 11.0), (3.0, 18.0), (6.5, 20.4), (12.0, 21.0), (17.5, 20.4), (21.0, 18.0), (21.0, 11.0)]);
+            path(&[(3.0, 2.0), (10.5, 9.5)]);
+            path(&[(21.0, 2.0), (13.5, 9.5)]);
+        }
+        // A tambourine.
+        "Percussion" => {
+            ring(12.0, 12.0, 9.0);
+            ring(12.0, 12.0, 5.5);
+            for (x, y) in [(12.0, 4.7), (19.3, 12.0), (12.0, 19.3), (4.7, 12.0)] {
+                dot(x, y, 1.6);
+            }
+        }
+        // The bass clef.
+        "Bass" => {
+            dot(7.5, 9.0, 2.0);
+            path(&[(5.6, 9.0), (6.2, 5.5), (9.0, 3.5), (12.4, 4.0), (14.6, 7.0), (14.4, 11.5), (11.8, 16.5), (6.0, 21.0)]);
+            dot(18.5, 6.5, 1.4);
+            dot(18.5, 11.5, 1.4);
+        }
+        // A guitar.
+        "Guitar" => {
+            ring(8.0, 16.0, 5.5);
+            ring(8.0, 16.0, 1.6);
+            path(&[(11.8, 12.2), (19.0, 5.0)]);
+            path(&[(17.0, 3.0), (21.0, 7.0)]);
+        }
+        // Keys.
+        "Piano" => {
+            frame(2.5, 5.0, 21.5, 19.0);
+            for x in [8.8, 15.2] {
+                path(&[(x, 13.0), (x, 19.0)]);
+                p.rect_filled(egui::Rect::from_min_max(at(x - 1.7, 5.0), at(x + 1.7, 13.0)), 0.0, col);
+            }
+        }
+        // Two manuals on a stand.
+        "Keys" => {
+            frame(4.0, 4.0, 20.0, 8.5);
+            frame(2.5, 11.0, 21.5, 15.5);
+            for i in 1..4 {
+                let x = 4.0 + 4.0 * i as f32;
+                path(&[(x, 4.0), (x, 8.5)]);
+                path(&[(x, 11.0), (x, 15.5)]);
+            }
+            path(&[(6.0, 15.5), (6.0, 21.0)]);
+            path(&[(18.0, 15.5), (18.0, 21.0)]);
+        }
+        // A sawtooth.
+        "Synth" => path(&[(2.0, 17.0), (9.0, 6.0), (9.0, 17.0), (16.0, 6.0), (16.0, 17.0), (22.0, 7.5)]),
+        // A violin and its bow.
+        "Strings" => {
+            ring(9.0, 17.0, 4.5);
+            ring(9.0, 10.5, 3.2);
+            path(&[(9.0, 14.0), (9.0, 2.0)]);
+            path(&[(7.0, 3.5), (11.0, 3.5)]);
+            path(&[(20.0, 2.0), (15.0, 22.0)]);
+        }
+        // A harp.
+        "Plucked" => {
+            path(&[(5.0, 3.0), (5.0, 21.0), (17.0, 21.0), (20.0, 8.0), (15.0, 9.5), (10.0, 6.0), (5.0, 3.0)]);
+            path(&[(9.0, 6.0), (9.0, 21.0)]);
+            path(&[(13.0, 8.7), (13.0, 21.0)]);
+        }
+        // A trumpet.
+        "Wind" => {
+            path(&[(2.0, 9.0), (16.0, 9.0), (21.5, 4.5), (21.5, 13.5), (16.0, 9.0)]);
+            p.rect_stroke(egui::Rect::from_min_max(at(6.0, 9.0), at(14.5, 16.5)), 3.0 * k, s);
+            for x in [8.0, 10.3, 12.6] {
+                path(&[(x, 9.0), (x, 5.5)]);
+            }
+        }
+        // A spark.
+        "Enhancement" => {
+            path(&[(10.0, 4.0), (12.0, 11.0), (19.0, 13.0), (12.0, 15.0), (10.0, 22.0), (8.0, 15.0), (1.5, 13.0), (8.0, 11.0), (10.0, 4.0)]);
+            path(&[(19.0, 2.0), (19.0, 8.0)]);
+            path(&[(16.0, 5.0), (22.0, 5.0)]);
+        }
+        // Two overlapping speakers' fields.
+        _ => {
+            ring(8.5, 12.0, 6.5);
+            ring(15.5, 12.0, 6.5);
+        }
+    }
 }
 
 fn card(ui: &mut egui::Ui, th: &crate::theme::Theme, on: bool, body: impl FnOnce(&mut egui::Ui)) {
@@ -2575,7 +2926,7 @@ training:
         let draft = sep::import::read_config(&std::fs::read_to_string(mine.join("config_choir.yaml")).unwrap()).unwrap();
         let mut outputs = draft.outputs();
         outputs[0] = "Sopranos".into();
-        let m = sep::import::entry(&draft, "custom-choir", "Choir", "Instruments", &outputs, "", 0);
+        let m = sep::import::entry(&draft, "custom-choir", "Choir", "All Stems", &outputs, "", 0);
         start(&mut st, Step::Import(m, ckpt.clone()));
         let t = std::time::Instant::now();
         while st.separation.active() && t.elapsed().as_secs() < 10 {
@@ -2583,14 +2934,15 @@ training:
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert!(!st.separation.active());
-        assert_eq!(st.separation.tab, "Instruments");
+        assert_eq!(st.separation.tab, "All Stems");
         assert_eq!(st.separation.model.as_deref(), Some("custom-choir"));
         let catalog = sep::catalog(&st.sep_dirs);
         let got = catalog.iter().find(|m| m.id == "custom-choir").unwrap().clone();
         assert_eq!(got.output_names(), vec!["Sopranos", "Alto", "Tenor", "Bass"]);
         assert_eq!(got.bytes, 7);
-        let groups = sep::by_mode(catalog.iter().filter(|m| m.category == "Instruments"));
-        assert!(groups.iter().any(|(l, ms)| *l == "Your imported models" && ms.iter().any(|m| m.id == "custom-choir")));
+        let groups = sep::groups(&catalog, "All Stems");
+        assert!(groups.iter().any(|g| g.kind == sep::IMPORTED && g.models().any(|m| m.id == "custom-choir")));
+        assert_eq!(st.separation.kind_in("All Stems", &groups), Some(sep::IMPORTED));
         assert!(ckpt.is_file(), "the user's own file stays");
         sep::import::forget(&st.sep_dirs, &got).unwrap();
         assert!(!sep::catalog(&st.sep_dirs).iter().any(|m| m.id == "custom-choir"));
@@ -2657,6 +3009,41 @@ training:
         assert_eq!(s.tracks.len(), 1);
     }
 
+    #[test]
+    fn each_kind_keeps_its_model_and_an_instrument_s_tab_makes_that_one() {
+        let mut st = State::new();
+        st.sep_dirs = sep::Dirs { own: std::env::temp_dir().join("af2-none"), legacy: None };
+        let all = sep::catalog(&st.sep_dirs);
+        let s = &mut st.separation;
+        (s.kinds, s.picks, s.model) = Default::default();
+        let now = |s: &SeparationUi, tab: &str| {
+            let g = sep::groups(&all, tab);
+            let k = s.kind_in(tab, &g);
+            let g = g.iter().find(|g| Some(g.kind) == k).unwrap();
+            s.shown(tab, g).unwrap().id.clone()
+        };
+        // The best one until something is picked; each tab its own.
+        assert_eq!(now(s, "Vocals"), "unwa-hyperace-v2-voc");
+        s.pick("Enhancement", "Reverb, echo and effects", "dereverb-mel-anvuew");
+        s.pick("Vocals", "Several voices", "duet-drypaintman");
+        assert_eq!(now(s, "Vocals"), "duet-drypaintman");
+        assert_eq!(now(s, "Enhancement"), "dereverb-mel-anvuew");
+        s.pick("Vocals", "Vocals and instrumental", "mel-roformer-kim");
+        assert_eq!(now(s, "Vocals"), "mel-roformer-kim");
+        // The model saved before there were lists is still the one.
+        (s.kinds, s.picks) = Default::default();
+        s.model = Some("mel-denoise-aggressive".into());
+        assert_eq!(now(s, "Enhancement"), "mel-denoise-aggressive");
+        // Bass tab: only the bass, whatever is ticked in All Stems.
+        let six = all.iter().find(|m| m.id == "bs-roformer-sw").unwrap();
+        s.stems_off.insert(six.id.clone(), vec!["Bass".into()]);
+        s.everything_else = false;
+        s.tab = "Bass".into();
+        assert_eq!(s.picked(six).output_names(), ["Bass"]);
+        s.tab = "All Stems".into();
+        assert_eq!(s.picked(six).output_names().len(), 5);
+    }
+
     /// Runs `cutoff_setting` for one headless frame.
     fn cutoff_row(st: &mut State) {
         let ctx = egui::Context::default();
@@ -2681,7 +3068,7 @@ training:
         let id = st.add_doc("phone.wav".into(), None, up);
         st.current = Some(id);
         st.mode = Mode::Waveform;
-        let sr: Vec<Model> = serde_json::from_str(r#"[{"id": "sr", "name": "SR", "category": "Enhance",
+        let sr: Vec<Model> = serde_json::from_str(r#"[{"id": "sr", "name": "SR", "category": "Enhancement",
             "sdr": null, "target_name": "Restored", "rest_name": "",
             "cutoff": {"min_hz": 2000, "max_hz": 16000}, "spec": {"sample_rate": 48000}}]"#).unwrap();
         st.separation.catalog = Some(sr);
