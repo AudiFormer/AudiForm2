@@ -304,6 +304,8 @@ pub struct Env {
     pub playing: bool,
     /// On a 3D Space session's speaker bed (or a surround file).
     pub spatial: bool,
+    /// The channels it works on, by name (L and R).
+    pub channels: Vec<String>,
     pub rate: u32,
     /// The session's tempo (BPM at its start), for effects that follow
     /// it; None in the Waveform editor.
@@ -344,7 +346,7 @@ pub fn custom(ui: &mut egui::Ui, st: &mut State, target: u16, i: usize, th: &The
         return false;
     }
     let mut vals = slot.values.clone();
-    vals.resize(ctls.len(), 0.0);
+    vals.extend(ctls.iter().skip(vals.len()).map(|c| c.default as f32));
     let uid = egui::Id::new(("fxw", target, i, slot.effect.as_str()));
     let mut fx = Fx {
         id: slot.effect.clone(),
@@ -364,6 +366,11 @@ pub fn custom(ui: &mut egui::Ui, st: &mut State, target: u16, i: usize, th: &The
     } else {
         st.session.space.is_some()
     };
+    let channels = match (target, st.session.space) {
+        (FILE, _) => af2_dsp::wide::labels(st.doc().map_or(2, |d| d.buf.num_channels())),
+        (af2_engine::MASTER, Some(l)) => af2_space::speakers(l).iter().map(|s| s.name.to_string()).collect(),
+        _ => af2_dsp::wide::labels(2),
+    };
     let rate = if target == FILE {
         st.doc().map_or(48_000, |d| d.buf.rate)
     } else {
@@ -375,6 +382,7 @@ pub fn custom(ui: &mut egui::Ui, st: &mut State, target: u16, i: usize, th: &The
         levels,
         playing,
         spatial,
+        channels,
         rate,
         tempo,
         key: uid,
@@ -410,7 +418,7 @@ pub fn presets_only(ui: &mut egui::Ui, st: &mut State, target: u16, i: usize, th
         return;
     }
     let mut vals = slot.values.clone();
-    vals.resize(ctls.len(), 0.0);
+    vals.extend(ctls.iter().skip(vals.len()).map(|c| c.default as f32));
     let uid = egui::Id::new(("fxw", target, i, slot.effect.as_str()));
     let mut fx = Fx {
         id: slot.effect.clone(),
@@ -591,13 +599,20 @@ fn load_preset(fx: &mut Fx, item: &PresetItem, tempo: Option<f64>) -> bool {
     true
 }
 
+/// Whether a control is only the effect's own state (a meter's), not a
+/// setting. The Channel Mixer's hidden ones are settings: its routes past
+/// left and right.
+fn own_state(fx: &Fx, c: &Ctl) -> bool {
+    c.hidden && fx.id != af2_fx::effects::mixer::ID
+}
+
 /// Whether every control sits at its default (hidden ones, which the
 /// effect keeps for itself, aside).
 fn at_defaults(fx: &Fx) -> bool {
     fx.ctls
         .iter()
         .zip(&fx.vals)
-        .filter(|(c, _)| !c.hidden)
+        .filter(|(c, _)| !own_state(fx, c))
         .all(|(c, v)| (f64::from(*v) - c.default).abs() <= 1e-4 * (1.0 + c.default.abs()))
 }
 
@@ -607,7 +622,7 @@ fn shown_vals(fx: &Fx) -> Vec<f32> {
     fx.ctls
         .iter()
         .zip(&fx.vals)
-        .map(|(c, v)| if c.hidden { 0.0 } else { *v })
+        .map(|(c, v)| if own_state(fx, c) { 0.0 } else { *v })
         .collect()
 }
 
@@ -1304,6 +1319,7 @@ mod key_census {
             levels: Some((0.3, 0.2)),
             playing: true,
             spatial: false,
+            channels: af2_dsp::wide::labels(12),
             rate: 48_000,
             tempo: Some(120.0),
             key: uid,

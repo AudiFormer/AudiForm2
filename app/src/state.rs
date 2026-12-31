@@ -650,7 +650,9 @@ pub struct State {
     pub session_base: Option<serde_json::Value>,
     /// The Audiform effect picked in the Effects panel, and its settings.
     pub fx_pick: Option<String>,
-    pub fx_values: HashMap<String, Vec<f32>>,
+    /// Each Audiform effect's settings (and data) in the Effects menu's
+    /// window.
+    pub fx_values: HashMap<String, (Vec<f32>, Option<String>)>,
     /// Edit > Preferences: the settings saved in `prefs.json`.
     pub prefs: crate::settings::Prefs,
     /// Zoom preferences (saved as zoom.json).

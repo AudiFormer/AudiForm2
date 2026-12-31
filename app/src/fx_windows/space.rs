@@ -538,6 +538,7 @@ pub fn verb(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
                     levels: env.levels,
                     playing: env.playing,
                     spatial: env.spatial,
+                    channels: env.channels.clone(),
                     rate: env.rate,
                     tempo: env.tempo,
                     key: env.key,

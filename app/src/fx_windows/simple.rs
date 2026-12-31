@@ -50,6 +50,7 @@ mod tests {
                 levels: Some((0.3, 0.2)),
                 playing: true,
                 spatial: false,
+                channels: af2_dsp::wide::labels(2),
                 rate: 48_000,
                 tempo: None,
                 key: uid,

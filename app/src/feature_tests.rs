@@ -607,6 +607,53 @@ mod wave {
         assert_eq!(st.file_chain.len(), 1, "with changes: back in the rack");
     }
 
+    /// Every effect the Effects menu offers draws its own face in the
+    /// Waveform editor's window, leaves the file's rack alone and applies.
+    #[test]
+    fn the_effects_menu_window_shows_the_effects_own_face() {
+        crate::fx::register();
+        let (mut st, _) = wave_state(ramp(8_000, 1, 80_000));
+        st.file_chain = vec![crate::rack::new_slot("af.gain")];
+        let ctx = egui::Context::default();
+        let mut seen = 0;
+        for (_, list) in crate::fx::catalog() {
+            for (id, _) in list {
+                if af2_fx::info(&id).is_none() {
+                    continue;
+                }
+                st.fx_pick = Some(id.clone());
+                for _ in 0..2 {
+                    let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| crate::panels::effects(ui, &mut st));
+                    });
+                }
+                assert_eq!(st.fx_pick.as_deref(), Some(id.as_str()));
+                let (vals, _) = &st.fx_values[&id];
+                // (Tube Master's meter number, a hidden value, is taken as it is drawn.)
+                let set = |v: &[f32]| -> Vec<f32> {
+                    crate::fx::controls(&id).iter().zip(v).filter(|(c, _)| !c.hidden).map(|(_, v)| *v).collect()
+                };
+                assert_eq!(set(vals), set(&crate::fx::defaults(&id)), "{id}: drawing it changes nothing");
+                assert_eq!(st.file_chain.len(), 1, "{id}: the file's rack is untouched");
+                seen += 1;
+            }
+        }
+        assert!(seen > 20, "{seen}");
+        // The mixer sits with the level effects, and shows both sides.
+        let amp = crate::fx::catalog().into_iter().find(|(c, _)| c.starts_with("Amplitude")).unwrap().1;
+        assert!(amp.iter().any(|(id, _)| id == "af.channel_mixer"));
+        st.fx_pick = Some("af.channel_mixer".into());
+        let o = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| crate::panels::effects(ui, &mut st));
+        });
+        let inverts = o
+            .shapes
+            .iter()
+            .filter(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "Invert"))
+            .count();
+        assert_eq!(inverts, 4, "two inputs for each of two outputs");
+    }
+
     #[test]
     fn effects_with_no_file_open_say_so() {
         let mut st = State::new();

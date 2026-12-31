@@ -1523,6 +1523,12 @@ fn fx_gallery() {
             st.add_track_kind(af2_core::TrackKind::Audio);
             st.session.tracks[0].chain.push(crate::rack::new_slot(&id));
             st.fx_windows.push((0, 0));
+            // `AF2_GALLERY_BED=1`: on a 7.1.4 bed's master instead.
+            if std::env::var_os("AF2_GALLERY_BED").is_some() {
+                st.session.space = Some(af2_core::space::SpaceLayout::Surround714);
+                st.session.master_chain.push(crate::rack::new_slot(&id));
+                st.fx_windows = vec![(af2_engine::MASTER, 0)];
+            }
             let ctx = egui::Context::default();
             th.apply(&ctx);
             fixed_fonts(&ctx);
@@ -1613,7 +1619,7 @@ fn stems_panel_contrast() {
     let dir = out_dir().join("stems");
     let _ = std::fs::create_dir_all(&dir);
     let mut report = Vec::new();
-    for (th, scene) in Theme::builtins().into_iter().flat_map(|t| ["", "-find", "-picking", "-list", "-enhancement", "-bass", "-percussion"].map(|s| (t.clone(), s))) {
+    for (th, scene) in Theme::builtins().into_iter().flat_map(|t| ["", "-find", "-queue", "-picking", "-list", "-enhancement", "-bass", "-percussion"].map(|s| (t.clone(), s))) {
         let picking = scene == "-picking";
         // (With the stems to pick, a queue under way too.)
         let mut st = State::new();
@@ -1626,6 +1632,11 @@ fn stems_panel_contrast() {
         match scene {
             "" => st.separation.home_for_picture(""),
             "-find" => st.separation.home_for_picture("guitar"),
+            "-queue" => {
+                let dirs = st.sep_dirs.clone();
+                st.separation.queue_for_picture(&dirs);
+                st.separation.home_for_picture("");
+            }
             "-list" => {
                 st.separation.tab_for_picture("Vocals");
                 st.separation.list_open = true;

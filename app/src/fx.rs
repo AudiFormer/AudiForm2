@@ -328,7 +328,7 @@ pub fn is_fx(id: &str) -> bool {
 /// Runs a slot over a whole buffer (Waveform editor Apply). A file of
 /// more than two channels is processed on every channel by its speaker
 /// (pairs by name, lone speakers alone, the LFE left alone by delays and
-/// tone shapers, Width and the mixer on L and R only; see
+/// tone shapers, Width on L and R only; see
 /// `af2_dsp::wide`). False when it cannot run (the audio is left alone).
 pub fn process_in_place(
     slot: &EffectSlot,

@@ -258,6 +258,10 @@ fn dynamic_keys() -> BTreeSet<String> {
                 _ => continue,
             };
             for c in crate::fx::controls(&id) {
+                // (Named by its key only: shown as the channels' names.)
+                if c.hidden && id == af2_fx::effects::mixer::ID {
+                    continue;
+                }
                 keys.insert(c.name);
                 keys.extend(c.choices);
             }

@@ -101,7 +101,7 @@ in the folder beside it) is unchanged.
 | Graphic Phase Shifter | Phase Curve | channel, every point (thinned to 16) | — | Graphic Phase Shifter |
 | Hard Limiter | Limiter | ceiling, input boost (est.) | yes | Hard Limiter |
 | Stereo Expander | Stereo Width | centre pan, width (a third of the knob is 100 %) | yes | Stereo Expander |
-| Channel Mixer | Channel Mixer | the L/R part of the matrix, polarity flips | yes | Channel Mixer |
+| Channel Mixer | Channel Mixer | the whole 8 by 8 matrix, polarity flips | yes | Channel Mixer |
 | Studio Reverb | Reverb (`af.reverb`) | est.: size, decay, early reflections, width, diffusion, damping, low/high cut, dry, wet | yes | Studio Reverb |
 | Chorus | Modulation (Chorus) | est.: voices, delay, feedback, rate, depth, spread, width, dry, wet | yes | Chorus |
 | Center Channel Extractor | Center Channel Extractor | est.: extract, phase, pan, delay, band (start/end frequency), bleed, discrimination, decay, levels, FFT size | yes | Center Channel Extractor |

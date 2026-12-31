@@ -769,6 +769,7 @@ impl App {
             Cmd::MatchLoudness => {
                 // It has a target to set, so it opens in the Effects panel.
                 st.effect = Effect::MatchLoudness;
+                st.fx_pick = None;
                 st.effect_dialog = true;
             }
             // With the Spectral Repair window's last settings, no dialog.
@@ -1030,6 +1031,7 @@ pub fn repeat_effect_adjust(st: &mut State) {
         Some((e, vals)) => {
             st.effect_values.insert(e, vals);
             st.effect = e;
+            st.fx_pick = None;
             st.effect_dialog = true;
         }
         None => match st.last_chain.clone() {
@@ -1037,7 +1039,7 @@ pub fn repeat_effect_adjust(st: &mut State) {
             Some((chain, _, false)) if chain.len() == 1 => {
                 let slot = &chain[0];
                 st.fx_values
-                    .insert(slot.effect.clone(), slot.values.clone());
+                    .insert(slot.effect.clone(), (slot.values.clone(), slot.data.clone()));
                 st.fx_pick = Some(slot.effect.clone());
                 st.effect_dialog = true;
             }
@@ -2203,6 +2205,7 @@ pub(crate) fn pick_effect(
                 *cmd = Some(c);
             } else if !add_to_track_rack(st, e.realtime().then(|| e.id().to_string())) {
                 st.effect = e;
+                st.fx_pick = None;
                 if show {
                     st.effect_dialog = true;
                 }
@@ -2271,12 +2274,38 @@ fn effect_dialog(ctx: &egui::Context, st: &mut State) {
         return;
     }
     let mut open = true;
-    crate::ui::popup(ctx, egui::Id::new(("af2-popup", "ui.rs", 0)), "Effect")
-        .open(&mut open)
-        .resizable(false)
-        .collapsible(false)
-        .default_width(340.0)
-        .show(ctx, |ui| crate::panels::effects(ui, st));
+    let (key, name) = match &st.fx_pick {
+        Some(id) => (id.clone(), crate::fx::name(id)),
+        None => (st.effect.id().to_string(), st.effect.name().to_string()),
+    };
+    // As in a rack window: held to the width its face took last frame.
+    let eq = crate::eq_editor::is_eq(&key);
+    let fit_id = egui::Id::new(("effect-dialog-fit", &key));
+    let fit: f32 = ctx.data(|d| d.get_temp(fit_id)).unwrap_or(360.0);
+    let mut window = crate::ui::popup(
+        ctx,
+        egui::Id::new(("af2-popup", "ui.rs", 0)),
+        RichText::new(tr(&name)).strong(),
+    )
+    .id(egui::Id::new(("effect-dialog", &key)))
+    .open(&mut open)
+    .resizable(eq)
+    .collapsible(false);
+    window = if eq {
+        window.default_size(crate::eq_editor::DEFAULT_SIZE)
+    } else {
+        window.default_width(320.0).max_width(fit.max(200.0))
+    };
+    window.show(ctx, |ui| {
+        crate::panels::effects(ui, st);
+        if !eq {
+            let w = ui.min_rect().width().ceil();
+            if (w - fit).abs() > 0.5 {
+                ui.ctx().data_mut(|d| d.insert_temp(fit_id, w));
+                ui.ctx().request_repaint();
+            }
+        }
+    });
     st.effect_dialog = open;
 }
 

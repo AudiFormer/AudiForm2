@@ -8,8 +8,8 @@
 //! Effects on more than two channels: a 3D Space master (its speaker
 //! bed) or a surround file in the Waveform editor, from 3.0 up to 7.1.4.
 //!
-//! - The Reverb, the Convolution Reverb, Modulation, Tube Master and Delay
-//!   and Echo (`af.*`) run natively on the bed through a registered
+//! - The Reverb, the Convolution Reverb, Modulation, Tube Master, Delay
+//!   and Echo and the Channel Mixer (`af.*`) run natively on the bed through a registered
 //!   [`WideFactory`].
 //! - Amplify and Invert work on every channel as they are.
 //! - Every other effect runs as a set of stereo copies with the same
@@ -23,8 +23,8 @@
 //! - Delays, pitch and tone shapers leave the low-frequency channel alone
 //!   (it only carries the deep end), held back by the effect's latency so
 //!   it stays in time; filters and repair work on it too.
-//! - Effects whose controls name left and right (Stereo Width, Channel
-//!   Mixer, Center Channel Extractor) keep working on L and R only.
+//! - Effects whose controls name left and right (Stereo Width,
+//!   Center Channel Extractor) keep working on L and R only.
 //!
 //! Everything is allocated when a chain is built; processing a block
 //! never allocates or locks.
@@ -36,10 +36,9 @@ use af2_core::EffectSlot;
 
 /// Effects that only work on the front left and right (their controls
 /// name left and right).
-pub const STEREO_ONLY: [&str; 5] = [
+pub const STEREO_ONLY: [&str; 4] = [
     "stereo-width",
     "af.stereo_width",
-    "af.channel_mixer",
     "af.center_extractor",
     "af.center_remover",
 ];

@@ -167,12 +167,13 @@ pub fn build_with(
 /// Master (the same circuit on every channel, Independent or Linked
 /// detection, the LFE untouched) and Delay and Echo (a line per speaker,
 /// ping-pong round the room, the LFE dry).
-pub const NATIVE_WIDE: [&str; 5] = [
+pub const NATIVE_WIDE: [&str; 6] = [
     verb::ID,
     reverb::ID,
     modulation::ID,
     tube_master::ID,
     echo::ID,
+    mixer::ID,
 ];
 
 /// A running processor for effect `id` over a speaker bed with channels
@@ -194,6 +195,7 @@ pub fn build_wide(
         modulation::ID => Box::new(modulation::Modulation::wide(params, rate, names)),
         tube_master::ID => Box::new(tube_master::TubeMaster::wide(params, rate, names)),
         echo::ID => Box::new(echo::Echo::wide(params, rate, names)),
+        mixer::ID => Box::new(mixer::ChannelMixer::wide(params, names.len())),
         _ => return None,
     })
 }
@@ -417,7 +419,7 @@ mod tests {
     fn the_bed_lists_name_real_effects() {
         // af2-dsp keeps the multichannel lists by id; they must match.
         use af2_dsp::wide::{SKIP_LFE, STEREO_ONLY};
-        for id in [mixer::ID, center::ID, width::WIDTH] {
+        for id in [center::ID, width::WIDTH] {
             assert!(STEREO_ONLY.contains(&id), "{id}");
         }
         for id in [

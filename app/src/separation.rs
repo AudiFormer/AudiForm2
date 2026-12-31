@@ -193,6 +193,9 @@ struct Prefs {
     open_results: bool,
 }
 
+/// The grid's last box, after the sections.
+const IMPORT: &str = "Import Model";
+
 fn yes() -> bool {
     true
 }
@@ -281,6 +284,21 @@ pub struct SeparationUi {
     installed: Option<HashMap<String, Vec<PathBuf>>>,
     /// The Import Model form, while open.
     importing: Option<ImportForm>,
+    /// The models folder, watched for a model put there since the grid's
+    /// Import Model opened it.
+    watch: Option<Watch>,
+}
+
+/// What is known of the models folder while it is watched.
+struct Watch {
+    /// There already, or offered since.
+    known: HashSet<PathBuf>,
+    /// Sizes at the last look: a file still being copied grows.
+    sizes: HashMap<PathBuf, u64>,
+    /// Told that its settings file is missing.
+    told: HashSet<PathBuf>,
+    looked: std::time::Instant,
+    since: std::time::Instant,
 }
 
 /// A model the user is importing: its files, what its settings say, and
@@ -343,6 +361,7 @@ impl SeparationUi {
             catalog: None,
             installed: None,
             importing: None,
+            watch: None,
         }
     }
 
@@ -442,6 +461,12 @@ impl SeparationUi {
         self.tab = tab.into();
         self.home = false;
         (self.kinds, self.picks, self.model) = Default::default();
+    }
+
+    /// Whether there is a queue to list: some waiting, or several (or a
+    /// failed one) finished and not cleared yet.
+    fn lists_queue(&self) -> bool {
+        !self.waiting.is_empty() || self.done.len() > 1 || self.done.iter().any(|d| d.result.is_err())
     }
 
     /// The grid, with `find` typed (for the pictures).
@@ -1354,132 +1379,130 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
     st.separation.model = model.as_ref().map(|m| m.id.clone());
     let mut action: Option<Action> = None;
 
-    // ---- Footer: the job, or Separate.
-    egui::TopBottomPanel::bottom("separation_footer")
-        .frame(
-            egui::Frame::none()
-                .fill(c(th.panel_raised))
-                .stroke(Stroke::new(1.0_f32, c(th.border)))
-                .inner_margin(8.0),
-        )
-        .show_inside(ui, |ui| {
-            if let Some(l) = &st.separation.load {
-                let after = st.separation.loads.len();
-                let title = if after > 0 {
-                    format!("{} ({})", l.title, tr!("{0} more after it", after))
-                } else {
-                    l.title.clone()
-                };
-                job_bar(ui, &th, &title, &l.shared, &l.cancel, |_| {});
-            }
-            if let Some(job) = st.separation.job.clone() {
-                let more = !st.separation.waiting.is_empty();
-                let mut all = false;
-                let cancel = st.separation.cancel.clone();
-                job_bar(ui, &th, &st.separation.job_title, &job, &cancel, |ui| {
-                    all = more
-                        && ui
-                            .button(tr("Cancel All"))
-                            .on_hover_text(tr("The ones waiting too"))
-                            .clicked();
-                });
-                if all {
-                    st.separation.waiting.clear();
-                    cancel.store(true, Ordering::Relaxed);
-                }
-                if cancel.load(Ordering::Relaxed) {
-                    st.separation.queue.clear();
-                }
-            }
-            queue_list(ui, st, &th);
-            {
-                let src = describe(st);
-                let native = model.as_ref().is_some_and(|m| m.native() && !m.splits());
-                let in_plugin = model.as_ref().is_some_and(|m| m.plugin().is_some());
-                let none_picked = model
-                    .as_ref()
-                    .is_some_and(|m| st.separation.picked(m).keep.is_some_and(|k| k.is_empty()));
-                if let Some(m) = &model {
-                    ui.label(dim(&tr!("Model: {0}", m.name)));
-                }
-                ui.label(match &src {
-                    Some(s) if busy => tr!("Next: {0}.", s.label),
-                    Some(s) if native => tr!("Enhances {0}.", s.label),
-                    Some(s) => tr!("Separates {0}.", s.label),
-                    None => tr("Open a file in the Waveform editor, or select a clip or a file, to separate it.")
-                        .into(),
-                });
-                ui.horizontal_wrapped(|ui| {
-                    let b = egui::Button::new(
-                        RichText::new(if busy {
-                            tr("Add to Queue")
-                        } else if native {
-                            tr("Enhance")
-                        } else {
-                            tr("Separate")
-                        })
-                            .strong()
-                            .color(th.on_accent()),
-                    )
-                    .fill(c(th.accent));
-                    if ui
-                        .add_enabled(src.is_some() && model.is_some() && !none_picked, b)
-                        .clicked()
-                    {
-                        if let Some(m) = model.clone() {
-                            action = Some(Box::new(move |st| separate(st, m)));
-                        }
-                    }
-                    let ready = model.is_some() && !none_picked;
-                    let picked = st.files_ui.selected.clone();
-                    if picked.len() > 1
-                        && ui
-                            .add_enabled(ready, egui::Button::new(tr!("Queue {0} Picked Files", picked.len())))
-                            .on_hover_text(tr("Each file picked in the Files panel, whole, one after another with this model"))
-                            .clicked()
-                    {
-                        if let Some(m) = model.clone() {
-                            action = Some(Box::new(move |st| separate_docs(st, &picked, &m)));
-                        }
-                    }
-                    if ui
-                        .add_enabled(ready, egui::Button::new(tr("Queue Files…")))
-                        .on_hover_text(tr("Pick any number of files on this computer: they are separated one after another with this model, without opening them. The results go into a Separated folder beside each."))
-                        .clicked()
-                    {
-                        if let Some(m) = model.clone() {
-                            action = Some(Box::new(move |st| pick_paths(st, &m)));
-                        }
-                    }
-                    if busy {
-                        return;
-                    }
-                    ui.label(dim(if in_plugin {
-                        tr("Inside AudiForm 2, on the processor. A song takes a few seconds.")
-                    } else if native && st.separation.gpu {
-                        tr("Inside AudiForm 2, on the graphics card when it can be used (else the processor). A song takes from under a minute to a few minutes, by your computer.")
-                    } else if native {
-                        tr("Inside AudiForm 2, on the processor. Speed depends on your computer; a song can take a few minutes.")
-                    } else if st.separation.gpu {
-                        tr("On the graphics card when it can be used. Runs on this computer; speed and results depend on your hardware.")
+    // ---- Footer: the job and the queue, and inside a section Separate.
+    let home = st.separation.home;
+    let under_way = st.separation.load.is_some() || st.separation.job.is_some() || st.separation.lists_queue();
+    if !home || under_way {
+        egui::TopBottomPanel::bottom("separation_footer")
+            .frame(
+                egui::Frame::none()
+                    .fill(c(th.panel_raised))
+                    .stroke(Stroke::new(1.0_f32, c(th.border)))
+                    .inner_margin(8.0),
+            )
+            .show_inside(ui, |ui| {
+                if let Some(l) = &st.separation.load {
+                    let after = st.separation.loads.len();
+                    let title = if after > 0 {
+                        format!("{} ({})", l.title, tr!("{0} more after it", after))
                     } else {
-                        tr("On the processor. Runs on this computer; speed and results depend on your hardware.")
-                    }));
-                });
-            }
-        });
-
-    // ---- The list.
-    egui::CentralPanel::default()
-        .frame(egui::Frame::none().inner_margin(egui::Margin::symmetric(6.0, 4.0)))
-        .show_inside(ui, |ui| {
-            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                if st.separation.home {
-                    sections(ui, st, &th, &catalog, &installed);
-                    ui.add_space(6.0);
-                    ui.label(dim(tr(CONSENT)));
-                    return;
+                        l.title.clone()
+                    };
+                    job_bar(ui, &th, &title, &l.shared, &l.cancel, |_| {});
                 }
+                if let Some(job) = st.separation.job.clone() {
+                    let more = !st.separation.waiting.is_empty();
+                    let mut all = false;
+                    let cancel = st.separation.cancel.clone();
+                    job_bar(ui, &th, &st.separation.job_title, &job, &cancel, |ui| {
+                        all = more
+                            && ui
+                                .button(tr("Cancel All"))
+                                .on_hover_text(tr("The ones waiting too"))
+                                .clicked();
+                    });
+                    if all {
+                        st.separation.waiting.clear();
+                        cancel.store(true, Ordering::Relaxed);
+                    }
+                    if cancel.load(Ordering::Relaxed) {
+                        st.separation.queue.clear();
+                    }
+                }
+                queue_list(ui, st, &th);
+                if !home {
+                    let src = describe(st);
+                    let native = model.as_ref().is_some_and(|m| m.native() && !m.splits());
+                    let in_plugin = model.as_ref().is_some_and(|m| m.plugin().is_some());
+                    let none_picked = model
+                        .as_ref()
+                        .is_some_and(|m| st.separation.picked(m).keep.is_some_and(|k| k.is_empty()));
+                    if let Some(m) = &model {
+                        ui.label(dim(&tr!("Model: {0}", m.name)));
+                    }
+                    ui.label(match &src {
+                        Some(s) if busy => tr!("Next: {0}.", s.label),
+                        Some(s) if native => tr!("Enhances {0}.", s.label),
+                        Some(s) => tr!("Separates {0}.", s.label),
+                        None => tr("Open a file in the Waveform editor, or select a clip or a file, to separate it.")
+                            .into(),
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        let b = egui::Button::new(
+                            RichText::new(if busy {
+                                tr("Add to Queue")
+                            } else if native {
+                                tr("Enhance")
+                            } else {
+                                tr("Separate")
+                            })
+                                .strong()
+                                .color(th.on_accent()),
+                        )
+                        .fill(c(th.accent));
+                        if ui
+                            .add_enabled(src.is_some() && model.is_some() && !none_picked, b)
+                            .clicked()
+                        {
+                            if let Some(m) = model.clone() {
+                                action = Some(Box::new(move |st| separate(st, m)));
+                            }
+                        }
+                        let ready = model.is_some() && !none_picked;
+                        let picked = st.files_ui.selected.clone();
+                        if picked.len() > 1
+                            && ui
+                                .add_enabled(ready, egui::Button::new(tr!("Queue {0} Picked Files", picked.len())))
+                                .on_hover_text(tr("Each file picked in the Files panel, whole, one after another with this model"))
+                                .clicked()
+                        {
+                            if let Some(m) = model.clone() {
+                                action = Some(Box::new(move |st| separate_docs(st, &picked, &m)));
+                            }
+                        }
+                        if ui
+                            .add_enabled(ready, egui::Button::new(tr("Queue Files…")))
+                            .on_hover_text(tr("Pick any number of files on this computer: they are separated one after another with this model, without opening them. The results go into a Separated folder beside each."))
+                            .clicked()
+                        {
+                            if let Some(m) = model.clone() {
+                                action = Some(Box::new(move |st| pick_paths(st, &m)));
+                            }
+                        }
+                        if busy {
+                            return;
+                        }
+                        ui.label(dim(if in_plugin {
+                            tr("Inside AudiForm 2, on the processor. A song takes a few seconds.")
+                        } else if native && st.separation.gpu {
+                            tr("Inside AudiForm 2, on the graphics card when it can be used (else the processor). A song takes from under a minute to a few minutes, by your computer.")
+                        } else if native {
+                            tr("Inside AudiForm 2, on the processor. Speed depends on your computer; a song can take a few minutes.")
+                        } else if st.separation.gpu {
+                            tr("On the graphics card when it can be used. Runs on this computer; speed and results depend on your hardware.")
+                        } else {
+                            tr("On the processor. Runs on this computer; speed and results depend on your hardware.")
+                        }));
+                    });
+                }
+            });
+    }
+
+    // ---- The way back, always in view above the list.
+    if !home {
+        egui::TopBottomPanel::top("separation_section")
+            .frame(egui::Frame::none().inner_margin(egui::Margin::symmetric(6.0, 5.0)))
+            .show_inside(ui, |ui| {
                 ui.horizontal(|ui| {
                     if ui.button(format!("\u{2039} {}", tr("All Sections"))).clicked() {
                         st.separation.home = true;
@@ -1489,8 +1512,20 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                     section_icon(ui.painter(), r, &tab, c(th.accent));
                     ui.label(RichText::new(tr(&tab)).size(15.0).strong());
                 });
-                ui.separator();
+            });
+    }
 
+    // ---- The list.
+    egui::CentralPanel::default()
+        .frame(egui::Frame::none().inner_margin(egui::Margin::symmetric(6.0, 4.0)))
+        .show_inside(ui, |ui| {
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                if home {
+                    sections(ui, st, &th, &catalog, &installed);
+                    ui.add_space(6.0);
+                    ui.label(dim(tr(CONSENT)));
+                    return;
+                }
                 for (g, m) in groups.iter().zip(&shown) {
                     let Some(m) = *m else { continue };
                         let copies = installed.get(&m.id).cloned().unwrap_or_default();
@@ -1651,6 +1686,10 @@ pub fn windows(ctx: &egui::Context, st: &mut State) {
         st.separation.ask = Some(st.separation.offers.remove(0));
     }
     dialogs(ctx, st);
+    if st.separation.watch.is_some() {
+        look_in_folder(st);
+        ctx.request_repaint_after(std::time::Duration::from_secs(1));
+    }
     import_form(ctx, st);
 }
 
@@ -1704,7 +1743,7 @@ fn pick_paths(st: &mut State, model: &Model) {
 fn queue_list(ui: &mut egui::Ui, st: &mut State, th: &crate::theme::Theme) {
     let s = &mut st.separation;
     let n = s.waiting.len();
-    if n == 0 && s.done.len() < 2 && s.done.iter().all(|d| d.result.is_ok()) {
+    if !s.lists_queue() {
         return;
     }
     let small = |t: String, col| RichText::new(t).size(11.0).color(c(col));
@@ -1800,7 +1839,9 @@ fn queue_list(ui: &mut egui::Ui, st: &mut State, th: &crate::theme::Theme) {
         s.open_results = open;
         s.save();
     }
-    ui.separator();
+    if !s.home {
+        ui.separator();
+    }
 }
 
 /// The settings file for `ckpt`: one beside it with the same name, else
@@ -1847,6 +1888,92 @@ fn pick_import(st: &mut State, tab: &str) {
             }
         }
     };
+    open_import(st, ckpt, yaml, tab);
+}
+
+/// The files in the models folder that may be a model's (none if it can't
+/// be read).
+fn folder_files(st: &State) -> Vec<PathBuf> {
+    std::fs::read_dir(st.sep_dirs.own.join("models"))
+        .map(|d| d.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect())
+        .unwrap_or_default()
+}
+
+/// The grid's Import Model: opens the models folder, and from then on a
+/// model put in it is offered for import.
+fn open_models_folder(st: &mut State) {
+    let dir = st.sep_dirs.own.join("models");
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        return st.error(format!("{}: {e}", dir.display()));
+    }
+    watch_folder(st);
+    crate::sessions::reveal_dir(&dir);
+}
+
+fn watch_folder(st: &mut State) {
+    let now = std::time::Instant::now();
+    match &mut st.separation.watch {
+        Some(w) => w.since = now,
+        None => {
+            let known = folder_files(st).into_iter().collect();
+            st.separation.watch =
+                Some(Watch { known, sizes: HashMap::new(), told: HashSet::new(), looked: now, since: now });
+        }
+    }
+}
+
+/// Once a second: a model that has been put in the models folder, and has
+/// stopped growing, gets the Import Model form.
+fn look_in_folder(st: &mut State) {
+    let Some(w) = &st.separation.watch else { return };
+    if w.since.elapsed().as_secs() > 30 * 60 {
+        st.separation.watch = None;
+        return;
+    }
+    // (Our own downloads and imports write there too.)
+    if w.looked.elapsed().as_millis() < 900 || st.separation.importing.is_some() || st.separation.active() {
+        return;
+    }
+    let is = |p: &PathBuf, all: &[&str]| {
+        p.extension().is_some_and(|e| all.iter().any(|x| e.eq_ignore_ascii_case(x)))
+    };
+    let files = folder_files(st);
+    let ours: HashSet<String> = sep::catalog(&st.sep_dirs).into_iter().map(|m| m.id).collect();
+    let Some(w) = &mut st.separation.watch else { return };
+    w.looked = std::time::Instant::now();
+    let new: Vec<PathBuf> = files.into_iter().filter(|p| !w.known.contains(p)).collect();
+    let yamls: Vec<&PathBuf> = new.iter().filter(|p| is(p, &["yaml", "yml"])).collect();
+    let (mut found, mut lacking) = (None, None);
+    for p in new.iter().filter(|p| is(p, &["ckpt", "pth", "pt"])) {
+        if p.file_stem().is_some_and(|s| ours.contains(&*s.to_string_lossy())) {
+            w.known.insert(p.clone());
+            continue;
+        }
+        let size = std::fs::metadata(p).map_or(0, |m| m.len());
+        if w.sizes.insert(p.clone(), size) != Some(size) || size == 0 {
+            continue;
+        }
+        let named = ["yaml", "yml"].iter().map(|e| p.with_extension(e)).find(|y| y.is_file());
+        match named.or_else(|| (yamls.len() == 1).then(|| yamls[0].clone())) {
+            Some(y) => {
+                w.known.extend([p.clone(), y.clone()]);
+                found = Some((p.clone(), y));
+                break;
+            }
+            None if w.told.insert(p.clone()) => lacking = p.file_name().map(|n| n.to_string_lossy().into_owned()),
+            None => {}
+        }
+    }
+    if let Some((ckpt, yaml)) = found {
+        let tab = st.separation.tab.clone();
+        open_import(st, ckpt, yaml, &tab);
+    } else if let Some(name) = lacking {
+        st.toast(tr!("{0} also needs its .yaml settings file in the models folder, with the same name.", name));
+    }
+}
+
+/// Reads a model's settings file and opens the form for it.
+fn open_import(st: &mut State, ckpt: PathBuf, yaml: PathBuf, tab: &str) {
     let text = match std::fs::read_to_string(&yaml) {
         Ok(t) => t,
         Err(e) => return st.error(format!("{}: {e}", yaml.display())),
@@ -1897,7 +2024,7 @@ fn import_form(ctx: &egui::Context, st: &mut State) {
                 ui.label(tr("Name"));
                 ui.text_edit_singleline(&mut f.name);
                 ui.end_row();
-                ui.label(tr("Tab"));
+                ui.label(tr("Section"));
                 egui::ComboBox::from_id_salt("separation_import_tab")
                     .selected_text(tr(&f.category))
                     .show_ui(ui, |ui| {
@@ -1923,7 +2050,11 @@ fn import_form(ctx: &egui::Context, st: &mut State) {
                     .size(11.0)
                     .color(c(th.accent_alt)),
             );
-            ui.label(dim(tr("The file is copied into AudiForm 2's models folder; Remove deletes the copy.")));
+            ui.label(dim(if sep::import::in_folder(&st.sep_dirs, &f.ckpt) {
+                tr("The file stays in AudiForm 2's models folder under a new name; Remove deletes it.")
+            } else {
+                tr("The file is copied into AudiForm 2's models folder; Remove deletes the copy.")
+            }));
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 let ok = !f.name.trim().is_empty() && st.separation.job.is_none();
@@ -2315,7 +2446,8 @@ fn sections(
     let columns = ((across + gap) / (140.0 + gap)).floor().clamp(2.0, 6.0);
     let size = egui::vec2(((across - gap * (columns - 1.0)) / columns).floor(), 54.0);
     let now = st.separation.tab.clone();
-    for row in sep::TABS.chunks(columns as usize) {
+    let boxes: Vec<&str> = sep::TABS.iter().copied().chain([IMPORT]).collect();
+    for row in boxes.chunks(columns as usize) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
             for t in row {
@@ -2330,6 +2462,16 @@ fn sections(
                 let p = p.with_clip_rect(r.shrink(3.0));
                 let x = icon.right() + 8.0;
                 p.text(egui::pos2(x, r.center().y - 8.0), egui::Align2::LEFT_CENTER, tr(t), egui::FontId::proportional(14.0), c(th.text));
+                if *t == IMPORT {
+                    p.text(egui::pos2(x, r.center().y + 9.0), egui::Align2::LEFT_CENTER, tr("Models folder"), egui::FontId::proportional(11.0), c(th.text_dim));
+                    if resp
+                        .on_hover_text(tr("Put a Mel-Band or BS-Roformer model's .ckpt file and its .yaml settings file in the folder, and AudiForm offers to add it."))
+                        .clicked()
+                    {
+                        open_models_folder(st);
+                    }
+                    continue;
+                }
                 let groups = sep::groups(catalog, t);
                 let have = groups.iter().flat_map(|g| g.models()).filter(|m| here(m)).count();
                 let count = sep::count_in(catalog, t);
@@ -2459,6 +2601,12 @@ fn section_icon(p: &egui::Painter, r: egui::Rect, tab: &str, col: egui::Color32)
             path(&[(10.0, 4.0), (12.0, 11.0), (19.0, 13.0), (12.0, 15.0), (10.0, 22.0), (8.0, 15.0), (1.5, 13.0), (8.0, 11.0), (10.0, 4.0)]);
             path(&[(19.0, 2.0), (19.0, 8.0)]);
             path(&[(16.0, 5.0), (22.0, 5.0)]);
+        }
+        // An arrow into a tray.
+        IMPORT => {
+            path(&[(12.0, 3.0), (12.0, 15.0)]);
+            path(&[(7.0, 10.0), (12.0, 15.0), (17.0, 10.0)]);
+            path(&[(3.0, 14.0), (3.0, 21.0), (21.0, 21.0), (21.0, 14.0)]);
         }
         // Two overlapping speakers' fields.
         _ => {
@@ -2947,6 +3095,53 @@ training:
         sep::import::forget(&st.sep_dirs, &got).unwrap();
         assert!(!sep::catalog(&st.sep_dirs).iter().any(|m| m.id == "custom-choir"));
         assert!(ckpt.is_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_model_put_in_the_models_folder_is_offered_once_with_its_settings() {
+        let root = std::env::temp_dir().join(format!("af2-sep-watch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let models = root.join("separation").join("models");
+        std::fs::create_dir_all(&models).unwrap();
+        std::fs::write(models.join("old.ckpt"), b"there before").unwrap();
+        std::fs::write(models.join("old.yaml"), "x").unwrap();
+        let mut st = State::new();
+        st.sep_dirs = sep::Dirs { own: root.join("separation"), legacy: None };
+        // A second later, as the timer would have it.
+        let look = |st: &mut State| {
+            if let Some(w) = &mut st.separation.watch {
+                w.looked -= std::time::Duration::from_secs(1);
+            }
+            look_in_folder(st);
+        };
+        watch_folder(&mut st);
+        look(&mut st);
+        look(&mut st);
+        assert!(st.separation.importing.is_none(), "what was there already is left alone");
+
+        let ckpt = models.join("choir.ckpt");
+        std::fs::write(&ckpt, b"wei").unwrap();
+        look(&mut st);
+        std::fs::write(&ckpt, b"weights").unwrap();
+        std::fs::write(models.join("config_choir.yaml"), "model:\n  num_bands: 60\ntraining:\n  instruments: [vocals, other]\n  target_instrument: null\n").unwrap();
+        look(&mut st);
+        assert!(st.separation.importing.is_none(), "still being copied");
+        look(&mut st);
+        let f = st.separation.importing.take().expect("offered");
+        assert_eq!((f.ckpt.clone(), f.yaml), (ckpt.clone(), models.join("config_choir.yaml")));
+        look(&mut st);
+        look(&mut st);
+        assert!(st.separation.importing.is_none(), "asked once");
+
+        // Imported from there it is renamed, not kept twice.
+        let m = sep::import::entry(&f.draft, "custom-choir", "Choir", "Vocals", &f.outputs, "", 0);
+        sep::import::import(&st.sep_dirs, &ckpt, m).unwrap();
+        assert!(!ckpt.exists());
+        assert_eq!(std::fs::read(models.join("custom-choir.ckpt")).unwrap(), b"weights");
+        look(&mut st);
+        look(&mut st);
+        assert!(st.separation.importing.is_none(), "an imported one is not offered again");
         let _ = std::fs::remove_dir_all(&root);
     }
 
