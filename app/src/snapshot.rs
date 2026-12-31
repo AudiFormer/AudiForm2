@@ -1562,6 +1562,41 @@ fn fx_gallery() {
     }
 }
 
+/// Report a Problem and the report after a crash, in every built-in theme
+/// (by hand: `-- --ignored`).
+#[test]
+#[ignore]
+fn report_window() {
+    let dir = out_dir().join("report");
+    let _ = std::fs::create_dir_all(&dir);
+    for th in Theme::builtins() {
+        for crash in [true, false] {
+            let mut st = State::new();
+            st.engine = None;
+            st.theme = th.clone();
+            st.report = crate::crash::for_picture(crash);
+            let ctx = egui::Context::default();
+            th.apply(&ctx);
+            fixed_fonts(&ctx);
+            ctx.style_mut(|s| s.animation_time = 0.0);
+            let mut textures = Textures::default();
+            let mut out = None;
+            for _ in 0..4 {
+                let o = ui_frame(&ctx, vec2(540.0, 580.0), |ctx| {
+                    crate::widgets::set_theme(ctx, &th);
+                    crate::crash::show(ctx, &mut st);
+                });
+                textures.set(&o.textures_delta);
+                out = Some(o);
+            }
+            let o = out.unwrap();
+            let painted = paint(&ctx, o.shapes, o.pixels_per_point, &textures, [540, 580], &th);
+            let file: String = th.name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+            save_png(&painted.image, &dir.join(format!("{file}{}.png", if crash { "-crash" } else { "" })));
+        }
+    }
+}
+
 /// Closing with a demix queue running, over a stereo take being recorded,
 /// in every built-in theme (by hand: `-- --ignored`).
 #[test]

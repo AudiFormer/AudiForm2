@@ -28,6 +28,21 @@ fn main() {
     #[cfg(windows)]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         windows_resource();
+        if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+            function_map();
+        }
+    }
+}
+
+/// `audiform2.map` beside the program: which function sits where, to read
+/// a crash report's addresses with (scripts/crash_lookup.py). It changes
+/// nothing in the program. Keep the one of every build given out.
+#[cfg(windows)]
+fn function_map() {
+    let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
+    // <target>/<profile>/build/audiform2-<hash>/out
+    if let Some(dir) = out.ancestors().nth(3) {
+        println!("cargo:rustc-link-arg-bins=/MAP:{}", dir.join("audiform2.map").display());
     }
 }
 

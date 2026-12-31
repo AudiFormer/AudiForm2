@@ -1489,6 +1489,11 @@ pub fn windows(ctx: &egui::Context, st: &mut State) {
             } else {
                 face(ui, st, target, i, &slot.effect, &th);
             }
+            // Opened from the Effects menu, it is applied from here too.
+            if target == FILE && slot.effect == af2_fx::effects::center::ID {
+                ui.add_space(6.0);
+                file_apply(ui, st, &th);
+            }
             if !eq && own.is_none() {
                 let w = ui.min_rect().width().ceil();
                 if (w - fit).abs() > 0.5 {

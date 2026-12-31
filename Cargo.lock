@@ -909,6 +909,7 @@ dependencies = [
  "wayland-backend",
  "wayland-client",
  "wgpu 22.1.0",
+ "windows-sys 0.59.0",
  "winreg",
  "zbus 5.19.0",
  "zip 2.6.1",

@@ -284,6 +284,8 @@ impl App {
         st.open_paths(files);
         // The first time AudiForm 2 starts: the Getting Started tour.
         crate::guide::on_start(&mut st);
+        // The last run went down: show its report and offer to send it.
+        st.report.after_crash();
         let dock = load_layout(st.workspace);
         App {
             live: Default::default(),
@@ -581,6 +583,7 @@ impl App {
 
     /// Does what a command does, from a key or a menu.
     pub(crate) fn run_cmd(&mut self, ctx: &egui::Context, cmd: Cmd) {
+        crate::crash::did(cmd.label());
         if cmd == Cmd::ResetLayout {
             self.dock = self.st.workspace.build();
             return;
@@ -677,9 +680,7 @@ impl App {
             Cmd::GenerateSilence => generate_silence(st),
             Cmd::InsertSessionClip => crate::linked::insert_dialog(st),
             Cmd::SyncRecordings => crate::sync_recordings::open(st),
-            Cmd::ReportProblem => ctx.open_url(egui::OpenUrl::new_tab(
-                "https://github.com/AudiFormer/AudiForm2/issues/new",
-            )),
+            Cmd::ReportProblem => st.report.feedback(),
             Cmd::About => st.show_about = true,
             Cmd::NewFile => crate::new_dialogs::open_new_file(st),
             Cmd::Open => open_dialog(st),
@@ -2189,6 +2190,11 @@ pub(crate) fn pick_effect(
     cmd: &mut Option<Cmd>,
 ) {
     use crate::fx_menu::Item;
+    match &item {
+        Item::Builtin(e) => crate::crash::did(&format!("Effect {}", e.id())),
+        Item::Fx(id, _) | Item::Plugin(id, _) => crate::crash::did(&format!("Effect {id}")),
+        _ => {}
+    }
     match item {
         Item::Builtin(e) => {
             // The ones with their own menu items do what those do.
@@ -2211,6 +2217,21 @@ pub(crate) fn pick_effect(
                 }
             }
         }
+        // Set by ear against the whole mix: heard live from the file's
+        // rack, whose Apply puts it in the file.
+        Item::Fx(id, _) if id == af2_fx::effects::center::ID => {
+            if add_to_track_rack(st, Some(id.clone())) {
+                return;
+            }
+            // Picked again: the one there, not a second on top.
+            match st.file_chain.iter().position(|s| s.effect == id) {
+                Some(at) => {
+                    crate::rack::open_window(st, crate::rack::FILE, at);
+                    st.want_effects = true;
+                }
+                None => add_to_file_rack(st, &id),
+            }
+        }
         Item::Fx(id, _) => {
             if !add_to_track_rack(st, Some(id.clone())) {
                 st.fx_pick = Some(id);
@@ -2221,15 +2242,7 @@ pub(crate) fn pick_effect(
         }
         Item::Plugin(id, _) => {
             if !add_to_track_rack(st, Some(id.clone())) {
-                if st.file_chain.len() >= 16 {
-                    st.toast(tr("The file's rack is full (16 effects)."));
-                    return;
-                }
-                // The Waveform editor: into the file's rack.
-                st.file_chain.push(crate::rack::new_slot(&id));
-                let at = st.file_chain.len() - 1;
-                crate::rack::open_window(st, crate::rack::FILE, at);
-                st.want_effects = true;
+                add_to_file_rack(st, &id);
             }
         }
         Item::Stems => *open_tab = Some(Tab::AiSeparation),
@@ -2243,6 +2256,19 @@ pub(crate) fn pick_effect(
             *open_tab = Some(Tab::Diagnostics);
         }
     }
+}
+
+/// The Waveform editor: an effect into the file's rack, heard live, with
+/// its window and the rack (its Apply) in view.
+fn add_to_file_rack(st: &mut State, id: &str) {
+    if st.file_chain.len() >= 16 {
+        st.toast(tr("The file's rack is full (16 effects)."));
+        return;
+    }
+    st.file_chain.push(crate::rack::new_slot(id));
+    let at = st.file_chain.len() - 1;
+    crate::rack::open_window(st, crate::rack::FILE, at);
+    st.want_effects = true;
 }
 
 /// In the Multitrack, an effect picked from the Effects menu goes into the
@@ -4296,6 +4322,8 @@ impl App {
         crate::rack::windows(ctx, &mut self.st);
         crate::new_dialogs::show(ctx, &mut self.st);
         crate::podcast_tools::show(ctx, &mut self.st);
+        crate::crash::show(ctx, &mut self.st);
+        crate::crash::test_crash(ctx);
         crate::sync_recordings::show(ctx, &mut self.st);
         crate::voice_denoise::show(ctx, &mut self.st);
         crate::separation::windows(ctx, &mut self.st);

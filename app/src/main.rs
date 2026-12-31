@@ -18,6 +18,7 @@ mod clip_lanes;
 mod clip_ops;
 mod clip_props;
 mod corners;
+mod crash;
 mod desktop_entry;
 mod diagnostics;
 mod dir_cache;
@@ -147,6 +148,7 @@ fn main() -> eframe::Result<()> {
     // Settings from before 2.0.4 move from <data>/Audiform2 to
     // <data>/Audiform2 before anything reads or writes them.
     let _ = state::data_dir();
+    crash::install();
     // The interface language: AF2_LANG (a code such as "de"), when set,
     // wins over Settings > Appearance > Language.
     i18n::set(
@@ -164,6 +166,7 @@ fn main() -> eframe::Result<()> {
     // then unloads every DLL, and an ASIO driver can take seconds over
     // that (the window gone, the app still running).
     if r.is_ok() {
+        crash::closed();
         use std::io::Write;
         let _ = std::io::stdout().flush();
         let _ = std::io::stderr().flush();
@@ -268,6 +271,10 @@ fn run((renderer, backends): Way, files: Vec<std::path::PathBuf>) -> eframe::Res
         "Audiform2",
         options,
         Box::new(move |cc| {
+            crash::graphics(match &cc.wgpu_render_state {
+                Some(rs) => eframe::egui_wgpu::adapter_info_summary(&rs.adapter.get_info()),
+                None => "OpenGL (glow)".into(),
+            });
             // AF2_GPU_INFO=1 prints what draws the window, for comparing
             // backends.
             if std::env::var_os("AF2_GPU_INFO").is_some() {

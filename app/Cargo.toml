@@ -70,6 +70,18 @@ libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
+# Catching a fault for the crash report (crash.rs). MIT or Apache-2.0;
+# already in the tree through af2-vst3.
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_IO",
+    "Win32_System_Kernel",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+] }
 # Turns on wgpu's DirectX 12 backend, which eframe leaves out (MIT or
 # Apache-2.0; the same wgpu eframe already uses), so machines with no Vulkan
 # driver still draw with the graphics card before falling back to OpenGL

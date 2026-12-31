@@ -518,6 +518,8 @@ pub struct State {
     pub spatialize: crate::spatialize_ui::SpatializeUi,
     pub tool: Tool,
     pub show_about: bool,
+    /// Help > Report a Problem, and the report of a crash.
+    pub report: crate::crash::Window,
     /// Getting Started: the first-run tour and Help's guide.
     pub guide: crate::guide::GuideUi,
     /// Updates: the background check and its window.
@@ -963,6 +965,7 @@ impl State {
             spatialize: Default::default(),
             tool: Tool::Move,
             show_about: false,
+            report: Default::default(),
             guide: Default::default(),
             updater: Default::default(),
             desktop_entry: Default::default(),
@@ -3808,6 +3811,48 @@ mod file_rack_tests {
 #[cfg(test)]
 mod apply_rack_tests {
     use super::*;
+
+    /// Center Channel Extractor from the Effects menu: in the file's rack,
+    /// so heard live, once however often it is picked, and applied there.
+    #[test]
+    fn the_center_extractor_opens_live_in_the_file() {
+        use af2_fx::effects::center::ID;
+        crate::fx::register();
+        let mut st = State::new();
+        st.mode = Mode::Waveform;
+        let mut b = AudioBuffer::new(48_000, 2, 48_000);
+        for ch in &mut b.channels {
+            for (i, s) in ch.iter_mut().enumerate() {
+                *s = (i as f32 * 0.13).sin() * 0.5;
+            }
+        }
+        let doc = st.add_doc("a.wav".into(), None, b);
+        st.current = Some(doc);
+        let (mut tab, mut cmd) = (None, None);
+        for _ in 0..2 {
+            let item = crate::fx_menu::Item::Fx(ID.into(), "Center Channel Extractor".into());
+            crate::ui::pick_effect(&mut st, item, true, &mut tab, &mut cmd);
+        }
+        assert_eq!(st.file_chain.len(), 1);
+        assert_eq!(st.fx_windows, [(crate::rack::FILE, 0)]);
+        assert!(!st.effect_dialog && st.want_effects && st.file_rack_heard());
+        st.file_chain[0].values = crate::fx_windows::values_for(ID, &[("center".into(), -48.0)]);
+        let peak = |b: &AudioBuffer| b.channels[0][12_000..36_000].iter().fold(0f32, |a, s| a.max(s.abs()));
+        // Heard with the center gone before anything is applied...
+        let buf = st.doc().unwrap().buf.clone();
+        let heard = af2_engine::render(
+            file_mix_program(buf, &st.file_chain, st.file_rack, 48_000),
+            48_000,
+            0.0,
+            1.0,
+        );
+        assert!(peak(&heard) < 1e-3, "live: {}", peak(&heard));
+        assert!(peak(&st.doc().unwrap().buf) > 0.49, "the file is as it was");
+        // ...and Apply puts that in the file.
+        crate::rack::apply_file_rack(&mut st);
+        assert!(peak(&st.doc().unwrap().buf) < 1e-3);
+        assert!(st.file_chain.is_empty());
+    }
 
     #[test]
     fn apply_empties_the_rack_and_undo_brings_it_back() {
