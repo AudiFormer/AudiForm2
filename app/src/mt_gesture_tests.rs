@@ -825,33 +825,19 @@ fn a_midi_track_shows_mono_and_its_menu_at_every_header_height_and_view() {
             st.session.tracks[0].height = h;
             st.prefs.header_view = view;
             let mut w = ready(&mut st);
-            let name = w.find("Synthy").expect("the track's name");
+            w.find("Synthy").expect("the track's name");
             let hw = st.prefs.header_w;
-            // Right-click along the top row's keys until a menu offers
-            // Fold to Mono with the MIDI track's Mono Input note.
+            // A right-click on Mono offers Fold to Mono with the MIDI
+            // track's Mono Input note.
+            let mono = w.texts.iter().find(|x| x.0 == "Mono" && x.1.center().x < hw);
             let mut found = false;
-            let mut x = hw - 4.0;
-            while x > hw - 80.0 && !found {
-                let at = pos2(x, name.y);
+            if let Some(at) = mono.map(|x| x.1.center()) {
                 w.frame(&mut st, vec![Event::PointerMoved(at)]);
                 w.frame(&mut st, vec![press2(at, true)]);
                 w.frame(&mut st, vec![press2(at, false)]);
                 w.frame(&mut st, vec![]);
                 found = w.find("Fold to Mono after Effects").is_some()
                     && w.find("Mono Input (before Effects)").is_some();
-                // Close any menu.
-                w.frame(
-                    &mut st,
-                    vec![Event::Key {
-                        key: egui::Key::Escape,
-                        physical_key: None,
-                        pressed: true,
-                        repeat: false,
-                        modifiers: Default::default(),
-                    }],
-                );
-                w.frame(&mut st, vec![]);
-                x -= 3.0;
             }
             if !found {
                 missing.push(format!("{view:?} at {h}"));
@@ -1016,14 +1002,11 @@ fn a_press_on_a_clip_line_run_along_the_top_or_bottom_adds_a_point_on_it() {
 
 // ------------------------------------------------------------ header Mono look
 
-/// A Mono symbol drawn in a header (a ring with a dot in it): its centre,
-/// ring radius, ring width and colour, whether its whole button shows
-/// inside its clip, and the button's size.
+/// The word Mono drawn in a header: its centre, colour, whether its whole
+/// button shows inside its clip, and the button's size.
 #[derive(Debug)]
 struct MonoLook {
     at: Pos2,
-    radius: f32,
-    width: f32,
     col: egui::Color32,
     whole: bool,
     size: egui::Vec2,
@@ -1032,28 +1015,19 @@ struct MonoLook {
 fn mono_symbols(w: &Win, hw: f32) -> Vec<MonoLook> {
     let mut out = Vec::new();
     for (clip, s) in &w.shapes {
-        let egui::Shape::Circle(ring) = s else {
+        let egui::Shape::Text(t) = s else {
             continue;
         };
-        if ring.center.x > hw || ring.stroke.width <= 0.0 || ring.fill != egui::Color32::TRANSPARENT
-        {
+        let at = t.visual_bounding_rect().center();
+        if t.galley.text() != "Mono" || at.x > hw {
             continue;
         }
-        let dot = w.shapes.iter().any(|(_, d)| {
-            matches!(d, egui::Shape::Circle(d)
-                if d.center == ring.center
-                    && d.fill != egui::Color32::TRANSPARENT
-                    && (d.radius / ring.radius - 0.08 / 0.3).abs() < 0.01)
-        });
-        if !dot {
-            continue;
-        }
-        // The button: the smallest rect drawn around the symbol.
+        // The button: the smallest rect drawn around the word.
         let button = w
             .shapes
             .iter()
             .filter_map(|(_, b)| match b {
-                egui::Shape::Rect(r) if r.rect.contains(ring.center) && r.rect.width() < 30.0 => {
+                egui::Shape::Rect(r) if r.rect.contains(at) && r.rect.width() < 40.0 => {
                     Some(r.rect)
                 }
                 _ => None,
@@ -1063,10 +1037,8 @@ fn mono_symbols(w: &Win, hw: f32) -> Vec<MonoLook> {
             continue;
         };
         out.push(MonoLook {
-            at: ring.center,
-            radius: ring.radius,
-            width: ring.stroke.width,
-            col: ring.stroke.color,
+            at,
+            col: t.galley.job.sections[0].format.color,
             whole: clip.contains_rect(button),
             size: button.size(),
         });
@@ -1112,8 +1084,7 @@ fn the_midi_mono_button_looks_like_the_audio_one_at_every_height() {
     for on in [false, true] {
         let audio = looks.iter().find(|l| l.0 == on && !l.3).unwrap();
         for l in looks.iter().filter(|l| l.0 == on) {
-            let same = (l.1.radius, l.1.width, l.1.col, l.1.size)
-                == (audio.1.radius, audio.1.width, audio.1.col, audio.1.size);
+            let same = (l.1.col, l.1.size) == (audio.1.col, audio.1.size);
             assert!(
                 same,
                 "Mono looks the same everywhere (on: {on}): {l:?} vs audio {audio:?}"
@@ -1211,7 +1182,7 @@ fn a_header_value_double_clicked_takes_a_typed_value() {
     let pan = w
         .texts
         .iter()
-        .filter(|x| x.0 == "0" && (x.1.center().y - vol.y).abs() < 4.0 && x.1.center().x > vol.x)
+        .filter(|x| x.0 == "C" && (x.1.center().y - vol.y).abs() < 4.0 && x.1.center().x > vol.x)
         .map(|x| x.1.center())
         .next()
         .expect("the pan value shows");

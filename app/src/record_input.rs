@@ -1175,22 +1175,7 @@ pub fn track_input(ui: &mut Ui, st: &mut State, track: TrackId) {
     let current = own.clone().unwrap_or_else(|| inputs.default.clone());
     let is_default = own.as_ref().is_none_or(|o| same_source(o, &inputs.default));
     let text = input_label(&current, is_default);
-    // Dim, but no dimmer than reads on the header's panels.
-    let th = &st.theme;
-    let dim = crate::theme::readable(
-        &[th.panel, th.panel_raised],
-        &[th.text_dim, th.text],
-        crate::theme::READ_TEXT,
-    );
-    // In a narrow header the word "In" goes first, then the source's
-    // name is cut short (in full in the tooltip).
-    if ui.available_width() >= 96.0 {
-        ui.label(
-            RichText::new(tr("In"))
-                .size(10.0)
-                .color(crate::theme::c(dim)),
-        );
-    }
+    // The source's name is cut short to fit (in full in the tooltip).
     let room = (ui.available_width() - 2.0 * ui.spacing().button_padding.x - 2.0).max(10.0);
     let text = crate::track_views::elide(ui, &text, &egui::FontId::proportional(10.0), room);
     let mut act: Option<InputAct> = None;

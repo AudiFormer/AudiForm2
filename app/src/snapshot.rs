@@ -1718,6 +1718,76 @@ fn stems_panel_contrast() {
     eprintln!("{}", report.join("\n"));
 }
 
+/// The track headers at three widths and several heights in every built-in
+/// theme, to look at by hand: `-- --ignored track_header_shots`.
+#[test]
+#[ignore]
+fn track_header_shots() {
+    let dir = out_dir().join("headers");
+    let _ = std::fs::create_dir_all(&dir);
+    for th in Theme::builtins() {
+        for width in [170.0f32, 210.0, 320.0] {
+            let ctx = egui::Context::default();
+            th.apply(&ctx);
+            fixed_fonts(&ctx);
+            ctx.style_mut(|s| s.animation_time = 0.0);
+            let mut st = State::new();
+            st.engine = None;
+            st.theme = th.clone();
+            st.mode = crate::state::Mode::Multitrack;
+            st.prefs.header_w = width;
+            let a = st.add_doc("under.wav".into(), None, test_audio());
+            st.session.tracks.clear();
+            use af2_core::TrackKind::{Audio, Bus, Midi};
+            for (k, (kind, name, h, pan)) in [
+                (Audio, "Lead vocal, doubled", 120.0, 0.91),
+                (Audio, "Guitar", 96.0, -0.67),
+                (Audio, "Bass", 44.0, 0.0),
+                (Midi, "Organ", 120.0, 0.0),
+                (Bus, "Reverb bus", 96.0, 0.2),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let id = st.add_track_kind(kind);
+                let t = st.session.tracks.iter_mut().find(|t| t.id == id).unwrap();
+                t.name = name.into();
+                t.height = h;
+                t.pan = pan;
+                t.volume_db = if k == 3 { 0.0 } else { -2.9 };
+                t.mono = k == 1;
+                t.monitor = k <= 1;
+                t.armed = k == 0;
+                t.polarity = k == 1;
+                if k == 0 {
+                    st.place_doc(a, id, 0.0);
+                    st.place_doc(a, id, 1.0);
+                }
+            }
+            let mut caches = crate::ui::Caches::default();
+            let mut textures = Textures::default();
+            let mut out = None;
+            for _ in 0..3 {
+                let o = ui_frame(&ctx, vec2(900.0, 640.0), |ctx| {
+                    crate::widgets::set_theme(ctx, &th);
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::none())
+                        .show(ctx, |u| crate::multitrack::editor(u, &mut st, &mut caches));
+                });
+                textures.set(&o.textures_delta);
+                out = Some(o);
+            }
+            let o = out.unwrap();
+            let ppp = o.pixels_per_point;
+            let px = [(900.0 * ppp) as usize, (640.0 * ppp) as usize];
+            let painted = paint(&ctx, o.shapes, ppp, &textures, px, &th);
+            let cut = image::imageops::crop_imm(&painted.image, 0, 0, ((width + 60.0) * ppp) as u32, px[1] as u32).to_image();
+            let file: String = th.name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+            save_png(&cut, &dir.join(format!("{file}-{width}.png")));
+        }
+    }
+}
+
 /// The transport buttons in every built-in theme, with Play and Loop lit,
 /// to see how each theme's lit buttons sit behind their icons.
 #[test]

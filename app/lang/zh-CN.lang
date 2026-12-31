@@ -1217,6 +1217,7 @@ Order = 阶数
 Oscillator 2 restarts with every cycle of oscillator 1 = 振荡器 2 随振荡器 1 的每个周期重新开始
 Oscillators = 振荡器
 Other = 其他
+Out = 输出
 Out: {0} @ {1} Hz = 输出：{0} @ {1} Hz
 Output = 输出
 Output To = 输出至

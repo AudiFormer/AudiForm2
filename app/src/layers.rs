@@ -199,7 +199,15 @@ pub fn draw_bands(p: &egui::Painter, row: egui::Rect, n: usize, th: &crate::them
     }
 }
 
-/// The Layers key at the right end of track `ti`'s volume and pan row,
+/// Whether track `ti`'s header has the Layers key: an audio track whose
+/// clips overlap, or one unfolded already.
+pub fn has_header_key(st: &State, ti: usize) -> bool {
+    st.session.tracks.get(ti).is_some_and(|t| {
+        t.kind == af2_core::TrackKind::Audio && (st.unfolded(ti) || count(&t.clips) >= 2)
+    })
+}
+
+/// The Layers key on track `ti`'s volume and pan row,
 /// when its clips overlap (or it is unfolded): a stack of bars, lit while
 /// the track is unfolded. A click unfolds it or folds it back.
 pub fn header_key(ui: &mut egui::Ui, st: &mut State, ti: usize, th: &crate::theme::Theme) {

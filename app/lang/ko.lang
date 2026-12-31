@@ -1217,6 +1217,7 @@ Order = 차수
 Oscillator 2 restarts with every cycle of oscillator 1 = 오실레이터 2가 오실레이터 1의 매 주기마다 다시 시작
 Oscillators = 오실레이터
 Other = 기타 악기
+Out = 아웃
 Out: {0} @ {1} Hz = 출력: {0} @ {1} Hz
 Output = 출력
 Output To = 출력 대상

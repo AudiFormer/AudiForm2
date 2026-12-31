@@ -2892,18 +2892,17 @@ mod track_header {
     }
 
     #[test]
-    fn the_pre_render_button_is_a_p_beside_polarity_and_switches_it() {
+    fn the_pre_render_button_says_pre_beside_polarity_and_switches_it() {
         let (mut st, mut caches, mut ui) = setup();
         frame(&mut ui, &mut st, &mut caches, vec![]);
         frame(&mut ui, &mut st, &mut caches, vec![]);
-        // Drawn as the letter P (R is the record key), on the input row
-        // with polarity.
+        // Spelled "Pre", on the input row with polarity.
         let r = ui
             .last
             .iter()
-            .find(|t| t.0 == "P")
+            .find(|t| t.0 == "Pre")
             .map(|t| t.1)
-            .unwrap_or_else(|| panic!("no P: {:?}", ui.texts()));
+            .unwrap_or_else(|| panic!("no Pre: {:?}", ui.texts()));
         let input = ui.last.iter().find(|t| t.0 == "In").map(|t| t.1).unwrap();
         assert!(
             (r.center().y - input.center().y).abs() < 3.0,
@@ -2945,6 +2944,20 @@ mod track_header {
                         .unwrap_or_else(|| panic!("no {l} at {at}: {:?}", ui.texts()))
                 };
                 let (m, s, r) = (key("M"), key("S"), key("R"));
+                // Monitor Input is the fourth letter.
+                let i = key("I");
+                assert!(i.left() > r.right() && i.right() <= w - 11.0, "{at}: {i:?}");
+                assert!((i.center().y - r.center().y).abs() < 1.0, "{at}");
+                // Mono is spelled out, clear of the pan's value beside it
+                // (or, on a one-row header with the room, of the name).
+                if h > 60.0 {
+                    let mono = find_in(&ui, "Mono", top + 20.0, top + 50.0)
+                        .unwrap_or_else(|| panic!("no Mono at {at}: {:?}", ui.texts()));
+                    assert!(mono.right() <= w - 11.0, "{at}: {mono:?}");
+                    if let Some(pan) = find_in(&ui, "C", top + 20.0, top + 50.0) {
+                        assert!(pan.right() + 10.0 <= mono.left(), "{at}: {pan:?} {mono:?}");
+                    }
+                }
                 // Letters, in order, on one row, inside the header.
                 assert!(
                     m.center().x < s.center().x && s.center().x < r.center().x,
@@ -2971,8 +2984,8 @@ mod track_header {
                 if w < 400.0 {
                     assert!(name.0.ends_with('\u{2026}'), "{at}: {name:?}");
                 }
-                // The input's name ends before Monitor Input, left of P.
-                if let Some(p) = find_in(&ui, "P", top + 30.0, top + h) {
+                // The input's name ends before Pre's key.
+                if let Some(p) = find_in(&ui, "Pre", top + 30.0, top + h) {
                     let input = ui
                         .last
                         .iter()
@@ -2983,10 +2996,10 @@ mod track_header {
                         })
                         .map(|x| x.1)
                         .unwrap_or_else(|| panic!("no input at {at}: {:?}", ui.texts()));
-                    let monitor_left = p.center().x - 8.5 - 2.0 - 17.0;
+                    let pre_left = p.center().x - 12.0;
                     assert!(
-                        input.right() <= monitor_left + 0.5,
-                        "{at}: the input {input:?} runs under the monitor key at {monitor_left}"
+                        input.right() <= pre_left + 0.5,
+                        "{at}: the input {input:?} runs under Pre at {pre_left}"
                     );
                 }
             }

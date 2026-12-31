@@ -541,6 +541,15 @@ fn track_items(ui: &mut egui::Ui, st: &mut State, ti: usize, below: bool) {
     if t.kind != TrackKind::Bus {
         stereo_items(ui, st, me);
     }
+    // The header's Mono, for one too small to show it.
+    let mut fold = t.mono;
+    if ui.checkbox(&mut fold, tr("Fold to Mono after Effects")).clicked() {
+        edit(st, "Fold to Mono", |s| {
+            s.tracks[ti].mono = fold;
+            true
+        });
+        ui.close_menu();
+    }
     if t.kind != TrackKind::Bus && ui.button(tr("Bounce Track to New Track")).clicked() {
         st.selected_track = Some(me);
         crate::export::bounce_track(st);

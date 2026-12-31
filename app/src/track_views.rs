@@ -464,8 +464,9 @@ pub fn elide(ui: &egui::Ui, text: &str, font: &FontId, max_w: f32) -> String {
         + "\u{2026}"
 }
 
-/// Draws the symbol for a toggle button's label in `r`, in `col`: one
-/// ring for Mono ("Mo"/"Mono") and a slashed ring for polarity ("Ø").
+/// Draws the symbol for a toggle button's label in `r`, in `col`: a
+/// slashed ring for polarity ("Ø"). Mono and Monitor Input ("I") are
+/// always spelled out: as pictures they were hard to tell apart.
 /// Mute, Solo and Record ("M", "S", "R") show their letters, unless the
 /// theme asks for pictures (`symbols`: a speaker struck out, headphones,
 /// a dot). False when the label is to be drawn as text.
@@ -524,11 +525,6 @@ pub fn button_symbol(
         "R" => {
             p.circle_filled(m, s * 0.3, col);
         }
-        "Mo" | "Mono" => {
-            // One ring (stereo would be two).
-            p.circle_stroke(m, s * 0.3, line);
-            p.circle_filled(m, s * 0.08, col);
-        }
         "Ø" => {
             p.circle_stroke(m, s * 0.3, line);
             p.line_segment([at(-0.36, 0.36), at(0.36, -0.36)], line);
@@ -568,10 +564,10 @@ fn letter_resp(
     tip: &str,
     th: &Theme,
 ) -> Response {
-    let w = if label.chars().count() > 1 && !matches!(label, "Mono" | "Mo") {
-        22.0
-    } else {
-        17.0
+    let w = match label {
+        "Mono" => MONO_W,
+        _ if label.chars().count() > 1 => 22.0,
+        _ => KEY_W,
     };
     let (r, resp) = ui.allocate_exact_size(vec2(w, 16.0), Sense::click());
     let p = ui.painter();
@@ -612,7 +608,7 @@ fn letter_resp(
 }
 
 /// A key's letter, centred in `r` and sized to it. A single capital
-/// (M, S, R, P) is drawn a touch heavier so it reads at a glance.
+/// (M, S, R, I) is drawn a touch heavier so it reads at a glance.
 pub fn key_letter(p: &egui::Painter, r: Rect, label: &str, ink: egui::Color32) {
     let one = label.chars().count() == 1;
     let size = if one {
@@ -634,8 +630,8 @@ pub fn key_letter(p: &egui::Painter, r: Rect, label: &str, ink: egui::Color32) {
     }
 }
 
-/// The pre-render button on a track's header, beside polarity: the letter
-/// "P", outlined while off; filling with amber as the render goes; filled
+/// The pre-render button on a track's header, beside polarity: "Pre",
+/// outlined while off; filling with amber as the render goes; filled
 /// green (pressed) once the rendered track is what plays. Any change to
 /// the track takes the green away and the render runs again.
 fn prerender_key(
@@ -645,7 +641,7 @@ fn prerender_key(
     th: &Theme,
 ) -> bool {
     use crate::prerender::Status;
-    let (r, resp) = ui.allocate_exact_size(vec2(17.0, 16.0), Sense::click());
+    let (r, resp) = ui.allocate_exact_size(vec2(PRE_W, 16.0), Sense::click());
     let p = ui.painter();
     let hot = resp.hovered();
     let rgb = crate::prerender::status_rgb(status).unwrap_or(th.accent);
@@ -691,8 +687,7 @@ fn prerender_key(
         };
         p.rect_stroke(r, round, Stroke::new(1.0_f32, edge));
     }
-    // "P" for pre-render ("R" is the record key on the top row).
-    key_letter(p, r, "P", ink);
+    key_letter(p, r, "Pre", ink);
     resp.on_hover_text(prerender_tip(status, progress))
         .clicked()
 }
@@ -713,11 +708,10 @@ fn prerender_tip(status: Option<crate::prerender::Status>, progress: Option<f32>
     }
 }
 
-/// The input monitoring button: a dot with sound waves either side. Lit
-/// when the input is heard; outlined in the same colour when it is on
+/// The input monitoring button, "I", after M, S and R. Lit when the input is heard; outlined in the same colour when it is on
 /// but waits for the track to be armed.
 fn monitor_key(ui: &mut egui::Ui, on: bool, armed: bool, th: &Theme) -> bool {
-    let (r, resp) = ui.allocate_exact_size(vec2(17.0, 16.0), Sense::click());
+    let (r, resp) = ui.allocate_exact_size(vec2(KEY_W, 16.0), Sense::click());
     let p = ui.painter();
     let hot = resp.hovered();
     let col = th.meter_low;
@@ -751,20 +745,7 @@ fn monitor_key(ui: &mut egui::Ui, on: bool, armed: bool, th: &Theme) -> bool {
     } else {
         c(th.text_dim)
     };
-    let m = r.center();
-    p.circle_filled(m, 1.6, ink);
-    let arc = |rad: f32, side: f32| -> Vec<egui::Pos2> {
-        (0..=6)
-            .map(|k| {
-                let a = (k as f32 / 6.0 - 0.5) * 1.6;
-                pos2(m.x + side * rad * a.cos(), m.y + rad * a.sin())
-            })
-            .collect()
-    };
-    for side in [-1.0, 1.0] {
-        p.add(egui::Shape::line(arc(3.6, side), Stroke::new(1.2_f32, ink)));
-        p.add(egui::Shape::line(arc(6.2, side), Stroke::new(1.2_f32, ink)));
-    }
+    key_letter(p, r, "I", ink);
     let tip = match (on, armed) {
         (false, _) => {
             mark("Monitor input: off. Click to hear this track's input live through its effects, fader and pan while it is armed (R). Recordings stay dry. Use headphones: speakers feed back into the microphone. (Ctrl+Shift: every audio track)")
@@ -824,10 +805,43 @@ enum HeadIcon {
     Wave,
     Bus,
     Midi,
-    Volume,
-    Pan,
-    In,
-    Out,
+}
+
+/// The names down the left of a header's rows, in one column.
+fn row_names() -> [&'static str; 4] {
+    [tr("Vol"), tr("Pan"), tr("In"), tr("Out")]
+}
+
+/// How wide `text` is as a row's name.
+fn row_name_w(ui: &egui::Ui, text: &str) -> f32 {
+    ui.painter()
+        .layout_no_wrap(text.to_string(), FontId::proportional(10.0), egui::Color32::WHITE)
+        .size()
+        .x
+        .ceil()
+}
+
+/// The left column's width: its widest name, so what follows lines up.
+fn name_column_w(ui: &egui::Ui) -> f32 {
+    let [vol, _, inp, out] = row_names();
+    [vol, inp, out].iter().map(|t| row_name_w(ui, t)).fold(0.0, f32::max)
+}
+
+/// A row's name, `w` wide, as bright as reads on the header.
+fn row_name(ui: &mut egui::Ui, text: &str, w: f32, th: &Theme) {
+    let (r, _) = ui.allocate_exact_size(vec2(w, 16.0), Sense::hover());
+    let ink = crate::theme::readable(
+        &[th.panel, th.panel_raised],
+        &[th.text_dim, th.text],
+        crate::theme::READ_TEXT,
+    );
+    ui.painter().text(
+        pos2(r.left(), r.center().y),
+        Align2::LEFT_CENTER,
+        text,
+        FontId::proportional(10.0),
+        c(ink),
+    );
 }
 
 fn head_icon(ui: &mut egui::Ui, icon: HeadIcon, th: &Theme) {
@@ -857,38 +871,6 @@ fn head_icon(ui: &mut egui::Ui, icon: HeadIcon, th: &Theme) {
                     s,
                 );
             }
-        }
-        HeadIcon::Volume => {
-            for k in 0..5 {
-                let x = r.left() + 2.0 + k as f32 * 2.6;
-                let h = 2.0 + k as f32 * 1.6;
-                p.line_segment([pos2(x, m.y + 5.0 - h * 2.0 + 2.0), pos2(x, m.y + 5.0)], s);
-            }
-        }
-        HeadIcon::Pan => {
-            for (k, h) in [5.0f32, 3.0, 1.5, 3.0, 5.0].iter().enumerate() {
-                let x = r.left() + 2.0 + k as f32 * 2.8;
-                p.line_segment([pos2(x, m.y - h), pos2(x, m.y + h)], s);
-            }
-        }
-        HeadIcon::In | HeadIcon::Out => {
-            let (a, b) = match icon {
-                HeadIcon::In => (r.left() + 2.0, r.right() - 3.0),
-                _ => (r.right() - 2.0, r.left() + 3.0),
-            };
-            p.line_segment(
-                [pos2(a, m.y), pos2(b, m.y)],
-                Stroke::new(1.6_f32, c(th.text)),
-            );
-            let d = if b > a { -3.5 } else { 3.5 };
-            p.line_segment(
-                [pos2(b, m.y), pos2(b + d, m.y - 3.5)],
-                Stroke::new(1.6_f32, c(th.text)),
-            );
-            p.line_segment(
-                [pos2(b, m.y), pos2(b + d, m.y + 3.5)],
-                Stroke::new(1.6_f32, c(th.text)),
-            );
         }
     }
 }
@@ -1226,26 +1208,64 @@ pub struct HeaderFit {
     pub mini_dials: bool,
     /// The pan dial is shown (not in 3D Space, where the track's spot pans).
     pub pan: bool,
-    /// The level and pan icons on their row.
-    pub row_icons: bool,
+    /// The words Vol and Pan on their row.
+    pub row_names: bool,
     /// The values beside the level and pan dials.
     pub values: bool,
     /// The dials' knob size.
     pub knob: f32,
+    /// Mono sits on the top row: a header without the level and pan row,
+    /// when the name keeps enough room. (Otherwise it is beside pan.)
+    pub mono_on_top: bool,
+}
+
+/// What a header holds that changes the room it needs.
+#[derive(Debug, Clone, Copy)]
+pub struct HeaderHas {
+    pub kind: TrackKind,
+    pub view: HeaderView,
+    /// The pan dial (not in 3D Space).
+    pub pan: bool,
+    /// The Layers key.
+    pub layers: bool,
+    /// Width of the bus-only keys (Gather, Shrink) with their gaps.
+    pub bus_keys_w: f32,
+    /// Widths of the words Vol and Pan.
+    pub names_w: [f32; 2],
 }
 
 /// The width of a header letter key and the gap between keys.
 const KEY_W: f32 = 17.0;
 const KEY_GAP: f32 = 2.0;
+/// The keys spelled out: Mono and Pre (pre-render).
+const MONO_W: f32 = 32.0;
+const PRE_W: f32 = 24.0;
+/// The Layers key and the gap before it.
+const LAYERS_W: f32 = 24.0;
+/// The least room for the name that leaves space for Mono on the top row.
+const NAME_WITH_MONO: f32 = 48.0;
 /// The small dials of a one-row header.
 const MINI_KNOB: f32 = 14.0;
 
 impl HeaderFit {
     /// For a header's inner `rect`.
-    pub fn new(rect: Rect, kind: TrackKind, view: HeaderView, pan: bool) -> HeaderFit {
+    pub fn new(rect: Rect, has: HeaderHas) -> HeaderFit {
+        let HeaderHas {
+            kind,
+            view,
+            pan,
+            layers,
+            bus_keys_w,
+            names_w,
+        } = has;
         let w = rect.width();
-        let keys = if kind == TrackKind::Bus { 2.0 } else { 4.0 };
-        let keys_w = keys * KEY_W + (keys - 1.0) * KEY_GAP;
+        // M and S; R; I (audio tracks).
+        let keys = match kind {
+            TrackKind::Bus => 2.0,
+            TrackKind::Midi => 3.0,
+            _ => 4.0,
+        };
+        let keys_w = keys * KEY_W + (keys - 1.0) * KEY_GAP + bus_keys_w;
         // A second row needs the top row (about 20) and a gap.
         let mini_dials = view == HeaderView::Mix && rect.height() < 20.0 + 3.0 + ROW_H - 4.0;
         let dials = if pan { 2.0 } else { 1.0 };
@@ -1254,25 +1274,36 @@ impl HeaderFit {
         } else {
             0.0
         };
-        let top_right_w = keys_w + mini_w;
+        let mut top_right_w = keys_w + mini_w;
+        let mono_on_top = (mini_dials || view != HeaderView::Mix)
+            && w - top_right_w - MONO_W - KEY_GAP - 4.0 >= NAME_WITH_MONO;
+        if mono_on_top {
+            top_right_w += MONO_W + KEY_GAP;
+        }
         // The icon goes once the name would have less than 60 points.
         let icon = w - top_right_w - 20.0 >= 60.0;
-        // The level/pan row: icons need about 2 x 20 more than the dials
-        // with their values; the values about 2 x 32 more than bare dials.
-        let full = |icons: bool, values: bool| {
-            let one = dial_width(18.0, values) + if icons { 20.0 } else { 0.0 };
-            one * dials + if pan { 8.0 } else { 0.0 }
+        // The level/pan row, left of Mono (and Layers): the words go
+        // first, then the values, leaving bare dials.
+        let row_w = w - MONO_W - 4.0 - if layers { LAYERS_W } else { 0.0 };
+        let full = |names: bool, values: bool| {
+            let words = if names {
+                names_w[0] + 4.0 + if pan { names_w[1] + 4.0 } else { 0.0 }
+            } else {
+                0.0
+            };
+            dial_width(18.0, values) * dials + words + if pan { 10.0 } else { 0.0 }
         };
-        let row_icons = full(true, true) <= w;
-        let values = full(false, true) <= w;
+        let row_names = full(true, true) <= row_w;
+        let values = full(false, true) <= row_w;
         HeaderFit {
             icon,
             top_right_w,
             mini_dials,
             pan,
-            row_icons,
+            row_names,
             values,
             knob: 18.0,
+            mono_on_top,
         }
     }
 }
@@ -1285,9 +1316,15 @@ fn tr_pan_tip() -> String {
     tr("Pan. Double-click the knob for centre, or the number to type one (L30, R30, C); while typing, Shift-double-click other tracks' values to type into them too.").to_string()
 }
 
-/// A pan of -100..100 as the header shows it.
+/// A pan of -100..100 as the header shows it: "L67", "C", "R91".
 fn pan_text(v: f32) -> String {
-    format!("{:.0}", if v.abs() < 0.5 { 0.0 } else { v })
+    if v.abs() < 0.5 {
+        "C".to_string()
+    } else if v < 0.0 {
+        format!("L{:.0}", -v)
+    } else {
+        format!("R{v:.0}")
+    }
 }
 
 /// The track's name, `w` points wide: shown cut short with "…" when it
@@ -1361,7 +1398,27 @@ pub fn header(ui: &mut egui::Ui, st: &mut State, ti: usize, rect: Rect) {
     let id = st.session.tracks[ti].id;
     let h = st.session.tracks[ti].height;
     let mut name_r: Option<Response> = None;
-    let fit = HeaderFit::new(rect, kind, st.prefs.header_view, st.session.space.is_none());
+    let [vol_name, pan_name, _, _] = row_names();
+    let name_col = name_column_w(ui);
+    let bus_keys_w = {
+        let t = &st.session.tracks[ti];
+        match (kind == TrackKind::Bus, t.gather) {
+            (false, _) => 0.0,
+            (true, false) => 22.0 + KEY_GAP,
+            (true, true) => 2.0 * (22.0 + KEY_GAP),
+        }
+    };
+    let fit = HeaderFit::new(
+        rect,
+        HeaderHas {
+            kind,
+            view: st.prefs.header_view,
+            pan: st.session.space.is_none(),
+            layers: crate::layers::has_header_key(st, ti),
+            bus_keys_w,
+            names_w: [name_col, row_name_w(ui, pan_name)],
+        },
+    );
     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(rect), |ui| {
         ui.spacing_mut().item_spacing = vec2(4.0, 3.0);
         // Name and the letters, in every view.
@@ -1387,11 +1444,13 @@ pub fn header(ui: &mut egui::Ui, st: &mut State, ti: usize, rect: Rect) {
             name_r = Some(r);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
-                // Audio and MIDI tracks alike: Mute, Solo, Arm and Mono on
-                // the top row, at every header height and in every view
-                // (an audio track's Monitor Input sits by its input).
-                if kind != TrackKind::Bus {
-                    mono_button(ui, st, ti, &th);
+                // Mute, Solo, Arm and (audio tracks) Monitor Input, at
+                // every header height and in every view.
+                if kind == TrackKind::Audio {
+                    let (on, armed) = (st.session.tracks[ti].monitor, st.session.tracks[ti].armed);
+                    if monitor_key(ui, on, armed, &th) {
+                        clicked = Some('I');
+                    }
                 }
                 let tr = &st.session.tracks[ti];
                 // Buses: Gather keeps what is routed in right under it.
@@ -1501,6 +1560,10 @@ pub fn header(ui: &mut egui::Ui, st: &mut State, ti: usize, rect: Rect) {
                         moved.push((LaneTarget::Volume, tr.volume_db as f64));
                     }
                 }
+                // Without a level and pan row, Mono comes up here.
+                if fit.mono_on_top {
+                    mono_button(ui, st, ti, &th);
+                }
             });
         });
         // A right-click on the name: the track's menu, as on the rest of
@@ -1508,17 +1571,19 @@ pub fn header(ui: &mut egui::Ui, st: &mut State, ti: usize, rect: Rect) {
         if let Some(r) = name_r.take() {
             r.context_menu(|ui| crate::lane_menu::header_menu(ui, st, ti));
         }
-        // Nothing draws past the header's own rows.
-        ui.set_clip_rect(rect.intersect(ui.clip_rect()));
+        // Nothing draws past the header's own rows (a point more on the
+        // right, for the outline of the last key).
+        let rows = Rect::from_min_max(rect.min, rect.max + vec2(1.0, 0.0));
+        ui.set_clip_rect(rows.intersect(ui.clip_rect()));
         match st.prefs.header_view {
             HeaderView::Mix if fit.mini_dials || ui.available_height() < ROW_H - 4.0 => {}
             HeaderView::Mix => {
                 ui.horizontal(|ui| {
                     let tr = &mut st.session.tracks[ti];
-                    // Icons, then the values beside the dials, give way
-                    // first in a narrow header; the dials themselves stay.
-                    if fit.row_icons {
-                        head_icon(ui, HeadIcon::Volume, &th);
+                    // The words, then the values beside the dials, give
+                    // way first in a narrow header; the dials stay.
+                    if fit.row_names {
+                        row_name(ui, vol_name, name_col, &th);
                     }
                     let tip = format!("{} {} dB", tr_volume_tip(), level_text(tr.volume_db));
                     if dial_in(
@@ -1539,9 +1604,9 @@ pub fn header(ui: &mut egui::Ui, st: &mut State, ti: usize, rect: Rect) {
                         moved.push((LaneTarget::Volume, tr.volume_db as f64));
                     }
                     if fit.pan {
-                        ui.add_space(if fit.row_icons { 6.0 } else { 2.0 });
-                        if fit.row_icons {
-                            head_icon(ui, HeadIcon::Pan, &th);
+                        ui.add_space(if fit.row_names { 6.0 } else { 2.0 });
+                        if fit.row_names {
+                            row_name(ui, pan_name, row_name_w(ui, pan_name), &th);
                         }
                         let mut pan = tr.pan * 100.0;
                         let tip = format!("{} {}", tr_pan_tip(), pan_text(pan));
@@ -1564,9 +1629,13 @@ pub fn header(ui: &mut egui::Ui, st: &mut State, ti: usize, rect: Rect) {
                             moved.push((LaneTarget::Pan, tr.pan as f64));
                         }
                     }
-                    // At the row's right end: Layers, on a track whose
-                    // clips overlap.
-                    crate::layers::header_key(ui, st, ti, &th);
+                    // At the row's right end: Mono, and Layers before it
+                    // on a track whose clips overlap.
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = KEY_GAP;
+                        mono_button(ui, st, ti, &th);
+                        crate::layers::header_key(ui, st, ti, &th);
+                    });
                 });
                 // Rows come and go with the track's height, in order of
                 // use, only when a whole row fits (none is ever cut off).
@@ -1640,14 +1709,12 @@ pub fn header(ui: &mut egui::Ui, st: &mut State, ti: usize, rect: Rect) {
     }
 }
 
-/// Mono, polarity, the automation mode and the lanes shown. True when
+/// The automation mode and the lanes shown. True when
 /// the mix changes shape (rebuilt).
 fn strip_options_row(ui: &mut egui::Ui, st: &mut State, ti: usize, th: &Theme) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
-        // Audio tracks have Mono on their input row, MIDI tracks on the
-        // header's top row; a bus has them at this row's end.
         let tr = &st.session.tracks[ti];
         let mode = tr.automation;
         let id = tr.id;
@@ -1681,7 +1748,7 @@ fn strip_options_row(ui: &mut egui::Ui, st: &mut State, ti: usize, th: &Theme) -
         // over the clips has the same colour), "2/3" when the track has
         // more; a click shows or hides the lanes. The arrow beside it
         // picks one, adds one, or shows them on all tracks.
-        let keys = if bus { 2.0 * 19.0 } else { 0.0 };
+        let keys = if bus { PRE_W + KEY_GAP } else { 0.0 };
         let w = (ui.available_width() - keys - 20.0).max(44.0);
         let (r, toggle) = ui.allocate_exact_size(vec2(w, 16.0), Sense::click());
         {
@@ -1756,9 +1823,8 @@ fn strip_options_row(ui: &mut egui::Ui, st: &mut State, ti: usize, th: &Theme) -
                 }
             }
         });
-        // A bus has no input row: its Mono and Pre-render keys sit here.
+        // A bus has no input row: its Pre-render key sits here.
         if bus {
-            mono_button(ui, st, ti, th);
             prerender_button(ui, st, id, th);
         }
     });
@@ -1821,7 +1887,7 @@ pub fn set_mono_input(s: &mut af2_core::Session, ti: usize, on: bool) -> bool {
     changed
 }
 
-/// The track's one Mono button ("Mo"). A click switches mono on (folded
+/// The track's one Mono button. A click switches mono on (folded
 /// after the effects) or, when any mono is on, off. Right-click picks
 /// which: Mono Input (each stereo clip summed before the effects; audio
 /// tracks) and Fold to Mono after Effects (the track's whole signal,
@@ -1847,7 +1913,7 @@ fn mono_button(ui: &mut egui::Ui, st: &mut State, ti: usize, th: &Theme) {
         (false, true) => mark("Mono: input summed (before the effects). Click: off. Right-click: options"),
         (false, false) => mark("Mono: click to fold left and right together after the effects. Right-click: Mono Input or Fold after Effects"),
     };
-    let r = letter_resp(ui, on, "Mo", th.accent, tip, th);
+    let r = letter_resp(ui, on, "Mono", th.accent, tip, th);
     let mut act: Option<(&str, Box<dyn FnOnce(&mut af2_core::Session) -> bool>)> = None;
     if r.clicked() {
         act = Some(if on {
@@ -2116,9 +2182,10 @@ pub fn instrument_control(
 
 fn input_row(ui: &mut egui::Ui, st: &mut State, id: TrackId, th: &Theme) {
     ui.horizontal(|ui| {
-        // The arrow gives way first in a narrow header.
-        if ui.available_width() >= 150.0 {
-            head_icon(ui, HeadIcon::In, th);
+        // The row's name gives way first in a narrow header.
+        let name_w = name_column_w(ui);
+        if ui.available_width() >= 126.0 + name_w {
+            row_name(ui, row_names()[2], name_w, th);
         }
         let midi = st
             .session
@@ -2130,15 +2197,14 @@ fn input_row(ui: &mut egui::Ui, st: &mut State, id: TrackId, th: &Theme) {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 prerender_button(ui, st, id, th);
-                // (Mono is on the header's top row.)
                 ui.add_space(2.0);
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     midi_input_pick(ui, st, id);
                 });
             });
         } else if let Some(ti) = st.session.track_index(id) {
-            // Polarity at the row's right, pre-render and Monitor Input
-            // beside it, laid out first; the input takes the rest, cut
+            // Polarity at the row's right and pre-render beside it, laid
+            // out first; the input takes the rest, cut
             // short to fit rather than running under them.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
@@ -2150,12 +2216,6 @@ fn input_row(ui: &mut egui::Ui, st: &mut State, id: TrackId, th: &Theme) {
                         st.commit_session("Polarity", before);
                     }
                     prerender_button(ui, st, id, th);
-                    // Monitor Input, beside the input it listens to.
-                    let (on, armed) = (st.session.tracks[ti].monitor, st.session.tracks[ti].armed);
-                    if monitor_key(ui, on, armed, th) {
-                        let mods = ui.input(|i| i.modifiers);
-                        click_monitor(ui, st, ti, mods);
-                    }
                 }
                 ui.add_space(2.0);
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -2166,7 +2226,7 @@ fn input_row(ui: &mut egui::Ui, st: &mut State, id: TrackId, th: &Theme) {
     });
 }
 
-/// The pre-render "P" button of track `id`, switching pre-rendering.
+/// The pre-render button of track `id`, switching pre-rendering.
 fn prerender_button(ui: &mut egui::Ui, st: &mut State, id: TrackId, th: &Theme) {
     let Some(ti) = st.session.track_index(id) else {
         return;
@@ -2242,10 +2302,11 @@ fn output_row(ui: &mut egui::Ui, st: &mut State, ti: usize, th: &Theme) -> bool 
         .map_or("Master".to_string(), |b| b.1.clone());
     let mut pick = None;
     ui.horizontal(|ui| {
-        head_icon(ui, HeadIcon::Out, th);
+        let name_w = name_column_w(ui);
+        row_name(ui, row_names()[3], name_w, th);
         egui::ComboBox::from_id_salt(("track-out", me))
             .selected_text(RichText::new(shown).size(11.0))
-            .width((ui.available_width() - 6.0).clamp(24.0, 420.0))
+            .width(ui.available_width().clamp(24.0, 420.0))
             .truncate()
             .show_ui(ui, |ui| {
                 if ui.selectable_label(cur.is_none(), tr("Master")).clicked() {

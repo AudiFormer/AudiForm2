@@ -4503,7 +4503,8 @@ fn key(
     tip: &str,
     th: &crate::theme::Theme,
 ) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(vec2(22.0, 20.0), Sense::click());
+    let w = if label == "Mono" { 36.0 } else { 22.0 };
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 20.0), Sense::click());
     let p = ui.painter();
     let square = th.bevel.is_some();
     let face = if *on {
@@ -4632,11 +4633,11 @@ pub fn mixer(ui: &mut egui::Ui, st: &mut State) {
                 });
                 cui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 3.0;
-                    ui.add_space(((W - 12.0) - 2.0 * 22.0 - 3.0) / 2.0);
+                    ui.add_space(((W - 12.0) - 36.0 - 22.0 - 3.0) / 2.0);
                     if key(
                         ui,
                         &mut tr.mono,
-                        "Mo",
+                        "Mono",
                         th.accent,
                         "Mono: fold left and right together after the effects",
                         &th,

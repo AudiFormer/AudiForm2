@@ -1217,6 +1217,7 @@ Order = 次数
 Oscillator 2 restarts with every cycle of oscillator 1 = オシレーター 2 がオシレーター 1 の周期ごとにリスタートします
 Oscillators = オシレーター
 Other = その他
+Out = 出力
 Out: {0} @ {1} Hz = 出力：{0} @ {1} Hz
 Output = 出力
 Output To = 出力先

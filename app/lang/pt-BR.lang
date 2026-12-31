@@ -1217,6 +1217,7 @@ Order = Ordem
 Oscillator 2 restarts with every cycle of oscillator 1 = O oscilador 2 reinicia a cada ciclo do oscilador 1
 Oscillators = Osciladores
 Other = Outros
+Out = Saída
 Out: {0} @ {1} Hz = Saída: {0} a {1} Hz
 Output = Saída
 Output To = Saída para
