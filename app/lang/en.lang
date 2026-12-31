@@ -73,6 +73,7 @@
 4x10 Open Tweed =
 4x12 Closed Modern =
 4x12 Closed Vintage =
+5.1 surround, as one file =
 50 Hz (Europe, Africa, most of Asia, Australia) =
 6 dB/oct =
 60 Hz (North America, parts of S. America and Asia) =
@@ -386,6 +387,7 @@ Ceiling =
 Center =
 Center Channel Extractor =
 Center Pan =
+Center and wide, as two files =
 Center frequency =
 Center level =
 Center, width and mono to stereo =
@@ -2254,6 +2256,7 @@ The lines shown on this clip: volume, pan, its effects' values and its effects r
 The loudness region and target. =
 The master effects rack =
 The mics on the cabinet: Position moves each from the speaker's centre (bright) to its edge (dark); the ring widens as Distance takes it back =
+The middle goes mostly to the center speaker, the sides to the front and softly to the surrounds. Played in stereo, it is the original mix again. =
 The mouse pointer (as over the time ruler) =
 The mouse wheel over the waveform zooms in time (Waveform editor; in the Multitrack the wheel zooms over the ruler and scrolls over the tracks) =
 The new tempo starts at its bar =
