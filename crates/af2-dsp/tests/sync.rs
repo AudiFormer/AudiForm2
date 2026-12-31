@@ -7,6 +7,7 @@
 use std::f64::consts::PI;
 
 use af2_core::AudioBuffer;
+use af2_dsp::align::{common, grid, phase, PHASE_STEPS};
 use af2_dsp::sync::{analyse, render, Sync, SyncError, ANALYSE_STEPS};
 use af2_dsp::watch::Watch;
 
@@ -328,4 +329,145 @@ fn it_stops_when_told() {
     let w = Watch::new(ANALYSE_STEPS);
     w.stop();
     assert_eq!(analyse(&a, &a, &w).err(), Some(SyncError::Stopped));
+}
+
+/// Two all-pass stages, as an EQ or a tape machine leaves them: phase is
+/// turned round 90 Hz and round 1.8 kHz, no level is changed.
+fn turned(b: &AudioBuffer) -> AudioBuffer {
+    let channels = b.channels.iter().map(|c| {
+        let mut v: Vec<f64> = c.iter().map(|x| *x as f64).collect();
+        for (f, q) in [(90.0, 0.6), (1800.0, 0.5)] {
+            let w = 2.0 * PI * f / b.rate as f64;
+            let al = w.sin() / (2.0 * q);
+            let (b0, b1, b2) = ((1.0 - al) / (1.0 + al), -2.0 * w.cos() / (1.0 + al), 1.0);
+            let (mut x1, mut x2, mut y1, mut y2) = (0.0, 0.0, 0.0, 0.0);
+            for s in &mut v {
+                let y = b0 * *s + b1 * x1 + b2 * x2 - b1 * y1 - b0 * y2;
+                (x2, x1, y2, y1) = (x1, *s, y1, y);
+                *s = y;
+            }
+        }
+        v.into_iter().map(|x| x as f32).collect::<Vec<f32>>()
+    });
+    AudioBuffer { rate: b.rate, channels: af2_core::chans(channels.collect()) }
+}
+
+/// What is left of `a` with `b` taken away, in dB, away from the ends.
+fn rest(a: &AudioBuffer, b: &AudioBuffer) -> f64 {
+    let r = 44_100 * 3..a.frames().min(b.frames()) - 44_100 * 3;
+    let (mut all, mut left) = (0.0f64, 0.0f64);
+    for (x, y) in a.channels.iter().zip(&b.channels) {
+        for i in r.clone() {
+            all += (x[i] as f64).powi(2);
+            left += (x[i] as f64 - y[i] as f64).powi(2);
+        }
+    }
+    10.0 * (left / all).log10()
+}
+
+fn copy_of(source: &AudioBuffer, s: &Sync, from: f64) -> AudioBuffer {
+    let mut c = render(source, &s.map, from, s.map.back(source.duration_secs()), &Watch::default());
+    if s.inverted {
+        c.channels.iter_mut().for_each(|c| c.iter_mut().for_each(|v| *v = -*v));
+    }
+    c
+}
+
+#[test]
+fn a_fixed_phase_difference_is_taken_out_and_no_level_changes() {
+    let hits = band(113, 60.0);
+    let reference = play(&hits, 44_100, 44_100 * 60, |t| t);
+    let source = turned(&play(&hits, 44_100, 44_100 * 60, |t| t + 0.004 * (0.1 * t).sin()));
+    let source = each_sample(&source, |_, _, v| -v);
+    let s = run(&reference, &source).unwrap();
+    let copy = copy_of(&source, &s, 0.0);
+    let watch = Watch::new(PHASE_STEPS);
+    let p = phase(&reference, &copy, 0.0, &s, &watch).unwrap();
+    let mut out = copy.clone();
+    assert!(p.any() && p.apply(&mut out, &Watch::default()));
+    let (was, now) = (rest(&reference, &copy), rest(&reference, &out));
+    println!("left {was:.1} dB before, {now:.1} dB after, {:?}, progress {}", p.off, watch.progress());
+    assert!(was > -6.0 && now < -20.0, "{was} {now}");
+    for o in p.off.iter().flatten() {
+        assert!(o.after < 10.0, "{o:?}");
+    }
+    // A click through it: every frequency as loud as before, and next to
+    // nothing long before the click.
+    let n = 1 << 17;
+    let mut click = AudioBuffer::new(44_100, 2, n);
+    click.channels.iter_mut().for_each(|c| c[n / 2] = 1.0);
+    p.apply(&mut click, &Watch::default());
+    for c in &click.channels {
+        let (mut re, mut im): (Vec<f64>, Vec<f64>) = (c.iter().map(|v| *v as f64).collect(), vec![0.0; n]);
+        af2_dsp::fft::fft(&mut re, &mut im, false);
+        let bins = |f: f64| (f * n as f64 / 44_100.0) as usize;
+        let most = (bins(20.0)..bins(20_000.0))
+            .map(|k| (10.0 * (re[k] * re[k] + im[k] * im[k]).log10()).abs())
+            .fold(0.0, f64::max);
+        let early: f64 = c[..n / 2 - 441].iter().map(|v| (*v as f64).powi(2)).sum();
+        println!("level off by {most:.4} dB at most, {:.1} dB more than 10 ms early", 10.0 * early.log10());
+        assert!(most < 0.1, "{most}");
+        assert!(early < 0.003, "{early}");
+    }
+}
+
+/// Highs that are another sound altogether: nothing to go by there, so the
+/// phase stays, while the rest is lined up.
+#[test]
+fn phase_is_left_alone_where_the_two_share_nothing() {
+    let hits = band(127, 60.0);
+    let mut d = Dice(9);
+    let mut hiss = |b: &AudioBuffer| {
+        // Noise above 9 kHz or so, over what there is.
+        let mut last = [0.0f64; 3];
+        let mut c = b.clone();
+        for ch in &mut c.channels {
+            for v in ch.iter_mut() {
+                let x = d.next() - 0.5;
+                *v += (0.15 * (x - 3.0 * last[0] + 3.0 * last[1] - last[2])) as f32;
+                last = [x, last[0], last[1]];
+            }
+        }
+        c
+    };
+    let music = play(&hits, 44_100, 44_100 * 60, |t| t);
+    let (reference, source) = (hiss(&music), hiss(&turned(&music)));
+    let s = run(&reference, &source).unwrap();
+    let copy = copy_of(&source, &s, 0.0);
+    let p = phase(&reference, &copy, 0.0, &s, &Watch::default()).unwrap();
+    println!("{:?} {:?}", p.off, p.alone);
+    assert!(p.alone.iter().any(|a| a.1 > 15_000.0), "{:?}", p.alone);
+    assert!(p.off[0].unwrap().after < 15.0);
+}
+
+/// The reference has a count-in the source lacks, the source ends sooner
+/// and under a fade: the shared stretch starts at the music.
+#[test]
+fn the_shared_stretch_leaves_out_a_count_in() {
+    let hits = band(131, 60.0);
+    let mut count = band(7, 4.0);
+    count.retain(|h| h.at < 3.2);
+    let n = 44_100 * 50;
+    let lead = play(&count, 44_100, n, |t| t);
+    let music = play(&hits, 44_100, n, |t| t - 5.0);
+    let reference = each_sample(&music, |c, i, v| v + lead.channels[c][i]);
+    // Three seconds of near silence, then the same music.
+    let mut d = Dice(5);
+    let source = play(&hits, 48_000, 48_000 * 40, |t| t - 3.0);
+    let source = each_sample(&source, |_, i, v| {
+        let left = 40.0 - i as f64 / 48_000.0;
+        v * (left / 4.0).min(1.0) as f32 + 1e-5 * (d.next() as f32 - 0.5)
+    });
+    let s = run(&reference, &source).unwrap();
+    let g = grid(44_100, 48_000);
+    assert_eq!(g, 300.0);
+    let from = (s.map.back(0.0) * g).floor() / g;
+    let c = common(&reference, &copy_of(&source, &s, from), from, &s).unwrap();
+    println!("{c:?}");
+    // The first hit is 0.3 s into the music, 5.3 s into the reference.
+    assert!((5.2..5.35).contains(&c.from), "{c:?}");
+    assert!((40.0..=42.01).contains(&c.to), "{c:?}");
+    for t in [c.from, c.to] {
+        assert!((t * g - (t * g).round()).abs() < 1e-6, "{t}");
+    }
 }

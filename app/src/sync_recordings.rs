@@ -6,13 +6,15 @@
 //! made that follows it all the way through (`af2_dsp::sync` finds how, and
 //! plays it so). In the Multitrack editor it works on two clips and puts
 //! the copy on a track of its own, in the Waveform editor on two open
-//! files. What was there is never changed.
+//! files. What was there is never changed, unless both are to be cut to
+//! the stretch they share: then the first is cut too, as an undo step.
 
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
 
 use af2_core::time::format_time;
-use af2_core::{AudioBuffer, ClipId, MediaId, TrackKind};
+use af2_core::{AudioBuffer, ClipId, MediaId, Range, TrackKind};
+use af2_dsp::align::{self, Common, Phase, PHASE_STEPS};
 use af2_dsp::sync::{analyse, render, Sync, SyncError, ANALYSE_STEPS};
 use af2_dsp::watch::Watch;
 use af2_dsp::Peaks;
@@ -23,6 +25,7 @@ use crate::state::{DocId, Mode, State};
 use crate::theme::c;
 
 const LABEL: &str = "Sync Recordings";
+const CUT: &str = "Crop";
 
 /// Below this much confidence a moment of the map counts as filled in.
 const UNSURE: f32 = 0.3;
@@ -49,6 +52,10 @@ pub struct Dialog {
     mute: bool,
     /// Files: the copy starts and ends where the other file does.
     trim: bool,
+    /// Take the fixed difference in phase out of the copy.
+    phase: bool,
+    /// Cut both to the stretch they share.
+    both: bool,
     job: Option<Job>,
     /// What came of the last run, line by line; Err: why nothing did.
     said: Option<Result<Vec<String>, String>>,
@@ -63,6 +70,8 @@ impl Default for Dialog {
             moved: None,
             mute: true,
             trim: true,
+            phase: true,
+            both: false,
             job: None,
             said: None,
         }
@@ -80,7 +89,9 @@ enum Place {
     /// Beside the clip `keep`, for the clip `moved`; with the media they
     /// played when the work began.
     Clips { keep: (ClipId, MediaId), moved: (ClipId, MediaId), mute: bool },
-    File,
+    /// With `both`, the reference and the audio it had when the work began,
+    /// to cut it as well.
+    File { both: Option<(DocId, Arc<AudioBuffer>)> },
 }
 
 struct Job {
@@ -89,6 +100,7 @@ struct Job {
     place: Place,
     find: Arc<Watch>,
     play: Arc<Watch>,
+    turn: Arc<Watch>,
     rx: Receiver<Result<Made, SyncError>>,
 }
 
@@ -98,6 +110,12 @@ struct Made {
     buf: AudioBuffer,
     peaks: Peaks,
     from: f64,
+    /// Asked for: what was found of the phase; what the two share.
+    phase: Option<Option<Phase>>,
+    /// Lining up the phase moves peaks: how far over full scale they are
+    /// now, in dB, when they are.
+    over: Option<f64>,
+    common: Option<Option<Common>>,
     path: Option<std::path::PathBuf>,
     /// Why it could not be written, when it could not.
     unsaved: Option<String>,
@@ -187,6 +205,24 @@ fn trouble(st: &State, keep: Option<Item>, moved: Option<Item>) -> Option<String
     None
 }
 
+/// Whether the session plays the file `it`: cutting its start off would
+/// move what its clips play.
+fn in_session(st: &State, it: Option<Item>) -> bool {
+    let Some(Item::File(id)) = it else { return false };
+    let mut clips = st.session.tracks.iter().flat_map(|t| &t.clips);
+    clips.any(|c| st.media_docs.get(&c.media) == Some(&id))
+}
+
+/// What to do besides bringing the copy into step.
+#[derive(Clone, Copy)]
+struct Wish {
+    /// Files: keep all the copy has, also outside the reference.
+    whole: bool,
+    phase: bool,
+    /// Find the stretch both share.
+    both: bool,
+}
+
 fn start(st: &mut State) {
     let d = &st.sync_rec;
     let (Some(keep), Some(moved)) = (d.keep, d.moved) else { return };
@@ -204,17 +240,21 @@ fn start(st: &mut State) {
             let place = Place::Clips { keep: (k, kc.media), moved: (m, mc.media), mute: d.mute };
             (place, Some(kc.start - kc.offset))
         }
-        _ => (Place::File, None),
+        (Item::File(k), _) if d.both && !in_session(st, Some(keep)) => (Place::File { both: Some((k, a.clone())) }, None),
+        _ => (Place::File { both: None }, None),
     };
-    let whole = !d.trim;
-    let (find, play) = (Arc::new(Watch::new(ANALYSE_STEPS)), Arc::new(Watch::new(0)));
+    let both = d.both && !matches!(place, Place::File { both: None });
+    let wish = Wish { whole: both || !d.trim, phase: d.phase, both };
+    let to_play = b.frames() * b.num_channels() * if d.phase { 2 } else { 1 };
+    let (find, play) = (Arc::new(Watch::new(ANALYSE_STEPS)), Arc::new(Watch::new(to_play)));
+    let turn = Arc::new(Watch::new(if d.phase { PHASE_STEPS } else { 0 }));
     let (tx, rx) = channel();
-    let (f2, p2, name) = (find.clone(), play.clone(), copy_name(&moved_name));
+    let (f2, p2, t2, name) = (find.clone(), play.clone(), turn.clone(), copy_name(&moved_name));
     std::thread::spawn(move || {
-        let _ = tx.send(make(&a, &b, shift, whole, &name, &f2, &p2));
+        let _ = tx.send(make(&a, &b, shift, wish, &name, [&f2, &p2, &t2]));
     });
     st.sync_rec.said = None;
-    st.sync_rec.job = Some(Job { keep: keep_name, moved: moved_name, place, find, play, rx });
+    st.sync_rec.job = Some(Job { keep: keep_name, moved: moved_name, place, find, play, turn, rx });
 }
 
 fn copy_name(name: &str) -> String {
@@ -230,19 +270,20 @@ fn make(
     a: &AudioBuffer,
     b: &AudioBuffer,
     shift: Option<f64>,
-    whole: bool,
+    wish: Wish,
     name: &str,
-    find: &Watch,
-    play: &Watch,
+    [find, play, turn]: [&Watch; 3],
 ) -> Result<Made, SyncError> {
     let sync = analyse(a, b, find)?;
     let rate = b.rate as f64;
     let (first, last) = (sync.map.back(0.0), sync.map.back(b.duration_secs()));
+    // Samples of a copy that is cut later fall on samples of the reference.
+    let grid = align::grid(a.rate, b.rate);
     let (from, to) = match shift {
         // Samples of the copy fall on whole samples of the timeline, so it
         // plays untouched there.
         Some(s) => (((first + s) * rate).floor() / rate - s, last),
-        None if whole => (first, last),
+        None if wish.whole => ((first * grid).floor() / grid, last),
         None => (0.0, a.duration_secs()),
     };
     let mut buf = render(b, &sync.map, from, to, play);
@@ -254,6 +295,20 @@ fn make(
             ch.iter_mut().for_each(|v| *v = -*v);
         }
     }
+    let common = wish.both.then(|| align::common(a, &buf, from, &sync));
+    let mut phase = None;
+    if wish.phase {
+        let found = align::phase(a, &buf, from, &sync, turn);
+        if let Some(p) = found.as_ref().filter(|p| p.any()) {
+            p.apply(&mut buf, play);
+        }
+        if turn.stopped() || play.stopped() {
+            return Err(SyncError::Stopped);
+        }
+        phase = Some(found);
+    }
+    let top = buf.channels.iter().flat_map(|c| c.iter()).fold(0.0f32, |m, v| m.max(v.abs()));
+    let over = (phase.is_some() && top > 1.0).then(|| 20.0 * (top as f64).log10());
     let (mut path, mut unsaved) = (None, None);
     if shift.is_some() && buf.frames() * buf.num_channels() * 4 < MOST_BYTES {
         // A clip's audio is a file, as a bounce's is, so the session finds
@@ -273,7 +328,7 @@ fn make(
         }
     }
     let peaks = Peaks::build(&buf);
-    Ok(Made { sync, buf, peaks, from, path, unsaved })
+    Ok(Made { sync, buf, peaks, from, phase, over, common, path, unsaved })
 }
 
 /// Picks up a finished run (called every frame).
@@ -315,9 +370,18 @@ pub fn poll(st: &mut State) {
 
 /// Puts the copy where it belongs; what to say of it.
 fn land(st: &mut State, job: &Job, made: Made) -> Result<Vec<String>, String> {
-    let Made { sync, buf, peaks, from, path, unsaved } = made;
+    let Made { sync, buf, peaks, from, phase, over, common, path, unsaved } = made;
     let mut lines = vec![tr!("{0} is now in step with {1}.", job.moved, job.keep)];
     lines.extend(report(&sync));
+    if let Some(p) = &phase {
+        lines.extend(report_phase(p.as_ref()));
+    }
+    if let Some(db) = over.filter(|db| *db >= 0.05) {
+        lines.push(tr!(
+            "The copy's peaks now reach {0} dB over full scale. Nothing is clipped here, but turn it down before saving it as anything but 32-bit float.",
+            format!("{db:.1}")
+        ));
+    }
     let name = copy_name(&job.moved);
     let saved = path.is_some();
     let id = st.add_doc_peaks(name.clone(), path, buf, peaks);
@@ -328,14 +392,20 @@ fn land(st: &mut State, job: &Job, made: Made) -> Result<Vec<String>, String> {
         st.error(e);
     }
     match job.place {
-        Place::File => {
+        Place::File { ref both } => {
+            if let (Some((keep, was)), Some(c)) = (both, common) {
+                lines.extend(cut_files(st, (*keep, was), id, from, c, &job.keep));
+            }
             st.current = Some(id);
             st.mode = Mode::Waveform;
             lines.push(tr!("The copy is a new file, {0}, not saved yet.", name));
         }
-        Place::Clips { keep, moved, mute } => match put(st, id, &name, &sync, from, keep, moved, mute) {
-            true => lines.push(tr!("The copy is on a new track, {0}. One undo takes it away again.", name)),
-            false => lines.push(tr!(
+        Place::Clips { keep, moved, mute } => match put(st, id, &name, &sync, from, keep, moved, mute, common) {
+            Some(cut) => {
+                lines.extend(cut);
+                lines.push(tr!("The copy is on a new track, {0}. One undo takes it away again.", name));
+            }
+            None => lines.push(tr!(
                 "Its place in the session is gone, so the copy is only in Files: {0}.",
                 name
             )),
@@ -344,8 +414,87 @@ fn land(st: &mut State, job: &Job, made: Made) -> Result<Vec<String>, String> {
     Ok(lines)
 }
 
+fn not_cut() -> String {
+    tr("Nothing was cut: no stretch of a second or more has clear sound in both.").to_string()
+}
+
+/// What to say of ends that are not certain.
+fn unsure_ends(c: &Common) -> Vec<String> {
+    let mut v = Vec::new();
+    if let Some(t) = c.sure_from {
+        v.push(tr!(
+            "The start of the cut isn't certain: before {0} the two are too quiet or too different to compare (a fade, say). Listen there.",
+            format_time(t)
+        ));
+    }
+    if let Some(t) = c.sure_to {
+        v.push(tr!(
+            "The end of the cut isn't certain: after {0} the two are too quiet or too different to compare (a fade, say). Listen there.",
+            format_time(t)
+        ));
+    }
+    v
+}
+
+/// Cuts the reference and the copy, which starts `from` seconds into it, to
+/// what they share, each as an undo step of its own; what to say of it.
+fn cut_files(
+    st: &mut State,
+    (keep, was): (DocId, &Arc<AudioBuffer>),
+    copy: DocId,
+    from: f64,
+    common: Option<Common>,
+    name: &str,
+) -> Vec<String> {
+    let Some(c) = common else { return vec![not_cut()] };
+    let still = st.doc_by_id(keep).is_some_and(|d| Arc::ptr_eq(&d.buf, was));
+    let busy = st.edit_job.is_some();
+    if !still || busy || in_session(st, Some(Item::File(keep))) {
+        return vec![tr!("{0} was changed or put to use meanwhile, so nothing was cut.", name)];
+    }
+    let mut frames = [0; 2];
+    for (n, (id, at)) in [(keep, 0.0), (copy, from)].into_iter().enumerate() {
+        let Some(d) = st.docs.iter_mut().find(|d| d.id == id) else { continue };
+        let rate = d.buf.rate as f64;
+        let first = ((c.from - at) * rate).round().max(0.0) as usize;
+        let len = ((c.to - c.from) * rate).round() as usize;
+        let r = Range::new(first, (first + len).min(d.buf.frames()));
+        let cut = d.buf.slice(r);
+        frames[n] = cut.frames();
+        // The markers inside move along; undo brings back the others.
+        let before = d.markers.clone();
+        d.markers_follow(Range::new(r.end, d.buf.frames()), 0);
+        d.markers_follow(Range::new(0, r.start), 0);
+        let moved = std::mem::replace(&mut d.markers, before);
+        d.set_buffer(CUT, cut);
+        d.markers = moved;
+        d.sel = None;
+        d.cursor = 0.0;
+        d.view = crate::state::View::fit(d.duration());
+        d.dirty = true;
+    }
+    let mut v = vec![tr!(
+        "Both are cut to what they share, {0} to {1} of the first. One undo in each brings the rest back.",
+        format_time(c.from),
+        format_time(c.to)
+    )];
+    v.push(if frames[0] == frames[1] {
+        tr!("Both are now {0} samples long.", frames[0])
+    } else {
+        tr!(
+            "Their sample rates differ, so they are equally long in time: {0} and {1} samples.",
+            frames[0],
+            frames[1]
+        )
+    });
+    v.extend(unsure_ends(&c));
+    v
+}
+
 /// The copy as a clip on its own track, right under the clip it was made
-/// of and covering the same music, as one undo step.
+/// of and covering the same music, as one undo step. With `common` both
+/// clips are cut to what they share. What to say of that; None if there is
+/// no place for the copy.
 #[allow(clippy::too_many_arguments)]
 fn put(
     st: &mut State,
@@ -356,14 +505,15 @@ fn put(
     keep: (ClipId, MediaId),
     moved: (ClipId, MediaId),
     mute: bool,
-) -> bool {
+    common: Option<Option<Common>>,
+) -> Option<Vec<String>> {
     let clip = |(id, media): (ClipId, MediaId)| {
         let (ti, ci) = st.session.find_clip(id)?;
         let c = &st.session.tracks[ti].clips[ci];
         (c.media == media).then(|| (ti, c.clone()))
     };
     let (Some((_, kept)), Some((below, old))) = (clip(keep), clip(moved)) else {
-        return false;
+        return None;
     };
     let shift = kept.start - kept.offset;
     let ends = |a: f64, b: f64| ((sync.map.back(a) + shift).max(0.0), sync.map.back(b) + shift);
@@ -371,10 +521,10 @@ fn put(
     // From the file's time to the timeline's.
     let offset = (start - shift - from).max(0.0);
     let Some(length) = st.doc_by_id(doc).map(|d| (end - start).min(d.duration() - offset)) else {
-        return false;
+        return None;
     };
     if length <= 0.0 {
-        return false;
+        return None;
     }
     let before = st.session.clone();
     let track = st.session.add_track_of(TrackKind::Audio);
@@ -388,7 +538,7 @@ fn put(
     let new = st.media_for_doc(doc).and_then(|m| st.session.add_clip(track, m, start));
     let Some(new) = new else {
         st.session = before;
-        return false;
+        return None;
     };
     if let Some((ti, ci)) = st.session.find_clip(new) {
         let c = &mut st.session.tracks[ti].clips[ci];
@@ -399,6 +549,38 @@ fn put(
         c.props.inverted = kept.props.inverted;
         c.props.locked = false;
     }
+    let said = match common {
+        None => Vec::new(),
+        Some(None) => vec![not_cut()],
+        Some(Some(c)) => {
+            let rate = st.session.rate.max(1) as f64;
+            let whole = |t: f64| (t * rate).round() / rate;
+            let a = whole((c.from + shift).max(start).max(kept.start));
+            let b = whole((c.to + shift).min(start + length).min(kept.start + kept.length));
+            let uncut = st.session.clone();
+            let mut done = b - a > 0.1 && !kept.props.locked;
+            for id in [keep.0, new] {
+                // (Nothing to do where the edge is there already.)
+                let edges = |s: &af2_core::Session| {
+                    s.find_clip(id).map(|(t, c)| &s.tracks[t].clips[c]).map(|c| (c.start, c.start + c.length))
+                };
+                if done && edges(&st.session).is_some_and(|e| e.0 < a - 1e-9) {
+                    done = st.session.trim_start_to(id, a);
+                }
+                if done && edges(&st.session).is_some_and(|e| e.1 > b + 1e-9) {
+                    done = st.session.trim_end_to(id, b);
+                }
+            }
+            if done {
+                let mut v = vec![tr!("Both clips are cut to what they share, {0} to {1}.", format_time(a), format_time(b))];
+                v.extend(unsure_ends(&c));
+                v
+            } else {
+                st.session = uncut;
+                vec![tr("Nothing was cut: the first clip is locked, or the clips share too little.").to_string()]
+            }
+        }
+    };
     if let Some((ti, ci)) = st.session.find_clip(moved.0).filter(|_| mute) {
         st.session.tracks[ti].clips[ci].muted = true;
     }
@@ -407,7 +589,7 @@ fn put(
     st.commit_session(LABEL, before);
     st.selected_track = Some(track);
     crate::clip_ops::select(st, vec![new]);
-    true
+    Some(said)
 }
 
 /// A length of time as short as it stays honest.
@@ -430,6 +612,29 @@ fn list(mut items: Vec<String>) -> Vec<String> {
         items.push(tr!("...and {0} more like it.", more));
     }
     items
+}
+
+/// What was done to the phase.
+fn report_phase(p: Option<&Phase>) -> Vec<String> {
+    let Some(p) = p else {
+        return vec![tr("Phase: the two share too little to go by, so it is left as it was.").to_string()];
+    };
+    let hz = |a: f64, b: f64| match b {
+        b if b < 1000.0 => format!("{a:.0}-{b:.0} Hz"),
+        b if a < 1000.0 => format!("{a:.0} Hz - {:.0} kHz", b / 1e3),
+        b => format!("{:.0}-{:.0} kHz", a / 1e3, b / 1e3),
+    };
+    let off = p.off.iter().flatten();
+    let mut v: Vec<String> = off
+        .map(|o| {
+            let (was, now) = (format!("{:.0}", o.before), format!("{:.0}", o.after));
+            tr!("Phase, {0}: {1}\u{b0} off on average, now {2}\u{b0}.", hz(o.low, o.high), was, now)
+        })
+        .collect();
+    v.extend(list(
+        p.alone.iter().map(|&(a, b)| tr!("Phase, {0}: left as it was, the two share too little there.", hz(a, b))).collect(),
+    ));
+    v
 }
 
 /// What was found, in plain words.
@@ -537,7 +742,10 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
         let dim = |ui: &mut egui::Ui, t: &str| {
             ui.label(RichText::new(t).size(11.0).color(c(th.text_dim)));
         };
-        dim(ui, tr("For two versions of one recording from different tapes or transfers. A copy of the second is made that keeps in step with the first all the way through: start, speed, slow drift and cuts. Neither original is changed."));
+        dim(ui, tr("For two versions of one recording from different tapes or transfers. A copy of the second is made that keeps in step with the first all the way through: start, speed, slow drift and cuts."));
+        if !d.both {
+            dim(ui, tr("Neither original is changed."));
+        }
         ui.add_space(4.0);
         ui.add_enabled_ui(!d.running(), |ui| {
             let was = (d.keep, d.moved);
@@ -564,13 +772,31 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
             if d.clips {
                 ui.checkbox(&mut d.mute, tr("Mute the clip the copy is made of"));
             } else {
-                ui.checkbox(&mut d.trim, tr("Same start and length as the first"))
-                    .on_hover_text(tr("Off: everything it has is kept, so the copy may begin before the first does"));
+                ui.add_enabled_ui(!d.both, |ui| {
+                    ui.checkbox(&mut d.trim, tr("Same start and length as the first"))
+                        .on_hover_text(tr("Off: everything it has is kept, so the copy may begin before the first does"));
+                });
             }
+            ui.checkbox(&mut d.phase, tr("Line up the phase too")).on_hover_text(tr(
+                "Tape machines and EQs shift some frequencies in time against others. This takes that difference out of the copy and leaves every level as it is. Off: only the timing is changed.",
+            ));
+            let used = !d.clips && in_session(st, d.keep);
+            if used {
+                d.both = false;
+            }
+            ui.add_enabled_ui(!used, |ui| {
+                ui.checkbox(&mut d.both, tr("Cut both to what they share"))
+                    .on_hover_text(if d.clips {
+                        tr("Both clips then start and end at the same moment. One undo takes it all back.")
+                    } else {
+                        tr("Both then start and end at the same moment. The first file is cut too, as an undo step of its own; nothing on disk is touched.")
+                    })
+                    .on_disabled_hover_text(tr("The session plays the first one, and cutting it would move what is heard there. Sync the clips in the Multitrack editor instead."));
+            });
         });
         ui.add_space(6.0);
         if let Some(job) = &d.job {
-            let (p, q) = (job.find.progress(), job.play.progress());
+            let (p, q, r) = (job.find.progress(), job.play.progress(), job.turn.progress());
             let stopping = job.find.stopped();
             ui.horizontal(|ui| {
                 ui.spinner();
@@ -582,13 +808,14 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
                     tr("Making the copy")
                 });
                 ui.add(
-                    egui::ProgressBar::new(0.6 * p + 0.4 * q)
+                    egui::ProgressBar::new(0.6 * p + if d.phase { 0.2 * q + 0.2 * r } else { 0.4 * q })
                         .desired_width(170.0)
                         .fill(c(th.accent)),
                 );
                 if ui.add_enabled(!stopping, egui::Button::new(tr("Cancel"))).clicked() {
                     job.find.stop();
                     job.play.stop();
+                    job.turn.stop();
                 }
             });
             return;
@@ -629,7 +856,7 @@ pub fn demo(st: &mut State, done: bool) -> std::sync::mpsc::Sender<impl Sized> {
     let (tx, rx) = channel();
     if done {
         let map = {
-            let n = 44_100 * 8;
+            let n = 44_100 * 11;
             let mut x = 0x9e37_79b9u32;
             let v: Vec<f32> = (0..n)
                 .map(|_| {
@@ -656,7 +883,13 @@ pub fn demo(st: &mut State, done: bool) -> std::sync::mpsc::Sender<impl Sized> {
         };
         let mut lines = vec![tr!("{0} is now in step with {1}.", "Tape B.wav", "Tape A.wav")];
         lines.extend(report(&sync));
+        for (hz, was, now) in [("30-200 Hz", "118", "14"), ("200 Hz - 2 kHz", "46", "12")] {
+            lines.push(tr!("Phase, {0}: {1}\u{b0} off on average, now {2}\u{b0}.", hz, was, now));
+        }
+        lines.push(tr!("Phase, {0}: left as it was, the two share too little there.", "2-14 kHz"));
+        lines.push(tr!("Both clips are cut to what they share, {0} to {1}.", format_time(2.4), format_time(180.0)));
         lines.push(tr!("The copy is on a new track, {0}. One undo takes it away again.", "Tape B synced"));
+        st.sync_rec.both = true;
         st.sync_rec.said = Some(Ok(lines));
     } else {
         let find = Arc::new(Watch::new(100));
@@ -664,9 +897,10 @@ pub fn demo(st: &mut State, done: bool) -> std::sync::mpsc::Sender<impl Sized> {
         st.sync_rec.job = Some(Job {
             keep: "Tape A.wav".into(),
             moved: "Tape B.wav".into(),
-            place: Place::File,
+            place: Place::File { both: None },
             find,
             play: Arc::new(Watch::new(0)),
+            turn: Arc::new(Watch::new(PHASE_STEPS)),
             rx,
         });
     }
@@ -817,6 +1051,86 @@ mod tests {
     }
 
     #[test]
+    fn both_files_are_cut_to_what_they_share_and_undo_brings_it_back() {
+        let (mut st, a, b) = two();
+        st.mode = Mode::Waveform;
+        st.current = Some(b);
+        open(&mut st);
+        (st.sync_rec.both, st.sync_rec.phase) = (true, false);
+        let was = st.doc_by_id(a).unwrap().buf.clone();
+        start(&mut st);
+        settle(&mut st);
+        let said = st.sync_rec.said.clone().unwrap().unwrap();
+        assert!(!said.iter().any(|l| l.contains("Phase")), "{said:?}");
+        let (new, first) = (st.doc().unwrap(), st.doc_by_id(a).unwrap());
+        let n = first.buf.frames();
+        assert_eq!(new.buf.frames(), n, "{said:?}");
+        assert!((16.8..=16.916).contains(&first.duration()), "{} {said:?}", first.duration());
+        // The first file is its own sound, from where it was cut.
+        let at = (0..was.frames() - n).find(|&k| was.channels[0][k..k + n] == first.buf.channels[0][..]).unwrap();
+        assert!((1.4..2.0).contains(&(at as f64 / 44_100.0)), "{at}");
+        let r = 44_100..44_100 * 15;
+        let db = left(&first.buf.channels[0][r.clone()], &new.buf.channels[0][r]);
+        assert!(db < -30.0, "{db}");
+        let new = new.id;
+        for id in [a, new] {
+            assert!(st.doc_by_id(id).unwrap().history.can_undo());
+            st.current = Some(id);
+            st.undo();
+        }
+        assert_eq!(st.doc_by_id(a).unwrap().buf.channels, was.channels);
+        assert!(st.doc_by_id(new).unwrap().buf.frames() >= n);
+    }
+
+    #[test]
+    fn a_file_the_session_plays_is_not_cut() {
+        let (mut st, a, b) = two();
+        let t = st.session.add_track();
+        st.place_doc(a, t, 0.0);
+        st.mode = Mode::Waveform;
+        st.current = Some(b);
+        open_on(&mut st, false);
+        (st.sync_rec.both, st.sync_rec.phase) = (true, false);
+        let was = st.doc_by_id(a).unwrap().buf.clone();
+        start(&mut st);
+        settle(&mut st);
+        assert!(st.sync_rec.said.clone().unwrap().is_ok());
+        assert!(Arc::ptr_eq(&was, &st.doc_by_id(a).unwrap().buf));
+    }
+
+    #[test]
+    fn both_clips_are_cut_to_what_they_share_in_one_undo_step() {
+        let (mut st, a, b) = two();
+        st.mode = Mode::Multitrack;
+        st.session.rate = 44_100;
+        let tracks: Vec<_> = (0..2).map(|_| st.session.add_track()).collect();
+        st.place_doc(a, tracks[0], 4.0);
+        st.place_doc(b, tracks[1], 9.0);
+        let ids: Vec<ClipId> = st.session.tracks.iter().flat_map(|t| t.clips.iter().map(|c| c.id)).collect();
+        crate::clip_ops::select(&mut st, vec![ids[1], ids[0]]);
+        open(&mut st);
+        st.sync_rec.both = true;
+        let before = st.session.clone();
+        start(&mut st);
+        settle(&mut st);
+        let said = st.sync_rec.said.clone().unwrap().unwrap();
+        let clip = |id| {
+            let (t, c) = st.session.find_clip(id).unwrap();
+            st.session.tracks[t].clips[c].clone()
+        };
+        let (kept, new) = (clip(ids[0]), clip(st.selected_clip.unwrap()));
+        assert!((kept.start - new.start).abs() < 1e-9 && (kept.length - new.length).abs() < 1e-9, "{said:?}");
+        assert!((5.4..6.0).contains(&kept.start), "{}", kept.start);
+        assert!((kept.offset - (kept.start - 4.0)).abs() < 1e-9, "its sound moved");
+        let file = st.doc_by_id(st.media_docs[&new.media]).unwrap().path.clone().unwrap();
+        st.undo();
+        assert_eq!(st.session.tracks.len(), before.tracks.len());
+        let (t, c) = st.session.find_clip(ids[0]).unwrap();
+        assert_eq!(st.session.tracks[t].clips[c].start, 4.0);
+        let _ = std::fs::remove_file(file);
+    }
+
+    #[test]
     fn what_cannot_be_synced_is_said_and_changes_nothing() {
         let (mut st, a, _) = two();
         // Another performance.
@@ -854,6 +1168,7 @@ mod tests {
         let job = st.sync_rec.job.as_ref().unwrap();
         job.find.stop();
         job.play.stop();
+        job.turn.stop();
         settle(&mut st);
         assert!(st.sync_rec.said.is_none());
         assert_eq!(st.docs.len(), 2);

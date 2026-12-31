@@ -8,6 +8,7 @@
 //! spectral noise reduction, and a phase-locked phase vocoder for time
 //! stretch and pitch shift (Laroche & Dolson).
 
+pub mod align;
 pub mod bandwidth;
 pub mod biquad;
 pub mod effects;
