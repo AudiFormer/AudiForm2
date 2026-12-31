@@ -2799,3 +2799,4 @@ Put a Mel-Band or BS-Roformer model's .ckpt file and its .yaml settings file in 
 The file stays in AudiForm 2's models folder under a new name; Remove deletes it. = 文件会以新名称保留在 AudiForm 2 的模型文件夹中；“移除”会将其删除。
 Drag or click along it (Ctrl or Shift: fine); wheel; double-click for the default. = 拖动或点击（Ctrl 或 Shift：微调）；滚轮；双击恢复默认值。
 Play up to 30 seconds of the processed selection without changing the file = 播放最多 30 秒处理后的选区，不更改文件
+It peaks {0} dB over full scale (kept as a float WAV): turn it down by that much, or it clips when played or saved in 16 or 24 bits. = 峰值超出满刻度 {0} dB（已保存为浮点 WAV）：请降低相应的音量，否则播放或以 16 或 24 位保存时会削波。

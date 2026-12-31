@@ -2799,3 +2799,4 @@ Put a Mel-Band or BS-Roformer model's .ckpt file and its .yaml settings file in 
 The file stays in AudiForm 2's models folder under a new name; Remove deletes it. = 파일은 새 이름으로 AudiForm 2의 모델 폴더에 남습니다. 제거하면 삭제됩니다.
 Drag or click along it (Ctrl or Shift: fine); wheel; double-click for the default. = 드래그하거나 클릭(Ctrl 또는 Shift: 미세 조정), 휠, 두 번 클릭하면 기본값.
 Play up to 30 seconds of the processed selection without changing the file = 파일을 변경하지 않고 처리된 선택 영역을 최대 30초 재생합니다
+It peaks {0} dB over full scale (kept as a float WAV): turn it down by that much, or it clips when played or saved in 16 or 24 bits. = 피크가 풀 스케일을 {0} dB 넘습니다(부동소수점 WAV로 저장됨). 그만큼 볼륨을 낮추지 않으면 재생하거나 16 또는 24비트로 저장할 때 클리핑됩니다.
