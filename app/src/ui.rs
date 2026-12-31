@@ -3322,17 +3322,13 @@ fn status(ui: &mut egui::Ui, st: &State) {
         // (its background, or under a bar picture its raised panel), else
         // its text.
         let dim = c(crate::theme::readable(
-            &[if th.bar_picture.is_empty() {
-                th.background
-            } else {
-                th.panel_raised
-            }],
+            &[crate::dropouts::bar_ground(th)],
             &[th.text_dim, th.text],
             crate::theme::READ_TEXT,
         ));
         if let Some(t) = st.toasts.last() {
             let col = if t.error {
-                c(th.accent_alt)
+                c(crate::dropouts::bar_warning(th))
             } else {
                 c(th.text)
             };
@@ -3353,7 +3349,7 @@ fn status(ui: &mut egui::Ui, st: &State) {
             ui.spinner();
             ui.label(format!("Opening {}", st.loading().join(", ")));
         } else if let Some(e) = &st.engine_error {
-            ui.label(RichText::new(e).color(c(th.accent_alt)));
+            ui.label(RichText::new(e).color(c(crate::dropouts::bar_warning(th))));
         } else {
             ui.label(RichText::new(tr("Ready")).color(dim));
         }
@@ -3413,7 +3409,7 @@ fn status(ui: &mut egui::Ui, st: &State) {
                     );
                 ui.label(
                     RichText::new(crate::dropouts::label(&list))
-                        .color(c(th.accent_alt))
+                        .color(c(crate::dropouts::bar_warning(th)))
                         .strong(),
                 )
                 .on_hover_text(format!(

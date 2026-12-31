@@ -180,6 +180,23 @@ impl<const N: usize> T<N> {
         }
     }
 
+    /// As the right side of [`T::matmul_weights`]: in 16-bit where the card's
+    /// tensor cores can be used and gain from it, else as it is.
+    pub fn to_half(self) -> T<N> {
+        match self {
+            T::B(t) if crate::cores::worth(&t.dims()) && crate::cores::ready(&t.device()) => T::B(t.cast(burn::tensor::DType::F16)),
+            t => t,
+        }
+    }
+
+    /// The product with weights that may have been through [`T::to_half`].
+    pub fn matmul_weights(self, w: &T<N>) -> T<N> {
+        match (self, w) {
+            (T::B(a), T::B(b)) if b.dtype() == burn::tensor::DType::F16 => T::B(crate::cores::matmul(a, b)),
+            (a, b) => a.matmul(b.clone()),
+        }
+    }
+
     pub fn matmul(self, o: T<N>) -> T<N> {
         match (self, o) {
             (T::B(a), T::B(b)) => T::B(a.matmul(b)),

@@ -224,3 +224,18 @@ Behaviour follows Audiform 1's decisions log (dates are its entries).
   is followed for behaviour.
 - **Contributions** need the relicensing grant in `CONTRIBUTING.md`, so the
   project lead keeps the freedom to license AudiForm 2 differently later.
+
+## 2026-12-30: 16-bit products for Denoise
+
+- **The two Denoise models work partly in 16-bit** on cards with tensor
+  cores (`crates/af2-enhance/src/cores.rs`, `"half": true` in the model
+  list): the factors of their large matrix products are 16-bit, the sums
+  32-bit. About a quarter off each chunk on an RTX 4070 Super.
+- **Checked by ear, not by numbers alone:** ten noisy recordings and
+  stems, blind, with two trick pairs. The project lead heard no difference.
+  The difference was 87 to 95 dB below the sound on nine of them and 82 on
+  the noisiest mix (78 in its worst seven seconds).
+- **Every other model stays in full precision**, bit for bit as before.
+  Turning it on for another one takes a listening test of its own; the
+  6-stem model misses the 80 dB rule (74).
+- Cards without tensor cores, DirectX and Macs use the full product.

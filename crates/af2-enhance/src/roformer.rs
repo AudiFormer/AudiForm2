@@ -32,8 +32,14 @@ use crate::stft::{Spec, Stft};
 
 pub type R<T> = Result<T, String>;
 
-/// A checkpoint's tensors, read by name.
-pub(crate) struct W(pub Tensors);
+/// A checkpoint's tensors, read by name, and whether the layers made of
+/// them may work in 16-bit (see [`crate::cores`]).
+pub(crate) struct W(pub Tensors, pub bool);
+
+/// Whether the model list lets this model's layers work in 16-bit.
+fn half(spec: &Value) -> bool {
+    spec["half"].as_bool().unwrap_or(false)
+}
 
 impl W {
     pub fn arr(&self, name: &str) -> R<&Arr> {
@@ -66,12 +72,12 @@ impl Lin {
         let wt = Tensor::<2>::from_vec(a.data.clone(), [n, k], d).transpose();
         let bname = format!("{name}.bias");
         let b = if w.has(&bname) { Some(w.t1(&bname, d)?) } else { None };
-        Ok(Lin { w: wt, b, out: n })
+        Ok(Lin { w: if w.1 { wt.to_half() } else { wt }, b, out: n })
     }
     /// Over the last axis of (A, B, k).
     pub fn run(&self, x: Tensor<3>) -> Tensor<3> {
         let [a, b, k] = x.dims();
-        let y = x.reshape([a * b, k]).matmul(self.w.clone());
+        let y = x.reshape([a * b, k]).matmul_weights(&self.w);
         let y = match &self.b {
             Some(bias) => y + bias.clone().unsqueeze::<2>(),
             None => y,
@@ -81,7 +87,7 @@ impl Lin {
     /// As [`Lin::run`], then the GELU.
     pub fn run_gelu(&self, x: Tensor<3>) -> Tensor<3> {
         let [a, b, k] = x.dims();
-        let y = x.reshape([a * b, k]).matmul(self.w.clone());
+        let y = x.reshape([a * b, k]).matmul_weights(&self.w);
         let y = match &self.b {
             Some(bias) => y.one_pass_bias_gelu(bias).unwrap_or_else(|| gelu(y + bias.clone().unsqueeze::<2>())),
             None => gelu(y),
@@ -406,11 +412,11 @@ impl Grouped {
         let g = names.len();
         let wt = Tensor::stack::<3>(ws, 0).reshape([g, k, n]);
         let b = if bs.len() == g { Some(Tensor::stack::<3>(bs, 0)) } else { None };
-        Ok(Grouped { w: wt, b })
+        Ok(Grouped { w: if w.1 { wt.to_half() } else { wt }, b })
     }
     /// (G, T, in) to (G, T, out).
     pub fn run(&self, x: Tensor<3>) -> Tensor<3> {
-        let y = x.matmul(self.w.clone());
+        let y = x.matmul_weights(&self.w);
         match &self.b {
             Some(b) => y + b.clone(),
             None => y,
@@ -652,7 +658,7 @@ impl Roformer {
             let (d, dh) = (d.clone(), spec_usize(spec, "dim_head", 64));
             std::thread::spawn(move || crate::flash::prepare(&d, dh));
         }
-        let w = W(crate::pth::read(path)?);
+        let w = W(crate::pth::read(path)?, half(spec));
         Self::from_weights(w, spec, device, gpu)
     }
 
@@ -949,7 +955,7 @@ impl Roformer {
 #[cfg(test)]
 pub(crate) fn load_on(path: &Path, spec: &Value, gpu: bool) -> R<Roformer> {
     let device = if gpu { Device::Card(crate::gpu::device()) } else { Device::Cpu };
-    Roformer::from_weights(W(crate::pth::read(path)?), spec, device, gpu)
+    Roformer::from_weights(W(crate::pth::read(path)?, half(spec)), spec, device, gpu)
 }
 
 #[cfg(test)]

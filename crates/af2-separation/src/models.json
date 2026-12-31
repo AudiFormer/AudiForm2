@@ -214,7 +214,8 @@
    "dim_head": 64,
    "chunk_size": 352800,
    "num_overlap": 2,
-   "rest": true
+   "rest": true,
+   "half": true
   }
  },
  {
@@ -253,7 +254,8 @@
    "dim_head": 64,
    "chunk_size": 352800,
    "num_overlap": 2,
-   "rest": true
+   "rest": true,
+   "half": true
   }
  },
  {

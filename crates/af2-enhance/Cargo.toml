@@ -30,3 +30,9 @@ burn = { version = "0.22.1", default-features = false, features = ["std", "wgpu"
 burn-cubecl = { version = "0.22.1", default-features = false }
 burn-backend = { version = "0.22.1", default-features = false, features = ["cubecl"] }
 cubecl = { version = "0.11.4", default-features = false, features = ["stdlib"] }
+# Products on a card's tensor cores (src/cores.rs): a crate Burn builds on.
+cubek = { version = "0.3.1", default-features = false, features = ["std", "matmul", "matmul-multi-level"] }
+
+# Vulkan's own shader language, which reaches the tensor cores.
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+burn = { version = "0.22.1", default-features = false, features = ["std", "vulkan"] }

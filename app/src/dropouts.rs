@@ -138,9 +138,34 @@ pub fn label(list: &[(Cause, u64)]) -> String {
     format!("⚠ {}", parts.join(" · "))
 }
 
+/// What the status bar's words stand on: the theme's background, or under
+/// a bar picture its raised panel.
+pub fn bar_ground(th: &crate::theme::Theme) -> [u8; 3] {
+    if th.bar_picture.is_empty() {
+        th.background
+    } else {
+        th.panel_raised
+    }
+}
+
+/// The colour of the status bar's warnings and errors: the theme's second
+/// accent where it reads on the bar, else that one darkened or lightened
+/// until it does.
+pub fn bar_warning(th: &crate::theme::Theme) -> [u8; 3] {
+    crate::theme::readable(&[bar_ground(th)], &[th.accent_alt], crate::theme::READ_TEXT)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn warnings_read_on_the_bar_in_every_theme() {
+        for th in crate::theme::Theme::builtins() {
+            let r = crate::mall_life::contrast(bar_warning(&th), bar_ground(&th));
+            assert!(r >= 4.4, "{}: {r:.2}:1", th.name);
+        }
+    }
 
     #[test]
     fn nothing_from_before_the_first_look() {
