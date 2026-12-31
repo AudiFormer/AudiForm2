@@ -862,7 +862,11 @@ fn run_native_split(
     }
     // (5.1 needs only the center: the rest is the recording less it.)
     let upmix = m.surround && source.num_channels() <= 2;
-    let center_only = upmix.then(|| Model { keep: Some(vec![0]), ..m.clone() });
+    let center_only = upmix.then(|| {
+        let mut m = Model { keep: Some(vec![0]), ..m.clone() };
+        m.spec["rest"] = json!(false);
+        m
+    });
     let m = center_only.as_ref().unwrap_or(m);
     if m.keep.as_ref().is_some_and(Vec::is_empty) {
         return Err("No stems are picked to separate.".into());
@@ -2002,7 +2006,7 @@ mod tests {
             assert!(m.spec["chunk_size"].as_u64().is_some() && m.sha256.len() == 64, "{id}");
         }
         // Two mask estimators in the file: only the first is used, and the rest is the mix less it.
-        for id in ["mel-karaoke-becruily", "aspiration-sucial"] {
+        for id in ["mel-karaoke-becruily", "aspiration-sucial", "centerwide-bs-v3"] {
             assert_eq!(get(id).spec["keep"], json!([0]), "{id}");
         }
         // Deux gives its instrumental itself.

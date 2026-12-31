@@ -6818,8 +6818,12 @@
    "heads": 8,
    "dim_head": 64,
    "hop": 512,
-   "chunk_size": 132300,
-   "num_overlap": 2
+   "chunk_size": 264600,
+   "num_overlap": 2,
+   "rest": true,
+   "keep": [
+    0
+   ]
   }
  },
  {
