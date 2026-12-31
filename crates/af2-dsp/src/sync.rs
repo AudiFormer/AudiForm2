@@ -148,6 +148,25 @@ impl TimeMap {
         }
     }
 
+    /// Takes out parts that end before they begin. A stretch the source
+    /// seems to lack can be longer than the part that comes after it; then
+    /// nothing is left of that part.
+    fn drop_empty(&mut self) {
+        let mut k = 1;
+        while k < self.parts.len() {
+            if self.parts[k].to > self.parts[k].from {
+                k += 1;
+                continue;
+            }
+            self.parts.remove(k);
+            let end = self.parts[k - 1].to;
+            match self.parts.get_mut(k) {
+                Some(next) => next.from = next.from.max(end),
+                None => self.parts[k - 1].to = f64::MAX,
+            }
+        }
+    }
+
     /// Where the two were cut differently.
     pub fn splices(&self) -> Vec<Splice> {
         self.parts
@@ -1132,6 +1151,7 @@ fn place_cuts(map: &mut TimeMap, a: &[Vec<f32>], b: &[Vec<f32>], rate: f64, with
         map.parts[k - 1].to = at;
         map.parts[k].from = at + hole;
     }
+    map.drop_empty();
 }
 
 /// About where between `lo` and `hi` the audio goes over from fitting the
@@ -1994,6 +2014,7 @@ pub fn analyse(reference: &AudioBuffer, source: &AudioBuffer, watch: &Watch) -> 
             map.parts[k].from -= jump;
         }
     }
+    map.drop_empty();
     // Music repeats: where one of the two ends first, the other's last chorus
     // may look like one gone by. A part needs some seconds of its own.
     let own = |p: &Part| p.curve.at(p.to.min(long_r)).min(long_s) - p.curve.at(p.from.max(0.0)).max(0.0);
@@ -2168,4 +2189,30 @@ fn report(
         points,
         map,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_part_that_ends_before_it_begins_is_dropped() {
+        let part = |from: f64, to: f64, late: f64| {
+            let y = (0..200).map(|i| i as f64 + late).collect();
+            Part { from, to, curve: Curve::through(1.0, y) }
+        };
+        // The second should start 55 s later than it does, after its end.
+        let mut map = TimeMap {
+            parts: vec![part(f64::MIN, 69.0, 0.0), part(124.0, 70.0, -55.0), part(70.0, f64::MAX, 0.5)],
+        };
+        map.drop_empty();
+        assert_eq!(map.parts.len(), 2);
+        assert!((map.at(100.0) - 100.5).abs() < 1e-9);
+        assert!((map.back(100.5) - 100.0).abs() < 1e-3);
+        // Nothing after it: the part before goes on to the end.
+        let mut map = TimeMap { parts: vec![part(f64::MIN, 69.0, 0.0), part(124.0, 70.0, -55.0)] };
+        map.drop_empty();
+        assert_eq!(map.parts.len(), 1);
+        assert!(map.covers(150.0) && map.splices().is_empty());
+    }
 }
