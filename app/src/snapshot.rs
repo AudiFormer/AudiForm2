@@ -1613,7 +1613,7 @@ fn stems_panel_contrast() {
     let dir = out_dir().join("stems");
     let _ = std::fs::create_dir_all(&dir);
     let mut report = Vec::new();
-    for (th, scene) in Theme::builtins().into_iter().flat_map(|t| ["", "-find", "-picking", "-list", "-enhancement", "-bass", "-percussion"].map(|s| (t.clone(), s))) {
+    for (th, scene) in Theme::builtins().into_iter().flat_map(|t| ["", "-find", "-picking", "-list", "-enhancement", "-bass", "-percussion", "-notes"].map(|s| (t.clone(), s))) {
         let picking = scene == "-picking";
         // (With the stems to pick, a queue under way too.)
         let mut st = State::new();
@@ -1633,6 +1633,7 @@ fn stems_panel_contrast() {
             "-percussion" => st.separation.tab_for_picture("Percussion"),
             "-enhancement" => st.separation.tab_for_picture("Enhancement"),
             "-bass" => st.separation.tab_for_picture("Bass"),
+            "-notes" => st.separation.notes_for_picture(),
             _ => {}
         }
         st.theme = th.clone();

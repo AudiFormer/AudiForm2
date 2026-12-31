@@ -655,7 +655,14 @@ impl CpuNet {
                 let mut s = vec![0f32; FRAMES * FRAMES];
                 let none = gemm::Parallelism::None;
                 let n = w.score.n;
-                mm_t(FRAMES, FRAMES, DIM, &sc[DIM..], n, &sc, 1, n as isize, &mut s, FRAMES, false, none);
+                // Only notes that end after they start: a strip of rows
+                // from its first one's own column on.
+                const STRIP: usize = 46;
+                for a in (0..FRAMES).step_by(STRIP) {
+                    let rows = STRIP.min(FRAMES - a);
+                    let (ks, qs) = (&sc[a * n + DIM..], &sc[a * n..]);
+                    mm_t(rows, FRAMES - a, DIM, ks, n, qs, 1, n as isize, &mut s[a * (FRAMES + 1)..], FRAMES, false, none);
+                }
                 let k = 1.0 / (DIM as f32).sqrt();
                 s.iter_mut().for_each(|v| *v *= k);
                 (best_path(&s, &one), ctx)
@@ -728,7 +735,13 @@ impl Transkun {
         if len == 0 {
             return Ok(Vec::new());
         }
-        let starts: Vec<usize> = (0..len + 2 * PAD).step_by(STEP * HOP).collect();
+        // A segment without any sound (the last one always is) holds no
+        // notes, and leaves nothing for the next to go on from.
+        let quiet = |at: usize| {
+            let (a, b) = (at.saturating_sub(PAD), (at + SEGMENT).saturating_sub(PAD));
+            x.iter().all(|c| c[a.min(c.len())..b.min(c.len())].iter().all(|v| *v == 0.0))
+        };
+        let starts: Vec<usize> = (0..len + 2 * PAD).step_by(STEP * HOP).filter(|&at| !quiet(at)).collect();
         // The segment from `at` of the recording with PAD zeros before it.
         let cut = |at: usize| -> Vec<Vec<f32>> {
             x.iter()
@@ -749,6 +762,12 @@ impl Transkun {
             Net::Cpu(_) => 1,
             Net::Card(n) => n.batch(),
         };
+        let after_quiet = |at: usize, due: &mut usize, from: &mut [usize]| {
+            if at != *due {
+                from.fill(0);
+            }
+            *due = at + STEP * HOP;
+        };
         // The next segments' spectra are worked out while the network runs.
         std::thread::scope(|scope| {
             let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<Vec<f32>>>(1);
@@ -760,7 +779,7 @@ impl Transkun {
                     }
                 }
             });
-            let mut done = 0;
+            let (mut done, mut due) = (0, 0);
             for g in starts.chunks(batch) {
                 if !progress(done as f32 / starts.len() as f32) {
                     return Err("Cancelled".to_string());
@@ -770,6 +789,7 @@ impl Transkun {
                     Net::Cpu(n) => {
                         for (h, &at) in heard.into_iter().zip(g) {
                             let (paths, ctx) = n.run(h);
+                            after_quiet(at, &mut due, &mut from);
                             let pick = |rows: &[usize]| -> R<Vec<f32>> {
                                 Ok(rows.iter().flat_map(|r| ctx[r * DIM..(r + 1) * DIM].iter().copied()).collect())
                             };
@@ -780,6 +800,7 @@ impl Transkun {
                         let (paths, ctx) = n.run(heard)?;
                         for (i, &at) in g.iter().enumerate() {
                             let pick = |rows: &[usize]| n.pick(&ctx, i, rows);
+                            after_quiet(at, &mut due, &mut from);
                             self.segment(&paths[i * TRACKS..(i + 1) * TRACKS], &pick, at, &mut from, &mut joined)?;
                         }
                     }

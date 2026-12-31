@@ -468,6 +468,13 @@ impl SeparationUi {
         self.stems_off.insert("bs-roformer-sw".into(), off);
     }
 
+    /// Piano to MIDI picked in its section (for the pictures).
+    #[cfg(test)]
+    pub(crate) fn notes_for_picture(&mut self) {
+        self.tab_for_picture("Piano");
+        self.model = Some("transkun".into());
+    }
+
     fn set(&self) -> Set {
         Set {
             gpu: self.gpu,
@@ -2889,6 +2896,64 @@ mod tests {
         let k = s.tempo.add_change(bar);
         s.tempo.changes[k].bpm = 180.0;
         assert_eq!(times(&s), want);
+    }
+
+    /// A clip of a real recording, transcribed by the real engine with the
+    /// model on this computer, onto a track under it. `AF2_PIANO`: the
+    /// recording; `AF2_PIANO_OUT`: where its MIDI file goes; `AF2_TEST_GPU`
+    /// runs it on the card. (`-- --ignored`.)
+    #[test]
+    #[ignore]
+    fn a_real_piano_clip_becomes_notes_under_it() {
+        let path = PathBuf::from(std::env::var("AF2_PIANO").expect("AF2_PIANO"));
+        let out = PathBuf::from(std::env::var("AF2_PIANO_OUT").expect("AF2_PIANO_OUT"));
+        let mut st = State::new();
+        st.engine = None;
+        st.separation.gpu = std::env::var_os("AF2_TEST_GPU").is_some();
+        let buf = af2_io::decode_file(&path).unwrap();
+        let secs = buf.duration_secs();
+        let doc = st.add_doc("piano.wav".into(), None, buf);
+        let media = st.session.alloc_id();
+        st.session.media.push(af2_core::session::MediaItem {
+            id: media,
+            name: "piano.wav".into(),
+            path: Some(out.join("piano.wav")),
+            duration: secs,
+            rate: 44_100,
+            channels: 2,
+            ext_id: None,
+        });
+        st.media_docs.insert(media, doc);
+        let first = st.session.tracks[0].id;
+        let clip = st.session.add_clip(first, media, 3.0).unwrap();
+        st.mode = Mode::Multitrack;
+        st.selected_clip = Some(clip);
+        let m = sep::catalog(&st.sep_dirs).into_iter().find(|m| m.id == "transkun").unwrap();
+        let t = std::time::Instant::now();
+        separate(&mut st, m);
+        assert!(!matches!(st.separation.ask, Some(Ask::Download(_) | Ask::DownloadFirst { .. })), "the model is not on this computer");
+        while st.separation.offers.is_empty() {
+            assert!(t.elapsed().as_secs() < 300 && !st.toasts.iter().any(|t| t.error), "{:?}", st.toasts.last().map(|t| t.text.clone()));
+            st.poll_jobs();
+            poll(&mut st);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        eprintln!("transcribed {secs:.1} s in {:?}", t.elapsed());
+        let Some(Ask::AddNotes { clips, media, path }) = st.separation.offers.pop() else { panic!("no notes offered") };
+        assert_eq!(path.parent(), Some(out.join("Separated").as_path()));
+        let docs = st.docs.len();
+        add_notes(&mut st, &clips, media, &path);
+        assert_eq!(st.docs.len(), docs, "the MIDI file isn't opened as sound");
+        let track = &st.session.tracks[1];
+        assert_eq!(track.kind, af2_core::TrackKind::Midi);
+        let c = &track.midi[0];
+        eprintln!("{}: {} notes, {} pedal moves, {}", track.name, c.notes.len(), c.controls.len(), path.display());
+        assert!(!c.notes.is_empty() && st.piano_clip == Some(c.id));
+        // The clip lies exactly under the recording's.
+        assert!((c.secs_at(0.0, &st.session.tempo) - 3.0).abs() < 1e-6);
+        assert!((c.end_secs(&st.session.tempo) - 3.0 - secs).abs() < 1e-6);
+        st.undo();
+        assert_eq!(st.session.tracks.iter().filter(|t| !t.midi.is_empty()).count(), 0);
     }
 
     #[test]
