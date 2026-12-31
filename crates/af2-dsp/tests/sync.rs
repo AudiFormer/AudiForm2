@@ -269,6 +269,48 @@ fn cut_and_joined_tape_is_followed() {
     assert!(there(19.0) && !there(21.5) && there(24.0));
 }
 
+/// Two parts laid over each other on different tapes drift against each
+/// other by a few ms and take turns at being the louder: the
+/// map keeps to one of them and doesn't slide over. (It may where they come
+/// within about a millisecond, or where one all but vanishes under the other.)
+#[test]
+fn it_keeps_to_one_of_two_drifting_parts() {
+    let (one, two) = (band(83, 90.0), band(97, 90.0));
+    let drift = |t: f64| 0.0029 + 0.0011 * (0.15 * t).sin();
+    let turns = |b: &AudioBuffer, up: f64| {
+        each_sample(b, |_, i, v| v * 10f32.powf((up * 0.3 * (i as f64 / 44_100.0 * 0.45).sin()) as f32))
+    };
+    let add = |a: AudioBuffer, b: AudioBuffer| each_sample(&a, |c, i, v| v + b.channels[c][i]);
+    let n = 44_100 * 80;
+    let reference = add(
+        turns(&play(&one, 44_100, n, |t| t), 1.0),
+        turns(&play(&two, 44_100, n, |t| t), -1.0),
+    );
+    let source = add(
+        turns(&play(&one, 44_100, n, |t| t), 1.0),
+        turns(&play(&two, 44_100, n, |t| t - drift(t)), -1.0),
+    );
+    let s = run(&reference, &source).unwrap();
+    assert!(s.splices.is_empty(), "{:?}", s.splices);
+    let first = errors(&s, |t| t, 2.0, 78.0).0;
+    let second = errors(&s, |t| t + drift(t), 2.0, 78.0).0;
+    println!("off by {:.3} ms at most from one, {:.3} ms from the other", first * 1e3, second * 1e3);
+    assert!(first.min(second) < 5e-4, "{first} {second}");
+}
+
+/// The reference goes on for a repeat the source no longer has: that is
+/// where the source ends, not a cut.
+#[test]
+fn a_repeat_after_the_end_is_no_cut() {
+    let hits = band(101, 60.0);
+    let again = |t: f64| if t < 45.0 { t } else { t - 13.0 };
+    let reference = play(&hits, 44_100, 44_100 * 57, again);
+    let source = play(&hits, 44_100, 44_100 * 45, |t| t);
+    let s = run(&reference, &source).unwrap();
+    assert!(s.splices.is_empty(), "{:?}", s.splices);
+    assert!(errors(&s, |t| t, 1.0, 44.0).0 < 1e-4);
+}
+
 #[test]
 fn different_music_is_refused() {
     let a = play(&band(41, 30.0), 44_100, 44_100 * 25, |t| t);

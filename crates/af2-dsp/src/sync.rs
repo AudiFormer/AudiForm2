@@ -606,6 +606,78 @@ fn path(rows: &[Vec<f32>], reach: usize, cost: f32, jump: f32) -> Vec<usize> {
     out
 }
 
+/// The line that runs on through rows of scores with the fewest turns.
+/// Parts of a mix can sit at delays of their own that drift against each
+/// other. Whichever is loudest at a moment stands out most, and following
+/// that would slide from one to the other and back; a tape's own speed
+/// hardly ever turns so. That a line is there counts here, not by how much
+/// it stands out, and every turn costs. `per` rows make one straight piece.
+fn steady(rows: &[Vec<f32>], per: usize, steep: usize, turn: f32) -> Vec<usize> {
+    let Some(cols) = rows.first().map(Vec::len) else { return Vec::new() };
+    let wide = 4;
+    let there: Vec<Vec<f32>> = rows
+        .iter()
+        .map(|row| {
+            let v: Vec<f32> = row.iter().map(|v| (v / 1.6).max(1.0).ln().min(1.0)).collect();
+            (0..cols)
+                .map(|j| v[j.saturating_sub(wide)..(j + wide + 1).min(cols)].iter().copied().fold(0.0, f32::max))
+                .collect()
+        })
+        .collect();
+    let slopes = 2 * steep + 1;
+    let off = |s: usize, i: usize, n: usize| -> i64 {
+        ((s as i64 - steep as i64) as f64 * i as f64 / n as f64).round() as i64
+    };
+    // best[column at the start of a piece][slope of the piece before it]
+    let mut best = vec![0.0f32; cols * slopes];
+    let mut from: Vec<Vec<u16>> = Vec::new();
+    for piece in there.chunks(per) {
+        // Turning: the best slope to come from, for each slope to go on with.
+        let mut turned = vec![0u16; cols * slopes];
+        let mut next = vec![f32::MIN; cols * slopes];
+        for j in 0..cols {
+            let b = &best[j * slopes..(j + 1) * slopes];
+            let mut v = b.to_vec();
+            let mut f: Vec<u16> = (0..slopes as u16).collect();
+            for s in 1..slopes {
+                if v[s - 1] - turn > v[s] {
+                    (v[s], f[s]) = (v[s - 1] - turn, f[s - 1]);
+                }
+            }
+            for s in (0..slopes - 1).rev() {
+                if v[s + 1] - turn > v[s] {
+                    (v[s], f[s]) = (v[s + 1] - turn, f[s + 1]);
+                }
+            }
+            for s in 0..slopes {
+                let end = j as i64 + off(s, per, per);
+                if v[s] == f32::MIN || !(0..cols as i64).contains(&end) {
+                    continue;
+                }
+                let sum: f32 =
+                    piece.iter().enumerate().map(|(i, row)| row[(j as i64 + off(s, i, per)) as usize]).sum();
+                let k = end as usize * slopes + s;
+                next[k] = v[s] + sum;
+                turned[k] = f[s];
+            }
+        }
+        best = next;
+        from.push(turned);
+    }
+    let top = (0..best.len()).max_by(|&a, &b| best[a].total_cmp(&best[b])).unwrap_or(0);
+    let (mut j, mut s) = (top / slopes, top % slopes);
+    let mut out = vec![0; rows.len()];
+    for (k, turned) in from.iter().enumerate().rev() {
+        let start = j as i64 - off(s, per, per);
+        for i in 0..per.min(rows.len() - k * per) {
+            out[k * per + i] = (start + off(s, i, per)) as usize;
+        }
+        s = turned[j * slopes + s] as usize;
+        j = start as usize;
+    }
+    out
+}
+
 // ---- step 1: rhythm -------------------------------------------------------
 
 const BANDS: usize = 24;
@@ -1021,6 +1093,10 @@ fn place_cuts(map: &mut TimeMap, a: &[Vec<f32>], b: &[Vec<f32>], rate: f64, with
         let lo = (mid - span / 2.0 - within).max((p.from.max(0.0) + p.to) / 2.0).max(0.0);
         let end = a.iter().map(Vec::len).max().unwrap_or(0) as f64 / rate;
         let hi = (mid + span / 2.0 + within).min((q.from + q.to.min(end)) / 2.0);
+        let (lo, hi) = match rough_cut(a, b, rate, &p.curve, &q.curve, lo, hi) {
+            Some(t) => ((t - 0.3).max(lo), (t + span + 0.3).min(hi)),
+            None => (lo, hi),
+        };
         let frames = ((hi - lo) / (step as f64 / rate)) as usize;
         if frames < 4 {
             continue;
@@ -1056,6 +1132,82 @@ fn place_cuts(map: &mut TimeMap, a: &[Vec<f32>], b: &[Vec<f32>], rate: f64, with
         map.parts[k - 1].to = at;
         map.parts[k].from = at + hole;
     }
+}
+
+/// About where between `lo` and `hi` the audio goes over from fitting the
+/// curve `p` to fitting `q`. Whitened, so that two quite different mixes
+/// will do; that takes longer windows, so it is good to a quarter second.
+fn rough_cut(
+    a: &[Vec<f32>],
+    b: &[Vec<f32>],
+    rate: f64,
+    p: &Curve,
+    q: &Curve,
+    lo: f64,
+    hi: f64,
+) -> Option<f64> {
+    const HOP: f64 = 0.05;
+    let n = (0.4 * rate) as usize;
+    let size = (2 * n).next_power_of_two();
+    let frames = ((hi - lo) / HOP) as usize;
+    let mut plans = FftPlanner::<f32>::new();
+    let (fwd, inv) = (plans.plan_fft_forward(size), plans.plan_fft_inverse(size));
+    let shape = crate::fft::hann(n);
+    let kernel = Kernel::new(16, 1.0, 6.0);
+    let spectra = |x: Vec<Vec<f32>>| -> Vec<Vec<C32>> {
+        views(x)
+            .iter()
+            .map(|x| {
+                let mut z = vec![C32::default(); size];
+                for ((z, x), w) in z.iter_mut().zip(x).zip(&shape) {
+                    z.re = x * *w as f32;
+                }
+                fwd.process(&mut z);
+                z
+            })
+            .collect()
+    };
+    let (first, last) = ((100.0 / rate * size as f64) as usize, size * 9 / 20);
+    let near = (0.0004 * rate).ceil() as usize;
+    let whole = [p, q].map(|c| TimeMap::whole(c.clone()));
+    let mut score = [Vec::new(), Vec::new()];
+    for f in 0..frames {
+        let at = ((lo + f as f64 * HOP) * rate) as i64 - n as i64 / 2;
+        let xa = spectra(a.iter().map(|x| cut(x, at, n)).collect());
+        for (map, score) in whole.iter().zip(&mut score) {
+            let xb = spectra(b.iter().map(|x| warped(x, map, &kernel, rate, at, n)).collect());
+            let mut top = 0.0f32;
+            for x in &xa {
+                for y in &xb {
+                    let mut z = vec![C32::default(); size];
+                    for k in first..last {
+                        let c = x[k] * y[k].conj();
+                        z[k] = c / (c.norm() + 1e-9).powf(0.8);
+                    }
+                    inv.process(&mut z);
+                    let all = z.iter().map(|v| v.re * v.re).sum::<f32>() / size as f32 + 1e-30;
+                    let here = (0..=near).chain(size - near..size).map(|k| z[k].re * z[k].re);
+                    top = top.max(here.fold(0.0, f32::max) / all);
+                }
+            }
+            score.push((top as f64).sqrt());
+        }
+    }
+    let jump = q.at(lo) - p.at(lo);
+    let hole = if jump < -HOLE { -jump } else { 0.0 };
+    let k = best_cut(&score[0], &score[1], (hole / HOP) as usize);
+    // At an edge there was nothing to go by.
+    (k > 0 && k < frames).then(|| lo + k as f64 * HOP)
+}
+
+/// Left, right and, for a pair, their sum and difference.
+fn views(mut x: Vec<Vec<f32>>) -> Vec<Vec<f32>> {
+    if x.len() > 1 {
+        let sum = x[0].iter().zip(&x[1]).map(|(a, b)| a + b).collect();
+        let dif = x[0].iter().zip(&x[1]).map(|(a, b)| a - b).collect();
+        x.extend([sum, dif]);
+    }
+    x
 }
 
 /// The source through the map at `n` reference frames from `at`, at `rate`.
@@ -1116,18 +1268,6 @@ fn correlate(
     let (fwd, inv) = (plans.plan_fft_forward(size), plans.plan_fft_inverse(size));
     let shape = crate::fft::hann(n);
     let kernel = Kernel::new(16, 1.0, 6.0);
-    // Left, right and, for a pair, their sum and difference.
-    let views = |x: Vec<Vec<f32>>| -> Vec<Vec<f32>> {
-        if x.len() < 2 {
-            return x;
-        }
-        let sum = x[0].iter().zip(&x[1]).map(|(a, b)| a + b).collect();
-        let dif = x[0].iter().zip(&x[1]).map(|(a, b)| a - b).collect();
-        let mut x = x;
-        x.push(sum);
-        x.push(dif);
-        x
-    };
     let spectrum = |x: &Vec<f32>| {
         let mut z = vec![C32::default(); size];
         for ((z, x), w) in z.iter_mut().zip(x).zip(&shape) {
@@ -1199,7 +1339,18 @@ fn correlate(
         ends.push(span.end);
         for w in ends.windows(2) {
             let rows = &rows[w[0]..w[1]];
-            for (row, j) in rows.iter().zip(path(rows, near, 0.1, f32::MAX)) {
+            // Along the steadiest line, and no further from it than a tape
+            // may waver round it.
+            let line = steady(rows, (2.0 / dt) as usize, (0.0025 * 2.0 * rate) as usize, 0.5);
+            let round = (0.0008 * rate) as usize;
+            let close: Vec<Vec<f32>> = rows
+                .iter()
+                .zip(&line)
+                .map(|(row, &l)| {
+                    row.iter().enumerate().map(|(j, &v)| if j.abs_diff(l) <= round { v } else { 0.0 }).collect()
+                })
+                .collect();
+            for (row, j) in rows.iter().zip(path(&close, near, 0.1, f32::MAX)) {
                 d.late.push((j as f64 + top(row, j) - r as f64) / rate);
                 d.info.push((row[j] as f64 - 1.5).max(0.0).powi(2));
             }
@@ -1842,6 +1993,19 @@ pub fn analyse(reference: &AudioBuffer, source: &AudioBuffer, watch: &Watch) -> 
         if jump < -HOLE {
             map.parts[k].from -= jump;
         }
+    }
+    // Music repeats: where one of the two ends first, the other's last chorus
+    // may look like one gone by. A part needs some seconds of its own.
+    let own = |p: &Part| p.curve.at(p.to.min(long_r)).min(long_s) - p.curve.at(p.from.max(0.0)).max(0.0);
+    while map.parts.len() > 1 && map.parts.last().is_some_and(|p| own(p) < 3.0) {
+        map.parts.pop();
+        if let Some(p) = map.parts.last_mut() {
+            p.to = f64::MAX;
+        }
+    }
+    while map.parts.len() > 1 && own(&map.parts[0]) < 3.0 {
+        map.parts.remove(0);
+        map.parts[0].from = f64::MIN;
     }
     // 2: the audio, at a low rate.
     let low = 11_025.0;
