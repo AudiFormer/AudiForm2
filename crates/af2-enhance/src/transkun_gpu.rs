@@ -9,20 +9,136 @@
 //! along frequency or along time, so nothing is turned round in between.
 //! The search for the best notes also runs on the card, a group of threads
 //! to a track: the scores it reads (a gigabyte for every six segments) never
-//! leave it.
+//! leave it. The convolutions are matrix products of every output's nine
+//! inputs, channels last, with a norm of our own after them: Burn's took
+//! two thirds of the whole time.
 
-use burn::tensor::module::conv2d;
-use burn::tensor::ops::{ConvOptions, PadMode};
+use burn::tensor::ops::PadMode;
 use burn::tensor::{activation::gelu, Device, Int, Tensor, TensorData};
 use burn_backend::cubecl::dtype_to_storage_type;
 use burn_cubecl::{tensor::CubeTensor, Cube};
 use cubecl::prelude::{CubeCount, CubeDim};
 
 use crate::roformer::R;
-use crate::transkun::{Lin, Path1, Weights, DIM, DIM_HEAD, FRAMES, HEADS, MELS, PF, PT, ROWS, TRACKS, UP, WINS};
+use crate::transkun::{Lin, Path1, Weights, DIM, DIM_HEAD, FRAMES, HEADS, MELS, PF, PT, ROUND_UP, ROWS, TRACKS, UP, WINS};
 
 mod k {
     use cubecl::prelude::*;
+
+    /// The nine inputs of every output of a 3 x 3 convolution, side by side
+    /// with their channels: `x` (b, h, w, c) to `out` (b · ho · wo, 9 · c).
+    #[cube(launch)]
+    pub fn gather_kernel<F: Float>(
+        x: &Tensor<F>,
+        out: &mut Tensor<F>,
+        h: u32,
+        w: u32,
+        c: u32,
+        ho: u32,
+        wo: u32,
+        down: u32,
+        across: u32,
+        top: u32,
+        left: u32,
+        #[define(F)] _dtype: ElemType,
+    ) {
+        let row = CUBE_POS_Z * CUBE_COUNT_Y + CUBE_POS_Y;
+        let col = CUBE_POS_X * CUBE_DIM_X + UNIT_POS_X;
+        let wide = 9 * c;
+        let at = row as usize * wide as usize + col as usize;
+        if col < wide && at < out.len() {
+            let t = col / c;
+            let picture = row / (ho * wo);
+            let y = row / wo % ho * down + t / 3;
+            let z = row % wo * across + t % 3;
+            let mut v = F::new(0.0_f32);
+            if y >= top && y < top + h && z >= left && z < left + w {
+                let from = ((picture * h + y - top) * w + z - left) as usize * c as usize + (col % c) as usize;
+                v = x[from];
+            }
+            out[at] = v;
+        }
+    }
+
+    /// Per picture row (`wide` = pixels · channels) and group of channels:
+    /// the sum of what lies from the group's `mean`, or of its square.
+    /// `x` + `bias` (by channel) is what is summed.
+    #[cube(launch)]
+    pub fn spread_kernel<F: Float>(
+        x: &Tensor<F>,
+        bias: &Tensor<F>,
+        mean: &Tensor<F>,
+        out: &mut Tensor<F>,
+        wide: u32,
+        c: u32,
+        h: u32,
+        #[comptime] square: bool,
+        #[comptime] threads: usize,
+        #[define(F)] _dtype: ElemType,
+    ) {
+        let groups = CUBE_COUNT_X;
+        let (g, row) = (CUBE_POS_X, CUBE_POS_Y);
+        let each = c / groups;
+        let n = wide / groups;
+        let base = row as usize * wide as usize;
+        let m = f32::cast_from(mean[(row / h * groups + g) as usize]);
+        let mut parts = Shared::<[f32]>::new_slice(threads);
+        let mut s = f32::new(0.0_f32);
+        let mut i = UNIT_POS_X;
+        while i < n {
+            let ch = g * each + i % each;
+            let v = f32::cast_from(x[base + (i / each * c + ch) as usize]) + f32::cast_from(bias[ch as usize]) - m;
+            if square {
+                s += v * v;
+            } else {
+                s += v;
+            }
+            i += CUBE_DIM_X;
+        }
+        parts[UNIT_POS_X as usize] = s;
+        sync_cube();
+        if UNIT_POS_X == 0 {
+            let mut total = f32::new(0.0_f32);
+            #[unroll]
+            for t in 0..threads {
+                total += parts[t];
+            }
+            out[(row * groups + g) as usize] = F::cast_from(total);
+        }
+    }
+
+    /// The norm put to use, its own scale and bias, and the GELU.
+    #[cube(launch)]
+    pub fn even_kernel<F: Float>(
+        x: &Tensor<F>,
+        bias: &Tensor<F>,
+        mean: &Tensor<F>,
+        inv: &Tensor<F>,
+        scale: &Tensor<F>,
+        shift: &Tensor<F>,
+        out: &mut Tensor<F>,
+        wide: u32,
+        c: u32,
+        h: u32,
+        groups: u32,
+        #[comptime] bend: bool,
+        #[define(F)] _dtype: ElemType,
+    ) {
+        let col = CUBE_POS_X * CUBE_DIM_X + UNIT_POS_X;
+        if col < wide {
+            let row = CUBE_POS_Y;
+            let at = row as usize * wide as usize + col as usize;
+            let ch = col % c;
+            let k = (row / h * groups + ch / (c / groups)) as usize;
+            let ch = ch as usize;
+            let v = f32::cast_from(x[at]) + f32::cast_from(bias[ch]) - f32::cast_from(mean[k]);
+            let mut v = v * f32::cast_from(inv[k]) * f32::cast_from(scale[ch]) + f32::cast_from(shift[ch]);
+            if bend {
+                v = v * (Erf::erf(v / f32::new(1.4142135_f32)) + f32::new(1.0_f32)) / f32::new(2.0_f32);
+            }
+            out[at] = F::cast_from(v);
+        }
+    }
 
     /// Each row of `x` (rows, w) over its root mean square; one group a row.
     #[cube(launch)]
@@ -278,6 +394,96 @@ fn norm(x: &Tensor<2>) -> Tensor<2> {
     Tensor::from_primitive::<Cube>(out)
 }
 
+/// `x` (b, h, w, c)'s nine inputs for every output of a 3 x 3 convolution,
+/// and the outputs' (h, w).
+fn gather(x: &Tensor<4>, stride: [usize; 2], pad: [(usize, usize); 2]) -> (Tensor<2>, [usize; 2]) {
+    let [b, h, w, c] = x.dims();
+    let [(top, below), (left, right)] = pad;
+    let (ho, wo) = ((h + top + below - 3) / stride[0] + 1, (w + left + right - 3) / stride[1] + 1);
+    let rows = b * ho * wo;
+    let x = prim(x);
+    let out = like(&x, [rows, 9 * c]);
+    let client = x.client.clone();
+    let dt = dtype_to_storage_type(x.dtype);
+    let across = rows.min(32768) as u32;
+    k::gather_kernel::launch(
+        &client,
+        CubeCount::Static((9 * c).div_ceil(THREADS) as u32, across, (rows as u32).div_ceil(across)),
+        CubeDim::new_1d(THREADS as u32),
+        x.into_tensor_arg(),
+        out.clone().into_tensor_arg(),
+        h as u32,
+        w as u32,
+        c as u32,
+        ho as u32,
+        wo as u32,
+        stride[0] as u32,
+        stride[1] as u32,
+        top as u32,
+        left as u32,
+        dt,
+    );
+    (Tensor::from_primitive::<Cube>(out), [ho, wo])
+}
+
+/// Channels to a group's norm.
+const GROUPS: usize = 4;
+
+/// A convolution's product `x` (b · h · w, c), its `bias`, the norm over
+/// each picture's groups of channels, its scale and shift, and (`bend`) the
+/// GELU.
+fn even(x: &Tensor<2>, [b, h, w]: [usize; 3], bias: &Tensor<1>, own: &(Tensor<1>, Tensor<1>), bend: bool) -> Tensor<2> {
+    let [rows, c] = x.dims();
+    let wide = w * c;
+    let (x, bias) = (prim(x), prim(bias));
+    let client = x.client.clone();
+    let dt = dtype_to_storage_type(x.dtype);
+    // Sums of short runs first, so nothing small is lost in a long one.
+    let spread = |mean: &Tensor<2>, square: bool| -> Tensor<2> {
+        let out = like(&x, [b * h, GROUPS]);
+        k::spread_kernel::launch(
+            &client,
+            CubeCount::Static(GROUPS as u32, (b * h) as u32, 1),
+            CubeDim::new_1d(THREADS as u32),
+            x.clone().into_tensor_arg(),
+            bias.clone().into_tensor_arg(),
+            prim(mean).into_tensor_arg(),
+            out.clone().into_tensor_arg(),
+            wide as u32,
+            c as u32,
+            h as u32,
+            square,
+            THREADS,
+            dt,
+        );
+        let each = Tensor::<2>::from_primitive::<Cube>(out).reshape([b, h, GROUPS]) / (wide / GROUPS) as f32;
+        each.mean_dim(1).reshape([b, GROUPS])
+    };
+    let none = Tensor::<2>::from_primitive::<Cube>(like(&x, [b, GROUPS])).zeros_like();
+    let mean = spread(&none, false);
+    let inv = (spread(&mean, true) + 1e-5).sqrt().recip();
+    let out = like(&x, [rows, c]);
+    k::even_kernel::launch(
+        &client,
+        CubeCount::Static(wide.div_ceil(THREADS) as u32, (b * h) as u32, 1),
+        CubeDim::new_1d(THREADS as u32),
+        x.into_tensor_arg(),
+        bias.into_tensor_arg(),
+        prim(&mean).into_tensor_arg(),
+        prim(&inv).into_tensor_arg(),
+        prim(&own.0).into_tensor_arg(),
+        prim(&own.1).into_tensor_arg(),
+        out.clone().into_tensor_arg(),
+        wide as u32,
+        c as u32,
+        h as u32,
+        GROUPS as u32,
+        bend,
+        dt,
+    );
+    Tensor::from_primitive::<Cube>(out)
+}
+
 /// `x` + (`y` + `bias`) · `scale`.
 fn add(x: &Tensor<2>, y: &Tensor<2>, bias: &Tensor<1>, scale: &Tensor<1>) -> Tensor<2> {
     let [rows, w] = x.dims();
@@ -389,10 +595,11 @@ impl GLin {
 }
 
 struct GConv {
-    w: Tensor<4>,
+    /// (9 · inputs, outputs).
+    w: Tensor<2>,
     b: Tensor<1>,
     stride: [usize; 2],
-    norm: Option<(Tensor<4>, Tensor<4>)>,
+    norm: Option<(Tensor<1>, Tensor<1>)>,
 }
 
 struct GBlock {
@@ -420,13 +627,18 @@ impl GBlock {
 pub(crate) struct GpuNet {
     d: Device,
     convs: Vec<GConv>,
-    mel_places: Tensor<4>,
+    /// With the first convolution's bias in it.
+    mel_places: Tensor<2>,
     patch_places: Tensor<4>,
     track_places: Tensor<4>,
     layers: Vec<[GBlock; 2]>,
     up: Tensor<2>,
     up_b: Tensor<1>,
-    score: GLin,
+    /// The endings' and the beginnings' sides of a note's score, and a
+    /// single frame's.
+    ends: GLin,
+    begins: GLin,
+    single: GLin,
 }
 
 /// Every frame's features for some segments, still on the card.
@@ -445,24 +657,33 @@ impl GpuNet {
             ff_scale: t(&b.ff_scale, [DIM], &d),
         };
         let c0 = w.convs[0].o;
+        let mel: Vec<f32> = w.mel_places.chunks(c0).flat_map(|r| r.iter().zip(&w.convs[0].b).map(|(a, b)| a + b)).collect();
+        // Some of the scorer's outputs as a layer of their own.
+        let part = |from: usize, n: usize| {
+            let s = &w.score;
+            let m = s.w.chunks(s.n).flat_map(|r| r[from..from + n].iter().copied()).collect();
+            GLin::new(&Lin { w: m, b: s.b[from..from + n].to_vec(), k: s.k, n }, &d)
+        };
         GpuNet {
             convs: w
                 .convs
                 .iter()
                 .map(|c| GConv {
-                    w: t(&c.w, [c.o, c.c, 3, 3], &d),
+                    w: t(&c.matrix(), [9 * c.c, c.o], &d),
                     b: t(&c.b, [c.o], &d),
                     stride: c.stride,
-                    norm: c.norm.as_ref().map(|(w, b)| (t(w, [1, c.o, 1, 1], &d), t(b, [1, c.o, 1, 1], &d))),
+                    norm: c.norm.as_ref().map(|(w, b)| (t(w, [c.o], &d), t(b, [c.o], &d))),
                 })
                 .collect(),
-            mel_places: t(&w.mel_places, [1, 1, MELS, c0], &d).permute([0, 3, 1, 2]),
+            mel_places: t(&mel, [1, MELS * c0], &d),
             patch_places: t(&w.patch_places, [1, PT, PF, DIM], &d),
             track_places: t(&w.track_places, [1, PT, TRACKS, DIM], &d),
             layers: w.layers.iter().map(|[f, t]| [block(f), block(t)]).collect(),
             up: t(&w.up, [DIM, UP * DIM], &d),
             up_b: t(&w.up_b, [DIM], &d),
-            score: GLin::new(&w.score, &d),
+            ends: part(0, DIM),
+            begins: part(DIM, DIM),
+            single: part(2 * DIM, 1),
             d,
         }
     }
@@ -484,31 +705,21 @@ impl GpuNet {
             }
         };
         let b = heard.len();
-        let x = Tensor::<4>::from_data(TensorData::new(heard.concat(), [b, FRAMES, MELS, WINS]), &self.d);
-        let mut x = x.permute([0, 3, 1, 2]);
+        let mut x = Tensor::<4>::from_data(TensorData::new(heard.concat(), [b, FRAMES, MELS, WINS]), &self.d);
         lap("sent");
         for (i, c) in self.convs.iter().enumerate() {
-            if i == 1 {
-                x = x.pad([(4, 3), (2, 1)], PadMode::Constant(0.0));
-            }
-            x = conv2d(x, c.w.clone(), Some(c.b.clone()), ConvOptions::new(c.stride, [1, 1], [1, 1], 1));
-            if i == 0 {
-                x = x + self.mel_places.clone();
-            }
-            if let Some((w, bias)) = &c.norm {
-                let [b, o, h, wd] = x.dims();
-                let g = x.reshape([b, 4, o / 4 * h * wd]);
-                let g = g.clone() - g.mean_dim(2);
-                let var = g.clone().powi_scalar(2).mean_dim(2);
-                x = (g * (var + 1e-5).sqrt().recip()).reshape([b, o, h, wd]) * w.clone() + bias.clone();
-            }
-            if (1..4).contains(&i) {
-                x = gelu(x);
-            }
+            let (nine, [h, w]) = gather(&x, c.stride, if i == 1 { ROUND_UP } else { [(1, 1); 2] });
+            let y = nine.matmul(c.w.clone());
+            let [_, o] = y.dims();
+            let y = match &c.norm {
+                Some(own) => even(&y, [b, h, w], &c.b, own, i < 4),
+                None => y.reshape([b * h, w * o]) + self.mel_places.clone(),
+            };
+            x = y.reshape([b, h, w, o]);
             lap(&format!("conv {i}"));
         }
         // The first time and the first row have no patch.
-        let x = x.permute([0, 2, 3, 1]).pad([(1, 0), (1, 0), (0, 0)], PadMode::Constant(0.0));
+        let x = x.pad([(1, 0), (1, 0), (0, 0)], PadMode::Constant(0.0));
         let x = x + self.patch_places.clone();
         let mut x = Tensor::cat(vec![x, self.track_places.clone().repeat_dim(0, b)], 2).reshape([b * PT * ROWS, DIM]);
         lap("rows");
@@ -532,10 +743,10 @@ impl GpuNet {
         let x = x.reshape([b * TRACKS, (PT - 1) * UP, DIM]).narrow(1, 0, FRAMES);
         let ctx = (x + self.up_b.clone().unsqueeze()).reshape([b * TRACKS * FRAMES, DIM]);
         lap("frames");
-        let sc = ctx.clone().matmul(self.score.w.clone()) + self.score.b.clone().unsqueeze();
-        let sc = sc.reshape([b * TRACKS, FRAMES, 2 * DIM + 1]);
-        let one = sc.clone().narrow(2, 2 * DIM, 1).reshape([b * TRACKS, FRAMES]);
-        let s = sc.clone().narrow(2, DIM, DIM).matmul(sc.narrow(2, 0, DIM).swap_dims(1, 2));
+        let side = |l: &GLin| ctx.clone().matmul(l.w.clone()) + l.b.clone().unsqueeze();
+        let one = side(&self.single).reshape([b * TRACKS, FRAMES]);
+        let begins = side(&self.begins).reshape([b * TRACKS, FRAMES, DIM]);
+        let s = begins.matmul(side(&self.ends).reshape([b * TRACKS, FRAMES, DIM]).swap_dims(1, 2));
         lap("scores");
         let len = best_paths(&s, &one, 1.0 / (DIM as f32).sqrt());
         let v = Tensor::cat(vec![len, one], 0).into_data().try_to_vec::<f32>().map_err(|e| format!("{e:?}"))?;

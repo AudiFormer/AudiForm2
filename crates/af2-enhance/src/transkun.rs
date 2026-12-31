@@ -53,6 +53,9 @@ pub(crate) const PF: usize = 232 / 4 + 1;
 pub(crate) const ROWS: usize = PF + TRACKS;
 /// Frames made of each patch.
 pub(crate) const UP: usize = 8;
+/// The zeros around the second convolution's picture, which round it up to
+/// whole patches: above and below, left and right.
+pub(crate) const ROUND_UP: [(usize, usize); 2] = [(5, 4), (3, 2)];
 
 /// What track `i` is: a key, or minus the pedal's controller number.
 fn track_pitch(i: usize) -> i32 {
@@ -448,6 +451,22 @@ struct Image {
 }
 
 /// `x` with zeros round it: rows above and below, columns left and right.
+impl Conv {
+    /// The weights as a matrix for an output's nine inputs side by side,
+    /// each with its channels: (9 · c, o).
+    pub(crate) fn matrix(&self) -> Vec<f32> {
+        let mut m = vec![0f32; 9 * self.c * self.o];
+        for o in 0..self.o {
+            for c in 0..self.c {
+                for t in 0..9 {
+                    m[(t * self.c + c) * self.o + o] = self.w[(o * self.c + c) * 9 + t];
+                }
+            }
+        }
+        m
+    }
+}
+
 fn conv(x: &Image, k: &Conv, m: &[f32], pad: [(usize, usize); 2]) -> Image {
     let [(top, below), (left, right)] = pad;
     let (h, w) = ((x.h + top + below - 3) / k.stride[0] + 1, (x.w + left + right - 3) / k.stride[1] + 1);
@@ -577,17 +596,7 @@ impl CpuNet {
         let m = w
             .convs
             .iter()
-            .map(|k| {
-                let mut m = vec![0f32; 9 * k.c * k.o];
-                for o in 0..k.o {
-                    for c in 0..k.c {
-                        for t in 0..9 {
-                            m[(t * k.c + c) * k.o + o] = k.w[(o * k.c + c) * 9 + t];
-                        }
-                    }
-                }
-                m
-            })
+            .map(Conv::matrix)
             .collect();
         CpuNet { w, m }
     }
@@ -601,7 +610,7 @@ impl CpuNet {
             .for_each(|row| row.iter_mut().zip(&w.mel_places).for_each(|(a, b)| *a += b));
         for (i, (k, m)) in w.convs.iter().zip(&self.m).enumerate().skip(1) {
             // (The zeros that round the picture up to whole patches.)
-            let pad = if i == 1 { [(5, 4), (3, 2)] } else { [(1, 1); 2] };
+            let pad = if i == 1 { ROUND_UP } else { [(1, 1); 2] };
             x = conv(&x, k, m, pad);
             if let Some(n) = &k.norm {
                 group_norm(&mut x, n);
