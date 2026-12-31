@@ -389,6 +389,24 @@ fn mixer_knobs() -> &'static [(&'static str, f64)] {
     })
 }
 
+/// Each route of the matrix: output, input and its knob.
+fn mixer_routes() -> impl Iterator<Item = (usize, usize, &'static str)> {
+    let n = CHANNEL_NAMES.len();
+    (0..n * n).map(move |k| (k / n, k % n, mixer_knobs()[k + 1].0))
+}
+
+fn mixer_entries() -> Vec<Entry> {
+    use af2_fx::effects::mixer::{amount_key, invert_key};
+    mixer_routes()
+        .flat_map(|(o, i, knob)| {
+            [
+                e(amount_key(o, i), knob, |v, _| round_to((v - 0.5).abs() * 200.0, 0.01), same),
+                e(invert_key(o, i), knob, |v, _| (v < 0.5 - 1e-6) as u8 as f64, same),
+            ]
+        })
+        .collect()
+}
+
 const AMPLIFY_KNOBS: &[(&str, f64)] = &[
     ("Channel Count", 0.0625),
     ("Link Sliders", 1.0),
@@ -649,65 +667,12 @@ fn specs() -> Vec<Spec> {
             label: "Channel Mixer(s) came across as Channel Mixer",
             estimate: false,
             knobs: mixer_knobs(),
-            entries: vec![
-                e(
-                    "ll",
-                    "L to L",
-                    |v, _| round_to((v - 0.5).abs() * 200.0, 0.01),
-                    same,
-                ),
-                e(
-                    "lr",
-                    "R to L",
-                    |v, _| round_to((v - 0.5).abs() * 200.0, 0.01),
-                    same,
-                ),
-                e(
-                    "rl",
-                    "L to R",
-                    |v, _| round_to((v - 0.5).abs() * 200.0, 0.01),
-                    same,
-                ),
-                e(
-                    "rr",
-                    "R to R",
-                    |v, _| round_to((v - 0.5).abs() * 200.0, 0.01),
-                    same,
-                ),
-                e(
-                    "ll_inv",
-                    "L to L",
-                    |v, _| (v < 0.5 - 1e-6) as u8 as f64,
-                    same,
-                ),
-                e(
-                    "lr_inv",
-                    "R to L",
-                    |v, _| (v < 0.5 - 1e-6) as u8 as f64,
-                    same,
-                ),
-                e(
-                    "rl_inv",
-                    "L to R",
-                    |v, _| (v < 0.5 - 1e-6) as u8 as f64,
-                    same,
-                ),
-                e(
-                    "rr_inv",
-                    "R to R",
-                    |v, _| (v < 0.5 - 1e-6) as u8 as f64,
-                    same,
-                ),
-            ],
+            entries: mixer_entries(),
             fixed: &[],
             post: None,
             post_inv: Some(|vals, k, _| {
-                for (key, knob) in [
-                    ("ll", "L to L"),
-                    ("lr", "R to L"),
-                    ("rl", "L to R"),
-                    ("rr", "R to R"),
-                ] {
+                for (o, i, knob) in mixer_routes() {
+                    let key = af2_fx::effects::mixer::amount_key(o, i);
                     let amount = vals.get(key).copied().unwrap_or(0.0) / 200.0;
                     let flip = vals.get(&format!("{key}_inv")).copied().unwrap_or(0.0) >= 0.5;
                     k.insert(knob, if flip { 0.5 - amount } else { 0.5 + amount });
@@ -1591,7 +1556,7 @@ mod tests {
         assert!((val(&w.slot, "width") - 200.0).abs() < 0.01);
 
         let m = convert(&doc(&format!(
-            r#"<component componentID="{CHANNEL_MIXER}"><parameter name="L to L" parameterValue="0.5"/><parameter name="R to L" parameterValue="1"/><parameter name="L to R" parameterValue="0"/><parameter name="R to R" parameterValue="0.75"/></component>"#
+            r#"<component componentID="{CHANNEL_MIXER}"><parameter name="L to L" parameterValue="0.5"/><parameter name="R to L" parameterValue="1"/><parameter name="L to R" parameterValue="0"/><parameter name="R to R" parameterValue="0.75"/><parameter name="3 to L" parameterValue="0.25"/></component>"#
         )));
         let s = &m.slot;
         assert_eq!(
@@ -1600,6 +1565,7 @@ mod tests {
         );
         assert_eq!(val(s, "rl_inv"), 1.0, "0 is all of it, flipped");
         assert_eq!(val(s, "lr_inv"), 0.0);
+        assert_eq!((val(s, "m13"), val(s, "m13_inv"), val(s, "m33")), (50.0, 1.0, 100.0));
         let (out, _) = to_component(s, &[], "g").unwrap();
         assert!(out.contains(r#"name="L to R" parameterValue="0""#), "{out}");
         assert!(
@@ -1607,6 +1573,7 @@ mod tests {
             "{out}"
         );
         assert!(out.contains(r#"name="5 to 5" parameterValue="1""#));
+        assert!(out.contains(r#"name="3 to L" parameterValue="0.25""#), "{out}");
 
         let r = convert(&doc(&format!(
             r#"<component componentID="{STUDIO_REVERB}"><parameter name="Room Size" parameterValue="0.697"/><parameter name="Wet Output Level" parameterValue="0.25"/><parameter name="Decay" parameterValue="0"/></component>"#

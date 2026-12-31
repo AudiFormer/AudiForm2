@@ -106,11 +106,11 @@ multichannel bed export) and on a surround file in the Waveform editor
 
 | How | Effects |
 | --- | --- |
-| Own bed form | Reverb (`af.reverb`), Convolution Reverb (`af.convolution_reverb`), Modulation (`af.modulation`) |
+| Own bed form | Reverb (`af.reverb`), Convolution Reverb (`af.convolution_reverb`), Modulation (`af.modulation`), Channel Mixer (`af.channel_mixer`, the first eight channels) |
 | Every channel as it is | Amplify, Invert |
 | Copies per speaker pair, gain linked to the loudest channel | Compressor, Limiter, Noise Gate |
 | Copies per speaker pair, LFE left alone (held in time) | Echo, Reverb (built-in), Phase Curve, Amp Model, Tube Preamp, Opto Leveler, Vox Strip (and Modulation, in its bed form) |
-| L and R only | Stereo Width (built-in and `af.stereo_width`), Channel Mixer, Center Channel Extractor |
+| L and R only | Stereo Width (built-in and `af.stereo_width`), Center Channel Extractor |
 | Copies per speaker pair, LFE too | Parametric EQ, High-Pass, Low-Pass, Notch, Hum Remover, Remove DC Offset, De-Esser |
 
 Pairs go by speaker name (L/R, Ls/Rs, Lrs/Rrs, Lss/Rss, Ltf/Rtf, Ltr/Rtr,

@@ -1486,17 +1486,8 @@ pub fn windows(ctx: &egui::Context, st: &mut State) {
             );
             if af2_core::plugin::is_plugin(&slot.effect) {
                 crate::plugins::slot_controls(ui, st, target, i, &th);
-            } else if eq {
-                crate::fx_windows::presets_only(ui, st, target, i, &th);
-                crate::eq_editor::show(ui, st, target, i, &th);
-            } else if slot.effect == af2_fx::effects::tube_master::ID {
-                crate::fx_windows::presets_only(ui, st, target, i, &th);
-                crate::tube_master_ui::ui(ui, st, target, i);
-            } else if crate::tube_master_ui::ui(ui, st, target, i) {
-                // Tube Master draws its own hardware panel.
-            } else if !crate::fx_windows::custom(ui, st, target, i, &th) {
-                crate::fx_windows::presets_only(ui, st, target, i, &th);
-                slot_controls(ui, st, target, i, &th);
+            } else {
+                face(ui, st, target, i, &slot.effect, &th);
             }
             if !eq && own.is_none() {
                 let w = ui.min_rect().width().ceil();
@@ -1509,6 +1500,20 @@ pub fn windows(ctx: &egui::Context, st: &mut State) {
         if !keep {
             st.fx_windows.retain(|w| *w != (target, i));
         }
+    }
+}
+
+/// An effect's own face (not a plug-in's): its presets and controls.
+pub fn face(ui: &mut egui::Ui, st: &mut State, target: u16, i: usize, effect: &str, th: &Theme) {
+    if crate::eq_editor::is_eq(effect) {
+        crate::fx_windows::presets_only(ui, st, target, i, th);
+        crate::eq_editor::show(ui, st, target, i, th);
+    } else if effect == af2_fx::effects::tube_master::ID {
+        crate::fx_windows::presets_only(ui, st, target, i, th);
+        crate::tube_master_ui::ui(ui, st, target, i);
+    } else if !crate::fx_windows::custom(ui, st, target, i, th) {
+        crate::fx_windows::presets_only(ui, st, target, i, th);
+        slot_controls(ui, st, target, i, th);
     }
 }
 
@@ -1583,7 +1588,7 @@ pub fn slot_controls(ui: &mut egui::Ui, st: &mut State, target: u16, i: usize, t
     };
     let controls = crate::fx::controls(&slot.effect);
     let mut vals = slot.values.clone();
-    vals.resize(controls.len(), 0.0);
+    vals.extend(controls.iter().skip(vals.len()).map(|c| c.default));
     let mut ch = false;
     let mut released = false;
     let mut group = String::new();

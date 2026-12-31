@@ -238,8 +238,13 @@ fn write_list(dirs: &Dirs, list: &[Value]) -> Result<(), String> {
     std::fs::rename(&tmp, &p).map_err(|e| format!("Could not save {}: {e}", p.display()))
 }
 
+/// Whether `file` is in the models folder itself.
+pub fn in_folder(dirs: &Dirs, file: &Path) -> bool {
+    file.parent() == Some(dirs.own.join("models").as_path())
+}
+
 /// Copies `ckpt` into the models folder as `m` and adds `m` to the user
-/// list. Returns the copy's checksum and size, which the saved entry
+/// list. One the user put in that folder is renamed, not kept twice. Returns the copy's checksum and size, which the saved entry
 /// carries.
 pub fn import(dirs: &Dirs, ckpt: &Path, mut m: Model) -> Result<Model, String> {
     let dest = dirs.own_model_path(&m);
@@ -259,8 +264,14 @@ pub fn import(dirs: &Dirs, ckpt: &Path, mut m: Model) -> Result<Model, String> {
     })();
     if let Err(e) = done {
         let _ = std::fs::remove_file(&part);
-        let _ = std::fs::remove_file(&dest);
+        if ckpt != dest {
+            let _ = std::fs::remove_file(&dest);
+        }
         return Err(e);
+    }
+    if in_folder(dirs, ckpt) && ckpt != dest {
+        // (Left behind, it is only a spare copy.)
+        let _ = std::fs::remove_file(ckpt);
     }
     Ok(m)
 }

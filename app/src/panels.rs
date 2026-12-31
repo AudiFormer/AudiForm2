@@ -12,7 +12,6 @@ use crate::state::{Mode, State};
 use crate::theme::{c, ca};
 use crate::ui::{Caches, Tab};
 use af2_core::time::format_time;
-use af2_dsp::effects::GROUPS;
 
 // ------------------------------------------------------------------ Files
 
@@ -191,19 +190,12 @@ fn export_markers(
 
 // ---------------------------------------------------------------- Effects
 
+/// The effect picked in the Effects menu, to apply to the open file.
 pub fn effects(ui: &mut egui::Ui, st: &mut State) {
+    if let Some(id) = st.fx_pick.clone() {
+        return audiform_effect(ui, st, &id);
+    }
     let th = st.theme.clone();
-    egui::ComboBox::from_id_salt("effect")
-        .selected_text(st.effect.name())
-        .width(ui.available_width() - 8.0)
-        .show_ui(ui, |ui| {
-            for (group, list) in GROUPS {
-                ui.label(RichText::new(*group).small().color(c(th.text_dim)));
-                for e in *list {
-                    ui.selectable_value(&mut st.effect, *e, format!("   {}", e.name()));
-                }
-            }
-        });
     let e = st.effect;
     let mut vals = st.effect_values(e);
     let specs = e.params();
@@ -225,11 +217,7 @@ pub fn effects(ui: &mut egui::Ui, st: &mut State) {
     }
     st.effect_values.insert(e, vals);
     ui.add_space(6.0);
-    let (process, applies) = match st.doc() {
-        Some(d) if d.sel.is_some() => (tr("Process the selection"), tr("Applies to: selection")),
-        Some(_) => (tr("Process the whole file"), tr("Applies to: whole file")),
-        None => (tr("Process: no file open"), tr("Applies to: no file open")),
-    };
+    let (process, applies) = applies_to(st);
     ui.horizontal(|ui| {
         let apply = egui::Button::new(RichText::new(tr("Apply")).strong().color(th.on_accent()))
             .fill(c(th.accent));
@@ -260,96 +248,92 @@ pub fn effects(ui: &mut egui::Ui, st: &mut State) {
                 .color(c(th.text_dim)),
         );
     }
-    ui.separator();
-    audiform_effects(ui, st);
 }
 
-/// The ported Audiform effects, applied to the selection.
-fn audiform_effects(ui: &mut egui::Ui, st: &mut State) {
+/// Apply's tip, and what it will change.
+fn applies_to(st: &State) -> (&'static str, &'static str) {
+    match st.doc() {
+        Some(d) if d.sel.is_some() => (tr("Process the selection"), tr("Applies to: selection")),
+        Some(_) => (tr("Process the whole file"), tr("Applies to: whole file")),
+        None => (tr("Process: no file open"), tr("Applies to: no file open")),
+    }
+}
+
+/// Where the window's effect sits in the borrowed chain: past any slot a
+/// rack has, so its widgets are never taken for a rack window's.
+const DIALOG_SLOT: usize = 40;
+
+/// An Audiform effect applied to the selection or file: the same face as
+/// in a rack, then Apply, Preview and Reset.
+fn audiform_effect(ui: &mut egui::Ui, st: &mut State, id: &str) {
     let th = st.theme.clone();
-    ui.label(
-        RichText::new(tr("Audiform effects"))
-            .strong()
-            .color(c(th.accent)),
-    );
-    let reg = af2_fx::registry();
-    let current = st.fx_pick.clone().unwrap_or_else(|| reg[0].id.to_string());
-    egui::ComboBox::from_id_salt("fx-pick")
-        .selected_text(crate::fx::name(&current))
-        .width(ui.available_width() - 8.0)
-        .show_ui(ui, |ui| {
-            for info in &reg {
-                if ui
-                    .selectable_label(
-                        current == info.id,
-                        format!("{} ({})", info.name, info.category),
-                    )
-                    .clicked()
-                {
-                    st.fx_pick = Some(info.id.to_string());
-                }
-            }
-        });
-    let id = st.fx_pick.clone().unwrap_or(current);
-    let controls = crate::fx::controls(&id);
-    let mut vals = st
-        .fx_values
-        .get(&id)
-        .cloned()
-        .unwrap_or_else(|| crate::fx::defaults(&id));
-    vals.resize(controls.len(), 0.0);
-    for (k, p) in controls.iter().enumerate() {
-        if p.hidden {
-            continue;
+    let mut slot = crate::rack::new_slot(id);
+    if let Some((vals, data)) = st.fx_values.get(id).cloned() {
+        for (v, kept) in slot.values.iter_mut().zip(vals) {
+            *v = kept;
         }
-        if p.toggle {
-            let mut on = vals[k] >= 0.5;
-            ui.checkbox(&mut on, tr(&p.name));
-            vals[k] = if on { 1.0 } else { 0.0 };
-        } else if !p.choices.is_empty() {
-            let cur = (vals[k].round() as usize).min(p.choices.len() - 1);
-            let mut pick = cur;
-            egui::ComboBox::new(p.name.as_str(), tr(&p.name))
-                .selected_text(tr(&p.choices[cur]))
-                .show_ui(ui, |ui| {
-                    for (ci, cname) in p.choices.iter().enumerate() {
-                        ui.selectable_value(&mut pick, ci, tr(cname));
-                    }
-                });
-            vals[k] = (p.min + pick as f32).min(p.max);
-        } else {
-            let mut s = crate::widgets::Slider::new(&mut vals[k], p.min..=p.max).text(tr(&p.name));
-            if !p.unit.is_empty() {
-                s = s.suffix(format!(" {}", p.unit));
-            }
-            if p.log && p.min > 0.0 {
-                s = s.logarithmic(true);
-            }
-            ui.add(s);
-        }
+        slot.data = data;
     }
-    st.fx_values.insert(id.clone(), vals.clone());
-    let apply = egui::Button::new(RichText::new(tr("Apply")).strong().color(th.on_accent()))
-        .fill(c(th.accent));
-    if ui.add_enabled(st.doc().is_some(), apply).clicked() {
-        let slot = af2_core::EffectSlot {
-            position: None,
-            sidechain: None,
-            effect: id.clone(),
-            values: vals,
-            bypass: false,
-            data: None,
-            ext_id: None,
-        };
-        let chain = vec![slot];
-        let rack = af2_core::Rack::default();
-        if crate::rack::run_chain(st, &chain, rack, &crate::fx::name(&id), |_| {}) {
-            st.last_chain = Some((chain, rack, false));
-            st.last_effect = None;
-            st.last_heal = None;
+    // The face edits a slot of a rack: lend it one in place of the file's,
+    // which must not hear of it.
+    let mut lent = vec![crate::rack::new_slot(""); DIALOG_SLOT];
+    lent.push(slot);
+    let held = std::mem::replace(&mut st.file_chain, lent);
+    let live = std::mem::replace(&mut st.file_live, false);
+    crate::rack::face(ui, st, crate::rack::FILE, DIALOG_SLOT, id, &th);
+    st.file_live = live;
+    let lent = std::mem::replace(&mut st.file_chain, held);
+    let Some(slot) = lent.into_iter().nth(DIALOG_SLOT) else { return };
+    // (The Reverb's tabs change which effect it is.)
+    st.fx_pick = Some(slot.effect.clone());
+    st.fx_values
+        .insert(slot.effect.clone(), (slot.values.clone(), slot.data.clone()));
+    ui.add_space(6.0);
+    let (process, applies) = applies_to(st);
+    ui.horizontal(|ui| {
+        let apply = egui::Button::new(RichText::new(tr("Apply")).strong().color(th.on_accent()))
+            .fill(c(th.accent));
+        if ui
+            .add_enabled(st.doc().is_some(), apply)
+            .on_hover_text(process)
+            .clicked()
+        {
+            apply_audiform(st, slot.clone());
         }
-        st.mode = Mode::Waveform;
+        if ui
+            .add_enabled(st.doc().is_some(), egui::Button::new(tr("Preview")))
+            .on_hover_text(tr("Play up to 30 seconds of the processed selection without changing the file"))
+            .clicked()
+        {
+            preview_audiform(st, &slot);
+        }
+        if ui.button(tr("Reset")).clicked() {
+            st.fx_values.remove(&slot.effect);
+        }
+        ui.label(RichText::new(applies).size(10.0).color(c(th.text_dim)));
+    });
+}
+
+/// Applies one effect to the selection or file, to repeat later.
+fn apply_audiform(st: &mut State, slot: af2_core::EffectSlot) {
+    let name = crate::fx::name(&slot.effect);
+    let chain = vec![slot];
+    let rack = af2_core::Rack::default();
+    if crate::rack::run_chain(st, &chain, rack, &name, |_| {}) {
+        st.last_chain = Some((chain, rack, false));
+        st.last_effect = None;
+        st.last_heal = None;
     }
+    st.mode = Mode::Waveform;
+}
+
+fn preview_audiform(st: &mut State, slot: &af2_core::EffectSlot) {
+    let Some(d) = st.doc() else { return };
+    let mut r = d.target();
+    r.end = r.end.min(r.start + 30 * d.buf.rate as usize);
+    let mut seg = d.buf.slice(r);
+    crate::fx::process_in_place(slot, &mut seg, &af2_dsp::watch::Watch::default());
+    play_once(st, seg);
 }
 
 fn preview(st: &mut State) {
@@ -358,6 +342,11 @@ fn preview(st: &mut State) {
     let r = d.target();
     let seg = d.buf.slice(r);
     let out = st.effect.process(&seg, &vals);
+    play_once(st, out);
+}
+
+/// Plays a processed piece by itself.
+fn play_once(st: &mut State, out: af2_core::AudioBuffer) {
     let len = out.duration_secs();
     if let Some(eng) = &mut st.engine {
         eng.set_program(af2_engine::buffer_program(Arc::new(out)));
