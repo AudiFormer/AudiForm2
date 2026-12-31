@@ -151,6 +151,13 @@ enum Ask {
         media: MediaId,
         outputs: Vec<(String, PathBuf)>,
     },
+    /// A transcription's MIDI file: its notes on a new track (under those
+    /// of the clips it was made from, if any).
+    AddNotes {
+        clips: Vec<ClipId>,
+        media: Option<MediaId>,
+        path: PathBuf,
+    },
     RemoveModel(Model),
 }
 
@@ -495,6 +502,13 @@ impl SeparationUi {
         self.stems_off.insert("bs-roformer-sw".into(), off);
     }
 
+    /// Piano to MIDI picked in its section (for the pictures).
+    #[cfg(test)]
+    pub(crate) fn notes_for_picture(&mut self) {
+        self.tab_for_picture("Piano");
+        self.model = Some("transkun".into());
+    }
+
     fn set(&self) -> Set {
         Set {
             gpu: self.gpu,
@@ -549,7 +563,7 @@ impl SeparationUi {
 
     /// Asks `ask`; tracks being offered wait for their answer until later.
     fn put(&mut self, ask: Ask) {
-        if let Some(old @ Ask::AddTracks { .. }) = self.ask.replace(ask) {
+        if let Some(old @ (Ask::AddTracks { .. } | Ask::AddNotes { .. })) = self.ask.replace(ask) {
             self.offers.insert(0, old);
         }
     }
@@ -769,6 +783,109 @@ pub fn add_separated_tracks(
         }
     }
     media
+}
+
+/// Puts the notes of a transcription (`imp`, its times those of the whole
+/// source) on new MIDI tracks: one under each track holding some of
+/// `clips` of `source_media`, with a MIDI clip under each of them that
+/// sounds where it does, or without any, one track at the session's start.
+/// The clips keep their own speed, as the audio does, so a tempo change
+/// doesn't pull the two apart. Returns the clips made.
+pub fn add_note_tracks(
+    s: &mut Session,
+    clips: &[ClipId],
+    source_media: Option<MediaId>,
+    imp: &af2_interop::smf::SmfImport,
+) -> Vec<ClipId> {
+    use af2_core::midi::{ClipTiming, ControlEvent, MidiClip, MidiNote, SUSTAIN};
+    let Some(heard) = imp.tracks.first() else { return Vec::new() };
+    let secs = |beats: f64| imp.tempo.secs(beats);
+    // A stretch of the source (from, to) at `start`, `ratio` times as long.
+    let make = |s: &mut Session, name: &str, start: f64, (from, to): (f64, f64), ratio: f64, reversed: bool| {
+        let first = s.tempo.beats(start);
+        let bpm = s.tempo.bpm_at(first);
+        let beat = |t: f64| {
+            let t = t.clamp(from, to);
+            (if reversed { to - t } else { t - from }) * ratio * bpm / 60.0
+        };
+        let mut c = MidiClip::new(s.alloc_id(), name, first, (to - from) * ratio * bpm / 60.0);
+        c.timing = ClipTiming::KeepSpeed { bpm };
+        for n in &heard.notes {
+            let (a, b) = (beat(secs(n.start)), beat(secs(n.start + n.length)));
+            let (a, b) = (a.min(b), a.max(b));
+            // (Those cut away with the audio, or all but, aren't there.)
+            if (b - a) * 60.0 / bpm > 0.01 {
+                c.notes.push(MidiNote { start: a, length: b - a, ..*n });
+            }
+        }
+        c.notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
+        for pedal in [SUSTAIN, 67] {
+            let mut down = None;
+            for e in heard.pedals.iter().filter(|e| e.controller == pedal) {
+                match (e.value >= 0.5, down) {
+                    (true, None) => down = Some(e.at),
+                    (false, Some(d)) => {
+                        down = None;
+                        let (a, b) = (beat(secs(d)), beat(secs(e.at)));
+                        if a != b {
+                            let at = |at, value| ControlEvent { at, controller: pedal, value, channel: 0 };
+                            c.controls.extend([at(a.min(b), 1.0), at(a.max(b), 0.0)]);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        c.controls.sort_by(|a, b| a.at.total_cmp(&b.at));
+        c
+    };
+    let mut tracks: Vec<usize> = clips.iter().filter_map(|&id| s.find_clip(id).map(|(ti, _)| ti)).collect();
+    tracks.sort_unstable();
+    tracks.dedup();
+    let mut made = Vec::new();
+    // Bottom first, so the ones above keep their places.
+    for &ti in tracks.iter().rev() {
+        let (name, color) = (s.tracks[ti].name.clone(), s.tracks[ti].color);
+        let picked: Vec<_> = s.tracks[ti]
+            .clips
+            .iter()
+            .filter(|c| clips.contains(&c.id) && Some(c.media) == source_media)
+            .cloned()
+            .collect();
+        let new: Vec<MidiClip> = picked
+            .iter()
+            .map(|c| {
+                let span = (c.offset, c.offset + c.source_len());
+                let mut m = make(s, &c.name, c.start, span, c.props.stretch.applied_ratio(), c.props.reversed);
+                m.pitch = c.props.stretch.applied_pitch();
+                m.muted = c.muted;
+                m
+            })
+            .collect();
+        if new.is_empty() {
+            continue;
+        }
+        made.extend(new.iter().map(|c| c.id));
+        s.add_track_of(af2_core::TrackKind::Midi);
+        if let Some(mut t) = s.tracks.pop() {
+            t.name = format!("{name} {}", heard.name);
+            t.color = color;
+            t.midi = new;
+            s.tracks.insert(ti + 1, t);
+        }
+    }
+    if clips.is_empty() {
+        let end = heard.notes.iter().map(|n| n.start + n.length).chain(heard.pedals.iter().map(|e| e.at));
+        let end = secs(end.fold(0.0, f64::max));
+        let c = make(s, &heard.name, 0.0, (0.0, end + 0.01), 1.0, false);
+        made.push(c.id);
+        let id = s.add_track_of(af2_core::TrackKind::Midi);
+        if let Some(t) = s.track_mut(id) {
+            t.name = heard.name.clone();
+            t.midi.push(c);
+        }
+    }
+    made
 }
 
 // ------------------------------------------------------------- jobs
@@ -1174,6 +1291,18 @@ fn finished(st: &mut State, req: Request, outputs: Vec<(String, PathBuf)>, notes
     if outputs.is_empty() {
         return;
     }
+    if req.model.makes_midi() {
+        let (_, path) = outputs[0].clone();
+        let msg = tr!("Wrote the notes of {0} to {1}.", req.source.label, path.display());
+        if !several {
+            crate::linux_desktop::job_done(&msg);
+        }
+        st.toast(msg);
+        if !several || !req.source.clips.is_empty() {
+            st.separation.offers.push(Ask::AddNotes { clips: req.source.clips, media: req.source.media, path });
+        }
+        return;
+    }
     let open = !several || st.separation.open_results || !req.source.clips.is_empty();
     if open {
         for (_, p) in &outputs {
@@ -1240,6 +1369,24 @@ fn add_tracks(st: &mut State, clips: &[ClipId], media: MediaId, outputs: &[(Stri
     }
     st.commit_session("Add Separated Tracks", before);
     st.mode = Mode::Multitrack;
+}
+
+fn add_notes(st: &mut State, clips: &[ClipId], media: Option<MediaId>, path: &std::path::Path) {
+    let imp = match std::fs::read(path)
+        .map_err(|e| format!("Could not open {}: {e}", path.display()))
+        .and_then(|b| af2_interop::smf::read(&b))
+    {
+        Ok(i) => i,
+        Err(e) => return st.error(e),
+    };
+    let before = st.session.clone();
+    let made = add_note_tracks(&mut st.session, clips, media, &imp);
+    let Some(&first) = made.first() else { return };
+    st.commit_session("Add Transcribed Notes", before);
+    st.mode = Mode::Multitrack;
+    st.selected_clip = Some(first);
+    st.piano_clip = Some(first);
+    st.want_piano = true;
 }
 
 /// Separate pressed, for what is in front.
@@ -1438,6 +1585,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                 if !home {
                     let src = describe(st);
                     let native = model.as_ref().is_some_and(|m| m.native() && !m.splits());
+                    let notes = model.as_ref().is_some_and(|m| m.makes_midi());
                     let in_plugin = model.as_ref().is_some_and(|m| m.plugin().is_some());
                     let none_picked = model
                         .as_ref()
@@ -1447,6 +1595,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                     }
                     ui.label(match &src {
                         Some(s) if busy => tr!("Next: {0}.", s.label),
+                        Some(s) if notes => tr!("Writes the notes of {0} to a MIDI file.", s.label),
                         Some(s) if native => tr!("Enhances {0}.", s.label),
                         Some(s) => tr!("Separates {0}.", s.label),
                         None => tr("Open a file in the Waveform editor, or select a clip or a file, to separate it.")
@@ -1456,6 +1605,8 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                         let b = egui::Button::new(
                             RichText::new(if busy {
                                 tr("Add to Queue")
+                            } else if notes {
+                                tr("Transcribe")
                             } else if native {
                                 tr("Enhance")
                             } else {
@@ -1499,6 +1650,8 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                         }
                         ui.label(dim(if in_plugin {
                             tr("Inside AudiForm 2, on the processor. A song takes a few seconds.")
+                        } else if notes {
+                            tr("Inside AudiForm 2. Made for a piano playing alone: separate it from a band first. A song takes seconds on a graphics card, a minute or so on the processor.")
                         } else if native && st.separation.gpu {
                             tr("Inside AudiForm 2, on the graphics card when it can be used (else the processor). A song takes from under a minute to a few minutes, by your computer.")
                         } else if native {
@@ -2738,6 +2891,16 @@ fn dialogs(ctx: &egui::Context, st: &mut State) {
                 tr("Files Only"),
             )
         }
+        Ask::AddNotes { clips, .. } => (
+            tr("Add the notes to the session?").to_string(),
+            if clips.is_empty() {
+                tr("Put the notes on a new MIDI track in the Multitrack editor?").to_string()
+            } else {
+                tr("Put the notes on a new MIDI track below the clip's track, in time with it?").to_string()
+            },
+            tr("Add MIDI Track"),
+            tr("File Only"),
+        ),
         Ask::RemoveModel(m) => {
             let shared = st.sep_dirs.model_copies(m).iter().any(|p| st.sep_dirs.is_shared(p));
             (
@@ -2829,6 +2992,7 @@ fn dialogs(ctx: &egui::Context, st: &mut State) {
                 media,
                 outputs,
             } => add_tracks(st, &clips, media, &outputs),
+            Ask::AddNotes { clips, media, path } => add_notes(st, &clips, media, &path),
             Ask::RemoveModel(m) => {
                 let done = if m.custom {
                     st.separation.catalog = None;
@@ -2848,6 +3012,143 @@ fn dialogs(ctx: &egui::Context, st: &mut State) {
 
 #[cfg(test)]
 mod tests {
+    /// Two notes and a pedal, at the times given in seconds.
+    fn heard() -> af2_interop::smf::SmfImport {
+        use af2_core::midi::{ControlEvent, MidiNote, Tempo};
+        let note = |pitch, start: f64, end: f64| MidiNote {
+            pitch,
+            start: start * 2.0,
+            length: (end - start) * 2.0,
+            velocity: 90,
+            channel: 0,
+            pan: 0.0,
+            cents: 0.0,
+        };
+        let pedal = |at: f64, value| ControlEvent { at: at * 2.0, controller: 64, value, channel: 0 };
+        af2_interop::smf::SmfImport {
+            tracks: vec![af2_interop::smf::SmfTrack {
+                name: "Piano notes".into(),
+                channel: 0,
+                notes: vec![note(60, 1.0, 2.0), note(64, 5.0, 6.0)],
+                pedals: vec![pedal(0.5, 1.0), pedal(5.5, 0.0)],
+            }],
+            tempo: Tempo::constant(120.0, 4, 4),
+            has_tempo: true,
+            moved: 0,
+        }
+    }
+
+    #[test]
+    fn transcribed_notes_sit_under_the_clip_they_came_from() {
+        let mut s = Session::new("t", 44_100, 2);
+        s.tempo = af2_core::midi::Tempo::constant(93.0, 4, 4);
+        let media = s.alloc_id();
+        s.media.push(af2_core::session::MediaItem {
+            id: media,
+            name: "piano.wav".into(),
+            path: None,
+            duration: 10.0,
+            rate: 44_100,
+            channels: 2,
+            ext_id: None,
+        });
+        let first = s.tracks[0].id;
+        let id = s.add_clip(first, media, 10.0).unwrap();
+        // The clip starts 1.5 s into the recording, at 10 s, at half speed.
+        let c = &mut s.tracks[0].clips[0];
+        (c.offset, c.length) = (1.5, 8.0);
+        c.props.stretch.mode = af2_core::session::StretchMode::Live;
+        c.props.stretch.ratio = 2.0;
+        let made = add_note_tracks(&mut s, &[id], Some(media), &heard());
+        assert_eq!((made.len(), s.tracks.len()), (1, 3));
+        let t = &s.tracks[1];
+        assert_eq!((t.kind, t.midi[0].id), (af2_core::TrackKind::Midi, made[0]));
+        let times = |s: &Session| -> Vec<(u8, f64, f64)> {
+            let c = s.tracks.iter().flat_map(|t| &t.midi).next().unwrap();
+            let at = |b: f64| (c.secs_at(b, &s.tempo) * 1000.0).round() / 1000.0;
+            c.notes.iter().map(|n| (n.pitch, at(n.start), at(n.start + n.length))).collect()
+        };
+        // The first note's start is cut away; the second is at 10 + 3.5 · 2.
+        let want = [(60, 10.0, 11.0), (64, 17.0, 18.0)];
+        assert_eq!(times(&s), want);
+        let c = &t.midi[0];
+        assert!((c.end_secs(&s.tempo) - 18.0).abs() < 1e-6);
+        assert_eq!(c.controls.iter().map(|e| (c.secs_at(e.at, &s.tempo) * 100.0).round() / 100.0).collect::<Vec<_>>(), [10.0, 18.0]);
+        // A tempo change later on leaves the notes with the audio.
+        let bar = s.tempo.bar_at(s.tempo.beats(14.0)).0;
+        let k = s.tempo.add_change(bar);
+        s.tempo.changes[k].bpm = 180.0;
+        assert_eq!(times(&s), want);
+    }
+
+    /// A clip of a real recording, transcribed by the real engine with the
+    /// model on this computer, onto a track under it. `AF2_PIANO`: the
+    /// recording; `AF2_PIANO_OUT`: where its MIDI file goes; `AF2_TEST_GPU`
+    /// runs it on the card. (`-- --ignored`.)
+    #[test]
+    #[ignore]
+    fn a_real_piano_clip_becomes_notes_under_it() {
+        let path = PathBuf::from(std::env::var("AF2_PIANO").expect("AF2_PIANO"));
+        let out = PathBuf::from(std::env::var("AF2_PIANO_OUT").expect("AF2_PIANO_OUT"));
+        let mut st = State::new();
+        st.engine = None;
+        st.separation.gpu = std::env::var_os("AF2_TEST_GPU").is_some();
+        let buf = af2_io::decode_file(&path).unwrap();
+        let secs = buf.duration_secs();
+        let doc = st.add_doc("piano.wav".into(), None, buf);
+        let media = st.session.alloc_id();
+        st.session.media.push(af2_core::session::MediaItem {
+            id: media,
+            name: "piano.wav".into(),
+            path: Some(out.join("piano.wav")),
+            duration: secs,
+            rate: 44_100,
+            channels: 2,
+            ext_id: None,
+        });
+        st.media_docs.insert(media, doc);
+        let first = st.session.tracks[0].id;
+        let clip = st.session.add_clip(first, media, 3.0).unwrap();
+        st.mode = Mode::Multitrack;
+        st.selected_clip = Some(clip);
+        let m = sep::catalog(&st.sep_dirs).into_iter().find(|m| m.id == "transkun").unwrap();
+        let t = std::time::Instant::now();
+        separate(&mut st, m);
+        assert!(!matches!(st.separation.ask, Some(Ask::Download(_) | Ask::DownloadFirst { .. })), "the model is not on this computer");
+        while st.separation.offers.is_empty() {
+            assert!(t.elapsed().as_secs() < 300 && !st.toasts.iter().any(|t| t.error), "{:?}", st.toasts.last().map(|t| t.text.clone()));
+            st.poll_jobs();
+            poll(&mut st);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        eprintln!("transcribed {secs:.1} s in {:?}", t.elapsed());
+        let Some(Ask::AddNotes { clips, media, path }) = st.separation.offers.pop() else { panic!("no notes offered") };
+        assert_eq!(path.parent(), Some(out.join("Separated").as_path()));
+        let docs = st.docs.len();
+        add_notes(&mut st, &clips, media, &path);
+        assert_eq!(st.docs.len(), docs, "the MIDI file isn't opened as sound");
+        let track = &st.session.tracks[1];
+        assert_eq!(track.kind, af2_core::TrackKind::Midi);
+        let c = &track.midi[0];
+        eprintln!("{}: {} notes, {} pedal moves, {}", track.name, c.notes.len(), c.controls.len(), path.display());
+        assert!(!c.notes.is_empty() && st.piano_clip == Some(c.id));
+        // The clip lies exactly under the recording's.
+        assert!((c.secs_at(0.0, &st.session.tempo) - 3.0).abs() < 1e-6);
+        assert!((c.end_secs(&st.session.tempo) - 3.0 - secs).abs() < 1e-6);
+        st.undo();
+        assert_eq!(st.session.tracks.iter().filter(|t| !t.midi.is_empty()).count(), 0);
+    }
+
+    #[test]
+    fn a_file_s_notes_go_on_a_track_of_their_own() {
+        let mut s = Session::new("t", 44_100, 1);
+        let made = add_note_tracks(&mut s, &[], None, &heard());
+        assert_eq!((made.len(), s.tracks.len()), (1, 2));
+        let c = &s.tracks[1].midi[0];
+        assert_eq!(c.notes.len(), 2);
+        assert!((c.secs_at(c.notes[1].start, &s.tempo) - 5.0).abs() < 1e-6);
+    }
+
     use super::*;
 
     /// A state with two short open files and one downloaded-looking model.

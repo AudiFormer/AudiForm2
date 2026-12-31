@@ -165,7 +165,13 @@ impl Model {
     /// A model AudiForm 2 runs itself that splits stems (a stereo pair in,
     /// several stereo stems out) rather than enhancing.
     pub fn splits(&self) -> bool {
-        self.native() && !self.stems.is_empty()
+        self.native() && !self.stems.is_empty() && !self.makes_midi()
+    }
+
+    /// A model that writes down the notes it hears: its result is a MIDI
+    /// file, not sound (`spec.midi`).
+    pub fn makes_midi(&self) -> bool {
+        self.spec["midi"] == json!(true)
     }
 
     /// The native plug-in that runs it (runner "plugin", `spec.plugin`):
@@ -687,6 +693,9 @@ fn run_one(
     let ckpt = dirs
         .model(m)
         .ok_or_else(|| format!("{} is not downloaded yet.", m.name))?;
+    if m.native() && m.makes_midi() {
+        return transcribe(dirs, m, &ckpt, source, name, out_dir, gpu, cancel, p, channels);
+    }
     if m.native() && m.splits() {
         return run_native_split(dirs, m, &ckpt, source, name, out_dir, gpu, overlap, cancel, p, channels);
     }
@@ -840,6 +849,97 @@ fn run_native(
     let stem = m.output_names().into_iter().next().unwrap_or_else(|| "Enhanced".into());
     let dest = write_result(out_dir, &format!("{name} ({stem})"), &out, source_depth(source), channels.mask)?;
     Ok(vec![(stem, dest)])
+}
+
+/// A model that hears notes: every channel switched on, together, to one
+/// MIDI file beside where stems would go.
+#[allow(clippy::too_many_arguments)]
+fn transcribe(
+    dirs: &Dirs,
+    m: &Model,
+    ckpt: &Path,
+    source: &AudioBuffer,
+    name: &str,
+    out_dir: &Path,
+    gpu: bool,
+    cancel: &AtomicBool,
+    p: &Shared,
+    channels: &Channels,
+) -> Result<Vec<(String, PathBuf)>, String> {
+    let on: Vec<Vec<f32>> = af2_dsp::resample::resample(source, m.sample_rate())
+        .channels
+        .into_iter()
+        .enumerate()
+        .filter(|(k, _)| channels.enabled.get(*k).copied().unwrap_or(true))
+        .map(|(_, c)| af2_core::Chan::into_vec(c))
+        .collect();
+    if on.is_empty() {
+        return Err("No channels are switched on to transcribe.".into());
+    }
+    let engine = enhance_engine::ensure(dirs, cancel, p)?;
+    set(p, |g| {
+        g.status = "Listening for notes".into();
+        g.indeterminate = false;
+        g.fraction = 0.0;
+    });
+    let job = enhance_engine::Job {
+        arch: m.spec["arch"].as_str().unwrap_or_default(),
+        weights: ckpt,
+        gpu,
+        cutoff_hz: None,
+        steps: None,
+        stems: None,
+        keep: None,
+        spec: None,
+    };
+    let work = std::env::temp_dir().join("audiform2-enhance");
+    let heard = enhance_engine::notes(&engine, &job, &on, &work, cancel, &|f| set(p, |g| g.fraction = f));
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Separation cancelled.".into());
+    }
+    let heard = heard?;
+    if !heard.iter().any(|n| n.2 >= 0) {
+        return Err("No notes were heard.".into());
+    }
+    let stem = m.output_names().swap_remove(0);
+    let bytes = notes_to_midi(&heard, name, &stem)?;
+    std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
+    let dest = unique(out_dir, &format!("{name} ({stem})"), "mid");
+    std::fs::write(&dest, bytes).map_err(|e| format!("Could not write {}: {e}", dest.display()))?;
+    Ok(vec![(stem, dest)])
+}
+
+/// `heard` as a MIDI file at 120 beats a minute, which keeps each note at
+/// its time in the recording (to a quarter of a millisecond).
+fn notes_to_midi(heard: &[enhance_engine::Heard], name: &str, track: &str) -> Result<Vec<u8>, String> {
+    use af2_core::midi::{ControlEvent, MidiClip, MidiNote, Tempo};
+    let mut s = af2_core::Session { name: name.into(), tempo: Tempo::constant(120.0, 4, 4), ..Default::default() };
+    let beats = |secs: f64| secs * 2.0;
+    let end = heard.iter().map(|n| beats(n.1)).fold(1.0, f64::max);
+    // (Past the end, so that a last pedal's coming up is in it.)
+    let mut clip = MidiClip::new(s.alloc_id(), track, 0.0, end + 1.0);
+    for &(a, b, key, velocity) in heard {
+        if key >= 0 {
+            clip.notes.push(MidiNote {
+                pitch: key.min(127) as u8,
+                start: beats(a),
+                length: beats(b - a),
+                velocity: velocity.clamp(1, 127),
+                channel: 0,
+                pan: 0.0,
+                cents: 0.0,
+            });
+        } else {
+            for (at, value) in [(a, 1.0), (b, 0.0)] {
+                clip.controls.push(ControlEvent { at: beats(at), controller: -key as u8, value, channel: 0 });
+            }
+        }
+    }
+    let id = s.add_track_of(af2_core::TrackKind::Midi);
+    let t = s.track_mut(id).ok_or("The MIDI track could not be made.")?;
+    t.name = track.into();
+    t.midi.push(clip);
+    af2_interop::smf::write(&s)
 }
 
 /// A stem splitter AudiForm 2 runs itself (the multi-drum models): each
@@ -1271,8 +1371,11 @@ pub fn tab_named(name: &str) -> &'static str {
 /// The kind the models the user imported are listed under.
 pub const IMPORTED: &str = "Your imported models";
 
+/// The kind that writes a piano's notes down.
+pub const PIANO_TO_MIDI: &str = "Piano to MIDI";
+
 /// The kinds of model in the sections, in the order their lists come.
-pub const KINDS: [&str; 28] = [
+pub const KINDS: [&str; 29] = [
     "Vocals and instrumental",
     "Several voices",
     "Six stems",
@@ -1287,6 +1390,7 @@ pub const KINDS: [&str; 28] = [
     "Acoustic and electric",
     "Lead and rhythm",
     "Piano",
+    PIANO_TO_MIDI,
     "Keyboards",
     "Synthesizer",
     "Bowed strings",
@@ -1340,6 +1444,7 @@ fn kind_of(m: &Model) -> (&'static str, &'static str) {
         ("Keys", _) => plain("Keyboards"),
         ("Plucked", _) => plain("Plucked strings"),
         ("Stereo", _) => plain("Center, width and mono to stereo"),
+        ("Piano", _) if m.makes_midi() => plain(PIANO_TO_MIDI),
         ("Piano", _) => plain("Piano"),
         ("Synth", _) => plain("Synthesizer"),
         ("Strings", "Orchestra") => plain("Orchestra"),
@@ -1515,6 +1620,24 @@ pub fn check_model(dirs: &Dirs, m: &Model, p: &Shared) -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn heard_notes_keep_their_times_in_the_midi_file() {
+        // (A pedal down again the moment it came up, and one past the last note.)
+        let heard = [(0.0123, 0.5, 60, 0), (1.5, 300.25, 21, 127), (0.1, 2.0, -64, 127), (2.0, 301.0, -64, 127)];
+        let imp = af2_interop::smf::read(&notes_to_midi(&heard, "Song", "Piano notes").unwrap()).unwrap();
+        let t = &imp.tracks[0];
+        assert_eq!((imp.tracks.len(), t.name.as_str(), t.notes.len()), (1, "Piano notes", 2));
+        let near = |beats: f64, secs: f64| assert!((imp.tempo.secs(beats) - secs).abs() < 0.0003, "{beats} {secs}");
+        for (n, h) in t.notes.iter().zip(&heard) {
+            assert_eq!((n.pitch as i32, n.velocity), (h.2, h.3.max(1)));
+            near(n.start, h.0);
+            near(n.start + n.length, h.1);
+        }
+        let pedal: Vec<bool> = t.pedals.iter().map(|e| e.value >= 0.5).collect();
+        assert_eq!(pedal, [true, false, true, false]);
+        near(t.pedals[3].at, 301.0);
+    }
 
     #[test]
     fn a_model_run_in_process_writes_its_results_per_channel_pair() {

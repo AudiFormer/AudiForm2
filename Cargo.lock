@@ -332,6 +332,7 @@ version = "2.6.2"
 dependencies = [
  "af2-core",
  "af2-dsp",
+ "af2-interop",
  "af2-io",
  "serde",
  "serde_json",

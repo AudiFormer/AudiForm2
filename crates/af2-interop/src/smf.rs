@@ -6,7 +6,8 @@
 //!
 //! Reading: every SMF track's notes, split by channel (one Audiform2
 //! track per track and channel that has notes), with velocity and pan
-//! (controller 10, applied to the channel's later notes). Tempo and time
+//! (controller 10, applied to the channel's later notes), and its pedals
+//! (sustain, sostenuto and soft). Tempo and time
 //! signature meta events become the session's tempo map. The map's
 //! changes sit on bar lines, so an event partway through a bar moves to
 //! the nearest bar line (counted, so the caller can say so). Notes are in
@@ -16,11 +17,12 @@
 //! tempo map (a tempo and a time signature at each stretch), then one
 //! track per MIDI track with the notes of its unmuted clips as they play
 //! (cut at the clip's end; through each clip's timing, stretch and whole
-//! semitones of pitch), pan as controller 10 when it changes.
+//! semitones of pitch), pan as controller 10 when it changes, and the
+//! clips' pedals.
 
 use std::collections::HashMap;
 
-use af2_core::midi::{MidiClip, MidiNote, Tempo, TICKS_PER_BEAT};
+use af2_core::midi::{ControlEvent, MidiClip, MidiNote, Tempo, SOSTENUTO, SUSTAIN, TICKS_PER_BEAT};
 use af2_core::{Session, TrackId, TrackKind};
 use midly::num::{u15, u24, u28, u4, u7};
 use midly::{Format, Header, MetaMessage, MidiMessage, Smf, Timing, TrackEvent, TrackEventKind};
@@ -31,7 +33,12 @@ pub struct SmfTrack {
     pub name: String,
     pub channel: u8,
     pub notes: Vec<MidiNote>,
+    /// Its pedals' moves, in quarter notes from the start too.
+    pub pedals: Vec<ControlEvent>,
 }
+
+/// The controllers read and written: sustain, sostenuto and soft pedal.
+const PEDALS: [u8; 3] = [SUSTAIN, SOSTENUTO, 67];
 
 #[derive(Debug, Clone)]
 pub struct SmfImport {
@@ -158,6 +165,7 @@ pub fn read(bytes: &[u8]) -> Result<SmfImport, String> {
         // Held notes per (channel, key): start tick, velocity, pan; first in, first out.
         let mut held: HashMap<(u8, u8), Vec<Held>> = HashMap::new();
         let mut by_channel: Vec<Vec<MidiNote>> = vec![Vec::new(); 16];
+        let mut pedals: Vec<ControlEvent> = Vec::new();
         let close = |by_channel: &mut Vec<Vec<MidiNote>>,
                      ch: u8,
                      key: u8,
@@ -221,6 +229,16 @@ pub fn read(bytes: &[u8]) -> Result<SmfImport, String> {
                         {
                             pan[ch as usize] = pan_of(value.as_int());
                         }
+                        MidiMessage::Controller { controller, value }
+                            if PEDALS.contains(&controller.as_int()) =>
+                        {
+                            pedals.push(ControlEvent {
+                                at: tick as f64 / ppq,
+                                controller: controller.as_int(),
+                                value: value.as_int() as f32 / 127.0,
+                                channel: ch,
+                            });
+                        }
                         _ => {}
                     }
                 }
@@ -253,6 +271,7 @@ pub fn read(bytes: &[u8]) -> Result<SmfImport, String> {
                 name,
                 channel: c as u8,
                 notes,
+                pedals: pedals.iter().filter(|e| e.channel == c as u8).copied().collect(),
             });
         }
     }
@@ -370,7 +389,11 @@ pub fn add_to_session(session: &mut Session, imp: &SmfImport, replace_tempo: boo
             pitch: 0.0,
             muted: false,
             gain_db: 0.0,
-            controls: Vec::new(),
+            controls: tr
+                .pedals
+                .iter()
+                .map(|e| ControlEvent { at: (e.at - start).max(0.0), ..*e })
+                .collect(),
             ext_id: None,
         });
         ids.push(id);
@@ -541,6 +564,32 @@ pub fn write(session: &Session) -> Result<Vec<u8>, String> {
                 },
             ));
         }
+        for c in tr.midi.iter().filter(|c| !c.muted) {
+            let mut moves: Vec<&ControlEvent> =
+                c.controls.iter().filter(|e| PEDALS.contains(&e.controller) && e.at < c.length).collect();
+            moves.sort_by(|a, b| a.at.total_cmp(&b.at));
+            let mut put = |at: f64, e: &ControlEvent, value: f32| {
+                evs.push((
+                    tick(c.beats_at(at, tempo)),
+                    2,
+                    TrackEventKind::Midi {
+                        channel: u4::new(if drums { 9 } else { e.channel.min(15) }),
+                        message: MidiMessage::Controller {
+                            controller: u7::new(e.controller),
+                            value: u7::new((value.clamp(0.0, 1.0) * 127.0).round() as u8),
+                        },
+                    },
+                ));
+            };
+            for (i, e) in moves.iter().enumerate() {
+                put(e.at, e, e.value);
+                // One still down at the clip's end comes up there.
+                let more = moves[i + 1..].iter().any(|n| (n.controller, n.channel) == (e.controller, e.channel));
+                if !more && e.value >= 0.5 {
+                    put(c.length, e, 0.0);
+                }
+            }
+        }
         smf.tracks.push(finish(evs));
     }
     let mut out = Vec::new();
@@ -552,6 +601,25 @@ pub fn write(session: &Session) -> Result<Vec<u8>, String> {
 mod tests {
     use super::*;
     use af2_core::midi::TempoChange;
+
+    #[test]
+    fn pedals_are_kept_there_and_back() {
+        let mut s = Session::default();
+        let t = s.add_track_of(TrackKind::Midi);
+        let id = s.alloc_id();
+        let mut c = MidiClip::new(id, "Piano", 0.0, 8.0);
+        c.notes.push(note(60, 0.5, 1.0, 90, 0, 0.0));
+        let e = |at, controller, value| ControlEvent { at, controller, value, channel: 0 };
+        // (The mod wheel is not a pedal; the soft pedal is never let go.)
+        c.controls = vec![e(0.25, 64, 1.0), e(2.5, 64, 0.0), e(3.0, 1, 0.7), e(4.0, 67, 1.0)];
+        s.track_mut(t).unwrap().midi.push(c);
+        let imp = read(&write(&s).unwrap()).unwrap();
+        assert_eq!(imp.tracks[0].pedals, [e(0.25, 64, 1.0), e(2.5, 64, 0.0), e(4.0, 67, 1.0), e(8.0, 67, 0.0)]);
+        let mut back = Session::default();
+        add_to_session(&mut back, &imp, true);
+        let c = &back.tracks.iter().find(|t| !t.midi.is_empty()).unwrap().midi[0];
+        assert_eq!(c.controls[..3], [e(0.25, 64, 1.0), e(2.5, 64, 0.0), e(4.0, 67, 1.0)]);
+    }
 
     fn note(pitch: u8, start: f64, length: f64, velocity: u8, channel: u8, pan: f32) -> MidiNote {
         MidiNote {

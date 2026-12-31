@@ -10,6 +10,8 @@ authors.workspace = true
 af2-core.workspace = true
 af2-io.workspace = true
 af2-dsp.workspace = true
+# Writing a transcription's MIDI file.
+af2-interop.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

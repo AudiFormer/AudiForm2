@@ -71,7 +71,7 @@ pub(crate) fn mm_par(m: usize, n: usize, k: usize, a: &[f32], lda: usize, b: &[f
 
 /// As `mm` with `b`'s strides given: (row, column).
 #[allow(clippy::too_many_arguments)]
-fn mm_t(
+pub(crate) fn mm_t(
     m: usize,
     n: usize,
     k: usize,
@@ -152,7 +152,7 @@ fn exp_neg(x: f32) -> f32 {
 }
 
 /// Softmax of `r · scale`, in place.
-fn softmax_row(r: &mut [f32], scale: f32) {
+pub(crate) fn softmax_row(r: &mut [f32], scale: f32) {
     let mut mx = [f32::MIN; 8];
     let mut chunks = r.chunks_exact_mut(8);
     for c in &mut chunks {

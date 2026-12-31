@@ -3118,6 +3118,33 @@
   }
  },
  {
+  "id": "transkun",
+  "name": "Transkun (piano to MIDI)",
+  "category": "Piano",
+  "sdr": null,
+  "sdr_note": "For a piano playing alone: writes every note, how hard it was struck and the pedals to a MIDI file.",
+  "target_name": "Piano notes",
+  "rest_name": "",
+  "stems": [
+   {
+    "name": "Piano notes",
+    "sdr": null
+   }
+  ],
+  "author": "Yujia Yan, Zhiyao Duan (University of Rochester)",
+  "page": "https://github.com/Yujia-Yan/Transkun",
+  "url": "https://github.com/Yujia-Yan/Transkun/raw/2034cef8f350ecf8b63111cd0428bbfa6899e2b7/transkun/pretrained/2.0.pt",
+  "sha256": "50a80010effc2a59ffcd068a95cd2b29bd7f23a27a3515bc3ccd209c89a3d44c",
+  "bytes": 56408978,
+  "licence": "MIT (code and weights)",
+  "runner": "native",
+  "spec": {
+   "arch": "transkun",
+   "sample_rate": 44100,
+   "midi": true
+  }
+ },
+ {
   "id": "mega53-digital-piano",
   "name": "Digital piano (MVSep Mega)",
   "category": "Keys",

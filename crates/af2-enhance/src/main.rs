@@ -16,6 +16,9 @@
 //!   "scnet-masked") takes one stereo pair (`channels` 2) and writes each
 //!   stem's left and right, stem after stem. A RoFormer whose `spec` has
 //!   `keep` (stem numbers) works out and writes only those, in that order;
+//! - a transcriber (`arch` "transkun") hears all the channels together and
+//!   writes JSON instead: a list of [start, end, key, velocity], times in
+//!   seconds, a pedal's key being minus its controller number;
 //! - while it works it prints `progress <0..1>`, and at the end `done` or
 //!   `error <message>`.
 //!
@@ -87,6 +90,20 @@ fn split(job: &Job) -> Result<(), String> {
 fn run(job: &Job, out: &mut dyn Write) -> Result<(), String> {
     if af2_enhance::is_separator(&job.arch) {
         split(job)?;
+        let _ = out.flush();
+        return Ok(());
+    }
+    if job.arch == "transkun" {
+        let model = af2_enhance::cached_transkun(&job.weights, job.gpu)?;
+        let all = read_f32s(&job.input, job.channels * job.frames)?;
+        let x: Vec<Vec<f32>> = all.chunks(job.frames.max(1)).map(<[f32]>::to_vec).collect();
+        let notes = model.run(&x, &|f| {
+            let _ = writeln!(std::io::stdout().lock(), "progress {f}");
+            true
+        })?;
+        let notes: Vec<_> = notes.iter().map(|n| (n.start, n.end, n.pitch, n.velocity)).collect();
+        let text = serde_json::to_vec(&notes).map_err(|e| e.to_string())?;
+        std::fs::write(&job.output, text).map_err(|e| format!("Could not write the result: {e}"))?;
         let _ = out.flush();
         return Ok(());
     }
