@@ -235,6 +235,10 @@ fn dynamic_keys() -> BTreeSet<String> {
     for p in crate::settings::PAGES {
         keys.insert(p.to_string());
     }
+    // AI Stems: its sections, their kinds of model and the lists' headings.
+    for k in af2_separation::TABS.iter().chain(&af2_separation::KINDS).chain(&af2_separation::PARTS) {
+        keys.insert(k.to_string());
+    }
     for c in crate::dropouts::CAUSES {
         keys.insert(c.meaning().to_string());
     }

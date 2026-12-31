@@ -262,7 +262,7 @@ pub const SECTIONS: &[Section] = &[
                 intro: mark("AI Stems splits a mixed recording into its parts, called stems: vocals, drums, bass, guitar, piano and the rest. It runs on this computer."),
                 steps: &[
                     mark("Open the AI Stems panel from the Window menu, or choose Effects > Special > AI Stem Separation..."),
-                    mark("Pick a model in the Vocals, Instruments or Denoise tab. Each shows its quality score (SDR: higher is cleaner) and its size."),
+                    mark("Pick a section, such as Vocals, Drums or Enhancement, then a model from one of its lists. Each shows its quality score (SDR: higher is cleaner) and its size."),
                     mark("Open a file in the Waveform editor, select a clip, or pick a file in the Files panel, then press Separate. Anything not downloaded yet is downloaded first."),
                     mark("The stems appear in the Files panel, saved in a Separated folder next to the original."),
                 ],

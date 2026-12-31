@@ -605,6 +605,9 @@ enum Bands {
 }
 
 pub struct Roformer {
+    /// One channel in (the mix's middle), its two stems the left and the
+    /// right of one stereo result.
+    mono_in: bool,
     device: Device,
     gpu: bool,
     n_fft: usize,
@@ -675,7 +678,9 @@ impl Roformer {
         let heads = spec_usize(spec, "heads", 8);
         let dim_head = spec_usize(spec, "dim_head", 64);
         let bins = n_fft / 2 + 1;
-        let stereo = 2;
+        // A model that makes a stereo pair out of one channel hears one side.
+        let mono_in = spec["mono_in"].as_bool().unwrap_or(false);
+        let stereo = if mono_in { 1 } else { 2 };
         let (bands, widths) = if mel {
             let n = spec_usize(spec, "num_bands", 60);
             let b = mel_bands(rate, n_fft, n);
@@ -763,8 +768,12 @@ impl Roformer {
         if masks.is_empty() {
             return Err("The model file has no mask estimator.".into());
         }
+        if mono_in && masks.len() != 2 {
+            return Err("The model has no left and right to make.".into());
+        }
         Ok(Roformer {
             device,
+            mono_in,
             gpu,
             n_fft,
             hop,
@@ -791,11 +800,19 @@ impl Roformer {
     }
 
     pub fn stems(&self) -> usize {
+        if self.mono_in {
+            return 1;
+        }
         self.masks.len() + self.with_rest as usize
     }
 
+    /// How many channels the network hears.
+    fn sides(&self) -> usize {
+        if self.mono_in { 1 } else { 2 }
+    }
+
     /// The band-split input for spectra `s` (left, right): (T, Σ width).
-    fn features(&self, s: &[Spec; 2]) -> Vec<f32> {
+    fn features(&self, s: &[Spec]) -> Vec<f32> {
         let t = s[0].frames;
         let scale = if self.normalized { 1.0 / (self.n_fft as f32).sqrt() } else { 1.0 };
         let total: usize = self.widths.iter().sum();
@@ -817,7 +834,7 @@ impl Roformer {
             Bands::Mel { bins, .. } => {
                 let mut off = 0;
                 for b in bins {
-                    let w = b.len() * 4;
+                    let w = b.len() * 2 * s.len();
                     bins_of(&mut row[off..off + w], fr, &mut b.iter().copied());
                     off += w;
                 }
@@ -828,7 +845,7 @@ impl Roformer {
 
     /// The network on one chunk's spectra: each stem's mask as complex
     /// numbers per (frame, bin, side).
-    fn masks(&self, s: &[Spec; 2]) -> Vec<Vec<f32>> {
+    fn masks(&self, s: &[Spec]) -> Vec<Vec<f32>> {
         let t = s[0].frames;
         let total: usize = self.widths.iter().sum();
         let d = &self.device;
@@ -864,8 +881,14 @@ impl Roformer {
     /// One chunk (left, right) to each stem's (left, right).
     pub fn chunk(&self, l: &[f32], r: &[f32]) -> R<Vec<[Vec<f32>; 2]>> {
         let stft = Stft::new(self.n_fft, self.hop, self.win);
-        let (a, b) = rayon::join(|| stft.forward(l), || stft.forward(r));
-        let specs = [a, b];
+        let specs = if self.mono_in {
+            let mid: Vec<f32> = l.iter().zip(r).map(|(a, b)| 0.5 * (a + b)).collect();
+            vec![stft.forward(&mid)]
+        } else {
+            let (a, b) = rayon::join(|| stft.forward(l), || stft.forward(r));
+            vec![a, b]
+        };
+        let sides = self.sides();
         let (t, bins) = (specs[0].frames, specs[0].bins);
         let prof = std::env::var_os("AF2_PROFILE").is_some();
         let clock = std::time::Instant::now();
@@ -877,19 +900,19 @@ impl Roformer {
         use rayon::prelude::*;
         // One stem's mask on the spectra and back to sound; the stems (and
         // each one's sides) side by side.
-        let stem = |m: &Vec<f32>| -> R<[Vec<f32>; 2]> {
+        let stem = |m: &Vec<f32>| -> R<Vec<Vec<f32>>> {
             if m.len() != t * total {
                 return Err("The network's output was cut short (out of the graphics card's memory?).".into());
             }
             // Each bin and side's complex mask.
-            let mut cm = vec![Complex32::new(0.0, 0.0); t * bins * 2];
+            let mut cm = vec![Complex32::new(0.0, 0.0); t * bins * sides];
             match &self.bands {
                 Bands::Split => {
                     for fr in 0..t {
                         for f in 0..bins {
-                            for sd in 0..2 {
-                                let k = fr * total + (f * 2 + sd) * 2;
-                                cm[(fr * bins + f) * 2 + sd] = Complex32::new(m[k], m[k + 1]);
+                            for sd in 0..sides {
+                                let k = fr * total + (f * sides + sd) * 2;
+                                cm[(fr * bins + f) * sides + sd] = Complex32::new(m[k], m[k + 1]);
                             }
                         }
                     }
@@ -899,25 +922,25 @@ impl Roformer {
                         let mut k = fr * total;
                         for band in bl {
                             for &f in band {
-                                for sd in 0..2 {
-                                    cm[(fr * bins + f) * 2 + sd] += Complex32::new(m[k], m[k + 1]);
+                                for sd in 0..sides {
+                                    cm[(fr * bins + f) * sides + sd] += Complex32::new(m[k], m[k + 1]);
                                     k += 2;
                                 }
                             }
                         }
                         for f in 0..bins {
-                            for sd in 0..2 {
-                                cm[(fr * bins + f) * 2 + sd] /= count[f].max(1e-8);
+                            for sd in 0..sides {
+                                cm[(fr * bins + f) * sides + sd] /= count[f].max(1e-8);
                             }
                         }
                     }
                 }
             }
-            let sides: Vec<Vec<f32>> = (0..2)
+            let sound: Vec<Vec<f32>> = (0..sides)
                 .into_par_iter()
                 .map(|sd| {
                     let mut data: Vec<Complex32> =
-                        (0..t * bins).map(|i| specs[sd].data[i] * cm[i * 2 + sd]).collect();
+                        (0..t * bins).map(|i| specs[sd].data[i] * cm[i * sides + sd]).collect();
                     if self.zero_dc {
                         for fr in 0..t {
                             data[fr * bins] = Complex32::new(0.0, 0.0);
@@ -926,10 +949,15 @@ impl Roformer {
                     stft.inverse(&Spec { frames: t, bins, data })
                 })
                 .collect();
-            let mut it = sides.into_iter();
-            Ok([it.next().unwrap(), it.next().unwrap()])
+            Ok(sound)
         };
-        let mut out = masks.par_iter().map(stem).collect::<R<Vec<_>>>()?;
+        let made = masks.par_iter().map(stem).collect::<R<Vec<_>>>()?;
+        // Pairs: each stem's two sides, or a mono model's left and right.
+        let mut flat = made.into_iter().flatten();
+        let mut out = Vec::with_capacity(self.stems());
+        while let (Some(a), Some(b)) = (flat.next(), flat.next()) {
+            out.push([a, b]);
+        }
         if prof {
             eprintln!("  chunk total: {:?}", clock.elapsed());
         }
@@ -961,7 +989,7 @@ pub(crate) fn load_on(path: &Path, spec: &Value, gpu: bool) -> R<Roformer> {
 #[cfg(test)]
 pub(crate) fn features_for_test(m: &Roformer, l: &[f32], r: &[f32]) -> Vec<f32> {
     let stft = Stft::new(m.n_fft, m.hop, m.win);
-    m.features(&[stft.forward(l), stft.forward(r)])
+    m.features(&spectra_for_test(m, &stft, l, r))
 }
 
 /// The HyperACE branch alone on the given trunk output (T, bands, dim).
@@ -997,6 +1025,15 @@ pub(crate) fn segm_for_test(m: &Roformer, trunk: Vec<f32>, t: usize, bands: usiz
 #[cfg(test)]
 pub(crate) fn mask_for_test(m: &Roformer, l: &[f32], r: &[f32]) -> Vec<f32> {
     let stft = Stft::new(m.n_fft, m.hop, m.win);
-    m.masks(&[stft.forward(l), stft.forward(r)]).swap_remove(0)
+    m.masks(&spectra_for_test(m, &stft, l, r)).swap_remove(0)
 }
 
+/// What the network hears of `l` and `r`: both, or a mono model's middle.
+#[cfg(test)]
+fn spectra_for_test(m: &Roformer, stft: &Stft, l: &[f32], r: &[f32]) -> Vec<Spec> {
+    if m.mono_in {
+        let mid: Vec<f32> = l.iter().zip(r).map(|(a, b)| 0.5 * (a + b)).collect();
+        return vec![stft.forward(&mid)];
+    }
+    vec![stft.forward(l), stft.forward(r)]
+}
