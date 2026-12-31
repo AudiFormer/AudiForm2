@@ -183,13 +183,13 @@ fn open_on(st: &mut State, clips: bool) {
 /// Why the two can't be synced as they are, in plain words.
 fn trouble(st: &State, keep: Option<Item>, moved: Option<Item>) -> Option<String> {
     let (Some(keep), Some(moved)) = (keep, moved) else {
-        return Some(tr("Two are needed: open or add the other recording first.").to_string());
+        return Some(tr("Open or add both recordings first.").to_string());
     };
     let (Some(a), Some(b)) = (doc_of(st, keep), doc_of(st, moved)) else {
-        return Some(tr("The audio of one of them isn't here.").to_string());
+        return Some(tr("The audio for one of the recordings is missing.").to_string());
     };
     if a == b {
-        return Some(tr("Pick two different recordings.").to_string());
+        return Some(tr("The reference and target must be different recordings.").to_string());
     }
     for it in [keep, moved] {
         let Item::Clip(id) = it else { continue };
@@ -197,7 +197,7 @@ fn trouble(st: &State, keep: Option<Item>, moved: Option<Item>) -> Option<String
         let p = &st.session.tracks[ti].clips[ci].props;
         if p.stretch.mode != af2_core::session::StretchMode::Off || p.reversed || p.notes.is_some() {
             return Some(tr!(
-                "{0} is stretched, reversed or has its pitch edited. Bounce its track first, then sync that.",
+                "{0} is stretched, reversed or pitch-edited. Bounce its track first, then sync the bounced clip.",
                 st.session.tracks[ti].clips[ci].name
             ));
         }
@@ -343,18 +343,18 @@ pub fn poll(st: &mut State) {
     let said = match made {
         Some(Ok(m)) => land(st, &job, m),
         Some(Err(SyncError::Stopped)) => {
-            st.toast(tr("Syncing cancelled: nothing was changed."));
+            st.toast(tr("Sync cancelled. No changes were made."));
             return;
         }
         Some(Err(SyncError::TooShort)) => {
-            Err(tr("One of them is too short to sync: at least ten seconds are needed. Nothing was changed.").to_string())
+            Err(tr("Both recordings must be at least 10 seconds long. No changes were made.").to_string())
         }
         Some(Err(SyncError::NoMatch)) => Err(tr!(
-            "{0} and {1} don't seem to be the same performance, so there is nothing to line up. Nothing was changed.",
+            "{0} and {1} don't appear to be the same performance, so they can't be aligned. No changes were made.",
             job.keep,
             job.moved
         )),
-        None => Err(tr("Syncing stopped unexpectedly. Nothing was changed.").to_string()),
+        None => Err(tr("Sync stopped unexpectedly. No changes were made.").to_string()),
     };
     let toast = match &said {
         Ok(lines) => lines.first().cloned(),
@@ -371,14 +371,14 @@ pub fn poll(st: &mut State) {
 /// Puts the copy where it belongs; what to say of it.
 fn land(st: &mut State, job: &Job, made: Made) -> Result<Vec<String>, String> {
     let Made { sync, buf, peaks, from, phase, over, common, path, unsaved } = made;
-    let mut lines = vec![tr!("{0} is now in step with {1}.", job.moved, job.keep)];
+    let mut lines = vec![tr!("{0} is now synced to {1}.", job.moved, job.keep)];
     lines.extend(report(&sync));
     if let Some(p) = &phase {
         lines.extend(report_phase(p.as_ref()));
     }
     if let Some(db) = over.filter(|db| *db >= 0.05) {
         lines.push(tr!(
-            "The copy's peaks now reach {0} dB over full scale. Nothing is clipped here, but turn it down before saving it as anything but 32-bit float.",
+            "The copy peaks {0} dB over full scale. It isn't clipped, but lower its level before saving to any format other than 32-bit float.",
             format!("{db:.1}")
         ));
     }
@@ -398,15 +398,15 @@ fn land(st: &mut State, job: &Job, made: Made) -> Result<Vec<String>, String> {
             }
             st.current = Some(id);
             st.mode = Mode::Waveform;
-            lines.push(tr!("The copy is a new file, {0}, not saved yet.", name));
+            lines.push(tr!("Created a new, unsaved file: {0}.", name));
         }
         Place::Clips { keep, moved, mute } => match put(st, id, &name, &sync, from, keep, moved, mute, common) {
             Some(cut) => {
                 lines.extend(cut);
-                lines.push(tr!("The copy is on a new track, {0}. One undo takes it away again.", name));
+                lines.push(tr!("Created on a new track: {0}. One undo removes it.", name));
             }
             None => lines.push(tr!(
-                "Its place in the session is gone, so the copy is only in Files: {0}.",
+                "The clip's position in the session no longer exists, so the copy is only in Files: {0}.",
                 name
             )),
         },
@@ -415,7 +415,7 @@ fn land(st: &mut State, job: &Job, made: Made) -> Result<Vec<String>, String> {
 }
 
 fn not_cut() -> String {
-    tr("Nothing was cut: no stretch of a second or more has clear sound in both.").to_string()
+    tr("Not trimmed: the recordings share less than one second of clear audio.").to_string()
 }
 
 /// What to say of ends that are not certain.
@@ -423,13 +423,13 @@ fn unsure_ends(c: &Common) -> Vec<String> {
     let mut v = Vec::new();
     if let Some(t) = c.sure_from {
         v.push(tr!(
-            "The start of the cut isn't certain: before {0} the two are too quiet or too different to compare (a fade, say). Listen there.",
+            "The trimmed start is approximate: before {0} the recordings are too quiet or too different to compare (a fade, for example). Check it by ear.",
             format_time(t)
         ));
     }
     if let Some(t) = c.sure_to {
         v.push(tr!(
-            "The end of the cut isn't certain: after {0} the two are too quiet or too different to compare (a fade, say). Listen there.",
+            "The trimmed end is approximate: after {0} the recordings are too quiet or too different to compare (a fade, for example). Check it by ear.",
             format_time(t)
         ));
     }
@@ -450,7 +450,7 @@ fn cut_files(
     let still = st.doc_by_id(keep).is_some_and(|d| Arc::ptr_eq(&d.buf, was));
     let busy = st.edit_job.is_some();
     if !still || busy || in_session(st, Some(Item::File(keep))) {
-        return vec![tr!("{0} was changed or put to use meanwhile, so nothing was cut.", name)];
+        return vec![tr!("Not trimmed: {0} was edited or added to the session while syncing.", name)];
     }
     let mut frames = [0; 2];
     for (n, (id, at)) in [(keep, 0.0), (copy, from)].into_iter().enumerate() {
@@ -474,7 +474,7 @@ fn cut_files(
         d.dirty = true;
     }
     let mut v = vec![tr!(
-        "Both are cut to what they share, {0} to {1} of the first. One undo in each brings the rest back.",
+        "Both files trimmed to their overlap, {0} to {1} in the reference. Undo in each file to restore it.",
         format_time(c.from),
         format_time(c.to)
     )];
@@ -482,7 +482,7 @@ fn cut_files(
         tr!("Both are now {0} samples long.", frames[0])
     } else {
         tr!(
-            "Their sample rates differ, so they are equally long in time: {0} and {1} samples.",
+            "The sample rates differ, so both have the same duration: {0} and {1} samples.",
             frames[0],
             frames[1]
         )
@@ -572,12 +572,12 @@ fn put(
                 }
             }
             if done {
-                let mut v = vec![tr!("Both clips are cut to what they share, {0} to {1}.", format_time(a), format_time(b))];
+                let mut v = vec![tr!("Both clips trimmed to their overlap, {0} to {1}.", format_time(a), format_time(b))];
                 v.extend(unsure_ends(&c));
                 v
             } else {
                 st.session = uncut;
-                vec![tr("Nothing was cut: the first clip is locked, or the clips share too little.").to_string()]
+                vec![tr("Not trimmed: the reference clip is locked, or the overlap is too short.").to_string()]
             }
         }
     };
@@ -617,7 +617,7 @@ fn list(mut items: Vec<String>) -> Vec<String> {
 /// What was done to the phase.
 fn report_phase(p: Option<&Phase>) -> Vec<String> {
     let Some(p) = p else {
-        return vec![tr("Phase: the two share too little to go by, so it is left as it was.").to_string()];
+        return vec![tr("Phase: not aligned, too little shared audio to measure.").to_string()];
     };
     let hz = |a: f64, b: f64| match b {
         b if b < 1000.0 => format!("{a:.0}-{b:.0} Hz"),
@@ -628,11 +628,11 @@ fn report_phase(p: Option<&Phase>) -> Vec<String> {
     let mut v: Vec<String> = off
         .map(|o| {
             let (was, now) = (format!("{:.0}", o.before), format!("{:.0}", o.after));
-            tr!("Phase, {0}: {1}\u{b0} off on average, now {2}\u{b0}.", hz(o.low, o.high), was, now)
+            tr!("Phase, {0}: {1}\u{b0} average difference, now {2}\u{b0}.", hz(o.low, o.high), was, now)
         })
         .collect();
     v.extend(list(
-        p.alone.iter().map(|&(a, b)| tr!("Phase, {0}: left as it was, the two share too little there.", hz(a, b))).collect(),
+        p.alone.iter().map(|&(a, b)| tr!("Phase, {0}: not aligned, too little shared audio.", hz(a, b))).collect(),
     ));
     v
 }
@@ -642,19 +642,19 @@ fn report(s: &Sync) -> Vec<String> {
     let mut v = Vec::new();
     let gap = format!("{:.3}", s.offset.abs());
     v.push(match s.offset {
-        o if o.abs() < 5e-4 => tr("Start: both began at the same moment.").to_string(),
-        o if o < 0.0 => tr!("Start: it begins {0} s before the first one.", gap),
-        _ => tr!("Start: it begins {0} s into the first one.", gap),
+        o if o.abs() < 5e-4 => tr("Start offset: none.").to_string(),
+        o if o < 0.0 => tr!("Start offset: {0} s before the reference.", gap),
+        _ => tr!("Start offset: {0} s after the reference.", gap),
     });
     let speed = format!("{:.3}", s.speed.abs() * 100.0);
     v.push(match s.speed {
-        x if x.abs() < 5e-6 => tr("Speed: both ran alike.").to_string(),
-        x if x > 0.0 => tr!("Speed: it ran {0}% slow.", speed),
-        _ => tr!("Speed: it ran {0}% fast.", speed),
+        x if x.abs() < 5e-6 => tr("Speed: no difference.").to_string(),
+        x if x > 0.0 => tr!("Speed: {0}% slow, corrected.", speed),
+        _ => tr!("Speed: {0}% fast, corrected.", speed),
     });
-    v.push(tr!("Drift: up to {0} on top of that, now followed.", span(s.wander)));
+    v.push(tr!("Drift: up to {0}, corrected.", span(s.wander)));
     if s.inverted {
-        v.push(tr("It was upside down against the other (polarity), so the copy is turned over.").to_string());
+        v.push(tr("Polarity: inverted, corrected.").to_string());
     }
     v.extend(list(
         s.splices
@@ -662,15 +662,15 @@ fn report(s: &Sync) -> Vec<String> {
             .map(|x| {
                 let (at, len) = (format_time(x.time), span(x.extra));
                 if x.extra > 0.0 {
-                    tr!("Cut at {0}: it had {1} more there, left out of the copy.", at, len)
+                    tr!("Edit at {0}: {1} of extra audio removed.", at, len)
                 } else {
-                    tr!("Cut at {0}: {1} is missing from it there.", at, len)
+                    tr!("Edit at {0}: {1} of audio missing.", at, len)
                 }
             })
             .collect(),
     ));
     v.push(tr!(
-        "What is left: about {0}, and under {1} nearly everywhere.",
+        "Remaining timing error: about {0}, under {1} almost everywhere.",
         span(s.stray),
         span(s.stray_most)
     ));
@@ -692,7 +692,7 @@ fn report(s: &Sync) -> Vec<String> {
             .filter(|(a, b)| b - a >= 1.0)
             .map(|(a, b)| {
                 tr!(
-                    "{0} to {1}: too quiet or too different to be sure, so it follows what is around it.",
+                    "{0} to {1}: too quiet or too different to measure, so the timing is estimated from the surrounding audio.",
                     format_time(a),
                     format_time(b)
                 )
@@ -742,24 +742,24 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
         let dim = |ui: &mut egui::Ui, t: &str| {
             ui.label(RichText::new(t).size(11.0).color(c(th.text_dim)));
         };
-        dim(ui, tr("For two versions of one recording from different tapes or transfers. A copy of the second is made that keeps in step with the first all the way through: start, speed, slow drift and cuts."));
+        dim(ui, tr("Aligns two transfers of the same recording. Creates a copy of the target matched to the reference, correcting start offset, speed, drift and edits."));
         if !d.both {
-            dim(ui, tr("Neither original is changed."));
+            dim(ui, tr("The original files are not modified."));
         }
         ui.add_space(4.0);
         ui.add_enabled_ui(!d.running(), |ui| {
             let was = (d.keep, d.moved);
             egui::Grid::new("sync-rec").num_columns(2).show(ui, |ui| {
-                ui.label(tr("Stays as it is"));
+                ui.label(tr("Reference"));
                 pick(ui, "sync-keep", &all, &mut d.keep);
                 ui.end_row();
-                ui.label(tr("Follows it"));
+                ui.label(tr("Target"));
                 pick(ui, "sync-moved", &all, &mut d.moved);
                 ui.end_row();
                 ui.label("");
                 if ui
                     .button(tr("Swap"))
-                    .on_hover_text(tr("Let the other one be the one that stays"))
+                    .on_hover_text(tr("Swap reference and target"))
                     .clicked()
                 {
                     std::mem::swap(&mut d.keep, &mut d.moved);
@@ -770,28 +770,28 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
                 d.said = None;
             }
             if d.clips {
-                ui.checkbox(&mut d.mute, tr("Mute the clip the copy is made of"));
+                ui.checkbox(&mut d.mute, tr("Mute the original clip"));
             } else {
                 ui.add_enabled_ui(!d.both, |ui| {
-                    ui.checkbox(&mut d.trim, tr("Same start and length as the first"))
-                        .on_hover_text(tr("Off: everything it has is kept, so the copy may begin before the first does"));
+                    ui.checkbox(&mut d.trim, tr("Trim or pad to match the reference"))
+                        .on_hover_text(tr("Gives the copy the same start and length as the reference, adding silence where needed. Off: the target's full length is kept."));
                 });
             }
-            ui.checkbox(&mut d.phase, tr("Line up the phase too")).on_hover_text(tr(
-                "Tape machines and EQs shift some frequencies in time against others. This takes that difference out of the copy and leaves every level as it is. Off: only the timing is changed.",
+            ui.checkbox(&mut d.phase, tr("Align phase")).on_hover_text(tr(
+                "Corrects frequency-dependent phase differences caused by tape machines and EQ. Levels are not affected. Off: only the timing is corrected.",
             ));
             let used = !d.clips && in_session(st, d.keep);
             if used {
                 d.both = false;
             }
             ui.add_enabled_ui(!used, |ui| {
-                ui.checkbox(&mut d.both, tr("Cut both to what they share"))
+                ui.checkbox(&mut d.both, tr("Trim both to their overlap"))
                     .on_hover_text(if d.clips {
-                        tr("Both clips then start and end at the same moment. One undo takes it all back.")
+                        tr("Trims both clips to the same start and end. One undo restores everything.")
                     } else {
-                        tr("Both then start and end at the same moment. The first file is cut too, as an undo step of its own; nothing on disk is touched.")
+                        tr("Trims both files to the same start and end. The reference is trimmed as a separate undo step; files on disk are not modified.")
                     })
-                    .on_disabled_hover_text(tr("The session plays the first one, and cutting it would move what is heard there. Sync the clips in the Multitrack editor instead."));
+                    .on_disabled_hover_text(tr("The session uses the reference file, and trimming it would shift its clips. Sync the clips in the Multitrack editor instead."));
             });
         });
         ui.add_space(6.0);
@@ -803,9 +803,9 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
                 ui.label(if stopping {
                     tr("Stopping")
                 } else if p < 1.0 {
-                    tr("Listening to both")
+                    tr("Analyzing")
                 } else {
-                    tr("Making the copy")
+                    tr("Rendering")
                 });
                 ui.add(
                     egui::ProgressBar::new(0.6 * p + if d.phase { 0.2 * q + 0.2 * r } else { 0.4 * q })
@@ -881,14 +881,14 @@ pub fn demo(st: &mut State, done: bool) -> std::sync::mpsc::Sender<impl Sized> {
             shared: (0.0, 180.0),
             splices: vec![af2_dsp::sync::Splice { time: 84.2, extra: 0.0111 }],
         };
-        let mut lines = vec![tr!("{0} is now in step with {1}.", "Tape B.wav", "Tape A.wav")];
+        let mut lines = vec![tr!("{0} is now synced to {1}.", "Tape B.wav", "Tape A.wav")];
         lines.extend(report(&sync));
         for (hz, was, now) in [("30-200 Hz", "118", "14"), ("200 Hz - 2 kHz", "46", "12")] {
-            lines.push(tr!("Phase, {0}: {1}\u{b0} off on average, now {2}\u{b0}.", hz, was, now));
+            lines.push(tr!("Phase, {0}: {1}\u{b0} average difference, now {2}\u{b0}.", hz, was, now));
         }
-        lines.push(tr!("Phase, {0}: left as it was, the two share too little there.", "2-14 kHz"));
-        lines.push(tr!("Both clips are cut to what they share, {0} to {1}.", format_time(2.4), format_time(180.0)));
-        lines.push(tr!("The copy is on a new track, {0}. One undo takes it away again.", "Tape B synced"));
+        lines.push(tr!("Phase, {0}: not aligned, too little shared audio.", "2-14 kHz"));
+        lines.push(tr!("Both clips trimmed to their overlap, {0} to {1}.", format_time(2.4), format_time(180.0)));
+        lines.push(tr!("Created on a new track: {0}. One undo removes it.", "Tape B synced"));
         st.sync_rec.both = true;
         st.sync_rec.said = Some(Ok(lines));
     } else {
@@ -981,7 +981,7 @@ mod tests {
         start(&mut st);
         settle(&mut st);
         let said = st.sync_rec.said.clone().unwrap().unwrap();
-        assert!(said.iter().any(|l| l.contains("1.500 s into the first")), "{said:?}");
+        assert!(said.iter().any(|l| l.contains("1.500 s after the reference")), "{said:?}");
         assert!(said.iter().any(|l| l.contains("0.500% slow")), "{said:?}");
         assert!(Arc::ptr_eq(&was, &st.doc_by_id(b).unwrap().buf), "the original changed");
         let (new, first) = (st.doc().unwrap(), st.doc_by_id(a).unwrap());
