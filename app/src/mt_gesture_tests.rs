@@ -1270,7 +1270,7 @@ fn shift_double_clicked_values_are_typed_into_together() {
         .map(|x| x.1.center())
         .collect();
     vols.sort_by(|p, q| p.y.total_cmp(&q.y));
-    assert_eq!(vols.len(), 3, "three volume values");
+    assert_eq!(vols.pop().map(|_| vols.len()), Some(3), "three tracks' volume values, then the Master's");
     click(&mut w, &mut st, vols[0]);
     click(&mut w, &mut st, vols[0]);
     w.frame(&mut st, vec![]);
@@ -1345,7 +1345,7 @@ fn a_click_away_sets_every_track_typed_into() {
         }
         let mut vols: Vec<Pos2> = w.texts.iter().filter(|x| x.0 == "+0").map(|x| x.1.center()).collect();
         vols.sort_by(|p, q| p.y.total_cmp(&q.y));
-        assert_eq!(vols.len(), 4, "four volume values");
+        assert_eq!(vols.pop().map(|_| vols.len()), Some(4), "four tracks' volume values, then the Master's");
         let gap = |w: &mut Win, st: &mut State| {
             for _ in 0..40 {
                 w.frame(st, vec![]);

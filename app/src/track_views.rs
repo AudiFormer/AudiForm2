@@ -2876,11 +2876,35 @@ pub fn master_header(ui: &mut egui::Ui, st: &mut State, rect: Rect) {
     let before = crate::state::Before::take(ui, st);
     let mut changed = false;
     let mut solo_all = false;
+    let [vol_name, pan_name, _, out_name] = row_names();
+    let name_col = name_column_w(ui);
+    // Laid out as a bus's header is, so its rows line up with the tracks'.
+    let fit = HeaderFit::new(
+        rect,
+        HeaderHas {
+            kind: TrackKind::Bus,
+            view: HeaderView::Mix,
+            pan: true,
+            layers: false,
+            bus_keys_w: 0.0,
+            names_w: [name_col, row_name_w(ui, pan_name)],
+        },
+    );
     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(rect), |ui| {
         ui.spacing_mut().item_spacing = vec2(4.0, 3.0);
         ui.horizontal(|ui| {
             ui.label(RichText::new(tr("Master")).strong().color(c(th.text)));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if letter(
+                    ui,
+                    st.any_soloed(),
+                    "S",
+                    th.solo_key(),
+                    mark("Lit while any track is soloed. Click to unsolo them all (or, with none soloed, solo every track)"),
+                    &th,
+                ) {
+                    solo_all = true;
+                }
                 let n = st.session.master_chain.len();
                 if ui
                     .add(
@@ -2926,83 +2950,83 @@ pub fn master_header(ui: &mut egui::Ui, st: &mut State, rect: Rect) {
             return;
         }
         ui.horizontal(|ui| {
-            ui.label(RichText::new(tr("Vol")).size(9.5).color(c(th.text_dim)));
-            changed |= dial(
+            if fit.row_names {
+                row_name(ui, vol_name, name_col, &th);
+            }
+            changed |= dial_sized(
                 ui,
                 &mut st.session.master_db,
                 -60.0..=12.0,
                 0.0,
-                |v| format!("{v:+.1}"),
+                level_text,
                 &th,
+                fit.knob,
+                fit.values,
             )
+            .on_hover_text(level_text(st.session.master_db) + " dB")
             .changed();
-            ui.label(RichText::new(tr("Pan")).size(9.5).color(c(th.text_dim)));
+            ui.add_space(if fit.row_names { 6.0 } else { 2.0 });
+            if fit.row_names {
+                row_name(ui, pan_name, row_name_w(ui, pan_name), &th);
+            }
             let mut pan = st.session.master_pan * 100.0;
-            if dial(
+            if dial_sized(
                 ui,
                 &mut pan,
                 -100.0..=100.0,
                 0.0,
-                |v| {
-                    if v.abs() < 0.5 {
-                        "C".to_string()
-                    } else if v < 0.0 {
-                        format!("L{:.0}", -v)
-                    } else {
-                        format!("R{v:.0}")
-                    }
-                },
+                pan_text,
                 &th,
+                fit.knob,
+                fit.values,
             )
+            .on_hover_text(pan_text(pan))
             .changed()
             {
                 st.session.master_pan = pan / 100.0;
                 changed = true;
             }
-            let mono = st.session.master_mono;
-            if letter(
-                ui,
-                mono,
-                "Mono",
-                th.accent,
-                mark("Mono: sum the master to mono"),
-                &th,
-            ) {
-                st.session.master_mono = !mono;
-                changed = true;
-            }
-            let inv = st.session.master_invert;
-            if letter(
-                ui,
-                inv,
-                "Ø",
-                th.accent,
-                mark("Invert the master's polarity"),
-                &th,
-            ) {
-                st.session.master_invert = !inv;
-                changed = true;
-            }
-            if letter(
-                ui,
-                st.any_soloed(),
-                "S",
-                th.solo_key(),
-                mark("Lit while any track is soloed. Click to unsolo them all (or, with none soloed, solo every track)"),
-                &th,
-            ) {
-                solo_all = true;
-            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let mono = st.session.master_mono;
+                if letter(
+                    ui,
+                    mono,
+                    "Mono",
+                    th.accent,
+                    mark("Mono: sum the master to mono"),
+                    &th,
+                ) {
+                    st.session.master_mono = !mono;
+                    changed = true;
+                }
+            });
         });
         ui.horizontal(|ui| {
-            ui.label(RichText::new("←").color(c(th.text_dim)));
+            row_name(ui, out_name, name_col, &th);
             let out = st
                 .engine
                 .as_ref()
                 .map_or("No output".to_string(), |e| e.device.clone());
-            ui.add(
-                egui::Label::new(RichText::new(out).size(10.5).color(c(th.text_dim))).truncate(),
-            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let inv = st.session.master_invert;
+                if letter(
+                    ui,
+                    inv,
+                    "Ø",
+                    th.accent,
+                    mark("Invert the master's polarity"),
+                    &th,
+                ) {
+                    st.session.master_invert = !inv;
+                    changed = true;
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(
+                        egui::Label::new(RichText::new(out).size(10.5).color(c(th.text_dim)))
+                            .truncate(),
+                    );
+                });
+            });
         });
     });
     if solo_all {

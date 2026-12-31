@@ -3492,7 +3492,17 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
             [master_band.left_top(), master_band.right_top()],
             Stroke::new(1.0_f32, c(th.border)),
         );
-        crate::track_views::master_header(ui, st, master_row.shrink2(vec2(8.0, 4.0)));
+        // In the tracks' own columns, with its level down the right edge.
+        let meter_r = Rect::from_min_max(
+            pos2(master_row.right() - 11.0, master_row.top() + 4.0),
+            pos2(master_row.right() - 4.0, master_row.bottom() - 4.0),
+        );
+        crate::track_views::header_meter(&p, meter_r, st.meter.0.max(st.meter.1), &th);
+        let inner = Rect::from_min_max(
+            pos2(master_row.left() + 12.0, master_row.top() + 4.0),
+            pos2(master_row.right() - 15.0, master_row.bottom() - 4.0),
+        );
+        crate::track_views::master_header(ui, st, inner);
         // The Master's shown lane, over its row as a track's is.
         let span = Rect::from_min_max(lanes.min, pos2(lanes.right(), master_band.bottom()));
         crate::mixing::master_lane_overlay(ui, st, mlane, &v, span);
@@ -4692,12 +4702,39 @@ pub fn mixer(ui: &mut egui::Ui, st: &mut State) {
                 FontId::proportional(12.0),
                 c(th.accent),
             );
+            // Mono and polarity, as on the tracks' strips.
+            let keys = Rect::from_center_size(
+                pos2(rect.center().x, rect.top() + 40.0),
+                vec2(36.0 + 3.0 + 22.0, 20.0),
+            );
+            let mut kui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(keys)
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            );
+            kui.spacing_mut().item_spacing.x = 3.0;
+            changed |= key(
+                &mut kui,
+                &mut st.session.master_mono,
+                "Mono",
+                th.accent,
+                "Mono: sum the master to mono",
+                &th,
+            );
+            changed |= key(
+                &mut kui,
+                &mut st.session.master_invert,
+                "Ø",
+                th.accent,
+                "Invert the master's polarity",
+                &th,
+            );
             let fr = Rect::from_center_size(
                 pos2(
                     rect.center().x + 2.0,
-                    (rect.top() + 36.0 + rect.bottom() - 34.0) / 2.0,
+                    (rect.top() + 60.0 + rect.bottom() - 34.0) / 2.0,
                 ),
-                vec2(36.0, (rect.height() - 70.0).max(40.0)),
+                vec2(36.0, (rect.height() - 94.0).max(40.0)),
             );
             changed |= fader(
                 ui,

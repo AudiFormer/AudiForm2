@@ -3007,6 +3007,41 @@ mod track_header {
     }
 
     #[test]
+    fn the_masters_header_lines_up_with_the_tracks_and_its_mono_folds_the_mix() {
+        let (mut st, mut caches, mut ui) = setup();
+        st.session.tracks[0].pan = 0.8;
+        frame(&mut ui, &mut st, &mut caches, vec![]);
+        frame(&mut ui, &mut st, &mut caches, vec![]);
+        let top = row_top(&st);
+        let hw = st.prefs.header_w;
+        let track = find_in(&ui, "Mono", top, top + 60.0).expect("the track's Mono");
+        let master = ui
+            .last
+            .iter()
+            .filter(|t| t.0 == "Mono" && t.1.right() < hw)
+            .map(|t| t.1)
+            .max_by(|a, b| a.top().total_cmp(&b.top()))
+            .unwrap();
+        assert!(master.top() > track.top() + 100.0, "the Master has its own");
+        assert!((master.center().x - track.center().x).abs() < 1.0, "{track:?} {master:?}");
+        let sides = |st: &State| {
+            let p = af2_engine::mix_program(&st.session, &|m| st.media_buffer(m), 8_000);
+            let b = af2_engine::render(p, 8_000, 0.0, 1.0);
+            b.channels[0]
+                .iter()
+                .zip(&b.channels[1])
+                .fold((0.0f32, 0.0f32), |(d, l), (x, y)| (d.max((x - y).abs()), l.max(x.abs())))
+        };
+        assert!(sides(&st).0 > 0.01, "panned: the sides differ");
+        click(&mut ui, &mut st, &mut caches, master.center());
+        assert!(st.session.master_mono);
+        let (diff, level) = sides(&st);
+        assert!(diff < 1e-6 && level > 0.01, "one signal: {diff} {level}");
+        st.undo();
+        assert!(!st.session.master_mono, "one undoable step");
+    }
+
+    #[test]
     fn a_short_track_keeps_its_volume_as_a_small_dial_beside_the_letters() {
         let (mut st, mut caches, mut ui) = setup();
         st.prefs.header_w = 260.0;

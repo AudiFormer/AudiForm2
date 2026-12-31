@@ -1764,6 +1764,8 @@ fn track_header_shots() {
                     st.place_doc(a, id, 1.0);
                 }
             }
+            st.session.master_mono = width > 300.0;
+            st.session.master_pan = -0.2;
             let mut caches = crate::ui::Caches::default();
             let mut textures = Textures::default();
             let mut out = None;
@@ -1784,6 +1786,22 @@ fn track_header_shots() {
             let cut = image::imageops::crop_imm(&painted.image, 0, 0, ((width + 60.0) * ppp) as u32, px[1] as u32).to_image();
             let file: String = th.name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
             save_png(&cut, &dir.join(format!("{file}-{width}.png")));
+            // The Mixer with the same tracks.
+            if width > 300.0 {
+                let mut out = None;
+                for _ in 0..3 {
+                    let o = ui_frame(&ctx, vec2(620.0, 300.0), |ctx| {
+                        crate::widgets::set_theme(ctx, &th);
+                        egui::CentralPanel::default().show(ctx, |u| crate::multitrack::mixer(u, &mut st));
+                    });
+                    textures.set(&o.textures_delta);
+                    out = Some(o);
+                }
+                let o = out.unwrap();
+                let ppp = o.pixels_per_point;
+                let painted = paint(&ctx, o.shapes, ppp, &textures, [(620.0 * ppp) as usize, (300.0 * ppp) as usize], &th);
+                save_png(&painted.image, &dir.join(format!("{file}-mixer.png")));
+            }
         }
     }
 }
