@@ -32,6 +32,7 @@ pub mod enhance_engine;
 pub mod import;
 pub mod multichannel;
 pub mod parts;
+pub mod upmix;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Stem {
@@ -114,6 +115,10 @@ pub struct Model {
     /// recording, as one file. Not part of the catalog.
     #[serde(skip)]
     pub everything_else: bool,
+    /// For a center and wide model, one 5.1 file instead of the two (see
+    /// [`upmix`]). Not part of the catalog.
+    #[serde(skip)]
+    pub surround: bool,
     pub spec: Value,
 }
 
@@ -262,6 +267,20 @@ impl Model {
         if self.parts_splitter {
             m.parts = n.filter(|n| (1..=self.output_names().len()).contains(n));
         }
+        m
+    }
+
+    /// Whether it splits a stereo mix into its center and wide, which a 5.1
+    /// file can be made from.
+    pub fn upmixes(&self) -> bool {
+        self.splits() && self.stems.iter().map(|s| s.name.as_str()).eq(["Center", "Wide"])
+    }
+
+    /// This model making one 5.1 file of its center and wide (others are
+    /// left as they are).
+    pub fn with_surround(&self, on: bool) -> Model {
+        let mut m = self.clone();
+        m.surround = on && self.upmixes();
         m
     }
 
@@ -615,6 +634,9 @@ pub fn spawn_in_process(
 /// The name of what the stems picked leave (see [`Model::with_stems`]).
 pub const EVERYTHING_ELSE: &str = "Everything else";
 
+/// The name of the 5.1 file made of a center and wide (see [`upmix`]).
+pub const SURROUND: &str = "5.1";
+
 /// The built-in drum kit splitter (see [`Model::with_drum_split`]).
 pub const DRUM_SPLITTER: &str = "drumsep-mdx23c-5";
 
@@ -843,6 +865,14 @@ fn run_native_split(
     if groups.is_empty() {
         return Err("No channels are switched on to separate.".into());
     }
+    // (5.1 needs only the center: the rest is the recording less it.)
+    let upmix = m.surround && source.num_channels() <= 2;
+    let center_only = upmix.then(|| {
+        let mut m = Model { keep: Some(vec![0]), ..m.clone() };
+        m.spec["rest"] = json!(false);
+        m
+    });
+    let m = center_only.as_ref().unwrap_or(m);
     if m.keep.as_ref().is_some_and(Vec::is_empty) {
         return Err("No stems are picked to separate.".into());
     }
@@ -900,7 +930,26 @@ fn run_native_split(
         }
         Ok(stems)
     })?;
-    let (names, grouped, notes) = arrange_parts(m, names, grouped);
+    let (names, grouped, mut notes) = arrange_parts(m, names, grouped);
+    if m.surround && !upmix {
+        notes.push("This recording is surround already, so its center and wide were made.".into());
+    }
+    if upmix {
+        set(p, |g| g.status = "Making the 5.1 file".into());
+        let pair = |b: &AudioBuffer| {
+            let on = &groups[0].channels;
+            [on[0], on[on.len() - 1]].map(|k| b.channels[k].to_vec())
+        };
+        let [mix, center] = [source, &grouped.stems[0]].map(pair);
+        let [mix, center] = [&mix, &center].map(|v| [v[0].as_slice(), v[1].as_slice()]);
+        let file = multichannel::Grouped {
+            stems: vec![upmix::to_surround(mix, center, source.rate)],
+            skipped: Vec::new(),
+        };
+        // (Finer than a 16-bit source, so the fold-down stays exact.)
+        let depth = af2_io::export::SampleFormat::I24;
+        return write_stems(&[SURROUND.into()], &file, name, out_dir, &Channels::default(), depth, p, notes);
+    }
     write_stems(&names, &grouped, name, out_dir, channels, source_depth(source), p, notes)
 }
 
@@ -1988,7 +2037,7 @@ mod tests {
             assert!(m.spec["chunk_size"].as_u64().is_some() && m.sha256.len() == 64, "{id}");
         }
         // Two mask estimators in the file: only the first is used, and the rest is the mix less it.
-        for id in ["mel-karaoke-becruily", "aspiration-sucial"] {
+        for id in ["mel-karaoke-becruily", "aspiration-sucial", "centerwide-bs-v3"] {
             assert_eq!(get(id).spec["keep"], json!([0]), "{id}");
         }
         // Deux gives its instrumental itself.
@@ -2021,6 +2070,53 @@ mod tests {
         // Not written into the catalog.
         let j = serde_json::to_value(six.with_drum_split(Some(d.clone()))).unwrap();
         assert!(j.get("then_drums").is_none());
+    }
+
+    /// `AF2_UPMIX` (a stereo recording) made into 5.1 as the app does it,
+    /// into `AF2_UPMIX_OUT`; `AF2_UPMIX_SECS` seconds from `AF2_UPMIX_FROM`,
+    /// or all of it. It folds down to the recording.
+    #[test]
+    #[ignore]
+    fn a_stereo_recording_comes_back_in_surround() {
+        let Some(f) = std::env::var_os("AF2_UPMIX").map(PathBuf::from) else { return };
+        let number = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<f32>().ok());
+        let mut b = af2_io::decode_file(&f).unwrap();
+        let from = (number("AF2_UPMIX_FROM").unwrap_or(0.0) * b.rate as f32) as usize;
+        let to = number("AF2_UPMIX_SECS").map_or(b.frames(), |s| b.frames().min(from + (s * b.rate as f32) as usize));
+        b.channels = b.channels.iter().map(|c| af2_core::Chan::from(c[from..to].to_vec())).collect();
+        let dirs = Dirs::detect();
+        let m = catalog(&dirs).into_iter().find(|m| m.id == "centerwide-bs-v3").unwrap().with_surround(true);
+        let out = std::env::var_os("AF2_UPMIX_OUT").map(PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join("af2-upmix-test"));
+        let name = f.file_stem().unwrap().to_string_lossy().to_string();
+        let clock = std::time::Instant::now();
+        let p = spawn_channels(dirs, m, Arc::new(b.clone()), name, out, true, None, Default::default(), Default::default());
+        while !p.lock().unwrap().done {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let g = p.lock().unwrap();
+        assert!(g.error.is_none(), "{:?}", g.error);
+        assert_eq!(g.outputs.len(), 1);
+        eprintln!("{:.1} s for {:.1} s: {:?}", clock.elapsed().as_secs_f32(), b.frames() as f32 / b.rate as f32, g.outputs);
+        let y = af2_io::decode_file(&g.outputs[0].1).unwrap();
+        assert_eq!((y.num_channels(), y.frames()), (6, b.frames()));
+        let power = |v: &[f32]| v.iter().map(|x| (*x as f64).powi(2)).sum::<f64>();
+        for (k, f) in upmix::fold(&y).iter().enumerate() {
+            let m = &b.channels[k.min(b.num_channels() - 1)];
+            let off: Vec<f32> = f.iter().zip(m.iter()).map(|(a, b)| a - b).collect();
+            let off = 10.0 * (power(&off) / power(m)).log10();
+            eprintln!("fold-down side {k}: {off:.1} dB off the recording");
+            assert!(off < -80.0);
+        }
+    }
+
+    #[test]
+    fn only_a_center_and_wide_model_makes_surround() {
+        let c = test_catalog();
+        let m = c.iter().find(|m| m.id == "centerwide-bs-v3").unwrap();
+        assert!(m.upmixes() && !m.surround && m.with_surround(true).surround);
+        assert!(!m.with_surround(false).surround);
+        assert_eq!(c.iter().filter(|m| m.with_surround(true).surround).count(), 1);
+        assert!(serde_json::to_value(m.with_surround(true)).unwrap().get("surround").is_none());
     }
 
     #[test]

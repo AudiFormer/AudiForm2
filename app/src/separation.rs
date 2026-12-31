@@ -188,6 +188,9 @@ struct Prefs {
     /// With some stems off: also the rest of the recording as one file.
     #[serde(default)]
     everything_else: bool,
+    /// A center and wide model makes one 5.1 file instead.
+    #[serde(default)]
+    surround: bool,
     /// The results of several files in a row open in the Files panel too.
     #[serde(default = "yes")]
     open_results: bool,
@@ -216,6 +219,7 @@ impl Default for Prefs {
             split_drums: false,
             stems_off: HashMap::new(),
             everything_else: false,
+            surround: false,
             open_results: true,
         }
     }
@@ -250,6 +254,8 @@ pub struct SeparationUi {
     stems_off: HashMap<String, Vec<String>>,
     /// With some stems off: also the rest of the recording as one file.
     everything_else: bool,
+    /// A center and wide model makes one 5.1 file instead.
+    surround: bool,
     /// The results of several files in a row open in the Files panel too.
     open_results: bool,
     /// Separations waiting their turn, first one next.
@@ -341,6 +347,7 @@ impl SeparationUi {
             split_drums: p.split_drums,
             stems_off: p.stems_off,
             everything_else: p.everything_else,
+            surround: p.surround,
             open_results: p.open_results,
             waiting: Vec::new(),
             now: None,
@@ -380,6 +387,7 @@ impl SeparationUi {
             split_drums: self.split_drums,
             stems_off: self.stems_off.clone(),
             everything_else: self.everything_else,
+            surround: self.surround,
             open_results: self.open_results,
         };
         let _ = std::fs::create_dir_all(data_dir());
@@ -424,7 +432,7 @@ impl SeparationUi {
             return m.with_stems(&off, self.everything_else);
         }
         let off = self.stems_off.get(&m.id).map(Vec::as_slice).unwrap_or_default();
-        m.with_stems(off, self.everything_else)
+        m.with_stems(off, self.everything_else).with_surround(self.surround)
     }
 
     /// A queue under way (for the pictures).
@@ -460,6 +468,7 @@ impl SeparationUi {
     pub(crate) fn tab_for_picture(&mut self, tab: &str) {
         self.tab = tab.into();
         self.home = false;
+        self.surround = tab == "Stereo";
         (self.kinds, self.picks, self.model) = Default::default();
     }
 
@@ -695,7 +704,7 @@ pub fn add_separated_tracks(
     };
     let media: Vec<(MediaId, PathBuf)> = outputs
         .iter()
-        .map(|(_, path)| {
+        .map(|(stem, path)| {
             let id = s.alloc_id();
             s.media.push(af2_core::session::MediaItem {
                 id,
@@ -706,7 +715,7 @@ pub fn add_separated_tracks(
                 path: Some(path.clone()),
                 duration: src.duration,
                 rate: src.rate,
-                channels: src.channels.max(1),
+                channels: if stem == sep::SURROUND { 6 } else { src.channels.max(1) },
                 ext_id: None,
             });
             (id, path.clone())
@@ -1637,6 +1646,9 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                                     None => stems_setting(ui, st, m),
                                 }
                             }
+                            if on && m.upmixes() {
+                                surround_setting(ui, st);
+                            }
                         });
                 }
                 if ui
@@ -2285,6 +2297,23 @@ fn stems_setting(ui: &mut egui::Ui, st: &mut State, m: &Model) {
         }
         st.separation.everything_else = rest;
         st.separation.save();
+    }
+}
+
+/// What a center and wide model makes: the two files, or a 5.1 one.
+fn surround_setting(ui: &mut egui::Ui, st: &mut State) {
+    let dim = c(st.theme.text_dim);
+    let mut on = st.separation.surround;
+    ui.horizontal_wrapped(|ui| {
+        ui.radio_value(&mut on, false, tr("Center and wide, as two files"));
+        ui.radio_value(&mut on, true, tr("5.1 surround, as one file"));
+    });
+    if on != st.separation.surround {
+        st.separation.surround = on;
+        st.separation.save();
+    }
+    if on {
+        ui.label(RichText::new(tr("The middle goes mostly to the center speaker, the sides to the front and softly to the surrounds. Played in stereo, it is the original mix again.")).size(11.0).color(dim));
     }
 }
 
