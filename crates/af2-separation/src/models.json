@@ -6629,7 +6629,7 @@
   "name": "BS-Roformer De-limiter (becruily)",
   "category": "Enhancement",
   "sdr": null,
-  "sdr_note": "Undoes a brickwall limiter: the peaks come back, so the result can go over full scale (it is then saved as a float WAV). No public score.",
+  "sdr_note": "Undoes a brickwall limiter: about two thirds of the lost peaks come back (measured on mixes limited by 6 to 10 dB), so the result can go over full scale (it is then saved as a float WAV). The input's level makes no difference. Not for a few clipped peaks: it changes the rest more than the clipping did. No public score.",
   "target_name": "De-limited",
   "rest_name": "",
   "stems": [

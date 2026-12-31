@@ -1112,7 +1112,7 @@ pub fn poll(st: &mut State) {
     let Some(job) = st.separation.job.clone() else {
         return next(st);
     };
-    let (error, outputs, notes) = {
+    let (error, outputs, notes, over_db) = {
         let Ok(g) = job.lock() else { return };
         if !g.done {
             return;
@@ -1121,6 +1121,7 @@ pub fn poll(st: &mut State) {
             g.error.clone(),
             g.outputs.clone(),
             g.notes.clone(),
+            g.over_db,
         )
     };
     st.separation.job = None;
@@ -1149,13 +1150,13 @@ pub fn poll(st: &mut State) {
                 prepare(st, want, source, set);
             }
         }
-        (Some(Step::Separate(req)), None) => finished(st, req, outputs, &notes),
+        (Some(Step::Separate(req)), None) => finished(st, req, outputs, &notes, over_db),
         (_, None) => {}
     }
     next(st);
 }
 
-fn finished(st: &mut State, req: Request, outputs: Vec<(String, PathBuf)>, notes: &[String]) {
+fn finished(st: &mut State, req: Request, outputs: Vec<(String, PathBuf)>, notes: &[String], over_db: f32) {
     // One of several: its results come in quietly, not to the front, and
     // only if they are wanted there.
     let several = !st.separation.waiting.is_empty() || st.separation.tally != (0, 0);
@@ -1184,6 +1185,11 @@ fn finished(st: &mut State, req: Request, outputs: Vec<(String, PathBuf)>, notes
     for n in notes {
         msg.push(' ');
         msg.push_str(n);
+    }
+    // A de-limited song: played or saved as it is, its peaks clip again.
+    if over_db >= 1.0 {
+        msg.push(' ');
+        msg.push_str(&tr!("It peaks {0} dB over full scale (kept as a float WAV): turn it down by that much, or it clips when played or saved in 16 or 24 bits.", format!("{over_db:.1}")));
     }
     if !several {
         crate::linux_desktop::job_done(&msg);

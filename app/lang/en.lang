@@ -1045,6 +1045,7 @@ Invert the master's polarity =
 It is an optional download of about 10 MB from AudiForm 2's GitHub release, so it is only on computers that want it. Once installed it is in the AI Stems panel's Enhancement section, and in Effects to run live in a rack. =
 It is in Audiform's folder, so Audiform loses it too. =
 It only pulls the necessary model for demixing; audio separation is handled locally on user hardware and speeds / results depend on that hardware. =
+It peaks {0} dB over full scale (kept as a float WAV): turn it down by that much, or it clips when played or saved in 16 or 24 bits. =
 It plays at its own tempo wherever it sits, the same length in seconds =
 It was upside down against the other (polarity), so the copy is turned over. =
 It would feed back into this track =
