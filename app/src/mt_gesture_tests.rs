@@ -168,6 +168,9 @@ impl Win {
 fn mt_state() -> State {
     let mut st = State::new();
     st.mode = Mode::Multitrack;
+    // (Not the one in the test profile, which another test may just have
+    // changed.)
+    st.theme = Theme::builtins().remove(0);
     st.prefs.snap_ruler = false;
     st.session_view = View {
         start: 0.0,

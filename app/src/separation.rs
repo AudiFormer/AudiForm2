@@ -2566,6 +2566,24 @@ fn overlap_text(o: u32) -> &'static str {
     }
 }
 
+/// What a model is for, or its score. A note that is a sentence is the
+/// first; the others say what a score was measured on.
+fn about(m: &Model) -> String {
+    let note = &m.sdr_note;
+    if note.ends_with('.') {
+        return note.clone();
+    }
+    if note.is_empty() || (m.native() && !m.splits()) || m.plugin().is_some() {
+        return String::new();
+    }
+    match m.sdr {
+        // (Some notes hold the numbers themselves.)
+        Some(_) if note.contains(|c: char| c.is_ascii_digit()) => tr!("Score: {0}. Higher is better.", note),
+        Some(v) => tr!("Score: {0}. Higher is better.", format!("{v:.2} ({note})")),
+        None => note.clone(),
+    }
+}
+
 fn hover(m: &Model) -> String {
     format!(
         "{}\n{}\n{}\n{} {}\n{}\n{}",
@@ -2578,11 +2596,7 @@ fn hover(m: &Model) -> String {
         sep::size_text(m.bytes),
         if m.custom { tr("Imported by you.").to_string() } else { tr!("By {0}.", m.author) },
         m.licence,
-        if m.sdr_note.is_empty() || (m.native() && !m.splits()) || m.plugin().is_some() {
-            String::new()
-        } else {
-            tr!("Score: {0}. Higher is better.", m.sdr_note)
-        },
+        about(m),
         m.page
     )
 }
@@ -3150,6 +3164,20 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn only_a_score_is_called_one() {
+        for m in sep::catalog(&sep::Dirs { own: std::env::temp_dir().join("af2-none"), legacy: None }) {
+            let a = about(&m);
+            assert_eq!(a.starts_with("Score: "), a.contains("Higher is better"), "{}: {a}", m.id);
+            if a.starts_with("Score: ") {
+                assert!(m.sdr.is_some() && a.contains(|c: char| c.is_ascii_digit()), "{}: {a}", m.id);
+            }
+            if m.sdr_note.ends_with('.') {
+                assert_eq!(a, m.sdr_note);
+            }
+        }
+    }
 
     /// A state with two short open files and one downloaded-looking model.
     fn two_files(tag: &str) -> (State, Vec<crate::state::DocId>, Model, PathBuf) {
