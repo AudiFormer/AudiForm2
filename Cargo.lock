@@ -245,6 +245,7 @@ dependencies = [
  "candle-core",
  "candle-nn",
  "cubecl",
+ "cubek",
  "gemm",
  "half",
  "rayon",
@@ -332,7 +333,6 @@ dependencies = [
  "af2-core",
  "af2-dsp",
  "af2-io",
- "audiform-separate-client",
  "serde",
  "serde_json",
  "sha2",
@@ -868,19 +868,6 @@ dependencies = [
  "serde",
  "zbus 4.4.0",
  "zvariant 4.2.0",
-]
-
-[[package]]
-name = "audiform-separate-client"
-version = "1.0.0"
-dependencies = [
- "flate2",
- "hound",
- "serde",
- "serde_json",
- "sha2",
- "thiserror 2.0.21",
- "zip 2.6.1",
 ]
 
 [[package]]
@@ -1837,6 +1824,26 @@ checksum = "225bff33b2141874fe80d71e07d6eec4f85c5c216453dd96388240f96e1acc14"
 dependencies = [
  "cc",
  "pkg-config",
+]
+
+[[package]]
+name = "c2rust-bitfields"
+version = "0.20.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "46dc7d2bffa0d0b3d47eb2dc69973466858281446c2ac9f6d8a10e92ab1017df"
+dependencies = [
+ "c2rust-bitfields-derive",
+]
+
+[[package]]
+name = "c2rust-bitfields-derive"
+version = "0.20.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ebe1117afa5937ce280034e31fa1e84ed1824a252f75380327eed438535333f8"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 1.0.109",
 ]
 
 [[package]]
@@ -2966,6 +2973,7 @@ version = "0.11.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "413caaf7eaf52cb5922f1e9e766fea404fd1dd549d10f3500e22b61c70b63a10"
 dependencies = [
+ "ash",
  "bytemuck",
  "cfg-if",
  "cfg_aliases 0.2.2",
@@ -2988,6 +2996,7 @@ dependencies = [
  "pliron",
  "sanitize-filename",
  "thiserror 2.0.21",
+ "tracel-ash",
  "wasm-bindgen-futures",
  "wgpu 30.0.2",
 ]
@@ -3020,6 +3029,7 @@ dependencies = [
  "cubek-random",
  "cubek-reduce",
  "cubek-std",
+ "cubek-tile",
 ]
 
 [[package]]
@@ -8875,6 +8885,16 @@ dependencies = [
  "serde_json",
  "ureq 2.12.1",
  "zip 0.6.6",
+]
+
+[[package]]
+name = "tracel-ash"
+version = "0.39.5+sdk1.4.357"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9802d90b2e66f00a395a3acf337ddd49dd1e90cb3287fc31a4148f875d7be7c5"
+dependencies = [
+ "ash",
+ "c2rust-bitfields",
 ]
 
 [[package]]

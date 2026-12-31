@@ -4,7 +4,7 @@
 //! Models the user brings themselves: a checkpoint (.ckpt) and the
 //! settings file (.yaml) published beside it, in the layout most
 //! Roformer models share (`audio`, `model`, `training` and `inference`
-//! sections). Only the two kinds the separation engine runs are taken:
+//! sections). The two kinds most published ones are, are taken:
 //! Mel-Band Roformer (`num_bands`) and BS-Roformer (`freqs_per_bands`).
 //!
 //! An import copies the checkpoint into the app's own models folder and
@@ -119,7 +119,7 @@ pub fn read_config(text: &str) -> Result<Draft, String> {
         spec.insert("freqs_per_bands".into(), Value::Array(b.iter().map(|x| json!(uint(x))).collect()));
         true
     } else {
-        return Err("This model isn't a Mel-Band or BS-Roformer, the kinds AudiForm 2's separation engine runs.".into());
+        return Err("This model isn't a Mel-Band or BS-Roformer, the kinds AudiForm 2 can import.".into());
     };
     let rate = uint(&model["sample_rate"]).or_else(|| uint(&audio["sample_rate"])).unwrap_or(44_100);
     let n_fft = uint(&model["stft_n_fft"]).unwrap_or(2048);
@@ -214,6 +214,7 @@ pub fn entry(draft: &Draft, id: &str, name: &str, category: &str, outputs: &[Str
         everything_else: false,
         spec: draft.spec.clone(),
     }
+    .brought_up_to_date()
 }
 
 /// The user list's file.
@@ -370,8 +371,8 @@ training:
         assert_eq!(d.spec["num_overlap"], 2);
         assert_eq!(d.outputs(), vec!["Vocals", "Other"]);
         let m = entry(&d, "custom-v", "V", "Vocals", &[], "ab", 9);
-        assert!(m.stems.is_empty());
-        assert_eq!((m.target_name.as_str(), m.rest_name.as_str()), ("Vocals", "Other"));
+        assert!(m.native());
+        assert_eq!(m.output_names(), vec!["Vocals", "Other"]);
     }
 
     #[test]

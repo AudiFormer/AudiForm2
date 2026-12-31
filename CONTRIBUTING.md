@@ -2,13 +2,11 @@
 
 Thank you for helping. Two rules come before everything else.
 
-## 1. Clean-room only
+## 1. Your own work
 
-Write your contribution yourself. Do not copy, translate or closely
-paraphrase code from Audiform 1, from any editor Audiform 1 was forked
-from, or from any project whose licence or credit terms AudiForm 2 has not
-taken on. Learning how a feature behaves is fine; carrying its code over
-is not. Third-party libraries need a licence compatible with GPL-3.0 and
+Write your contribution yourself, rather than copying or translating code
+from another program. Learning how a feature behaves is fine. Third-party
+libraries need a licence compatible with GPL-3.0 and
 an entry in `ATTRIBUTION.md`.
 
 ## 2. Licence of contributions

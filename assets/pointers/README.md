@@ -14,5 +14,3 @@ Each SVG was rasterised with headless Edge at 2x (`@2x.png`) and 3x
 pixels of the 1x picture, come from the themes' `cursor: url(...) X Y` rules
 (arrows) and their `pointers` objects (every other kind); they are in
 `pointers.rs`.
-
-No GeekCast or AAE material is used.

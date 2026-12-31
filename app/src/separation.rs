@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) The Audiform2 contributors.
 
-//! The AI Stems panel (Audio Separation): the engine and the models to
-//! pick from, in Vocals, Instruments and Denoise tabs, each model with its
+//! The AI Stems panel (Audio Separation): the models to pick from, in Vocals, Instruments and Denoise tabs, each model with its
 //! published quality score (SDR), size and whether it is downloaded;
-//! Download, Remove and Update for the engine and every model; and
+//! Download, Remove and Update for every model; and
 //! Separate, for the file in front, the selected clip or the file picked
 //! in the Files panel. Separation runs on this computer.
 //!
@@ -131,8 +130,6 @@ type ReadSlot = Arc<Mutex<Option<(Arc<AudioBuffer>, Option<f32>)>>>;
 /// One background job.
 #[derive(Clone)]
 enum Step {
-    InstallEngine,
-    CheckEngine,
     DownloadModel(Model),
     CheckModel(Model),
     /// Reads a queued file from disk, and measures it when its model asks.
@@ -149,22 +146,12 @@ enum Ask {
     DownloadFirst { wants: Vec<Want>, front: bool },
     /// A Download button in the list.
     Download(Step),
-    /// The graphics card failed: try the processor.
-    UseCpu(Request),
     AddTracks {
         clips: Vec<ClipId>,
         media: MediaId,
         outputs: Vec<(String, PathBuf)>,
     },
     RemoveModel(Model),
-    RemoveEngine,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum EngineUpdate {
-    Unknown,
-    Current,
-    Available,
 }
 
 /// Saved between runs, in `<data>/Audiform2/separation.json`.
@@ -262,8 +249,6 @@ pub struct SeparationUi {
     /// steps: reading its file, then itself).
     queue: Vec<Step>,
     cancel: Arc<AtomicBool>,
-    engine_version: Option<String>,
-    engine_update: EngineUpdate,
     /// Models whose file no longer matches the pinned checksum.
     stale: HashSet<String>,
     ask: Option<Ask>,
@@ -327,8 +312,6 @@ impl SeparationUi {
             step: None,
             queue: Vec::new(),
             cancel: Arc::new(AtomicBool::new(false)),
-            engine_version: None,
-            engine_update: EngineUpdate::Unknown,
             stale: HashSet::new(),
             ask: None,
             catalog: None,
@@ -421,16 +404,8 @@ impl SeparationUi {
         self.load.as_ref().is_some_and(|l| is(&l.step)) || self.loads.iter().any(is)
     }
 
-    fn loading_engine(&self) -> bool {
-        let is = |s: &Step| matches!(s, Step::InstallEngine);
-        self.load.as_ref().is_some_and(|l| is(&l.step)) || self.loads.iter().any(is)
-    }
-
     /// Downloads what is missing, once.
-    fn fetch(&mut self, engine: bool, models: Vec<Model>) {
-        if engine && !self.loading_engine() {
-            self.loads.push(Step::InstallEngine);
-        }
+    fn fetch(&mut self, models: Vec<Model>) {
         for m in models {
             if !self.loading(&m) {
                 self.loads.push(Step::DownloadModel(m));
@@ -469,7 +444,6 @@ impl SeparationUi {
 
     fn refresh(&mut self) {
         self.installed = None;
-        self.engine_version = None;
     }
 }
 
@@ -713,20 +687,6 @@ fn start(st: &mut State, step: Step) {
     let stop = cancel.clone();
     let running = ui.job_title.clone();
     let shared = match &step {
-        Step::InstallEngine => {
-            ui.job_title = tr("Downloading the separation engine").into();
-            let p = shared.clone();
-            background(&shared, move || sep::install_engine(&dirs, &cancel, &p));
-            shared
-        }
-        Step::CheckEngine => {
-            ui.job_title = tr("Checking for an engine update").into();
-            let p = shared.clone();
-            background(&shared, move || {
-                sep::check_engine_update(&dirs, &cancel, &p).map(|_| ())
-            });
-            shared
-        }
         Step::DownloadModel(m) => {
             ui.job_title = tr!("Downloading {0}", m.name);
             let (p, m) = (shared.clone(), m.clone());
@@ -833,7 +793,7 @@ fn next(st: &mut State) {
             return start(st, step);
         }
         // (A question about the one whose turn it is holds the rest.)
-        if matches!(s.ask, Some(Ask::UseCpu(_) | Ask::DownloadFirst { front: true, .. })) {
+        if matches!(s.ask, Some(Ask::DownloadFirst { front: true, .. })) {
             return;
         }
         if s.now.is_some() {
@@ -869,11 +829,11 @@ fn ready(st: &mut State) -> Option<usize> {
         if !w.agreed || !w.model.variants.is_empty() {
             return Some(i);
         }
-        let (engine, models) = missing(st, &w.model);
-        if !engine && models.is_empty() {
+        let models = missing(st, &w.model);
+        if models.is_empty() {
             return Some(i);
         }
-        st.separation.fetch(engine, models);
+        st.separation.fetch(models);
     }
     None
 }
@@ -895,10 +855,9 @@ fn poll_loads(st: &mut State) {
                 let why = if gone { tr("Cancelled").to_string() } else { e.clone() };
                 let waiting = std::mem::take(&mut st.separation.waiting);
                 for w in waiting {
-                    let (engine, models) = missing(st, &w.model);
+                    let models = missing(st, &w.model);
                     let stuck = w.agreed
                         && match &step {
-                            Step::InstallEngine => engine,
                             Step::DownloadModel(m) => models.iter().any(|x| x.id == m.id),
                             _ => false,
                         };
@@ -937,19 +896,6 @@ fn poll_loads(st: &mut State) {
 /// A download, check or import went well.
 fn loaded(st: &mut State, step: Step, flag: bool) {
     match step {
-        Step::InstallEngine => {
-            st.separation.engine_update = EngineUpdate::Current;
-            st.toast(tr("The separation engine is installed."));
-        }
-        Step::CheckEngine => {
-            if flag {
-                st.separation.engine_update = EngineUpdate::Available;
-                st.toast(tr("A newer separation engine is published."));
-            } else {
-                st.separation.engine_update = EngineUpdate::Current;
-                st.toast(tr("The separation engine is up to date."));
-            }
-        }
         Step::DownloadModel(m) => {
             st.separation.stale.remove(&m.id);
             st.toast(tr!("{0} is downloaded.", m.name));
@@ -1023,14 +969,14 @@ fn prepare(st: &mut State, mut want: Want, source: Source, set: Set) {
         want.set = set;
     }
     want.from = Origin::Open(source.clone());
-    let (engine, models) = missing(st, &want.model);
-    if (engine || !models.is_empty()) && !want.agreed {
+    let models = missing(st, &want.model);
+    if !models.is_empty() && !want.agreed {
         let wants = vec![want];
         return st.separation.put(Ask::DownloadFirst { wants, front: true });
     }
-    if engine || !models.is_empty() {
+    if !models.is_empty() {
         // Back in the line until that is here.
-        st.separation.fetch(engine, models);
+        st.separation.fetch(models);
         st.separation.now = None;
         st.separation.waiting.insert(0, want);
         return;
@@ -1043,18 +989,17 @@ fn prepare(st: &mut State, mut want: Want, source: Source, set: Set) {
     }));
 }
 
-/// What has to be downloaded before `m` can run: the engine, and models
-/// (itself, the drum kit splitter it runs afterwards).
-fn missing(st: &State, m: &Model) -> (bool, Vec<Model>) {
+/// The models to download before `m` can run: itself, the drum kit
+/// splitter it runs afterwards.
+fn missing(st: &State, m: &Model) -> Vec<Model> {
     if m.plugin().is_some() {
-        return (false, Vec::new());
+        return Vec::new();
     }
-    let models = std::iter::once(m)
+    std::iter::once(m)
         .chain(m.then_drums.as_deref())
         .filter(|m| st.sep_dirs.model(m).is_none())
         .cloned()
-        .collect();
-    (!m.native() && st.sep_dirs.engine().is_none(), models)
+        .collect()
 }
 
 /// Picks up a finished job. Called every frame (from `State::tick`), so a
@@ -1064,14 +1009,13 @@ pub fn poll(st: &mut State) {
     let Some(job) = st.separation.job.clone() else {
         return next(st);
     };
-    let (error, gpu_error, outputs, notes) = {
+    let (error, outputs, notes) = {
         let Ok(g) = job.lock() else { return };
         if !g.done {
             return;
         }
         (
             g.error.clone(),
-            g.gpu_error,
             g.outputs.clone(),
             g.notes.clone(),
         )
@@ -1080,13 +1024,6 @@ pub fn poll(st: &mut State) {
     let step = st.separation.step.take();
     st.separation.refresh();
     match (step, error) {
-        (Some(Step::Separate(req)), Some(e)) if gpu_error && req.set.gpu && !e.contains("cancelled") => {
-            st.separation.queue.clear();
-            if !st.separation.waiting.is_empty() {
-                st.error(tr("The graphics card could not be used: the queue waits for your answer."));
-            }
-            st.separation.put(Ask::UseCpu(req));
-        }
         (_, Some(e)) => {
             st.separation.queue.clear();
             if e.contains("cancelled") {
@@ -1273,13 +1210,7 @@ fn add(st: &mut State, all: Vec<(String, Origin)>, model: &Model) {
         crate::voice_denoise::ask();
         return;
     }
-    let (engine, models) = missing(st, &model);
-    if engine && sep::engine_asset().is_none() {
-        st.error(tr(
-            "Imported models can't run on this computer yet.",
-        ));
-        return;
-    }
+    let models = missing(st, &model);
     let set = st.separation.set();
     let mut wants = Vec::new();
     for (label, from) in all {
@@ -1295,7 +1226,7 @@ fn add(st: &mut State, all: Vec<(String, Origin)>, model: &Model) {
         });
     }
     // (Which of a model's versions a file needs is known once it is read.)
-    if model.variants.is_empty() && (engine || !models.is_empty()) {
+    if model.variants.is_empty() && !models.is_empty() {
         st.separation.put(Ask::DownloadFirst {
             wants,
             front: false,
@@ -1334,10 +1265,6 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
     // (Files in use, or being written, are left alone.)
     let active = st.separation.active();
     let dirs = st.sep_dirs.clone();
-    let engine = dirs.engine();
-    if let (Some(p), None) = (&engine, &st.separation.engine_version) {
-        st.separation.engine_version = Some(sep::engine_version(p).unwrap_or_else(|e| e));
-    }
     let dim = |t: &str| RichText::new(t).size(11.0).color(c(th.text_dim));
     let tab = st.separation.tab.clone();
     let model = catalog
@@ -1469,72 +1396,6 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
         .frame(egui::Frame::none().inner_margin(egui::Margin::symmetric(6.0, 4.0)))
         .show_inside(ui, |ui| {
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                // The separation engine runs only imported models now: AudiForm 2
-                // runs the listed ones itself.
-                let imported = catalog.iter().any(|m| m.custom);
-                if engine.is_some() || imported {
-                    ui.label(RichText::new(tr("Separation engine")).strong().color(c(th.text_dim)));
-                    card(ui, &th, false, |ui| {
-                        ui.label(RichText::new(tr("Engine (runs imported models)")).strong());
-                        ui.horizontal_wrapped(|ui| match &engine {
-                            Some(p) => {
-                                let v = st.separation.engine_version.clone().unwrap_or_default();
-                                let ok = sep::engine_is_new_enough(&v);
-                                if let Ok(meta) = std::fs::metadata(p) {
-                                    ui.label(dim(&sep::size_text(meta.len())));
-                                }
-                                ui.label(RichText::new(tr!("Downloaded, version {0}", v)).color(c(
-                                    if ok { th.accent } else { th.accent_alt },
-                                )));
-                                if dirs.is_shared(p) {
-                                    ui.label(dim(tr("shared with Audiform")));
-                                }
-                                let up = st.separation.engine_update;
-                                if !ok || up == EngineUpdate::Available {
-                                    ui.label(RichText::new(if ok {
-                                        tr("Update available")
-                                    } else {
-                                        tr("Too old for this version")
-                                    })
-                                    .color(c(th.accent_alt)));
-                                    if ui.add_enabled(!active, egui::Button::new(tr("Update"))).clicked() {
-                                        action = Some(Box::new(|st| {
-                                            st.separation.ask =
-                                                Some(Ask::Download(Step::InstallEngine))
-                                        }));
-                                    }
-                                } else {
-                                    let label = if up == EngineUpdate::Current {
-                                        tr("Up to date. Check again")
-                                    } else {
-                                        tr("Check for Update")
-                                    };
-                                    if ui.add_enabled(!active, egui::Button::new(label)).clicked() {
-                                        action = Some(Box::new(|st| st.separation.loads.push(Step::CheckEngine)));
-                                    }
-                                }
-                                if std::env::var_os("AUDIFORM_SEPARATE").is_none()
-                                    && ui.add_enabled(!active, egui::Button::new(tr("Remove"))).clicked()
-                                {
-                                    action = Some(Box::new(|st| {
-                                        st.separation.ask = Some(Ask::RemoveEngine)
-                                    }));
-                                }
-                            }
-                            None => {
-                                ui.label(dim(tr("About 10 MB")));
-                                let can = !st.separation.loading_engine() && sep::engine_asset().is_some();
-                                if ui.add_enabled(can, egui::Button::new(tr("Download"))).clicked() {
-                                    action = Some(Box::new(|st| {
-                                        st.separation.ask = Some(Ask::Download(Step::InstallEngine))
-                                    }));
-                                }
-                            }
-                        });
-                    });
-                    ui.add_space(6.0);
-                }
-
                 // Tabs.
                 ui.horizontal(|ui| {
                     for t in sep::TABS {
@@ -1606,7 +1467,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                                     }
                                 } else if copies.is_empty() {
                                     let waits = st.separation.loading(m);
-                                    let can = !waits && (m.native() || sep::engine_asset().is_some());
+                                    let can = !waits;
                                     if ui
                                         .add_enabled(can, egui::Button::new(if waits { tr("Downloading") } else { tr("Download") }).small())
                                         .clicked()
@@ -1668,10 +1529,6 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                     let tab = tab.clone();
                     action = Some(Box::new(move |st| pick_import(st, &tab)));
                 }
-                if imported && sep::engine_asset().is_none() {
-                    ui.label(dim(tr("Imported models can't run on this computer yet.")));
-                }
-
                 ui.add_space(4.0);
                 egui::CollapsingHeader::new(tr("Settings"))
                     .id_salt("separation_settings")
@@ -1694,7 +1551,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                             st.separation.save();
                         }
                         ui.label(dim(tr("Each moment is separated this many times in overlapping pieces and blended, which hides the seams between pieces. 2 is what the models were measured with.")));
-                        ui.label(dim(tr("A graphics card is usually many times faster. If it cannot be used, AudiForm 2 offers the processor instead.")));
+                        ui.label(dim(tr("A graphics card is usually many times faster. If it cannot be used, the processor is used instead.")));
                         cutoff_setting(ui, st);
                         steps_setting(ui, st);
                         parts_setting(ui, st);
@@ -2290,11 +2147,9 @@ fn dialogs(ctx: &egui::Context, st: &mut State) {
     let size = |b: u64| sep::size_text(b);
     let (title, text, yes, no) = match &ask {
         Ask::DownloadFirst { wants, .. } => {
-            let (mut engine, mut models) = (false, Vec::<Model>::new());
+            let mut models = Vec::<Model>::new();
             for w in wants {
-                let (e, all) = missing(st, &w.model);
-                engine |= e;
-                for m in all {
+                for m in missing(st, &w.model) {
                     if models.iter().all(|x| x.id != m.id) {
                         models.push(m);
                     }
@@ -2302,9 +2157,6 @@ fn dialogs(ctx: &egui::Context, st: &mut State) {
             }
             let mut parts: Vec<String> =
                 models.iter().map(|m| format!("{} ({})", m.name, size(m.bytes))).collect();
-            if engine {
-                parts.push(tr("the separation engine (about 10 MB, once)").into());
-            }
             let both = match parts.pop() {
                 Some(last) if !parts.is_empty() => tr!("{0} and {1}", parts.join(", "), last),
                 last => last.unwrap_or_default(),
@@ -2325,7 +2177,7 @@ fn dialogs(ctx: &egui::Context, st: &mut State) {
         Ask::Download(step) => {
             let what = match step {
                 Step::DownloadModel(m) => format!("{} ({})", m.name, size(m.bytes)),
-                _ => tr("the separation engine (about 10 MB)").into(),
+                _ => String::new(),
             };
             (
                 tr("Download?").to_string(),
@@ -2338,12 +2190,6 @@ fn dialogs(ctx: &egui::Context, st: &mut State) {
                 tr("Cancel"),
             )
         }
-        Ask::UseCpu(_) => (
-            tr("Use the processor?").to_string(),
-            tr("The graphics card could not be used on this computer. Separate on the processor instead? It is slower. (Settings in this panel can turn the graphics card off.)").to_string(),
-            tr("Use the Processor"),
-            tr("Cancel"),
-        ),
         Ask::AddTracks { outputs, .. } => {
             let names: Vec<String> = outputs.iter().map(|(n, _)| n.to_lowercase()).collect();
             let text = if names.len() == 2 {
@@ -2369,23 +2215,6 @@ fn dialogs(ctx: &egui::Context, st: &mut State) {
                     } else {
                         tr!("This deletes the downloaded model ({0}). You can download it again any time.", size(m.bytes))
                     },
-                    if shared {
-                        format!(" {}", tr("It is in Audiform's folder, so Audiform loses it too."))
-                    } else {
-                        String::new()
-                    }
-                ),
-                tr("Remove"),
-                tr("Cancel"),
-            )
-        }
-        Ask::RemoveEngine => {
-            let shared = st.sep_dirs.engine().is_some_and(|p| st.sep_dirs.is_shared(&p));
-            (
-                tr("Remove the separation engine?").to_string(),
-                format!(
-                    "{}{}",
-                    tr("This deletes the downloaded separation engine. Your models stay. It is downloaded again when you next separate."),
                     if shared {
                         format!(" {}", tr("It is in Audiform's folder, so Audiform loses it too."))
                     } else {
@@ -2430,8 +2259,8 @@ fn dialogs(ctx: &egui::Context, st: &mut State) {
         Some(Answer::Only) => {
             if let Ask::DownloadFirst { wants, .. } = ask {
                 for w in wants {
-                    let (engine, models) = missing(st, &w.model);
-                    st.separation.fetch(engine, models);
+                    let models = missing(st, &w.model);
+                    st.separation.fetch(models);
                 }
                 poll(st);
             }
@@ -2461,15 +2290,6 @@ fn dialogs(ctx: &egui::Context, st: &mut State) {
                 st.separation.loads.push(step);
                 poll(st);
             }
-            Ask::UseCpu(mut req) => {
-                req.set.gpu = false;
-                // The card fails the rest just the same.
-                for w in &mut st.separation.waiting {
-                    w.set.gpu = false;
-                }
-                st.separation.queue.push(Step::Separate(req));
-                next(st);
-            }
             Ask::AddTracks {
                 clips,
                 media,
@@ -2486,14 +2306,6 @@ fn dialogs(ctx: &egui::Context, st: &mut State) {
                     Ok(()) => st.toast(tr!("Removed {0}.", m.name)),
                     Err(e) => st.error(e),
                 }
-                st.separation.refresh();
-            }
-            Ask::RemoveEngine => {
-                match sep::remove_engine(&st.sep_dirs) {
-                    Ok(()) => st.toast(tr("Removed the separation engine.")),
-                    Err(e) => st.error(e),
-                }
-                st.separation.engine_update = EngineUpdate::Unknown;
                 st.separation.refresh();
             }
         },
@@ -2520,11 +2332,10 @@ mod tests {
     }
 
     /// The running job, ended as said.
-    fn end(st: &mut State, error: Option<&str>, gpu_error: bool) {
+    fn end(st: &mut State, error: Option<&str>) {
         st.separation.job = Some(Arc::new(Mutex::new(sep::Progress {
             done: true,
             error: error.map(String::from),
-            gpu_error,
             ..Default::default()
         })));
         poll(st);
@@ -2547,7 +2358,7 @@ mod tests {
         let file = st.sep_dirs.own_model_path(&m);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, b"no model").unwrap();
-        assert_eq!(missing(&st, &m).1.len(), 0);
+        assert_eq!(missing(&st, &m).len(), 0);
         st.separation.waiting = wants;
         st.separation.open_results = false;
         let turn = |st: &mut State| {
@@ -2557,14 +2368,14 @@ mod tests {
         };
         poll(&mut st);
         assert_eq!(turn(&mut st), "one.wav");
-        end(&mut st, Some("broken"), false);
+        end(&mut st, Some("broken"));
         assert_eq!(turn(&mut st), "two.wav");
-        end(&mut st, Some("Separation cancelled."), false);
+        end(&mut st, Some("Separation cancelled."));
         assert_eq!(turn(&mut st), "one.wav");
-        end(&mut st, None, false);
+        end(&mut st, None);
         assert_eq!(turn(&mut st), "two.wav");
         assert_eq!(st.separation.tally, (1, 2));
-        end(&mut st, None, false);
+        end(&mut st, None);
         assert!(!st.separation.busy() && st.separation.now.is_none());
         let ok: Vec<bool> = st.separation.done.iter().map(|d| d.result.is_ok()).collect();
         assert_eq!(ok, [false, false, true, true]);
@@ -2596,7 +2407,7 @@ mod tests {
         // The one whose model is here runs, beside the download.
         assert_eq!(st.separation.now.clone().unwrap().1, "two.wav");
         assert!(st.separation.loads.is_empty(), "downloaded once");
-        end(&mut st, None, false);
+        end(&mut st, None);
         assert!(st.separation.job.is_none() && st.separation.waiting.len() == 1);
         {
             let mut g = slow.lock().unwrap();
@@ -2650,40 +2461,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_card_failure_holds_the_queue_until_it_is_answered() {
-        let (mut st, ids, m, root) = two_files("card");
-        let set = Set { gpu: true, ..st.separation.set() };
-        let src = |st: &State, id| {
-            let d = st.doc_by_id(id).unwrap();
-            Source {
-                label: d.name.clone(),
-                name: d.name.clone(),
-                buf: d.buf.clone(),
-                out_dir: root.clone(),
-                clips: Vec::new(),
-                media: None,
-                channels: sep::Channels::default(),
-            }
-        };
-        let source = src(&st, ids[0]);
-        st.separation.waiting = vec![Want {
-            id: 9,
-            label: "two.wav".into(),
-            from: Origin::Open(src(&st, ids[1])),
-            model: m.clone(),
-            set,
-            agreed: true,
-        }];
-        st.separation.now = Some((8, "one.wav".into(), m.name.clone()));
-        st.separation.step = Some(Step::Separate(Request { model: m, source, set }));
-        end(&mut st, Some("no card"), true);
-        poll(&mut st);
-        assert!(matches!(st.separation.ask, Some(Ask::UseCpu(_))));
-        assert!(st.separation.job.is_none() && st.separation.waiting.len() == 1);
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
     /// Three real files (one of them not audio) through a real model, from
     /// disk (by hand: `AF2_QUEUE_DIR=<folder>`, `-- --ignored`).
     #[test]
@@ -2732,8 +2509,8 @@ mod tests {
         let ask = |st: &mut State| match st.separation.ask.take() {
             Some(Ask::DownloadFirst { mut wants, front: false }) => {
                 let w = wants.pop().unwrap();
-                let (engine, need) = missing(st, &w.model);
-                assert!(!engine && wants.is_empty());
+                let need = missing(st, &w.model);
+                assert!(wants.is_empty());
                 let drums = need.iter().find(|m| m.id == sep::DRUM_SPLITTER).cloned();
                 (w.clone(), need.iter().any(|m| m.id == w.model.id), drums)
             }

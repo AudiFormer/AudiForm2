@@ -21,6 +21,7 @@ mod rope;
 pub mod roformer;
 pub mod demix;
 pub mod fno;
+pub mod cores;
 pub mod fused;
 pub mod flash;
 mod steps;

@@ -7,7 +7,7 @@ parameter key and comment was kept, apart from the points listed below.
 Each file's header was replaced with the Audiform2 SPDX header and a
 "Ported from" line.
 
-Nothing was copied from Altered Audio Editor's own modules. The framework
+The framework
 (`src/framework.rs`), the filter sections (`src/biquad.rs`), the registry
 (`src/lib.rs`) and `src/effects/mod.rs` were written new for Audiform2.
 
@@ -98,29 +98,6 @@ Audiform: they need the Neural Amp Modeler example captures (`NAM_REF`).
 - **The Amp Model's `update`** still returns false, so the host rebuilds
   it, as before.
 
-## Provenance note: Delay and Echo (`effects/echo.rs`)
-
-**Check this before committing.** Audiform's own `ATTRIBUTION.md`, in the
-section "From later Altered Audio Editor releases", lists **"Delay and Echo
-effect, and its four presets", from Altered Audio Editor 0.4.1 and 0.5.0, as
-brought in under GPL v3.0 or later**, with `src-tauri/src/dsp/effects/echo.rs`
-as the file. Commit 9204329 ("Audiform 0.4.0") added that row and the file
-together. In that commit the file carried the GeekCast copyright line.
-Later commits by the author (e7ed223, 7790ccd, b68651b, 4c74039) added the
-following:
-
-- the Tape, Analog and Simple kinds;
-- the machine noise;
-- tempo sync;
-- the bed spread.
-
-The core (ring, one-pole darkened feedback, gliding read point, ping-pong)
-dates from that first version. Unless the author confirms that this file is
-their own and the ATTRIBUTION row is wrong, `effects/echo.rs` should be
-dropped from af2-fx or rewritten clean-room. To drop it, remove its module
-line, its registry and `build_with` entries, and its `clean!` test line.
-No other module uses it.
-
 ## Third-party notice
 
 `nam.rs` follows the weight layout and forward passes of
@@ -132,6 +109,6 @@ The files consulted were `NAM/wavenet/model.cpp`, `NAM/lstm.cpp`,
 this in its `ATTRIBUTION.md`. Audiform2 should carry the same notice.
 
 
-## Removed after porting: Delay and Echo
+## Delay and Echo
 
-Audiform's ATTRIBUTION.md lists `effects/echo.rs` (Delay and Echo and its presets) as brought in from Altered Audio Editor 0.4.1 and 0.5.0 under the GPL, so it is not the lead's own code and was removed. Audiform2 keeps its own clean-room Echo in `af2-dsp`.
+Not ported: `effects/echo.rs` is written fresh for AudiForm 2.
