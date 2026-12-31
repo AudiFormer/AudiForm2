@@ -8,7 +8,7 @@
 //! (segments, times, rows, dim): the attention kernel steps through memory
 //! along frequency or along time, so nothing is turned round in between.
 //! The search for the best notes also runs on the card, a group of threads
-//! to a track: the scores it reads (a gigabyte for every six segments) never
+//! to a track: the scores it reads (170 MB for a segment) never
 //! leave it. The convolutions are matrix products of every output's nine
 //! inputs, channels last, with a norm of our own after them: Burn's took
 //! two thirds of the whole time.
@@ -688,15 +688,17 @@ impl GpuNet {
         }
     }
 
-    /// How many segments go through side by side.
+    /// How many segments go through side by side. (Two to four are no
+    /// faster, and each takes half a gigabyte more.)
     pub fn batch(&self) -> usize {
-        2
+        1
     }
 
     /// Some segments' features (`Ears::hear`) to every track's best notes,
     /// segment after segment, and the frames' own features.
     pub fn run(&self, heard: Vec<Vec<f32>>) -> R<(Vec<Path1>, Features)> {
-        let prof = std::env::var_os("AF2_PROFILE").is_some();
+        // (`AF2_PROFILE=2`: each step's time, waiting for the card.)
+        let prof = std::env::var("AF2_PROFILE").is_ok_and(|v| v == "2");
         let clock = std::time::Instant::now();
         let lap = |name: &str| {
             if prof {

@@ -789,11 +789,15 @@ impl Transkun {
                 }
             });
             let (mut done, mut due) = (0, 0);
+            let prof = std::env::var_os("AF2_PROFILE").is_some();
+            let mut took = [std::time::Duration::ZERO; 3];
             for g in starts.chunks(batch) {
                 if !progress(done as f32 / starts.len() as f32) {
                     return Err("Cancelled".to_string());
                 }
+                let clock = std::time::Instant::now();
                 let heard = rx.recv().map_err(|_| "The recording's spectra stopped.".to_string())?;
+                took[0] += clock.elapsed();
                 match &self.net {
                     Net::Cpu(n) => {
                         for (h, &at) in heard.into_iter().zip(g) {
@@ -806,15 +810,22 @@ impl Transkun {
                         }
                     }
                     Net::Card(n) => {
+                        let clock = std::time::Instant::now();
                         let (paths, ctx) = n.run(heard)?;
+                        took[1] += clock.elapsed();
+                        let clock = std::time::Instant::now();
                         for (i, &at) in g.iter().enumerate() {
                             let pick = |rows: &[usize]| n.pick(&ctx, i, rows);
                             after_quiet(at, &mut due, &mut from);
                             self.segment(&paths[i * TRACKS..(i + 1) * TRACKS], &pick, at, &mut from, &mut joined)?;
                         }
+                        took[2] += clock.elapsed();
                     }
                 }
                 done += g.len();
+            }
+            if prof {
+                eprintln!("waited for spectra {:?}, network {:?}, notes {:?}", took[0], took[1], took[2]);
             }
             progress(1.0);
             Ok(())
