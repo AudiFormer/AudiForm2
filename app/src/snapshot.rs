@@ -2034,3 +2034,80 @@ fn sync_recordings_shots() {
         }
     }
 }
+
+/// The Noise and Hiss Reducers at work, and Diagnostics' lists of notches
+/// and dropouts, on the file `AF2_PICTURE_FILE` (by hand: `-- --ignored`).
+/// `AF2_PICTURE_KIND=notches` lists those instead.
+#[test]
+#[ignore]
+fn restoration_pictures() {
+    use af2_fx::effects::restore;
+    let dir = out_dir().join("restoration");
+    let _ = std::fs::create_dir_all(&dir);
+    let Some(file) = std::env::var_os("AF2_PICTURE_FILE") else { return };
+    let buf = af2_io::decode_file(std::path::Path::new(&file)).unwrap();
+    let buf = buf.slice(af2_core::Range::new(0, buf.frames().min(buf.rate as usize * 180)));
+    crate::fx::register();
+    let print: Vec<_> = buf.channels.iter().take(2).map(|c| af2_dsp::noise::estimate(c, buf.rate)).collect();
+    let data = restore::profile_json(&print);
+    for th in Theme::builtins() {
+        let name: String = th.name.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+        for (k, id) in [restore::NOISE, restore::HISS].into_iter().enumerate() {
+            let mut st = State::new();
+            st.engine = None;
+            st.theme = th.clone();
+            st.session = af2_core::Session::new("t", buf.rate, 0);
+            st.mode = Mode::Multitrack;
+            st.add_track_kind(af2_core::TrackKind::Audio);
+            let mut slot = crate::rack::new_slot(id);
+            let keys: Vec<&str> = af2_fx::info(id).unwrap().params.iter().map(|p| p.key).collect();
+            slot.data = Some(data.clone());
+            for (key, v) in [("profile", 1.0), ("meter", 1.0)] {
+                slot.values[keys.iter().position(|k| *k == key).unwrap()] = v;
+            }
+            let pairs: Vec<(String, f64)> = keys.iter().zip(&slot.values).map(|(k, v)| (k.to_string(), f64::from(*v))).collect();
+            let p = af2_fx::params_from(id, &pairs).unwrap();
+            let mut fx = af2_fx::build_with(id, buf.rate, &p, Some(&data), None).unwrap();
+            let end = (buf.rate as usize * 30).min(buf.frames());
+            let mut x: Vec<f32> = (end.saturating_sub(buf.rate as usize)..end)
+                .flat_map(|i| [buf.channels[0][i], buf.channels[buf.num_channels().min(2) - 1][i]])
+                .collect();
+            fx.process(&mut x);
+            st.session.tracks[0].chain.push(slot);
+            st.fx_windows.push((0, 0));
+            shoot(&th, vec2(620.0, 520.0), &dir.join(format!("{}-{name}.png", ["noise", "hiss"][k])), |ctx| {
+                crate::rack::windows(ctx, &mut st);
+            });
+        }
+        let mut st = State::new();
+        st.engine = None;
+        st.theme = th.clone();
+        let id = st.add_doc("Take 1".into(), None, buf.clone());
+        st.current = Some(id);
+        crate::diagnostics::for_picture(&mut st, std::env::var("AF2_PICTURE_KIND").is_ok_and(|v| v == "notches"));
+        shoot(&th, vec2(420.0, 460.0), &dir.join(format!("diagnostics-{name}.png")), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| crate::diagnostics::panel(ui, &mut st));
+        });
+    }
+}
+
+/// Draws a few frames of `add` and saves the last as a picture.
+fn shoot(th: &Theme, size: egui::Vec2, to: &std::path::Path, mut add: impl FnMut(&egui::Context)) {
+    let ctx = egui::Context::default();
+    th.apply(&ctx);
+    fixed_fonts(&ctx);
+    ctx.style_mut(|s| s.animation_time = 0.0);
+    let mut textures = Textures::default();
+    let mut out = None;
+    for _ in 0..6 {
+        let o = ui_frame(&ctx, size, |ctx| {
+            crate::widgets::set_theme(ctx, th);
+            add(ctx);
+        });
+        textures.set(&o.textures_delta);
+        out = Some(o);
+    }
+    let o = out.unwrap();
+    let px = [size.x as usize, size.y as usize];
+    save_png(&paint(&ctx, o.shapes, o.pixels_per_point, &textures, px, th).image, to);
+}

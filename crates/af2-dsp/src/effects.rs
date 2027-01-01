@@ -392,7 +392,8 @@ impl Effect {
             | Effect::NoiseGate
             | Effect::DeEsser => run_live(self, &mut out, v, watch),
             Effect::NoiseReduction => {
-                noise::reduce_channels(&mut out.channels, None, val(0) as f64, val(1) as f64, watch);
+                let set = noise::settings(val(0) as f64, val(1) as f64);
+                noise::reduce_channels(&mut out.channels, out.rate, None, &set, watch);
             }
             Effect::Echo | Effect::Reverb => run_live(self, &mut out, v, watch),
             Effect::StereoWidth => {

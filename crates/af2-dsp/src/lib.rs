@@ -11,6 +11,7 @@
 pub mod align;
 pub mod bandwidth;
 pub mod biquad;
+pub mod denoise;
 pub mod effects;
 pub mod fft;
 pub mod generate;
@@ -27,6 +28,7 @@ pub mod reverb;
 pub mod spectral_edit;
 pub mod stretch;
 pub mod sync;
+pub mod tape_repair;
 pub mod watch;
 pub mod wide;
 

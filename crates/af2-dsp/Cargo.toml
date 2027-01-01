@@ -8,4 +8,5 @@ authors.workspace = true
 
 [dependencies]
 af2-core.workspace = true
+realfft = "3.4"
 rustfft = "6.4"

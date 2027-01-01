@@ -10,21 +10,22 @@
 //!   `af2_dsp::repair` over a sliding window (a block with some sound
 //!   either side, so a fault at a block edge is still seen whole), the
 //!   same code the Diagnostics panel scans with.
-//! * The three **reducers** share one streaming spectral engine: short
-//!   overlapping frames, a gain per frequency, overlap-add back.
-//!   - Noise and Hiss track the steady background per frequency as the
-//!     lowest smoothed level seen over the last few seconds (the
-//!     "learn time"), ignoring digital silence, and turn down whatever
-//!     sits near it. Hiss leaves everything under its frequency alone.
-//!   - Room estimates the reverberant tail in each frequency from what
-//!     was there a moment ago, decayed at the room's rate, and turns that
-//!     part down.
+//! * **Noise Reducer** and **Hiss Reducer** run `af2_dsp::denoise`. The
+//!   noise is a profile learned from the sound (kept in the slot's data)
+//!   or followed as it plays. Hiss leaves everything under its frequency
+//!   alone.
+//! * **Room Reducer** estimates the reverberant tail in each frequency
+//!   from what was there a moment ago, decayed at the room's rate, and
+//!   turns that part down: short overlapping frames, a gain per
+//!   frequency, overlap-add back.
 
-use super::{num, EffectInfo, Params, Processor};
+use super::{choice, num, toggle, EffectInfo, Params, Processor};
+use af2_dsp::denoise::{Denoiser, Profile, Settings};
 use af2_dsp::repair::{self, Scratch, Span};
 use realfft::num_complex::Complex32;
 use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::{Arc, OnceLock};
 
 pub const CLICK: &str = "af.click_repair";
 pub const CLIP: &str = "af.clip_repair";
@@ -67,12 +68,15 @@ pub fn noise_info() -> EffectInfo {
         sidechain: false,
         name: "Noise Reducer",
         category: "Restoration",
-        description: "Turns down steady background sound (computer fans, air conditioning, preamp noise) under the voice, learning it as it plays.",
+        description: "Turns down steady background sound (tape hiss, fans, air conditioning, preamp noise) under music or a voice. Learn the noise from a stretch of it, or let it follow along.",
         params: vec![
             num("reduction", "Reduction", "dB", 0.0, 40.0, 12.0, 0.5),
-            num("strength", "Strength", "", 1.0, 4.0, 2.0, 0.1),
-            num("learn", "Learn time", "s", 0.5, 10.0, 2.0, 0.1).log(),
+            num("strength", "Threshold", "", 0.5, 8.0, 2.0, 0.01).log(),
+            num("learn", "Learn time", "s", 0.5, 30.0, 10.0, 0.1).log(),
             num("smoothing", "Smoothing", "%", 0.0, 100.0, 50.0, 1.0),
+            choice("profile", "Noise Profile", &["Adaptive", "Learned"], 0),
+            toggle("removed", "Output Noise Only", false),
+            num("meter", "Meter", "", 0.0, (VIEWS - 1) as f64, 0.0, 1.0).hidden(),
         ],
     }
 }
@@ -86,9 +90,12 @@ pub fn hiss_info() -> EffectInfo {
         description: "Turns down hiss in the top end only, leaving the body of the voice untouched.",
         params: vec![
             num("reduction", "Reduction", "dB", 0.0, 40.0, 10.0, 0.5),
-            num("strength", "Strength", "", 1.0, 4.0, 1.8, 0.1),
+            num("strength", "Threshold", "", 0.5, 8.0, 2.0, 0.01).log(),
             num("freq", "Above", "Hz", 1000.0, 12_000.0, 3000.0, 10.0).log(),
-            num("learn", "Learn time", "s", 0.5, 10.0, 2.0, 0.1).log(),
+            num("learn", "Learn time", "s", 0.5, 30.0, 10.0, 0.1).log(),
+            choice("profile", "Noise Profile", &["Adaptive", "Learned"], 0),
+            toggle("removed", "Output Noise Only", false),
+            num("meter", "Meter", "", 0.0, (VIEWS - 1) as f64, 0.0, 1.0).hidden(),
         ],
     }
 }
@@ -260,31 +267,15 @@ impl Processor for BlockRepair {
 
 // --------------------------------------------------- spectral engine
 
-enum Mode {
-    /// Steady noise, optionally only above a frequency (in bins).
-    Noise {
-        reduction: f32,
-        strength: f32,
-        above_bin: usize,
-        /// Frames per minimum-tracking sub-window.
-        sub_len: usize,
-        smoothing: f32,
-    },
-    Room {
-        amount: f32,
-        /// Power decay over the look-back distance.
-        decay: f32,
-        floor: f32,
-    },
+/// The Room Reducer's settings as the engine uses them.
+#[derive(Default)]
+struct Room {
+    amount: f32,
+    /// Power decay over the look-back distance.
+    decay: f32,
+    floor: f32,
 }
 
-/// Sub-windows the noise minimum is tracked over (the learn time is
-/// split into this many, so the estimate can rise again after at most
-/// one learn time).
-const SUBS: usize = 6;
-/// How far the average background sits above the lowest smoothed level
-/// seen (the level of a noisy bin swings a lot from frame to frame).
-const NOISE_BIAS: f32 = 3.5;
 /// Frames back the room tail is predicted from.
 const ROOM_BACK: usize = 4;
 
@@ -293,10 +284,6 @@ struct Chan {
     acc: Vec<f32>,
     /// Smoothed power per bin.
     pow: Vec<f32>,
-    /// Running minimum this sub-window, and the minima of the last ones.
-    cur_min: Vec<f32>,
-    mins: Vec<Vec<f32>>,
-    noise: Vec<f32>,
     gain: Vec<f32>,
     /// Recent power spectra (room look-back), a ring.
     past: Vec<Vec<f32>>,
@@ -306,7 +293,7 @@ pub struct Spectral {
     rate: u32,
     size: usize,
     hop: usize,
-    mode: Mode,
+    room: Room,
     fwd: Arc<dyn RealToComplex<f32>>,
     inv: Arc<dyn ComplexToReal<f32>>,
     win: Vec<f32>,
@@ -315,17 +302,13 @@ pub struct Spectral {
     spec: Vec<Complex32>,
     scratch_f: Vec<Complex32>,
     scratch_i: Vec<Complex32>,
-    tmp_gain: Vec<f32>,
     /// Samples since the last frame.
     count: usize,
-    frames: usize,
-    sub_frames: usize,
-    sub_index: usize,
     past_at: usize,
 }
 
 impl Spectral {
-    fn new(mode: Mode, rate: u32) -> Self {
+    fn new(rate: u32) -> Self {
         let size = if rate > 64_000 { 4096 } else { 2048 };
         let hop = size / 4;
         let bins = size / 2 + 1;
@@ -342,9 +325,6 @@ impl Spectral {
             inp: vec![0.0; size],
             acc: vec![0.0; size],
             pow: vec![0.0; bins],
-            cur_min: vec![f32::MAX; bins],
-            mins: vec![vec![f32::MAX; bins]; SUBS],
-            noise: vec![0.0; bins],
             gain: vec![1.0; bins],
             past: vec![vec![0.0; bins]; ROOM_BACK],
         };
@@ -352,7 +332,7 @@ impl Spectral {
             rate,
             size,
             hop,
-            mode,
+            room: Room::default(),
             scratch_f: fwd.make_scratch_vec(),
             scratch_i: inv.make_scratch_vec(),
             fwd,
@@ -361,67 +341,15 @@ impl Spectral {
             ch: [chan(), chan()],
             frame: vec![0.0; size],
             spec: vec![Complex32::new(0.0, 0.0); bins],
-            tmp_gain: vec![1.0; bins],
             count: 0,
-            frames: 0,
-            sub_frames: 0,
-            sub_index: 0,
             past_at: 0,
         }
     }
 
-    pub fn noise(p: &Params, rate: u32) -> Self {
-        let mut s = Self::new(
-            Mode::Noise {
-                reduction: 0.0,
-                strength: 1.0,
-                above_bin: 0,
-                sub_len: 1,
-                smoothing: 0.0,
-            },
-            rate,
-        );
-        s.set_noise(p, None);
-        s
-    }
-
-    pub fn hiss(p: &Params, rate: u32) -> Self {
-        let mut s = Self::noise(p, rate);
-        s.set_noise(p, Some(p.get("freq")));
-        s
-    }
-
     pub fn room(p: &Params, rate: u32) -> Self {
-        let mut s = Self::new(
-            Mode::Room {
-                amount: 0.0,
-                decay: 0.0,
-                floor: 1.0,
-            },
-            rate,
-        );
+        let mut s = Self::new(rate);
         s.set_room(p);
         s
-    }
-
-    fn set_noise(&mut self, p: &Params, above_hz: Option<f64>) {
-        let frames_per_s = self.rate as f64 / self.hop as f64;
-        let learn = p.get("learn");
-        let above_bin = above_hz
-            .map(|f| (f / self.rate as f64 * self.size as f64) as usize)
-            .unwrap_or(0);
-        let smoothing = if above_hz.is_some() {
-            0.5
-        } else {
-            (p.get("smoothing") / 100.0) as f32
-        };
-        self.mode = Mode::Noise {
-            reduction: 10f32.powf(-(p.get("reduction") as f32) / 20.0),
-            strength: p.get("strength") as f32,
-            above_bin,
-            sub_len: ((learn * frames_per_s) / SUBS as f64).ceil().max(1.0) as usize,
-            smoothing: smoothing * 0.9,
-        };
     }
 
     fn set_room(&mut self, p: &Params) {
@@ -429,7 +357,7 @@ impl Spectral {
         // distance its power falls by this much.
         let back_s = (ROOM_BACK * self.hop) as f64 / self.rate as f64;
         let decay = 10f64.powf(-6.0 * back_s / p.get("decay").max(0.05)) as f32;
-        self.mode = Mode::Room {
+        self.room = Room {
             amount: (p.get("amount") / 100.0) as f32,
             decay,
             floor: 10f32.powf(-(p.get("reduction") as f32) / 20.0),
@@ -439,16 +367,6 @@ impl Spectral {
     fn run_frame(&mut self) {
         let size = self.size;
         let bins = size / 2 + 1;
-        // Shared by both channels: whether this frame starts a new
-        // sub-window of the noise minimum.
-        let mut roll = false;
-        if let Mode::Noise { sub_len, .. } = self.mode {
-            self.sub_frames += 1;
-            if self.sub_frames >= sub_len {
-                self.sub_frames = 0;
-                roll = true;
-            }
-        }
         for c in 0..2 {
             for i in 0..size {
                 self.frame[i] = self.ch[c].inp[i] * self.win[i];
@@ -461,81 +379,22 @@ impl Spectral {
                 return;
             }
             let ch = &mut self.ch[c];
-            let mut total = 0.0f32;
             for b in 0..bins {
                 let pw = self.spec[b].norm_sqr();
-                total += pw;
                 // A band gone silent is zero, not a denormal: x 0.6 rounds
                 // the smallest one back to itself, so it stuck there and
                 // every frame after worked on a thousand denormals.
                 ch.pow[b] = super::flush(pw + (ch.pow[b] - pw) * 0.6);
             }
-            match self.mode {
-                Mode::Noise {
-                    reduction,
-                    strength,
-                    above_bin,
-                    smoothing,
-                    ..
-                } => {
-                    // Digital silence teaches nothing about the noise.
-                    if total / bins as f32 > 1e-14 {
-                        for b in 0..bins {
-                            ch.cur_min[b] = ch.cur_min[b].min(ch.pow[b]);
-                        }
-                    }
-                    if roll {
-                        let slot = self.sub_index % SUBS;
-                        ch.mins[slot].copy_from_slice(&ch.cur_min);
-                        ch.cur_min.fill(f32::MAX);
-                    }
-                    for b in 0..bins {
-                        let m = ch
-                            .mins
-                            .iter()
-                            .map(|v| v[b])
-                            .fold(ch.cur_min[b], f32::min);
-                        // The average noise sits above its minimum.
-                        ch.noise[b] = if m == f32::MAX { 0.0 } else { m * NOISE_BIAS };
-                    }
-                    for b in 0..bins {
-                        let g = if b < above_bin {
-                            1.0
-                        } else {
-                            let p = ch.pow[b].max(1e-20);
-                            (1.0 - strength * ch.noise[b] / p).max(reduction)
-                        };
-                        self.tmp_gain[b] = g;
-                    }
-                    // A little smoothing across frequency, then in time
-                    // (fast to open, slower to close).
-                    for b in 0..bins {
-                        let lo = b.saturating_sub(1);
-                        let hi = (b + 2).min(bins);
-                        let g = self.tmp_gain[lo..hi].iter().sum::<f32>() / (hi - lo) as f32;
-                        let prev = ch.gain[b];
-                        ch.gain[b] = if g > prev {
-                            g
-                        } else {
-                            g + (prev - g) * smoothing
-                        };
-                    }
-                }
-                Mode::Room {
-                    amount,
-                    decay,
-                    floor,
-                } => {
-                    let back = &ch.past[self.past_at % ROOM_BACK];
-                    for b in 0..bins {
-                        let tail = amount * decay * back[b];
-                        let p = ch.pow[b].max(1e-20);
-                        let g = (1.0 - tail / p).max(floor);
-                        ch.gain[b] = g + (ch.gain[b] - g) * 0.3;
-                    }
-                    ch.past[self.past_at % ROOM_BACK].copy_from_slice(&ch.pow);
-                }
+            let Room { amount, decay, floor } = self.room;
+            let back = &ch.past[self.past_at % ROOM_BACK];
+            for b in 0..bins {
+                let tail = amount * decay * back[b];
+                let p = ch.pow[b].max(1e-20);
+                let g = (1.0 - tail / p).max(floor);
+                ch.gain[b] = g + (ch.gain[b] - g) * 0.3;
             }
+            ch.past[self.past_at % ROOM_BACK].copy_from_slice(&ch.pow);
             for b in 0..bins {
                 self.spec[b] *= ch.gain[b];
             }
@@ -553,11 +412,7 @@ impl Spectral {
                 ch.acc[i] += self.frame[i] * self.win[i] * norm;
             }
         }
-        if roll {
-            self.sub_index += 1;
-        }
         self.past_at += 1;
-        self.frames += 1;
     }
 }
 
@@ -598,19 +453,196 @@ impl Processor for Spectral {
             for p in &mut ch.past {
                 p.fill(0.0);
             }
-            // The learned noise is kept: a seek does not change the room.
         }
         self.count = 0;
     }
 
     fn update(&mut self, p: &Params) -> bool {
-        match self.mode {
-            Mode::Room { .. } => self.set_room(p),
-            Mode::Noise { above_bin, .. } => {
-                let hz = (above_bin > 0).then(|| p.get("freq"));
-                self.set_noise(p, hz);
+        self.set_room(p);
+        true
+    }
+}
+
+// ------------------------------------------------- noise and hiss
+
+/// The live pictures there are to go round (0 is nobody's).
+pub const VIEWS: usize = 64;
+/// Bands in a picture.
+pub const BANDS: usize = 128;
+
+/// The middle of band `k` of a picture, in Hz.
+pub fn band_hz(k: f64) -> f64 {
+    30.0 * (20_000.0f64 / 30.0).powf(k / (BANDS - 1) as f64)
+}
+
+/// What a reducer hears, puts out and takes for noise right now: dBFS per
+/// band, written by the audio thread and read by the window.
+pub struct View {
+    before: [AtomicU32; BANDS],
+    after: [AtomicU32; BANDS],
+    noise: [AtomicU32; BANDS],
+    beat: AtomicU32,
+}
+
+#[derive(Clone)]
+pub struct Reading {
+    pub before: [f32; BANDS],
+    pub after: [f32; BANDS],
+    pub noise: [f32; BANDS],
+    /// Counts up with every frame.
+    pub beat: u32,
+}
+
+impl View {
+    pub fn read(&self) -> Reading {
+        let all = |a: &[AtomicU32; BANDS]| std::array::from_fn(|k| f32::from_bits(a[k].load(Relaxed)));
+        Reading {
+            before: all(&self.before),
+            after: all(&self.after),
+            noise: all(&self.noise),
+            beat: self.beat.load(Relaxed),
+        }
+    }
+}
+
+/// Picture `k` (the slot's hidden `meter` value). The first call makes
+/// them all: building a processor does, off the audio thread.
+pub fn view(k: usize) -> &'static View {
+    static ALL: OnceLock<Vec<View>> = OnceLock::new();
+    let quiet = || std::array::from_fn(|_| AtomicU32::new((-200.0f32).to_bits()));
+    let all = ALL.get_or_init(|| {
+        let one = || View { before: quiet(), after: quiet(), noise: quiet(), beat: AtomicU32::new(0) };
+        (0..VIEWS).map(|_| one()).collect()
+    });
+    &all[k.min(VIEWS - 1)]
+}
+
+/// A learned noise, as the slot's data keeps it: hundredths of a dB per
+/// Hz, a list per channel.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Saved {
+    noise_rate: u32,
+    noise: Vec<Vec<i16>>,
+}
+
+/// The slot data for a learned noise.
+pub fn profile_json(chans: &[Profile]) -> String {
+    let cb = |v: &f32| (1000.0 * v.max(1e-30).log10()).round().clamp(-30_000.0, 30_000.0) as i16;
+    let s = Saved {
+        noise_rate: chans.first().map_or(0, |p| p.rate),
+        noise: chans.iter().take(2).map(|p| p.density.iter().map(cb).collect()).collect(),
+    };
+    serde_json::to_string(&s).unwrap_or_default()
+}
+
+/// The noise in a slot's data (none when it has none, or is broken).
+pub fn profile_of(data: Option<&str>) -> Vec<Profile> {
+    let Some(s) = data.and_then(|d| serde_json::from_str::<Saved>(d).ok()) else {
+        return Vec::new();
+    };
+    if s.noise_rate == 0 || s.noise.iter().any(|n| n.len() < 2 || n.len() > 1 << 16) {
+        return Vec::new();
+    }
+    let hz = |v: &i16| 10f32.powf(f32::from(*v) / 1000.0);
+    s.noise
+        .iter()
+        .map(|n| Profile { density: n.iter().map(hz).collect(), rate: s.noise_rate })
+        .collect()
+}
+
+pub struct Reducer {
+    ch: [Denoiser; 2],
+    learned: Vec<Profile>,
+    /// Whether the learned noise is in use.
+    using: bool,
+    view: &'static View,
+    shown: bool,
+    /// The bins of each band of the picture.
+    bands: Vec<(usize, usize)>,
+}
+
+impl Reducer {
+    pub fn new(p: &Params, rate: u32, data: Option<&str>) -> Self {
+        let set = Self::settings(p);
+        let size = af2_dsp::denoise::size_for(rate);
+        let bin = |k: f64| (band_hz(k) * size as f64 / f64::from(rate.max(1))).round() as usize;
+        let mut s = Reducer {
+            ch: [Denoiser::new(rate, set), Denoiser::new(rate, set)],
+            learned: profile_of(data),
+            using: false,
+            view: view(0),
+            shown: false,
+            bands: (0..BANDS)
+                .map(|k| (bin(k as f64 - 0.5), bin(k as f64 + 0.5)))
+                .map(|(a, b)| (a.min(size / 2), b.max(a + 1).min(size / 2 + 1)))
+                .collect(),
+        };
+        s.update(p);
+        s
+    }
+
+    fn settings(p: &Params) -> Settings {
+        let find = |k: &str| p.values().find(|v| v.0 == k).map(|v| v.1);
+        Settings {
+            reduction_db: p.get("reduction") as f32,
+            threshold_db: 10.0 * (p.get("strength").max(0.1) / 2.0).log10() as f32,
+            // (Neither control is on both effects.)
+            smoothing: find("smoothing").map_or(0.5, |v| (v / 100.0) as f32),
+            above_hz: find("freq").unwrap_or(0.0) as f32,
+            learn_s: p.get("learn") as f32,
+            removed: p.get("removed") >= 0.5,
+        }
+    }
+
+    fn show(&self) {
+        let (l, r) = (self.ch[0].spectra(), self.ch[1].spectra());
+        let put = |to: &[AtomicU32; BANDS], a: &[f32], b: &[f32]| {
+            for (o, (from, end)) in to.iter().zip(&self.bands) {
+                let most = |x: &[f32]| x[*from..*end].iter().fold(0.0f32, |m, v| m.max(*v));
+                let db = 10.0 * (most(a).max(most(b)) / l.3).max(1e-20).log10();
+                o.store(db.to_bits(), Relaxed);
+            }
+        };
+        put(&self.view.before, l.0, r.0);
+        put(&self.view.after, l.1, r.1);
+        put(&self.view.noise, l.2, r.2);
+        self.view.beat.fetch_add(1, Relaxed);
+    }
+}
+
+impl Processor for Reducer {
+    fn process(&mut self, buf: &mut [f32]) {
+        for f in buf.as_chunks_mut::<2>().0 {
+            let worked = self.ch[0].tick(&mut f[0]);
+            self.ch[1].tick(&mut f[1]);
+            if worked && self.shown {
+                self.show();
             }
         }
+    }
+
+    fn latency(&self) -> usize {
+        self.ch[0].latency()
+    }
+
+    fn reset(&mut self) {
+        // The learned noise is kept: a seek does not change the room.
+        self.ch.iter_mut().for_each(Denoiser::reset);
+    }
+
+    fn update(&mut self, p: &Params) -> bool {
+        let set = Self::settings(p);
+        let using = p.get("profile") >= 0.5 && !self.learned.is_empty();
+        for (c, d) in self.ch.iter_mut().enumerate() {
+            d.set(set);
+            if using != self.using {
+                d.set_profile(self.learned.get(c).or(self.learned.first()).filter(|_| using));
+            }
+        }
+        self.using = using;
+        let k = p.get("meter").round().max(0.0) as usize;
+        self.shown = k > 0;
+        self.view = view(k);
         true
     }
 }

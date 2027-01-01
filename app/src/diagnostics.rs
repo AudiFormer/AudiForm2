@@ -7,12 +7,22 @@
 //! short gap so speech does not run together), redraw clicks and clipped
 //! peaks, or drop range markers. Every fix is one undoable edit.
 //!
+//! Two more look for the damage of old tapes and their transfers
+//! (`af2_dsp::tape_repair`): narrow bands a filter took out, and moments
+//! where the sound drops out. Those scans and fixes go through the whole
+//! file, so they run in the background.
+//!
 //! The finders are the ones the Click Repair and Clip Repair effects use
 //! (`af2_dsp::repair`), so the scan finds what the effects would fix.
+
+use std::sync::mpsc::{channel, Receiver, TryRecvError};
+use std::sync::Arc;
 
 use af2_core::time::format_time;
 use af2_core::{AudioBuffer, Marker};
 use af2_dsp::repair::{self, SilenceRule, Span};
+use af2_dsp::tape_repair::{self, DropRule, Dropout, Notch, NotchRule};
+use af2_dsp::watch::Watch;
 use egui::RichText;
 
 use crate::i18n::tr;
@@ -27,17 +37,27 @@ pub enum Kind {
     Silence,
     Clicks,
     Clipping,
+    Notches,
+    Dropouts,
     Audio,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 4] = [Kind::Silence, Kind::Clicks, Kind::Clipping, Kind::Audio];
+    pub const ALL: [Kind; 6] =
+        [Kind::Silence, Kind::Clicks, Kind::Clipping, Kind::Notches, Kind::Dropouts, Kind::Audio];
+
+    /// Scans and fixes in the background.
+    fn long(self) -> bool {
+        matches!(self, Kind::Notches | Kind::Dropouts)
+    }
 
     pub fn name(self) -> &'static str {
         match self {
             Kind::Silence => "Pauses and Dead Air",
             Kind::Clicks => "Clicks and Mouth Noise",
             Kind::Clipping => "Clipped Peaks",
+            Kind::Notches => "Frequency Notches",
+            Kind::Dropouts => "Tape Dropouts",
             Kind::Audio => "Mark Sound",
         }
     }
@@ -47,6 +67,8 @@ impl Kind {
             Kind::Silence => "Pause",
             Kind::Clicks => "Click",
             Kind::Clipping => "Clip",
+            Kind::Notches => "Notch",
+            Kind::Dropouts => "Dropout",
             Kind::Audio => "Sound",
         }
     }
@@ -87,6 +109,8 @@ pub struct Settings {
     pub click_ms: f32,
     pub clip_db: f32,
     pub clip_ms: f32,
+    pub notch: NotchRule,
+    pub drop: DropRule,
 }
 
 impl Default for Settings {
@@ -103,6 +127,8 @@ impl Default for Settings {
             click_ms: 1.0,
             clip_db: -0.3,
             clip_ms: 3.0,
+            notch: NotchRule::default(),
+            drop: DropRule::default(),
         }
     }
 }
@@ -155,6 +181,17 @@ pub struct Finding {
     pub len: f64,
     pub fixed: bool,
     pub picked: bool,
+    pub what: What,
+}
+
+/// What a finding is, past where it is.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum What {
+    #[default]
+    Stretch,
+    Notch(Notch),
+    /// Its `start` is in samples of the whole file.
+    Dropout(Dropout),
 }
 
 impl Finding {
@@ -172,6 +209,15 @@ pub struct Diagnostics {
     /// so an edit made elsewhere shows the list is out of date.
     pub scanned: Option<(DocId, u64)>,
     pub show_settings: bool,
+    job: Option<ScanJob>,
+}
+
+/// A scan under way in the background.
+struct ScanJob {
+    doc: DocId,
+    version: u64,
+    watch: Arc<Watch>,
+    rx: Receiver<Vec<Finding>>,
 }
 
 impl Default for Diagnostics {
@@ -182,6 +228,7 @@ impl Default for Diagnostics {
             found: Vec::new(),
             scanned: None,
             show_settings: false,
+            job: None,
         }
     }
 }
@@ -219,6 +266,75 @@ fn merge(mut spans: Vec<Span>) -> Vec<Span> {
     out
 }
 
+/// Scans frames `from..to` of `buf` for the damage of old tapes.
+pub fn scan_long(buf: &AudioBuffer, from: usize, to: usize, kind: Kind, set: &Settings, watch: &Watch) -> Vec<Finding> {
+    let to = to.min(buf.frames());
+    if from >= to {
+        return Vec::new();
+    }
+    let rate = buf.rate as f64;
+    let chans: Vec<&[f32]> = buf.channels.iter().map(|c| &c[from..to]).collect();
+    let finding = |start: usize, len: usize, what| Finding {
+        start: start as f64 / rate,
+        len: len as f64 / rate,
+        fixed: false,
+        picked: false,
+        what,
+    };
+    if kind == Kind::Notches {
+        let found = tape_repair::find_notches(&chans, buf.rate, &set.notch, watch);
+        found.into_iter().map(|n| finding(from, to - from, What::Notch(n))).collect()
+    } else {
+        let found = tape_repair::find_dropouts(&chans, buf.rate, &set.drop, watch);
+        found
+            .into_iter()
+            .map(|d| Dropout { start: d.start + from, ..d })
+            .map(|d| finding(d.start, d.len, What::Dropout(d)))
+            .collect()
+    }
+}
+
+/// Fixes what [`scan_long`] found in `buf`, whose first sample is the
+/// file's `from`; what it found is left out where `whole` hasn't it.
+fn fix_long(buf: &mut AudioBuffer, whole: &AudioBuffer, from: usize, items: &[What], watch: &Watch) {
+    let rate = buf.rate;
+    let notches: Vec<Notch> = items.iter().filter_map(|w| if let What::Notch(n) = w { Some(*n) } else { None }).collect();
+    let drops: Vec<Dropout> = items.iter().filter_map(|w| if let What::Dropout(d) = w { Some(*d) } else { None }).collect();
+    let (frames, part) = (buf.frames(), buf.frames() != whole.frames());
+    std::thread::scope(|s| {
+        for (c, ch) in buf.channels.iter_mut().enumerate() {
+            let (notches, drops) = (&notches, &drops);
+            s.spawn(move || {
+                let x: &mut Vec<f32> = ch;
+                if !notches.is_empty() {
+                    let was = part.then(|| x.clone());
+                    tape_repair::heal_notches(x, rate, notches, watch);
+                    // A repaired stretch joins the rest without a step.
+                    if let Some(was) = was {
+                        let fade = (rate as usize / 50).min(frames / 2).max(1);
+                        for i in 0..fade {
+                            let t = i as f32 / fade as f32;
+                            for k in [i, frames - 1 - i] {
+                                x[k] = was[k] + (x[k] - was[k]) * t;
+                            }
+                        }
+                    }
+                }
+                // The other side as it was, whatever is mended there.
+                let beside = (c < 2).then(|| whole.channels.get(1 - c)).flatten();
+                for d in drops.iter().filter(|d| d.chans >> c & 1 == 1) {
+                    let beside = beside.and_then(|b| b.get(from..from + frames));
+                    let d = Dropout { start: d.start.saturating_sub(from), ..*d };
+                    tape_repair::heal_dropout(x, beside, rate, &d);
+                    if !watch.add(d.len) {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+}
+
 /// Scans frames `from..to` of `buf`.
 pub fn scan(buf: &AudioBuffer, from: usize, to: usize, kind: Kind, set: &Settings) -> Vec<Finding> {
     let to = to.min(buf.frames());
@@ -228,6 +344,9 @@ pub fn scan(buf: &AudioBuffer, from: usize, to: usize, kind: Kind, set: &Setting
     let rate = buf.rate;
     let chans: Vec<&[f32]> = buf.channels.iter().map(|c| &c[from..to]).collect();
     let (spans, unit) = match kind {
+        Kind::Notches | Kind::Dropouts => {
+            return scan_long(buf, from, to, kind, set, &Watch::default());
+        }
         Kind::Silence | Kind::Audio => {
             let w = window(rate);
             let levels = repair::window_levels(&chans, w);
@@ -269,6 +388,7 @@ pub fn scan(buf: &AudioBuffer, from: usize, to: usize, kind: Kind, set: &Setting
                 len: (b - a) as f64 / rate as f64,
                 fixed: false,
                 picked: false,
+                what: What::Stretch,
             }
         })
         .filter(|f| f.len > 0.0)
@@ -321,6 +441,8 @@ pub fn fix(
             .collect()
     };
     match kind {
+        // (`apply_long` does these.)
+        Kind::Notches | Kind::Dropouts => Outcome::default(),
         Kind::Audio => Outcome {
             markers: mark(&items),
             ..Default::default()
@@ -462,6 +584,7 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State) {
         ));
         return;
     }
+    poll(st);
     let mut d = std::mem::take(&mut st.diag);
     let (doc_id, version) = {
         let doc = st.doc().unwrap();
@@ -477,10 +600,15 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State) {
                     if ui.selectable_value(&mut d.kind, k, k.name()).changed() {
                         d.found.clear();
                         d.scanned = None;
+                        d.stop_scan();
                     }
                 }
             });
-        ui.toggle_value(&mut d.show_settings, "⚙ Settings");
+        let mut name = RichText::new(format!("⚙ {}", tr("Settings")));
+        if d.show_settings {
+            name = name.color(ui.visuals().selection.stroke.color);
+        }
+        ui.toggle_value(&mut d.show_settings, name);
     });
 
     if d.show_settings {
@@ -493,9 +621,22 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State) {
         } else {
             "Scan File"
         };
+        if let Some(j) = &d.job {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(60));
+            let p = j.watch.progress();
+            ui.add(egui::ProgressBar::new(p).desired_width(110.0).fill(c(th.accent)));
+            if ui.button(tr("Cancel")).clicked() {
+                d.stop_scan();
+            }
+            return;
+        }
         if ui.button(what).clicked() {
             let doc = st.doc().unwrap();
             let r = doc.target();
+            if d.kind.long() {
+                d.start_scan(doc_id, version, doc.buf.clone(), r);
+                return;
+            }
             d.found = scan(&doc.buf, r.start, r.end, d.kind, &d.set);
             d.scanned = Some((doc_id, version));
         }
@@ -519,13 +660,16 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State) {
             PauseFix::TurnDown => "Turn Down",
             PauseFix::Mark => "Mark",
         },
-        Kind::Clicks | Kind::Clipping => "Repair",
+        Kind::Clicks | Kind::Clipping | Kind::Notches | Kind::Dropouts => "Repair",
         Kind::Audio => "Mark",
     };
+    // Possible dropouts are fixed one by one, after a listen.
+    let certain = |f: &Finding| !matches!(f.what, What::Dropout(d) if !d.sure);
+    let mut by_hand = false;
     let mut act: Option<bool> = None; // Some(all)
     ui.horizontal(|ui| {
         let any_picked = d.found.iter().any(|f| f.picked && !f.fixed);
-        let any_open = d.found.iter().any(|f| !f.fixed);
+        let any_open = d.found.iter().any(|f| !f.fixed && certain(f));
         if ui
             .add_enabled(!stale && any_picked, egui::Button::new(verb))
             .clicked()
@@ -533,7 +677,14 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State) {
             act = Some(false);
         }
         if ui
-            .add_enabled(!stale && any_open, egui::Button::new(format!("{verb} All")))
+            .add_enabled(
+                !stale && any_open,
+                egui::Button::new(if d.kind == Kind::Dropouts {
+                    tr("Repair All Likely").to_string()
+                } else {
+                    format!("{verb} All")
+                }),
+            )
             .clicked()
         {
             act = Some(true);
@@ -548,6 +699,14 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State) {
             d.found.retain(|f| !f.fixed);
         }
     });
+    if d.kind == Kind::Dropouts {
+        let sel = st.doc().and_then(|d| d.sel).map_or(0.0, |s| s.1 - s.0);
+        by_hand = ui
+            .add_enabled((0.002..=1.0).contains(&sel), egui::Button::new(tr("Repair Selection")))
+            .on_hover_text(tr("Repairs a dropout you selected yourself (up to 1 second), from the sound on either side of it."))
+            .on_disabled_hover_text(tr("Select a dropout in the waveform first, up to 1 second long."))
+            .clicked();
+    }
 
     let mut select: Option<(f64, f64)> = None;
     egui::ScrollArea::vertical()
@@ -557,7 +716,12 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State) {
                 .striped(true)
                 .num_columns(4)
                 .show(ui, |ui| {
-                    for h in ["", "Start", "Length", ""] {
+                    let heads = match d.kind {
+                        Kind::Notches => ["", tr("Frequency"), tr("Width"), tr("Depth")],
+                        Kind::Dropouts => ["", tr("Start"), tr("Length"), tr("Depth")],
+                        _ => ["", "Start", "Length", ""],
+                    };
+                    for h in heads {
                         ui.label(dim(h));
                     }
                     ui.end_row();
@@ -565,15 +729,48 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State) {
                     let mut picked_now = None;
                     for (i, f) in d.found.iter().enumerate() {
                         ui.label(if f.fixed { "✔" } else { "" });
-                        let r = ui.selectable_label(
-                            f.picked,
-                            RichText::new(format_time(f.start)).monospace(),
-                        );
-                        ui.label(RichText::new(format!("{:.3} s", f.len)).monospace());
-                        ui.label("");
+                        let mono = |t: String| RichText::new(t).monospace();
+                        let r = match f.what {
+                            What::Notch(n) => {
+                                let r = ui.selectable_label(f.picked, mono(format!("{:.0} Hz", n.hz)));
+                                ui.label(mono(format!("{:.0} Hz", n.width)));
+                                ui.label(mono(format!("{:.0} dB", n.depth_db)));
+                                r
+                            }
+                            What::Dropout(x) => {
+                                let r = ui.selectable_label(f.picked, mono(format_time(f.start)));
+                                ui.label(mono(format!("{:.0} ms", f.len * 1000.0)));
+                                ui.horizontal(|ui| {
+                                    ui.label(mono(format!("{:.0} dB", x.depth_db)));
+                                    let side = match x.chans {
+                                        1 => tr("Left"),
+                                        2 => tr("Right"),
+                                        _ => "",
+                                    };
+                                    ui.label(dim(side));
+                                    let (t, why) = if x.sure {
+                                        (tr("Likely"), tr("Only one channel dropped while the other, which carries the same sound, held steady."))
+                                    } else {
+                                        (tr("Possible"), tr("Could also be a consonant or a rest. Listen before repairing it."))
+                                    };
+                                    let col = if x.sure { c(th.accent) } else { c(th.text_dim) };
+                                    ui.label(RichText::new(t).size(10.0).color(col)).on_hover_text(why);
+                                });
+                                r
+                            }
+                            What::Stretch => {
+                                let r = ui.selectable_label(f.picked, mono(format_time(f.start)));
+                                ui.label(mono(format!("{:.3} s", f.len)));
+                                ui.label("");
+                                r
+                            }
+                        };
                         if r.clicked() {
                             picked_now = Some(i);
-                            select = Some((f.start, f.end()));
+                            // (A notch is in the whole scan.)
+                            if !matches!(f.what, What::Notch(_)) {
+                                select = Some((f.start, f.end()));
+                            }
                         }
                         ui.end_row();
                     }
@@ -593,10 +790,130 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State) {
         st.set_cursor(a);
     }
 
-    if let Some(all) = act {
+    if let Some(all) = act.filter(|_| !d.kind.long()) {
         apply(st, &mut d, all, verb);
     }
+    let long = d.kind.long();
     st.diag = d;
+    if by_hand {
+        repair_selection(st);
+    } else if let Some(all) = act.filter(|_| long) {
+        apply_long(st, all);
+    }
+}
+
+impl Diagnostics {
+    fn stop_scan(&mut self) {
+        if let Some(j) = self.job.take() {
+            j.watch.stop();
+        }
+    }
+
+    fn start_scan(&mut self, doc: DocId, version: u64, buf: Arc<AudioBuffer>, r: af2_core::Range) {
+        self.stop_scan();
+        self.found.clear();
+        self.scanned = None;
+        let samples = r.len() * buf.num_channels();
+        let watch = Arc::new(Watch::new(samples));
+        let (tx, rx) = channel();
+        let (kind, set, w) = (self.kind, self.set, watch.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(scan_long(&buf, r.start, r.end, kind, &set, &w));
+        });
+        self.job = Some(ScanJob { doc, version, watch, rx });
+    }
+}
+
+/// Takes in a finished background scan.
+fn poll(st: &mut State) {
+    let Some(j) = &st.diag.job else { return };
+    match j.rx.try_recv() {
+        Ok(found) => {
+            st.diag.scanned = Some((j.doc, j.version));
+            st.diag.found = found;
+            st.diag.job = None;
+        }
+        Err(TryRecvError::Empty) => {}
+        Err(TryRecvError::Disconnected) => {
+            st.diag.job = None;
+            st.error(tr("The scan stopped unexpectedly."));
+        }
+    }
+}
+
+/// Fixes what a background scan found: the picked ones, or all that are
+/// certain. One undo step.
+fn apply_long(st: &mut State, all: bool) {
+    let wanted = |f: &Finding| {
+        let sure = !matches!(f.what, What::Dropout(d) if !d.sure);
+        !f.fixed && if all { sure } else { f.picked }
+    };
+    let items: Vec<Finding> = st.diag.found.iter().filter(|f| wanted(f)).copied().collect();
+    let Some(first) = items.first().copied() else { return };
+    let n = items.len();
+    let notches = matches!(first.what, What::Notch(_));
+    let label = if notches { tr!("Repair notch ({0})", n) } else { tr!("Repair dropout ({0})", n) };
+    // A notch is mended where it was scanned for.
+    let whole = |d: &crate::state::Doc| {
+        let rate = d.buf.rate as f64;
+        let fr = |t: f64| ((t * rate).round() as usize).min(d.buf.frames());
+        if notches { (fr(first.start), fr(first.end())) } else { (0, d.buf.frames()) }
+    };
+    let what: Vec<What> = items.iter().map(|f| f.what).collect();
+    run_long(st, &label, whole, what.clone(), move |st| {
+        for f in st.diag.found.iter_mut().filter(|f| what.contains(&f.what)) {
+            f.fixed = true;
+            f.picked = false;
+        }
+        // Our own edit doesn't put the list out of date.
+        if let Some(now) = st.doc().map(|d| (d.id, d.version)) {
+            if st.diag.scanned.is_some_and(|s| s.0 == now.0) {
+                st.diag.scanned = Some(now);
+            }
+        }
+        st.toast(tr!("Repaired: {0}", n));
+    });
+}
+
+/// Mends the selection as a dropout, on the channels switched on.
+fn repair_selection(st: &mut State) {
+    let Some(d) = st.doc() else { return };
+    let Some(s) = d.sel else { return };
+    let r = d.frames_of(s);
+    let drop = Dropout { start: r.start, len: r.len(), chans: u32::MAX, depth_db: 0.0, sure: false };
+    run_long(st, tr("Repair dropout"), |d| (0, d.buf.frames()), vec![What::Dropout(drop)], |_| {});
+}
+
+fn run_long(
+    st: &mut State,
+    label: &str,
+    range: impl FnOnce(&crate::state::Doc) -> (usize, usize),
+    items: Vec<What>,
+    then: impl FnOnce(&mut State) + Send + 'static,
+) {
+    let Some(d) = st.doc() else { return };
+    let (a, b) = range(d);
+    let r = af2_core::Range::new(a, b);
+    let chans = d.buf.num_channels();
+    let total = items
+        .iter()
+        .map(|w| match w {
+            What::Dropout(d) => d.len * (d.chans & ((1 << chans.min(31)) - 1)).count_ones() as usize,
+            _ => 0,
+        })
+        .sum::<usize>()
+        .max(if matches!(items.first(), Some(What::Notch(_))) { 2 * r.len() * chans } else { 1 });
+    let work = move |mut seg: AudioBuffer, whole: &AudioBuffer, watch: &Watch| {
+        fix_long(&mut seg, whole, r.start, &items, watch);
+        seg
+    };
+    // The whole file is worked on: a spectral selection left over from
+    // looking at the damage must not limit it.
+    let kept = st.doc_mut().map(|d| std::mem::take(&mut d.spec_sel));
+    crate::edit_job::on_range(st, label, r, total, work, then);
+    if let (Some(k), Some(d)) = (kept, st.doc_mut()) {
+        d.spec_sel = k;
+    }
 }
 
 fn apply(st: &mut State, d: &mut Diagnostics, all: bool, verb: &str) {
@@ -628,7 +945,7 @@ fn apply(st: &mut State, d: &mut Diagnostics, all: bool, verb: &str) {
             (Kind::Silence, _) => tr!("Mark pause ({0})", n),
             (Kind::Clicks, _) => tr!("Repair click ({0})", n),
             (Kind::Clipping, _) => tr!("Repair clip ({0})", n),
-            (Kind::Audio, _) => tr!("Mark sound ({0})", n),
+            (Kind::Audio | Kind::Notches | Kind::Dropouts, _) => tr!("Mark sound ({0})", n),
         };
         doc.set_buffer(&label, b);
     }
@@ -716,6 +1033,27 @@ fn settings_ui(ui: &mut egui::Ui, st: &mut State, d: &mut Diagnostics) {
             ui.add(egui::DragValue::new(&mut s.click_ms).range(0.1..=3.0).speed(0.01).suffix(" ms"));
             ui.end_row();
         }
+        Kind::Notches => {
+            ui.label(tr("Minimum depth"));
+            ui.add(egui::DragValue::new(&mut s.notch.min_depth_db).range(6.0..=40.0).speed(0.1).suffix(" dB"));
+            ui.end_row();
+            ui.label(tr("Search above"));
+            ui.add(egui::DragValue::new(&mut s.notch.above_hz).range(200.0..=18_000.0).speed(10.0).suffix(" Hz"))
+                .on_hover_text(tr("Music itself leaves gaps between notes in the lower range, which can look like notches."));
+            ui.end_row();
+        }
+        Kind::Dropouts => {
+            ui.label(tr("Sensitivity"));
+            ui.add(egui::DragValue::new(&mut s.drop.sensitivity).range(0.0..=100.0).speed(0.2).suffix(" %"));
+            ui.end_row();
+            ui.label(tr("Maximum length"));
+            ui.add(egui::DragValue::new(&mut s.drop.longest_ms).range(5.0..=1000.0).speed(1.0).suffix(" ms"));
+            ui.end_row();
+            ui.label("");
+            ui.checkbox(&mut s.drop.possible, tr("Include possible dropouts"))
+                .on_hover_text(tr("Also lists short dips that could be a consonant or a rest. They are never repaired unless you select them."));
+            ui.end_row();
+        }
         Kind::Clipping => {
             ui.label(tr("Clip threshold"));
             ui.add(egui::DragValue::new(&mut s.clip_db).range(-12.0..=0.0).speed(0.01).suffix(" dB"));
@@ -726,6 +1064,17 @@ fn settings_ui(ui: &mut egui::Ui, st: &mut State, d: &mut Diagnostics) {
         }
     });
     ui.separator();
+}
+
+/// The panel with what it finds listed, for the pictures.
+#[cfg(test)]
+pub fn for_picture(st: &mut State, notches: bool) {
+    let d = st.doc().unwrap();
+    let (id, v, buf) = (d.id, d.version, d.buf.clone());
+    st.diag.kind = if notches { Kind::Notches } else { Kind::Dropouts };
+    st.diag.show_settings = true;
+    st.diag.found = scan(&buf, 0, buf.frames(), st.diag.kind, &st.diag.set);
+    st.diag.scanned = Some((id, v));
 }
 
 #[cfg(test)]
@@ -816,5 +1165,88 @@ mod tests {
         let b = talk(2.0);
         let f = scan(&b, 24_000, b.frames(), Kind::Silence, &Settings::default());
         assert!((f[0].start - 1.0).abs() < 0.02);
+    }
+
+    /// Runs the background work of the panel to its end.
+    fn settle(st: &mut State) {
+        for _ in 0..4000 {
+            crate::edit_job::poll(st);
+            poll(st);
+            if st.diag.job.is_none() && st.edit_job.is_none() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("never finished");
+    }
+
+    fn rush(n: usize, mut s: u32) -> Vec<f32> {
+        (0..n)
+            .map(|_| {
+                s ^= s << 13;
+                s ^= s >> 17;
+                s ^= s << 5;
+                (s as f32 / u32::MAX as f32 - 0.5) * 0.2
+            })
+            .collect()
+    }
+
+    fn scan_file(st: &mut State, kind: Kind) {
+        let d = st.doc().unwrap();
+        let (id, v, buf, r) = (d.id, d.version, d.buf.clone(), d.target());
+        st.diag.kind = kind;
+        st.diag.start_scan(id, v, buf, r);
+        settle(st);
+    }
+
+    #[test]
+    fn a_dropout_is_listed_repaired_and_undone() {
+        let l = rush(44_100 * 8, 5);
+        let mut bad = l.clone();
+        bad[100_000..101_300].iter_mut().for_each(|v| *v *= 0.03);
+        let mut st = State::new();
+        let was = AudioBuffer { rate: 44_100, channels: vec![bad.into(), l.clone().into()] };
+        let id = st.add_doc("tape".into(), None, was.clone());
+        st.current = Some(id);
+        scan_file(&mut st, Kind::Dropouts);
+        assert_eq!(st.diag.found.len(), 1, "{:?}", st.diag.found);
+        assert!(matches!(st.diag.found[0].what, What::Dropout(d) if d.sure && d.chans == 1));
+        apply_long(&mut st, true);
+        settle(&mut st);
+        assert!(st.diag.found[0].fixed);
+        let d = st.doc().unwrap();
+        assert_eq!(st.diag.scanned, Some((d.id, d.version)));
+        let rms = |v: &[f32]| (v.iter().map(|x| x * x).sum::<f32>() / v.len() as f32).sqrt();
+        let (now, right) = (rms(&d.buf.channels[0][100_200..101_100]), rms(&l[100_200..101_100]));
+        assert!((now / right - 1.0).abs() < 0.3, "{now} for {right}");
+        assert!(d.buf.channels[1][..] == l[..], "the good side is untouched");
+        st.undo();
+        assert!(st.doc().unwrap().buf.channels[0][..] == was.channels[0][..]);
+    }
+
+    #[test]
+    fn a_possible_dropout_waits_to_be_picked() {
+        let mut bad = rush(44_100 * 8, 5);
+        bad[100_000..101_300].iter_mut().for_each(|v| *v *= 0.03);
+        let mut st = State::new();
+        let id = st.add_doc("mono".into(), None, AudioBuffer { rate: 44_100, channels: vec![bad.into()] });
+        st.current = Some(id);
+        scan_file(&mut st, Kind::Dropouts);
+        assert_eq!(st.diag.found.len(), 1, "{:?}", st.diag.found);
+        apply_long(&mut st, true);
+        settle(&mut st);
+        assert!(!st.diag.found[0].fixed, "Repair All leaves it");
+        st.diag.found[0].picked = true;
+        apply_long(&mut st, false);
+        settle(&mut st);
+        assert!(st.diag.found[0].fixed);
+        // And by hand, on one that is no longer listed.
+        st.undo();
+        st.doc_mut().unwrap().sel = Some((100_000.0 / 44_100.0, 101_300.0 / 44_100.0));
+        repair_selection(&mut st);
+        settle(&mut st);
+        let x = &st.doc().unwrap().buf.channels[0][100_200..101_100];
+        let rms = (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt();
+        assert!(rms > 0.035, "{rms}");
     }
 }

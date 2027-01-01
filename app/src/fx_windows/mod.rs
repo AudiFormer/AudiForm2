@@ -47,6 +47,7 @@ mod studio;
 mod units;
 mod width;
 
+use af2_fx::effects::restore;
 use egui::RichText;
 
 use af2_core::EffectSlot;
@@ -156,6 +157,10 @@ pub struct Fx {
     /// what the slot is (the Reverb's Impulse Response tab). Taken as one
     /// undo step; the slot's data, bypass and place are kept.
     pub new_effect: Option<(String, Vec<(String, f64)>)>,
+    /// The panel asks for a noise profile to be learned from the sound.
+    pub learn: bool,
+    /// One is being learned now.
+    pub learning: bool,
     pub changed: bool,
     pub released: bool,
     /// A stable id for this window's widgets.
@@ -355,10 +360,25 @@ pub fn custom(ui: &mut egui::Ui, st: &mut State, target: u16, i: usize, th: &The
         data: slot.data.clone(),
         new_data: None,
         new_effect: None,
+        learn: false,
+        learning: false,
         changed: false,
         released: false,
         uid,
     };
+    let reducer = [restore::NOISE, restore::HISS].contains(&slot.effect.as_str());
+    if reducer {
+        // Its live picture, and a profile that has just been learned.
+        let free = crate::noise_print::view_for(st, target, i);
+        if let Some(k) = fx.k("meter") {
+            fx.vals[k] = free as f32;
+        }
+        if let Some(d) = crate::noise_print::learned(st, target, i) {
+            fx.new_data = Some(Some(d));
+            fx.set("profile", 1.0);
+        }
+        fx.learning = crate::noise_print::busy(st, target, i);
+    }
     let playing = st.is_playing();
     let levels = (target != FILE || st.file_live).then(|| st.rack_levels(target));
     let spatial = if target == FILE {
@@ -396,6 +416,9 @@ pub fn custom(ui: &mut egui::Ui, st: &mut State, target: u16, i: usize, th: &The
         .find(|(id, _)| *id == fx.id)
         .map_or(columns as Panel, |(_, p)| *p);
     panel(ui, &mut fx, &env);
+    if std::mem::take(&mut fx.learn) {
+        crate::noise_print::learn_for(st, target, i);
+    }
     if playing {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(33));
@@ -427,6 +450,8 @@ pub fn presets_only(ui: &mut egui::Ui, st: &mut State, target: u16, i: usize, th
         data: slot.data.clone(),
         new_data: None,
         new_effect: None,
+        learn: false,
+        learning: false,
         changed: false,
         released: false,
         uid,
@@ -1253,6 +1278,8 @@ mod tests {
             data: None,
             new_data: None,
             new_effect: None,
+            learn: false,
+            learning: false,
             changed: false,
             released: false,
             uid: egui::Id::new("test"),
@@ -1310,6 +1337,8 @@ mod key_census {
             data: None,
             new_data: None,
             new_effect: None,
+            learn: false,
+            learning: false,
             changed: false,
             released: false,
             uid,

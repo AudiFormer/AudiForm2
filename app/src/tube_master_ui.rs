@@ -837,34 +837,37 @@ fn turn(ui: &egui::Ui, resp: &egui::Response, id: egui::Id, steps: f32) -> f32 {
     out
 }
 
-/// Gives the slot a meter of its own (the hidden `meter` value): a number
-/// no other Tube Master in the session uses. Not an undo step.
+/// Gives the slot a meter of its own (the hidden `meter` value).
 fn claim_meter(st: &mut State, target: u16, slot: usize) -> usize {
-    let mi = at("meter");
-    let mine = chain_of(st, target)
-        .and_then(|c| c.get(slot))
-        .and_then(|s| s.values.get(mi).copied())
-        .unwrap_or(0.0)
-        .round() as usize;
-    let mut used = vec![0u32; tm::METERS];
-    let chains =
-        std::iter::once(&st.session.master_chain).chain(st.session.tracks.iter().map(|t| &t.chain));
+    claim(st, target, slot, at("meter"), tm::METERS, &[tm::ID])
+}
+
+/// Gives the slot a number of its own, under `count`, in its hidden value
+/// `mi`: one no other slot of the effects `ids` uses. Not an undo step.
+pub fn claim(st: &mut State, target: u16, slot: usize, mi: usize, count: usize, ids: &[&str]) -> usize {
+    let value = |s: &af2_core::EffectSlot| s.values.get(mi).copied().unwrap_or(0.0).round() as usize;
+    let mine = chain_of(st, target).and_then(|c| c.get(slot)).map_or(0, value);
+    let mut used = vec![0u32; count];
+    let tracks = &st.session.tracks;
+    let chains = [&st.session.master_chain, &st.file_chain]
+        .into_iter()
+        .chain(tracks.iter().map(|t| &t.chain))
+        .chain(tracks.iter().flat_map(|t| &t.clips).map(|c| &c.props.chain));
     for ch in chains {
-        for s in ch.iter().filter(|s| s.effect == tm::ID) {
-            let v = s.values.get(mi).copied().unwrap_or(0.0).round() as usize;
-            used[v.min(tm::METERS - 1)] += 1;
+        for s in ch.iter().filter(|s| ids.contains(&s.effect.as_str())) {
+            used[value(s).min(count - 1)] += 1;
         }
     }
-    if mine > 0 && mine < tm::METERS && used[mine] <= 1 {
+    if mine > 0 && mine < count && used[mine] <= 1 {
         return mine;
     }
-    let free = (1..tm::METERS).find(|k| used[*k] == 0).unwrap_or(0);
+    let free = (1..count).find(|k| used[*k] == 0).unwrap_or(0);
     if free == 0 {
         return 0;
     }
     if let Some(s) = chain_of(st, target).and_then(|c| c.get_mut(slot)) {
-        if s.values.len() < keys().len() {
-            let d = defaults();
+        let d = crate::fx::defaults(&s.effect);
+        if s.values.len() < d.len() {
             let n = s.values.len();
             s.values.extend_from_slice(&d[n..]);
         }
@@ -873,6 +876,8 @@ fn claim_meter(st: &mut State, target: u16, slot: usize) -> usize {
     if target != FILE {
         st.live_slot(target, slot);
         st.session_dirty = true;
+    } else {
+        st.live_file_slot(slot);
     }
     free
 }

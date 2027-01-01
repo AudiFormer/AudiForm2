@@ -41,6 +41,8 @@ mod tests {
                 data: None,
                 new_data: None,
                 new_effect: None,
+                learn: false,
+                learning: false,
                 changed: false,
                 released: false,
                 uid,
@@ -73,7 +75,12 @@ mod tests {
                     texts.push('|');
                 }
             }
-            for ctl in &c {
+            for ctl in c.iter().filter(|c| !c.hidden) {
+                // (A pick-one control shows its options.)
+                if !ctl.choices.is_empty() {
+                    assert!(ctl.choices.iter().all(|o| texts.contains(crate::i18n::tr(o).as_ref() as &str)), "{id}: {texts}");
+                    continue;
+                }
                 assert!(
                     texts.contains(crate::i18n::tr(&ctl.name).as_ref() as &str),
                     "{id}: nothing shows {} in {texts}",

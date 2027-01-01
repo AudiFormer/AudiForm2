@@ -4,11 +4,9 @@
 //! The restoration tools' faces, each with a picture of what it acts on,
 //! drawn from the effect's own rules so the picture follows the dials:
 //!
-//! * **Noise Reducer**: its gain law (how far a sound sits above the
-//!   learned noise floor against how far it is turned down), with the
-//!   cleanup dials and the listening window in their own frames.
-//! * **Hiss Reducer**: a spectrum of a voice over hiss, before and after;
-//!   the split frequency is a line to drag.
+//! * **Noise Reducer** and **Hiss Reducer**: the sound as it plays, before
+//!   and after, over the noise they take out (learned or followed). On the
+//!   Hiss Reducer the split frequency is a line to drag.
 //! * **Room Reducer**: a word and its room tail in time, the tail as heard
 //!   after the cut, between its two big dials.
 //! * **Click Repair**: an oscilloscope trace with clicks of several sizes
@@ -198,307 +196,221 @@ fn db(lin: f64) -> f64 {
     20.0 * lin.max(1e-9).log10()
 }
 
-/// The input level for a live picture: dBFS while sound plays, else None.
-fn live_in(env: &Env) -> Option<f64> {
-    env.levels
-        .filter(|_| env.playing)
-        .map(|(i, _)| Env::db(i))
-        .filter(|d| *d > -89.0)
-}
+// ------------------------------------------------------------ Noise and Hiss Reducer
 
-/// A steady 0..1 hash of `i`, for speckles.
-fn hash01(i: u32) -> f32 {
-    let mut x = i.wrapping_mul(0x9E37_79B9) ^ 0x85EB_CA6B;
-    x ^= x >> 15;
-    x = x.wrapping_mul(0x2C1B_3C6D);
-    x ^= x >> 12;
-    (x & 0xFFFF) as f32 / 65535.0
-}
-
-// ------------------------------------------------------------ Noise Reducer
-
-/// The Noise Reducer's gain at `above` dB over the noise floor, in dB: the
-/// effect's own rule, 1 - strength x noise / power, never under the
-/// reduction.
-fn noise_gain_db(above: f64, strength: f64, reduction_db: f64) -> f64 {
-    let g = (1.0 - strength * 10f64.powf(-above / 10.0)).max(lin(-reduction_db));
-    db(g)
+/// The threshold as shown: how far over the noise still counts as noise.
+fn threshold(v: f64) -> String {
+    format!("{:+.1} dB", 10.0 * (v / 2.0).log10())
 }
 
 pub fn noise_reducer(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
     let th = env.th.clone();
-    let (red, strength) = (fx.get("reduction"), fx.get("strength"));
-    parts::faceplate(
-        ui,
-        &th,
-        "Noise Reducer",
-        "Learns the steady floor and sinks it",
-        W,
-        |ui| {
-            layout::row(ui, W, &[BAR, W - 2.0 * BAR, BAR], |ui, i| match i {
-                0 => parts::level_bar(ui, env, false, 150.0),
-                2 => parts::level_bar(ui, env, true, 150.0),
-                _ => noise_graph(ui, &th, red, strength, W - 2.0 * BAR - 8.0),
-            });
-            ui.add_space(GAP);
-            let learn = fx.get("learn");
-            layout::groups(ui, &th, W, &[("Cleanup", 1.0), ("Listening", 1.0)], |ui, g| {
-                let gw = (W - GAP) / 2.0 - 2.0 * layout::PAD;
-                if g == 0 {
-                    layout::cells(ui, gw, 2, |ui, k| {
-                        let key = ["reduction", "strength"][k];
-                        if key == "strength" {
-                            fx.knob_fmt(ui, key, 64.0, "", &[1.0, 2.0, 3.0, 4.0], &|v| format!("{v:.1}×"));
-                        } else {
-                            fx.knob(ui, key, 64.0, "", &[0.0, 10.0, 20.0, 30.0, 40.0]);
-                        }
-                    });
-                } else {
-                    layout::cells(ui, gw, 2, |ui, k| {
-                        fx.knob(ui, ["learn", "smoothing"][k], KNOB, "", &[]);
-                    });
-                    ui.add_space(GAP_S);
-                    layout::centred(ui, gw, |ui| learn_strip(ui, &th, env, learn, gw - 16.0));
-                }
-            });
-        },
-    );
+    parts::faceplate(ui, &th, "Noise Reducer", "Takes the noise out and leaves the sound", W, |ui| {
+        noise_graph(ui, &th, fx, env, W, false);
+        ui.add_space(GAP_S);
+        profile_row(ui, fx, W);
+        ui.add_space(GAP_S);
+        layout::row(ui, W, &[BAR, 130.0, 95.0, 95.0, 95.0, BAR], |ui, i| match i {
+            0 => parts::level_bar(ui, env, false, 92.0),
+            1 => fx.knob(ui, "reduction", 78.0, "", &[0.0, 10.0, 20.0, 30.0, 40.0]),
+            2 => fx.knob_fmt(ui, "strength", KNOB, "", &[], &threshold),
+            3 => fx.knob(ui, "smoothing", KNOB, "", &[]),
+            4 => fx.knob(ui, "learn", KNOB, "", &[]),
+            _ => parts::level_bar(ui, env, true, 92.0),
+        });
+    });
 }
-
-/// The gain law: across, how far over the floor (0 to +30 dB); down, the
-/// gain (0 to under the reduction). The noise zone is shaded, the cut
-/// filled.
-fn noise_graph(ui: &mut egui::Ui, th: &Theme, red: f64, strength: f64, w: f32) {
-    let th = &on_screen(th);
-    let (rect, p, _) = screen(ui, th, vec2(w, 176.0), false);
-    let plot = Rect::from_min_max(rect.min + vec2(30.0, 18.0), rect.max - vec2(12.0, 32.0));
-    let (x_hi, y_lo) = (30.0f64, -42.0f64);
-    let x = |v: f64| plot.left() + plot.width() * (v / x_hi) as f32;
-    let y = |v: f64| plot.top() + plot.height() * (v / y_lo).clamp(0.0, 1.0) as f32;
-    let spec = &th.spectrum;
-    let fog = spec.get(spec.len() / 3).copied().unwrap_or(th.accent_alt);
-    // Where the noise lives: a fog fading out from the floor.
-    let edge = x(8.0);
-    let mut m = egui::Mesh::default();
-    let (a, b) = (ca(fog, if th.dark { 70 } else { 55 }), Color32::TRANSPARENT);
-    m.colored_vertex(pos2(plot.left(), plot.top()), a);
-    m.colored_vertex(pos2(edge, plot.top()), b);
-    m.colored_vertex(pos2(edge, plot.bottom()), b);
-    m.colored_vertex(pos2(plot.left(), plot.bottom()), a);
-    m.add_triangle(0, 1, 2);
-    m.add_triangle(0, 2, 3);
-    p.add(Shape::mesh(m));
-    // Grid.
-    let faint = Stroke::new(1.0_f32, ca(th.grid, 80));
-    for v in [0.0, 10.0, 20.0, 30.0] {
-        p.line_segment([pos2(x(v), plot.top()), pos2(x(v), plot.bottom())], faint);
-        let s = if v == 0.0 {
-            "0".to_string()
-        } else {
-            format!("+{v:.0}")
-        };
-        text(&p, pos2(x(v), plot.bottom() + 2.0), Align2::CENTER_TOP, &s, 9.0, c(th.text_dim));
-    }
-    for v in [0.0, -12.0, -24.0, -36.0] {
-        p.line_segment([pos2(plot.left(), y(v)), pos2(plot.right(), y(v))], faint);
-        text(&p, pos2(plot.left() - 4.0, y(v)), Align2::RIGHT_CENTER, &format!("{v:.0}"), 9.0, c(th.text_dim));
-    }
-    caps(&p, pos2(plot.left() + 4.0, plot.top() - 4.0), Align2::LEFT_BOTTOM, tr("Noise"), c(th.text_dim));
-    caps(&p, pos2(plot.right() - 2.0, plot.top() - 4.0), Align2::RIGHT_BOTTOM, tr("Voice"), c(th.text_dim));
-    caps(
-        &p,
-        pos2(plot.center().x, rect.bottom() - 3.0),
-        Align2::CENTER_BOTTOM,
-        tr("Above the noise floor"),
-        c(th.text_dim),
-    );
-    // The law, the cut it makes filled between it and 0 dB.
-    let pts: Vec<Pos2> = (0..=90)
-        .map(|k| {
-            let v = x_hi * k as f64 / 90.0;
-            pos2(x(v), y(noise_gain_db(v, strength, red)))
-        })
-        .collect();
-    let zero: Vec<Pos2> = pts.iter().map(|q| pos2(q.x, plot.top())).collect();
-    band(&p, &zero, &pts, ca(th.accent, if th.dark { 60 } else { 45 }));
-    // The reduction's floor.
-    let fy = y(-red);
-    dashed(&p, pos2(plot.left(), fy), pos2(plot.right(), fy), ca(th.accent, 170));
-    p.add(Shape::line(pts, Stroke::new(2.0_f32, c(th.accent))));
-    let tag = format!("−{red:.1} dB");
-    let at = pos2(plot.right() - 4.0, (fy + 3.0).min(plot.bottom() - 12.0));
-    text(&p, at, Align2::RIGHT_TOP, &tag, 10.0, c(th.accent));
-}
-
-/// The listening window: the last ten seconds, the learn time lit back
-/// from now (the right end), a slow sweep while sound plays.
-fn learn_strip(ui: &mut egui::Ui, th: &Theme, env: &Env, learn: f64, w: f32) {
-    let (rect, _) = ui.allocate_exact_size(vec2(w, 26.0), Sense::hover());
-    let p = ui.painter();
-    let bar = Rect::from_min_size(rect.min, vec2(w, 10.0));
-    p.rect_filled(bar, Rounding::same(2.0), c(th.wave_background));
-    let f = (learn / 10.0).clamp(0.0, 1.0) as f32;
-    let lit = Rect::from_min_max(pos2(bar.right() - bar.width() * f, bar.top()), bar.max);
-    p.add(Shape::mesh(parts::blend(lit, ca(th.accent_alt, 200), ca(th.accent_alt, 110))));
-    if env.playing && env.levels.is_some() {
-        let t = ui.input(|i| i.time) as f32;
-        let sx = lit.left() + lit.width() * ((t / learn.max(0.5) as f32).fract());
-        p.line_segment([pos2(sx, bar.top()), pos2(sx, bar.bottom())], Stroke::new(2.0_f32, c(th.text)));
-    }
-    for s in 0..=10 {
-        let xs = bar.left() + bar.width() * s as f32 / 10.0;
-        p.line_segment([pos2(xs, bar.bottom()), pos2(xs, bar.bottom() + 3.0)], Stroke::new(1.0_f32, ca(th.text_dim, 150)));
-    }
-    p.rect_stroke(bar, Rounding::same(2.0), Stroke::new(1.0_f32, ca(th.border, 200)));
-    text(p, pos2(bar.left(), rect.bottom()), Align2::LEFT_BOTTOM, "−10 s", 9.0, c(th.text_dim));
-    text(
-        p,
-        pos2(lit.left().max(bar.left() + 34.0), rect.bottom()),
-        Align2::CENTER_BOTTOM,
-        &format!("{learn:.1} s"),
-        9.0,
-        c(th.accent_alt),
-    );
-    text(p, pos2(bar.right(), rect.bottom()), Align2::RIGHT_BOTTOM, "0", 9.0, c(th.text_dim));
-}
-
-// ------------------------------------------------------------ Hiss Reducer
 
 pub fn hiss_reducer(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
     let th = env.th.clone();
-    parts::faceplate(
-        ui,
-        &th,
-        "Hiss Reducer",
-        "Quiets the air above the voice",
-        W,
-        |ui| {
-            hiss_graph(ui, &th, fx, env, W);
-            ui.add_space(GAP);
-            layout::row(ui, W, &[BAR, 112.0, 112.0, 90.0, 90.0, BAR], |ui, i| match i {
-                0 => parts::level_bar(ui, env, false, 92.0),
-                1 => fx.knob(ui, "freq", 78.0, "", &[1000.0, 3000.0, 6000.0, 12_000.0]),
-                2 => fx.knob(ui, "reduction", 78.0, "", &[0.0, 10.0, 20.0, 30.0, 40.0]),
-                3 => fx.knob_fmt(ui, "strength", KNOB, "", &[], &|v| format!("{v:.1}×")),
-                4 => fx.knob(ui, "learn", KNOB, "", &[]),
-                _ => parts::level_bar(ui, env, true, 92.0),
-            });
-        },
-    );
+    parts::faceplate(ui, &th, "Hiss Reducer", "Quiets the air above the voice", W, |ui| {
+        noise_graph(ui, &th, fx, env, W, true);
+        ui.add_space(GAP_S);
+        profile_row(ui, fx, W);
+        ui.add_space(GAP_S);
+        layout::row(ui, W, &[BAR, 112.0, 112.0, 90.0, 90.0, BAR], |ui, i| match i {
+            0 => parts::level_bar(ui, env, false, 92.0),
+            1 => fx.knob(ui, "freq", 78.0, "", &[1000.0, 3000.0, 6000.0, 12_000.0]),
+            2 => fx.knob(ui, "reduction", 78.0, "", &[0.0, 10.0, 20.0, 30.0, 40.0]),
+            3 => fx.knob_fmt(ui, "strength", KNOB, "", &[], &threshold),
+            4 => fx.knob(ui, "learn", KNOB, "", &[]),
+            _ => parts::level_bar(ui, env, true, 92.0),
+        });
+    });
 }
 
-/// A voice over hiss, 50 Hz to 20 kHz: the sound before (dim), after
-/// (lit), the hiss floor speckled; under the split nothing changes. Drag
-/// the split line to move it; double-click puts it back.
-fn hiss_graph(ui: &mut egui::Ui, th: &Theme, fx: &mut Fx, env: &Env, w: f32) {
+/// Where the noise comes from, and hearing what is taken.
+fn profile_row(ui: &mut egui::Ui, fx: &mut Fx, w: f32) {
+    layout::centred(ui, w, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = GAP_S;
+            fx.choice(
+                ui,
+                "profile",
+                &[
+                    "Follows the noise as it plays, over the learn time. Best for speech and sounds with pauses.",
+                    "Uses the noise you had it learn. Best for music.",
+                ],
+            );
+            let has = fx.data.is_some();
+            let name = if has { tr("Learn Again") } else { tr("Learn") };
+            let b = ui
+                .add_enabled(!fx.learning, egui::Button::new(name))
+                .on_hover_text(tr("Learns the noise from the time you selected: a stretch with nothing but noise. With nothing selected, it uses the quietest moments of the whole file, clip or track."));
+            if b.clicked() {
+                fx.learn = true;
+            }
+            if fx.learning {
+                ui.add(egui::Spinner::new().size(14.0));
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+            }
+            fx.toggle(ui, "removed", "");
+        });
+    });
+}
+
+/// The sound now (dim) and what is left of it (lit), 30 Hz to 20 kHz,
+/// over the noise. `split`: the Hiss Reducer's frequency, a line to drag.
+fn noise_graph(ui: &mut egui::Ui, th: &Theme, fx: &mut Fx, env: &Env, w: f32, split: bool) {
+    use af2_fx::effects::restore::{band_hz, profile_of, view, BANDS};
     let th = &on_screen(th);
-    let (red, strength, above) = (fx.get("reduction"), fx.get("strength"), fx.get("freq"));
-    let (rect, p, resp) = screen(ui, th, vec2(w, 176.0), true);
+    let (rect, p, resp) = screen(ui, th, vec2(w, 190.0), split);
     let plot = crate::graph::Plot {
-        rect: Rect::from_min_max(rect.min + vec2(6.0, 18.0), rect.max - vec2(34.0, 16.0)),
-        f_lo: 50.0,
+        rect: Rect::from_min_max(rect.min + vec2(6.0, 20.0), rect.max - vec2(34.0, 16.0)),
+        f_lo: 30.0,
         f_hi: 20_000.0,
         linear: false,
-        y_lo: -96.0,
-        y_hi: -6.0,
+        y_lo: -130.0,
+        y_hi: -10.0,
     };
-    crate::graph::grid(&p, &plot, th, &[-24.0, -48.0, -72.0], "");
-    // Dragging the split.
-    if let Some(pos) = resp.interact_pointer_pos().filter(|_| resp.dragged()) {
-        let hz = (plot.hz(pos.x) / 10.0).round() * 10.0;
-        fx.set_live("freq", hz);
-    }
-    if resp.drag_stopped() {
-        fx.released = true;
-    }
-    if resp.double_clicked() {
-        let d = fx.ctl("freq").map_or(3000.0, |c| c.default);
-        fx.set("freq", d);
-    }
-    if resp.hovered() || resp.dragged() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-    }
-    let above = if resp.dragged() { fx.get("freq") } else { above };
-    let sx = plot.x(above);
-    let col = c(th.accent_alt);
-    // The voice follows the input while sound plays.
-    let lift = live_in(env).map_or(0.0, |d| (d + 12.0).clamp(-30.0, 6.0));
-    let voice = |f: f64| {
-        let o = (f / 400.0).log2();
-        // Harmonics of a 140 Hz voice: peaks that blur together up top.
-        let h = (f / 140.0 * std::f64::consts::TAU).cos();
-        let comb = 5.0 * h.max(0.0).powi(3) / (1.0 + f / 2500.0) - 3.0;
-        (-24.0 - 2.1 * o * o + comb).max(-120.0) + lift
-    };
-    let hiss = |f: f64| -70.0 + 3.0 * (f / 1000.0).log2();
-    let n = 360;
-    let mut before = Vec::with_capacity(n + 1);
-    let mut after = Vec::with_capacity(n + 1);
-    let mut floor_b = Vec::with_capacity(n + 1);
-    let mut floor_a = Vec::with_capacity(n + 1);
-    for k in 0..=n {
-        let f = plot.f_lo * (plot.f_hi / plot.f_lo).powf(k as f64 / n as f64);
-        let (pv, pn) = (10f64.powf(voice(f) / 10.0), 10f64.powf(hiss(f) / 10.0));
-        let tot = pv + pn;
-        let g = if f < above {
-            1.0
-        } else {
-            (1.0 - strength * pn / tot).max(lin(-red))
-        };
-        let xx = plot.x(f);
-        before.push(pos2(xx, plot.y(10.0 * tot.log10())));
-        after.push(pos2(xx, plot.y(10.0 * tot.log10() + db(g))));
-        let gn = if f < above { 0.0 } else { (db(g)).max(-red) };
-        floor_b.push(pos2(xx, plot.y(hiss(f))));
-        floor_a.push(pos2(xx, plot.y(hiss(f) + gn)));
-    }
-    // The untouched side, lightly washed.
-    p.rect_filled(
-        Rect::from_min_max(plot.rect.min, pos2(sx, plot.rect.bottom())),
-        0.0,
-        ca(th.text_dim, if th.dark { 10 } else { 14 }),
-    );
-    // Hiss speckles over the top end: as many as the reduction leaves.
-    let keep = (1.0 - (red / 40.0) as f32 * 0.85).clamp(0.1, 1.0);
-    for i in 0..420u32 {
-        let fx01 = hash01(i);
-        let xx = plot.rect.left() + plot.rect.width() * fx01;
-        let f = plot.hz(xx);
-        let on = f >= above;
-        let cut = if on { -red * 0.8 } else { 0.0 };
-        let yy = plot.y(hiss(f) + cut + 5.0 - 20.0 * f64::from(hash01(i + 7919)).powf(0.7));
-        if on && hash01(i + 31) > keep {
-            continue;
+    crate::graph::grid(&p, &plot, th, &[-30.0, -50.0, -70.0, -90.0, -110.0], "");
+    if split {
+        if let Some(pos) = resp.interact_pointer_pos().filter(|_| resp.dragged()) {
+            fx.set_live("freq", (plot.hz(pos.x) / 10.0).round() * 10.0);
         }
-        let a = if on { 150 } else { 70 };
-        p.circle_filled(pos2(xx, yy), 0.9, ca(th.accent_alt, a));
+        if resp.drag_stopped() {
+            fx.released = true;
+        }
+        if resp.double_clicked() {
+            let d = fx.ctl("freq").map_or(3000.0, |c| c.default);
+            fx.set("freq", d);
+        }
+        if resp.hovered() || resp.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
     }
-    // The hiss floor, before and after.
-    band(&p, &floor_b, &floor_a, ca(th.accent_alt, 40));
-    p.add(Shape::line(floor_b, Stroke::new(1.0_f32, ca(th.accent_alt, 110))));
-    p.add(Shape::line(before, Stroke::new(1.0_f32, ca(th.text_dim, 170))));
-    glow_under(&p, &after, plot.rect.bottom(), ca(th.accent_alt, if th.dark { 70 } else { 50 }));
-    p.add(Shape::line(after, Stroke::new(2.0_f32, col)));
-    // The split, with its handle.
-    p.line_segment([pos2(sx, plot.rect.top()), pos2(sx, plot.rect.bottom())], Stroke::new(1.5_f32, col));
-    let knob = Rect::from_center_size(pos2(sx, plot.rect.top() + 4.0), vec2(10.0, 10.0));
-    p.rect_filled(knob, Rounding::same(2.0), col);
-    let hz = if above >= 1000.0 {
-        format!("{:.1} kHz", above / 1000.0)
-    } else {
-        format!("{above:.0} Hz")
+    let line = |v: &[f32]| -> Vec<Pos2> {
+        v.iter()
+            .enumerate()
+            .map(|(k, d)| pos2(plot.x(band_hz(k as f64)), plot.y(f64::from(*d)).clamp(plot.rect.top(), plot.rect.bottom())))
+            .collect()
     };
-    let right = sx < plot.rect.right() - 70.0;
-    text(
-        &p,
-        pos2(if right { sx + 8.0 } else { sx - 8.0 }, plot.rect.top() + 2.0),
-        if right { Align2::LEFT_TOP } else { Align2::RIGHT_TOP },
-        &hz,
-        10.0,
-        col,
-    );
-    caps(&p, pos2(plot.rect.left() + 4.0, rect.top() + 4.0), Align2::LEFT_TOP, tr("Untouched"), c(th.text_dim));
-    caps(&p, pos2(plot.rect.right() - 2.0, rect.top() + 4.0), Align2::RIGHT_TOP, tr("Hiss"), col);
+    let lift = 10.0 * (fx.get("strength") / 2.0).log10() as f32;
+    let raised = |v: &[f32]| v.iter().map(|d| d + lift).collect::<Vec<_>>();
+    let now = view(fx.get("meter").round().max(0.0) as usize).read();
+    let seen = now.beat > 0 && fx.get("meter") > 0.0;
+    let learned = fx.on("profile").then(|| profile_line(ui, fx, env.rate, &profile_of)).flatten();
+    // The noise: what was learned, or what it follows.
+    let noise = learned.as_ref().map(|l| raised(l)).or_else(|| seen.then(|| raised(&now.noise)));
+    if let Some(v) = &noise {
+        let pts = line(v);
+        glow_under(&p, &pts, plot.rect.bottom(), ca(th.accent_alt, 45));
+        p.add(Shape::line(pts, Stroke::new(1.5_f32, c(th.accent_alt))));
+    }
+    if seen {
+        // Falls back gently, so it can be read while it plays.
+        let id = fx.uid.with("noise-view");
+        let dt = ui.input(|i| i.stable_dt).min(0.2);
+        type Held = (Vec<f32>, Vec<f32>);
+        let (mut a, mut b): Held = ui.data(|d| d.get_temp(id)).unwrap_or_else(|| (now.before.to_vec(), now.after.to_vec()));
+        for (held, new) in [(&mut a, &now.before), (&mut b, &now.after)] {
+            for (h, n) in held.iter_mut().zip(new.iter()) {
+                *h = if env.playing { n.max(*h - 60.0 * dt) } else { *n };
+            }
+        }
+        let after = line(&b);
+        p.add(Shape::line(line(&a), Stroke::new(1.0_f32, ca(th.text_dim, 200))));
+        p.add(Shape::line(after, Stroke::new(1.5_f32, c(th.accent))));
+        ui.data_mut(|d| d.insert_temp(id, (a, b)));
+    } else if noise.is_none() {
+        text(&p, plot.rect.center(), Align2::CENTER_CENTER, tr("Play to see the sound and its noise"), 11.0, c(th.text_dim));
+    }
+    debug_assert_eq!(now.before.len(), BANDS);
+    // The key, or on the Hiss Reducer the two sides of the split.
+    let y = rect.top() + 5.0;
+    if split {
+        let hz = fx.get("freq");
+        let sx = plot.x(hz);
+        let col = c(th.accent_alt);
+        p.rect_filled(
+            Rect::from_min_max(plot.rect.min, pos2(sx, plot.rect.bottom())),
+            0.0,
+            ca(th.text_dim, if th.dark { 14 } else { 18 }),
+        );
+        p.line_segment([pos2(sx, plot.rect.top()), pos2(sx, plot.rect.bottom())], Stroke::new(1.5_f32, col));
+        p.rect_filled(Rect::from_center_size(pos2(sx, plot.rect.top() + 4.0), vec2(10.0, 10.0)), Rounding::same(2.0), col);
+        let t = if hz >= 1000.0 { format!("{:.1} kHz", hz / 1000.0) } else { format!("{hz:.0} Hz") };
+        let right = sx < plot.rect.right() - 70.0;
+        text(
+            &p,
+            pos2(if right { sx + 8.0 } else { sx - 8.0 }, plot.rect.top() + 2.0),
+            if right { Align2::LEFT_TOP } else { Align2::RIGHT_TOP },
+            &t,
+            10.0,
+            col,
+        );
+        caps(&p, pos2(plot.rect.left() + 4.0, y), Align2::LEFT_TOP, tr("Untouched"), c(th.text_dim));
+        caps(&p, pos2(plot.rect.right() - 2.0, y), Align2::RIGHT_TOP, tr("Hiss"), col);
+    } else {
+        let mut x = plot.rect.left() + 4.0;
+        for (name, col) in [("Input", th.text_dim), ("Output", th.accent), ("Noise", th.accent_alt)] {
+            p.line_segment([pos2(x, y + 5.0), pos2(x + 12.0, y + 5.0)], Stroke::new(2.0_f32, c(col)));
+            let t = text(&p, pos2(x + 16.0, y - 1.0), Align2::LEFT_TOP, tr(name), 10.0, c(th.text_dim));
+            x = t.right() + 16.0;
+        }
+    }
+}
+
+/// The learned noise in dBFS per band, as the live picture measures it
+/// (kept between frames: the slot's text is long).
+fn profile_line(
+    ui: &egui::Ui,
+    fx: &Fx,
+    rate: u32,
+    read: &dyn Fn(Option<&str>) -> Vec<af2_dsp::denoise::Profile>,
+) -> Option<Vec<f32>> {
+    use af2_fx::effects::restore::{band_hz, BANDS};
+    use std::hash::{Hash, Hasher};
+    let data = fx.data.as_deref()?;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (data, rate).hash(&mut h);
+    let id = fx.uid.with("profile-line");
+    let key = h.finish();
+    if let Some((k, v)) = ui.data(|d| d.get_temp::<(u64, Vec<f32>)>(id)) {
+        if k == key {
+            return Some(v);
+        }
+    }
+    let all = read(Some(data));
+    if all.is_empty() {
+        return None;
+    }
+    let size = af2_dsp::denoise::size_for(rate) as f32;
+    let scale = rate as f32 * size * 0.5 / (size / std::f32::consts::PI).powi(2);
+    let most = |lo: f64, hi: f64| {
+        let of = |p: &af2_dsp::denoise::Profile| {
+            let at = |hz: f64| (hz * 2.0 * (p.density.len() - 1) as f64 / f64::from(p.rate)).round() as usize;
+            let (a, b) = (at(lo), at(hi).max(at(lo) + 1));
+            p.density.iter().take(b).skip(a).fold(0.0f32, |m, v| m.max(*v))
+        };
+        all.iter().map(of).fold(0.0, f32::max)
+    };
+    let v: Vec<f32> = (0..BANDS)
+        .map(|k| most(band_hz(k as f64 - 0.5), band_hz(k as f64 + 0.5)))
+        .map(|d| 10.0 * (d * scale).max(1e-20).log10())
+        .collect();
+    ui.data_mut(|d| d.insert_temp(id, (key, v.clone())));
+    Some(v)
 }
 
 // ------------------------------------------------------------ Room Reducer
@@ -897,10 +809,9 @@ mod tests {
 
     #[test]
     fn the_pictures_follow_the_effects_rules() {
-        // Far over the floor nothing is cut; at the floor the full
-        // reduction is.
-        assert!(noise_gain_db(30.0, 2.0, 12.0) > -0.1);
-        assert!((noise_gain_db(0.0, 2.0, 12.0) + 12.0).abs() < 1e-9);
+        // The threshold's middle is the noise as it is.
+        assert_eq!(threshold(2.0), "+0.0 dB");
+        assert_eq!(threshold(8.0), "+6.0 dB");
         // Half the tail taken is 6 dB; all of it stops at the limit.
         assert!((room_cut(50.0, 12.0) - 6.02).abs() < 0.01);
         assert!((room_cut(100.0, 12.0) - 12.0).abs() < 1e-9);

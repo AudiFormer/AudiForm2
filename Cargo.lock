@@ -207,6 +207,7 @@ name = "af2-dsp"
 version = "2.6.2"
 dependencies = [
  "af2-core",
+ "realfft",
  "rustfft",
 ]
 

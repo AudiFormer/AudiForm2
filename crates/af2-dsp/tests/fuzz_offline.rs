@@ -323,15 +323,15 @@ fn noise_reduction_and_repair_take_any_input() {
                 let lim = 4.0 * peak(&b).max(1.0);
                 for (red, sens) in [(0.0, 1.0), (40.0, 4.0), (12.0, 1.6)] {
                     let mut y = x.clone();
-                    let print = af2_dsp::noise::estimate(&y);
-                    af2_dsp::noise::reduce(&mut y, &print, red, sens);
+                    let print = af2_dsp::noise::estimate(&y, rate);
+                    af2_dsp::noise::reduce(&mut y, rate, &print, &af2_dsp::noise::settings(red, sens), &Default::default());
                     assert!(
                         y.iter().all(|v| v.is_finite() && v.abs() <= lim),
                         "reduce {input:?} {frames}"
                     );
                     let mut z = x.clone();
-                    let learned = af2_dsp::noise::learn(&z);
-                    af2_dsp::noise::reduce(&mut z, &learned, red, sens);
+                    let learned = af2_dsp::noise::learn(&z, rate);
+                    af2_dsp::noise::reduce(&mut z, rate, &learned, &af2_dsp::noise::settings(red, sens), &Default::default());
                     assert!(z.iter().all(|v| v.is_finite()));
                 }
                 for sens in [0.0f32, 50.0, 100.0] {
