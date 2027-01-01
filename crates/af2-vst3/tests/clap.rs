@@ -539,6 +539,7 @@ fn its_window_is_embedded_and_grows_when_it_asks() {
         title: title.clone(),
         owner: 0,
         bypassed: false,
+        keys: 0,
     });
     assert!(m.is_ok(), "{m:?}");
     std::thread::sleep(Duration::from_millis(600));

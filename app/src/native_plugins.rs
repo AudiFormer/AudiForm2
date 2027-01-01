@@ -317,8 +317,9 @@ pub fn resolve_stand_ins(st: &mut State) -> Resolved {
     let allowed = |l: &Lib, e: &StandsIn| stand_in_on(prefs, l, e);
     let mut r = stand_in::resolve(&mut st.session, &libs, &allowed);
     let f = stand_in::resolve_chain(&mut st.file_chain, &libs, &allowed);
-    r.swapped += f.swapped;
-    r.restored += f.restored;
+    let m = stand_in::resolve_chain(&mut st.menu_fx, &libs, &allowed);
+    r.swapped += f.swapped + m.swapped;
+    r.restored += f.restored + m.restored;
     if r.swapped > 0 {
         st.toast(tr!("{0} plug-in slot(s) now run a native stand-in.", r.swapped));
     }
@@ -374,7 +375,7 @@ pub fn switch_stand_in(st: &mut State, target: u16, i: usize, stand_in: bool) {
         }
         "Use the Original"
     };
-    if target == crate::rack::FILE {
+    if crate::rack::in_file(target) {
         st.session_version += 1;
     } else {
         st.commit_session(label, before);
@@ -823,7 +824,7 @@ fn moved(
 ) {
     use crate::plugin_editor::Edit;
     let live = match to {
-        To::Slot(target, _) => target != crate::rack::FILE,
+        To::Slot(target, _) => !crate::rack::in_file(target),
         To::Instrument(_) => true,
     };
     let mut open = false;
@@ -877,7 +878,7 @@ fn moved(
                     changed = s.bypass != on;
                     s.bypass = on;
                 }
-                if changed && target != crate::rack::FILE {
+                if changed && !crate::rack::in_file(target) {
                     st.live_slot(target, i);
                     st.commit_live("Bypass", before);
                 }
@@ -967,7 +968,7 @@ fn load_preset(st: &mut State, target: u16, i: usize, lib: &Lib, path: &std::pat
         if let Some(inst) = manager().get(&d.inst) {
             inst.sync(&d);
         }
-        if target != crate::rack::FILE {
+        if !crate::rack::in_file(target) {
             st.commit_live("Load Preset", before);
         }
     }

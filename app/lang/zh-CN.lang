@@ -2337,7 +2337,7 @@ The instrument's name is on the track's header. Click it to open the instrument'
 The panel shows the room from above, with the front at the top. Each track is a dot; a stereo track is a pair, L and R, around a diamond. = 面板从上方显示房间，前方在上。每条轨道是一个圆点；立体声轨道是围绕一个菱形的一对 L 和 R。
 The power button beside an effect switches it off and on. Drag effects to change their order. = 效果旁的电源按钮可关闭或打开它。拖动效果可调整它们的顺序。
 The stems appear in the Files panel, saved in a Separated folder next to the original. = 分轨会出现在“文件”面板中，保存在原文件旁的 Separated 文件夹里。
-To use several effects at once, build them up in the Effects panel's rack and press Apply there. = 要一次使用多个效果，就在“效果”面板的效果架中把它们排好，再在那里按“应用”。
+To use several effects at once, press Add to Rack in each effect's window, then Apply in the Effects panel. = 要同时使用多个效果，请在每个效果的窗口中按“添加到效果组”，然后在“效果”面板中按“应用”。
 Tracks keep their pans, so one session can hold a stereo mix and a surround mix. = 轨道保留各自的声像，因此一个会话可以同时包含立体声混音和环绕声混音。
 Turn the mouse wheel over a dot to raise or lower it. = 在圆点上滚动鼠标滚轮，可升高或降低它。
 When it is done, press Add Tracks: each stem gets its own track under the clip's track, with that track's effects and settings. = 完成后按“添加轨道”：每个分轨都会在剪辑所在轨道下方得到自己的轨道，并沿用该轨道的效果和设置。
@@ -2904,3 +2904,5 @@ Curve 2.5 kHz = 曲线 2.5 kHz
 Curve 5 kHz = 曲线 5 kHz
 Curve 9 kHz = 曲线 9 kHz
 Curve 15 kHz = 曲线 15 kHz
+Add to Rack = 添加到效果组
+Moves the effect into the file's rack, after the ones there. It is not applied yet. = 将效果移到文件效果组中现有效果之后。尚未应用。

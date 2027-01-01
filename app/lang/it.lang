@@ -2337,7 +2337,7 @@ The instrument's name is on the track's header. Click it to open the instrument'
 The panel shows the room from above, with the front at the top. Each track is a dot; a stereo track is a pair, L and R, around a diamond. = Il pannello mostra la stanza dall'alto, con il davanti in alto. Ogni traccia è un punto; una traccia stereo è una coppia, L e R, attorno a un rombo.
 The power button beside an effect switches it off and on. Drag effects to change their order. = Il pulsante di accensione accanto a un effetto lo spegne e lo riaccende. Trascinate gli effetti per cambiarne l'ordine.
 The stems appear in the Files panel, saved in a Separated folder next to the original. = Gli stem compaiono nel pannello File, salvati in una cartella Separated accanto all'originale.
-To use several effects at once, build them up in the Effects panel's rack and press Apply there. = Per usare più effetti insieme, componeteli nel rack del pannello Effetti e premete Applica lì.
+To use several effects at once, press Add to Rack in each effect's window, then Apply in the Effects panel. = Per usare più effetti insieme, premi Aggiungi al rack nella finestra di ogni effetto, poi Applica nel pannello Effetti.
 Tracks keep their pans, so one session can hold a stereo mix and a surround mix. = Le tracce mantengono il loro pan, così una sessione può contenere un mix stereo e un mix surround.
 Turn the mouse wheel over a dot to raise or lower it. = Girate la rotella del mouse su un punto per alzarlo o abbassarlo.
 When it is done, press Add Tracks: each stem gets its own track under the clip's track, with that track's effects and settings. = Quando ha finito, premete Aggiungi tracce: ogni stem ha la sua traccia sotto quella della clip, con gli effetti e le impostazioni di quella traccia.
@@ -2904,3 +2904,5 @@ Curve 2.5 kHz = Curva 2.5 kHz
 Curve 5 kHz = Curva 5 kHz
 Curve 9 kHz = Curva 9 kHz
 Curve 15 kHz = Curva 15 kHz
+Add to Rack = Aggiungi al rack
+Moves the effect into the file's rack, after the ones there. It is not applied yet. = Sposta l'effetto nel rack del file, dopo quelli già presenti. Non è ancora applicato.

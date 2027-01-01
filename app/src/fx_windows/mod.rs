@@ -53,7 +53,7 @@ use egui::RichText;
 use af2_core::EffectSlot;
 
 use crate::i18n::tr;
-use crate::rack::{chain_of, FILE};
+use crate::rack::{chain_of, in_file};
 use crate::state::State;
 use crate::theme::{c, Theme};
 use crate::widgets;
@@ -389,23 +389,23 @@ pub fn custom(ui: &mut egui::Ui, st: &mut State, target: u16, i: usize, th: &The
         fx.learning = crate::noise_print::busy(st, target, i);
     }
     let playing = st.is_playing();
-    let levels = (target != FILE || st.file_live).then(|| st.rack_levels(target));
-    let spatial = if target == FILE {
+    let levels = (!in_file(target) || st.file_live).then(|| st.rack_levels(target));
+    let spatial = if in_file(target) {
         st.doc().is_some_and(|d| d.buf.num_channels() > 2)
     } else {
         st.session.space.is_some()
     };
     let channels = match (target, st.session.space) {
-        (FILE, _) => af2_dsp::wide::labels(st.doc().map_or(2, |d| d.buf.num_channels())),
+        (t, _) if in_file(t) => af2_dsp::wide::labels(st.doc().map_or(2, |d| d.buf.num_channels())),
         (af2_engine::MASTER, Some(l)) => af2_space::speakers(l).iter().map(|s| s.name.to_string()).collect(),
         _ => af2_dsp::wide::labels(2),
     };
-    let rate = if target == FILE {
+    let rate = if in_file(target) {
         st.doc().map_or(48_000, |d| d.buf.rate)
     } else {
         st.session.rate
     };
-    let tempo = (target != FILE).then(|| st.session.tempo.bpm);
+    let tempo = (!in_file(target)).then(|| st.session.tempo.bpm);
     let env = Env {
         th: th.clone(),
         levels,
@@ -465,7 +465,7 @@ pub fn presets_only(ui: &mut egui::Ui, st: &mut State, target: u16, i: usize, th
         released: false,
         uid,
     };
-    let tempo = (target != FILE).then(|| st.session.tempo.bpm);
+    let tempo = (!in_file(target)).then(|| st.session.tempo.bpm);
     let before = fx.vals.clone();
     presets_row(ui, &mut fx, th, tempo);
     if fx.vals != before {
@@ -490,7 +490,7 @@ fn finish(ui: &egui::Ui, st: &mut State, target: u16, i: usize, slot: &EffectSlo
             }
         }
         st.gesture = false;
-        if target != FILE {
+        if !in_file(target) {
             let label = format!(
                 "{} to {}",
                 crate::fx::name(&slot.effect),
@@ -511,7 +511,7 @@ fn finish(ui: &egui::Ui, st: &mut State, target: u16, i: usize, slot: &EffectSlo
                 s.data = d;
             }
         }
-        if target != FILE {
+        if !in_file(target) {
             st.live_slot(target, i);
             let down = ui.input(|i| i.pointer.any_down());
             if !st.gesture || data_changed {
@@ -521,13 +521,13 @@ fn finish(ui: &egui::Ui, st: &mut State, target: u16, i: usize, slot: &EffectSlo
         } else {
             // The Waveform editor plays through the file's rack: the
             // change is heard now, and the mix is rebuilt on release.
-            st.live_file_slot(i);
+            st.live_file_slot(target, i);
             st.gesture = ui.input(|i| i.pointer.any_down()) && !data_changed;
         }
     }
     if fx.released || data_changed {
         st.gesture = false;
-        if target != FILE && (crate::fx::is_fx(&slot.effect) || data_changed) {
+        if !in_file(target) && (crate::fx::is_fx(&slot.effect) || data_changed) {
             st.session_version += 1;
         }
     }

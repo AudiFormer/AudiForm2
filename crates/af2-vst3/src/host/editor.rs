@@ -88,6 +88,7 @@ impl Window {
     pub fn set_preset(&self, _current: Option<&std::path::Path>) {}
     pub fn alert(&self, _text: &str) {}
     pub fn set_bypassed(&self, _b: bool) {}
+    pub fn set_keys(&self, _keys: u8) {}
     pub fn set_title(&self, _title: &str) {}
     pub fn show(&self) {}
     pub fn hide(&self) {}
@@ -150,6 +151,8 @@ mod win {
     enum Part {
         None,
         Power,
+        Apply,
+        AddToRack,
         Prev,
         Field,
         Next,
@@ -198,6 +201,8 @@ mod win {
         child: HWND,
         strip: i32,
         bypassed: Cell<bool>,
+        /// The keys for the open file: none, Apply, and Add to Rack.
+        keys: Cell<u8>,
         resizable: bool,
         edits: Edits,
         /// Set while the window follows the plug-in's own resize, so the
@@ -447,6 +452,8 @@ mod win {
                             push(st, Edit::Bypass(b));
                             InvalidateRect(hwnd, std::ptr::null(), 0);
                         }
+                        Part::Apply => push(st, Edit::Key(false)),
+                        Part::AddToRack => push(st, Edit::Key(true)),
                         Part::Prev => step_preset(st, -1),
                         Part::Next => step_preset(st, 1),
                         Part::Field => preset_menu(hwnd, st, &bar.field),
@@ -495,6 +502,10 @@ mod win {
     struct Bar {
         strip: RECT,
         power: RECT,
+        apply: Option<RECT>,
+        add: Option<RECT>,
+        /// Too narrow for the long words.
+        tight: bool,
         prev: RECT,
         field: RECT,
         next: RECT,
@@ -512,6 +523,12 @@ mod win {
             }
             if inside(&self.power) {
                 return Part::Power;
+            }
+            if self.apply.as_ref().is_some_and(inside) {
+                return Part::Apply;
+            }
+            if self.add.as_ref().is_some_and(inside) {
+                return Part::AddToRack;
             }
             if !self.presets {
                 return Part::None;
@@ -548,9 +565,18 @@ mod win {
             right: l + w,
             bottom: y1,
         };
-        let power = chip(pad * 2, u * 7 / 2);
         let presets = st.presets.borrow().is_some();
         let w = rc.right;
+        // Apply and Add to Rack sit by the power; in a narrow window the
+        // words get shorter so that the presets keep their place.
+        let keys = st.keys.get();
+        let tight = keys > 0 && w < u * 21;
+        let power = chip(pad * 2, if tight { u * 5 / 4 } else { u * 7 / 2 });
+        let apply = (keys > 0).then(|| chip(power.right + pad, u * 2));
+        let add = apply
+            .filter(|_| keys > 1)
+            .map(|a| chip(a.right + pad, if tight { u * 5 / 2 } else { u * 7 / 2 }));
+        let from = add.or(apply).unwrap_or(power).right;
         let brand = (w > u * 22).then(|| RECT {
             left: w - pad * 2 - u * 4,
             top: y0,
@@ -558,16 +584,20 @@ mod win {
             bottom: y1,
         });
         let (prev, field, next, save, after) = if presets {
-            let prev = chip(power.right + u / 2, u);
+            let prev = chip(from + if tight { pad } else { u / 2 }, u);
             let room = w - prev.right - u * 6;
-            let fw = (room * 2 / 5).clamp(u * 4, u * 9);
+            let fw = if tight {
+                (w - prev.right - u * 7 / 2).clamp(u * 2, u * 9)
+            } else {
+                (room * 2 / 5).clamp(u * 4, u * 9)
+            };
             let field = chip(prev.right + 2, fw);
             let next = chip(field.right + 2, u);
             let save = chip(next.right + pad * 2, u * 2);
             (prev, field, next, save, save.right)
         } else {
-            let none = chip(power.right, 0);
-            (none, none, none, none, power.right)
+            let none = chip(from, 0);
+            (none, none, none, none, from)
         };
         let mid = RECT {
             left: after + pad * 2,
@@ -578,6 +608,9 @@ mod win {
         Bar {
             strip,
             power,
+            apply,
+            add,
+            tight,
             prev,
             field,
             next,
@@ -764,16 +797,29 @@ mod win {
             DeleteObject(lamp);
             DeleteObject(pen);
         }
-        text(
-            mem,
-            &RECT {
-                left: lx + d,
-                ..pw
-            },
-            if on { "On" } else { "Bypassed" },
-            if on { INK } else { DIM },
-            DT_LEFT,
-        );
+        if !bar.tight {
+            text(
+                mem,
+                &RECT {
+                    left: lx + d,
+                    ..pw
+                },
+                if on { "On" } else { "Bypassed" },
+                if on { INK } else { DIM },
+                DT_LEFT,
+            );
+        }
+        // Apply, lit: what puts the sound in the file. Add to Rack beside it.
+        if let Some(r) = bar.apply {
+            let lit = if hover == Part::Apply { 0.9 } else { 0.75 };
+            chip(mem, &r, blend(CHIP, AMBER, lit), AMBER, round);
+            text(mem, &r, "Apply", 0x0010_0c0a, DT_CENTER);
+        }
+        if let Some(r) = bar.add {
+            chip(mem, &r, face_of(Part::AddToRack), EDGE, round);
+            let words = if bar.tight { "To Rack" } else { "Add to Rack" };
+            text(mem, &r, words, if hover == Part::AddToRack { AMBER } else { INK }, DT_CENTER);
+        }
         // Presets: back, the name (a menu), forward, save.
         if let Some(ps) = st.presets.borrow().as_ref() {
             let a = (st.strip / 7).max(3);
@@ -1270,6 +1316,7 @@ mod win {
                 child,
                 strip,
                 bypassed: Cell::new(bypassed),
+                keys: Cell::new(0),
                 resizable,
                 edits,
                 following: Cell::new(false),
@@ -1395,6 +1442,7 @@ mod win {
                     child,
                     strip,
                     bypassed: Cell::new(bypassed),
+                    keys: Cell::new(0),
                     resizable,
                     edits,
                     following: Cell::new(false),
@@ -1557,6 +1605,10 @@ mod win {
                         return;
                     }
                     "power" => bar.power,
+                    "apply" | "rack" => match if part == "apply" { bar.apply } else { bar.add } {
+                        Some(r) => r,
+                        None => return,
+                    },
                     "prev" => bar.prev,
                     "next" => bar.next,
                     "save" => bar.save,
@@ -1580,6 +1632,14 @@ mod win {
         pub fn set_bypassed(&self, b: bool) {
             unsafe {
                 (*self.state).bypassed.set(b);
+                InvalidateRect(self.top, std::ptr::null(), 0);
+            }
+        }
+
+        /// The keys for the open file (see [`crate::protocol::Request::ShowKeys`]).
+        pub fn set_keys(&self, keys: u8) {
+            unsafe {
+                (*self.state).keys.set(keys);
                 InvalidateRect(self.top, std::ptr::null(), 0);
             }
         }

@@ -361,6 +361,7 @@ pub fn instance(st: &State, slot: &EffectSlot) -> Option<Arc<Instance>> {
 fn slot_at(st: &State, target: u16, i: usize) -> Option<EffectSlot> {
     let chain = match target {
         crate::rack::FILE => &st.file_chain,
+        crate::rack::MENU => &st.menu_fx,
         MASTER => &st.session.master_chain,
         t if crate::rack::is_clip(t) => crate::rack::clip_chain(st, t)?,
         t => &st.session.tracks.get(t as usize)?.chain,
@@ -386,7 +387,34 @@ pub fn open_editor(st: &mut State, target: u16, i: usize) {
         crate::rack::target_name(st, target),
         slot_name(&slot)
     );
-    inst.open_editor(&title, OWNER.load(Ordering::Relaxed), slot.bypass);
+    inst.open_editor(&title, OWNER.load(Ordering::Relaxed), slot.bypass, bar_keys(target));
+}
+
+/// The keys a slot's window has for the file: none (0), Apply (1), or
+/// Apply and Add to Rack (2).
+fn bar_keys(target: u16) -> u8 {
+    match target {
+        crate::rack::FILE => 1,
+        crate::rack::MENU => 2,
+        _ => 0,
+    }
+}
+
+/// A slot moved into the file's rack: its plug-in's window shows the keys
+/// it has there.
+pub fn show_keys(st: &State, target: u16, i: usize) {
+    if let Some(slot) = slot_at(st, target, i).filter(|s| is_plugin(&s.effect)) {
+        if let Some(inst) = manager().get(&slot.plugin_data().inst) {
+            inst.show_keys(bar_keys(target));
+        }
+    }
+}
+
+/// Closes a slot's plug-in window, when it has one open.
+pub fn close_editor(slot: &EffectSlot) {
+    if let Some(inst) = is_plugin(&slot.effect).then(|| manager().get(&slot.plugin_data().inst)).flatten() {
+        inst.close_editor();
+    }
 }
 
 /// A slot's power changed: the plug-in's window shows it.
@@ -577,7 +605,7 @@ fn generic_controls(
             d.set_param(id, v);
             s.set_plugin_data(&d);
         }
-        if target != crate::rack::FILE {
+        if !crate::rack::in_file(target) {
             let down = ui.input(|i| i.pointer.any_down());
             if !st.gesture {
                 st.commit_live(&f.info.name, before);
@@ -602,7 +630,7 @@ fn set_slot_state(st: &mut State, target: u16, i: usize, b64: String, what: &str
         d.state = Some(b64.clone());
         d.params.clear();
     });
-    if target != crate::rack::FILE {
+    if !crate::rack::in_file(target) {
         st.commit_live(what, before);
     }
     if let Some(inst) = manager().get(&slot.plugin_data().inst) {
@@ -895,6 +923,7 @@ fn slots_by_inst(st: &State) -> HashMap<String, (u16, usize)> {
     }
     add(MASTER, &st.session.master_chain);
     add(crate::rack::FILE, &st.file_chain);
+    add(crate::rack::MENU, &st.menu_fx);
     m
 }
 
@@ -940,6 +969,7 @@ pub fn tick(st: &mut State) {
         }
         chains.push(master);
         chains.push(&mut st.file_chain);
+        chains.push(&mut st.menu_fx);
         if unique_insts(&mut chains) {
             st.session_version += 1;
         }
@@ -956,6 +986,7 @@ pub fn tick(st: &mut State) {
             })
             .chain(st.session.master_chain.iter())
             .chain(st.file_chain.iter())
+            .chain(st.menu_fx.iter())
             .collect();
         for s in all.into_iter().filter(|s| is_plugin(&s.effect)) {
             let d = s.plugin_data();
@@ -992,6 +1023,27 @@ pub fn tick(st: &mut State) {
     }
 }
 
+/// Something a file effect's own window asked for.
+#[derive(Clone, Copy, PartialEq)]
+enum FileKey {
+    Apply,
+    AddToRack,
+    Close,
+    Show,
+}
+
+fn file_key(st: &mut State, target: u16, key: FileKey) {
+    use crate::rack::{FILE, MENU};
+    match (target, key) {
+        (FILE, FileKey::Apply) => crate::rack::apply_file_rack(st),
+        (MENU, FileKey::Apply) => crate::rack::apply_from_menu(st),
+        (MENU, FileKey::AddToRack) => crate::rack::menu_to_rack(st),
+        (MENU, FileKey::Close) => crate::rack::close_from_menu(st),
+        (MENU, FileKey::Show) if !st.fx_windows.contains(&(MENU, 0)) => st.fx_windows.push((MENU, 0)),
+        _ => {}
+    }
+}
+
 fn take_notices(st: &mut State) {
     let notices = manager().take_notices();
     let idle_commit = UI.with(|u| {
@@ -1009,6 +1061,8 @@ fn take_notices(st: &mut State) {
     let at = slots_by_inst(st);
     let mut commit = false;
     let mut rebuild = false;
+    // What the windows of the file's effects ask for, done at the end.
+    let mut asked: Vec<(u16, FileKey)> = Vec::new();
     for (inst, n) in notices {
         let place = at.get(&inst).copied();
         // A MIDI track's instrument (only playback's copy reports edits).
@@ -1056,21 +1110,36 @@ fn take_notices(st: &mut State) {
                     crate::instruments::edit(st, ti, |d| d.state = Some(s.clone()));
                 }
             }
-            Notice::EndEdit(_) | Notice::EditorClosed => commit = true,
+            Notice::EditorClosed => {
+                commit = true;
+                if let Some((crate::rack::MENU, _)) = place {
+                    asked.push((crate::rack::MENU, FileKey::Close));
+                }
+            }
+            Notice::EndEdit(_) => commit = true,
+            Notice::KeyPicked { add } => {
+                if let Some((t, _)) = place.filter(|p| crate::rack::in_file(p.0)) {
+                    asked.push((t, if add { FileKey::AddToRack } else { FileKey::Apply }));
+                }
+            }
             Notice::BypassPicked(b) => {
                 if let Some((t, i)) = place {
                     let before = st.session.clone();
                     if let Some(s) = crate::rack::chain_of(st, t).and_then(|c| c.get_mut(i)) {
                         s.bypass = b;
                     }
-                    if t != crate::rack::FILE {
+                    if !crate::rack::in_file(t) {
                         st.live_slot(t, i);
                         st.commit_live(if b { "Bypass Effect" } else { "Turn On Effect" }, before);
                     }
                 }
             }
             Notice::Stopped(why) => {
-                if place.is_some() {
+                if let Some((crate::rack::MENU, _)) = place {
+                    // In no rack to click it in: its own window, with the
+                    // reason and a way to reload it.
+                    asked.push((crate::rack::MENU, FileKey::Show));
+                } else if place.is_some() {
                     st.toast(format!(
                         "A plug-in crashed: {why} Click it in the rack to reload it."
                     ));
@@ -1081,7 +1150,12 @@ fn take_notices(st: &mut State) {
                     ));
                 }
             }
-            Notice::Error(e) => st.toast(e),
+            Notice::Error(e) => {
+                if let Some((crate::rack::MENU, _)) = place {
+                    asked.push((crate::rack::MENU, FileKey::Show));
+                }
+                st.toast(e);
+            }
             Notice::Space(record) => {
                 if record {
                     if st.is_recording() {
@@ -1112,6 +1186,9 @@ fn take_notices(st: &mut State) {
     if commit {
         commit_pending(st);
     }
+    for (target, key) in asked {
+        file_key(st, target, key);
+    }
 }
 
 fn begin_pending(st: &State) {
@@ -1135,7 +1212,7 @@ fn edit_slot(st: &mut State, target: u16, i: usize, f: impl FnOnce(&mut PluginDa
         let mut d = s.plugin_data();
         f(&mut d);
         s.set_plugin_data(&d);
-        if target != crate::rack::FILE {
+        if !crate::rack::in_file(target) {
             st.session_dirty = true;
         }
     }
@@ -1253,6 +1330,37 @@ mod tests {
             .push(slot("vst3:00000000000000000000000000000000"));
         assert!(!slot_crashed(&st, MASTER, 1));
         assert!(!reload_slot(&mut st, MASTER, 1));
+    }
+
+    /// What a plug-in's own window asks for, on the effect open from the
+    /// menu and on one in the file's rack.
+    #[test]
+    fn a_plug_ins_window_applies_and_moves_to_the_rack() {
+        use crate::rack::{FILE, MENU};
+        crate::fx::register();
+        let mut st = State::new();
+        st.mode = crate::state::Mode::Waveform;
+        let mut b = af2_core::AudioBuffer::new(48_000, 2, 4_800);
+        b.channels.iter_mut().for_each(|ch| ch.iter_mut().for_each(|s| *s = 0.5));
+        st.current = Some(st.add_doc("a.wav".into(), None, b));
+        let mut gain = crate::rack::new_slot("af.gain");
+        gain.values[0] = -6.0206;
+        let level = |st: &State| st.doc().unwrap().buf.channels[0][2_000];
+        st.menu_fx = vec![gain.clone()];
+        file_key(&mut st, MENU, FileKey::Show);
+        assert_eq!(st.fx_windows, [(MENU, 0)], "a crashed one can still be reached");
+        file_key(&mut st, MENU, FileKey::Close);
+        assert!(st.menu_fx.is_empty() && st.fx_windows.is_empty());
+        st.menu_fx = vec![gain.clone()];
+        file_key(&mut st, MENU, FileKey::Apply);
+        assert!(st.menu_fx.is_empty() && (level(&st) - 0.25).abs() < 1e-3);
+        st.menu_fx = vec![gain];
+        file_key(&mut st, MENU, FileKey::AddToRack);
+        assert_eq!((st.menu_fx.len(), st.file_chain.len()), (0, 1));
+        assert!((level(&st) - 0.25).abs() < 1e-3, "not applied yet");
+        file_key(&mut st, FILE, FileKey::Apply);
+        assert!(st.file_chain.is_empty() && (level(&st) - 0.125).abs() < 1e-3);
+        assert_eq!((bar_keys(MENU), bar_keys(FILE), bar_keys(0), bar_keys(MASTER)), (2, 1, 0, 0));
     }
 
     #[test]

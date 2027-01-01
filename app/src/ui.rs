@@ -1041,6 +1041,14 @@ pub fn repeat_effect_adjust(st: &mut State) {
             // One effect from an effect window: that window, its settings in.
             Some((chain, _, false)) if chain.len() == 1 => {
                 let slot = &chain[0];
+                if file_hears_rack(st) {
+                    let slot = slot.clone();
+                    if st.doc().is_some() {
+                        st.mode = Mode::Waveform;
+                    }
+                    crate::rack::open_slot_from_menu(st, slot);
+                    return;
+                }
                 st.fx_values
                     .insert(slot.effect.clone(), (slot.values.clone(), slot.data.clone()));
                 st.fx_pick = Some(slot.effect.clone());
@@ -2209,7 +2217,7 @@ pub(crate) fn pick_effect(
                 *cmd = Some(c);
             } else if add_to_track_rack(st, e.realtime().then(|| e.id().to_string())) {
             } else if e.realtime() && file_hears_rack(st) {
-                add_to_file_rack(st, e.id(), show);
+                open_on_file(st, e.id(), show);
             } else {
                 st.effect = e;
                 st.fx_pick = None;
@@ -2221,7 +2229,7 @@ pub(crate) fn pick_effect(
         Item::Fx(id, _) => {
             if add_to_track_rack(st, Some(id.clone())) {
             } else if file_hears_rack(st) {
-                add_to_file_rack(st, &id, show);
+                open_on_file(st, &id, show);
             } else {
                 st.fx_pick = Some(id);
                 if show {
@@ -2231,7 +2239,7 @@ pub(crate) fn pick_effect(
         }
         Item::Plugin(id, _) => {
             if !add_to_track_rack(st, Some(id.clone())) {
-                add_to_file_rack(st, &id, true);
+                open_on_file(st, &id, true);
             }
         }
         Item::Stems => *open_tab = Some(Tab::AiSeparation),
@@ -2253,45 +2261,28 @@ pub(crate) fn file_hears_rack(st: &State) -> bool {
     st.doc().is_none_or(|d| d.buf.num_channels() <= 2)
 }
 
-/// The Waveform editor: an effect into the file's rack, on and heard from
-/// the start, until Apply puts it in the file. `show` brings up its window
-/// and the rack. Picked again, it is the one there, not a second on top
-/// (the rack's own Add Effect adds more).
-pub(crate) fn add_to_file_rack(st: &mut State, id: &str, show: bool) {
-    if !af2_core::plugin::is_plugin(id) {
-        if let Some(at) = st.file_chain.iter().position(|s| s.effect == id) {
-            if show {
-                crate::rack::open_window(st, crate::rack::FILE, at);
-                st.want_effects = true;
-            }
-            return;
-        }
-    }
-    if st.file_chain.len() >= 16 {
-        st.toast(tr("The file's rack is full (16 effects)."));
+/// The Waveform editor: an effect picked from the menu, on and heard from
+/// the start, in a window of its own and not in the rack. With windows
+/// switched off (`show`), the rack is where it can be seen, so it goes
+/// there (once: picked again, it is the one there).
+fn open_on_file(st: &mut State, id: &str, show: bool) {
+    if show {
+        crate::rack::open_from_menu(st, id);
         return;
     }
-    let mut slot = crate::rack::new_slot(id);
-    // With the settings it was last applied with.
-    if let Some((vals, data)) = st.fx_values.get(id).cloned() {
-        for (v, kept) in slot.values.iter_mut().zip(vals) {
-            *v = kept;
-        }
-        // (The noise learned was another recording's.)
-        if id != af2_fx::effects::restore::NOISE {
-            slot.data = data;
-        }
+    if st.file_chain.iter().any(|s| s.effect == id) {
+        return;
+    }
+    if st.file_chain.len() >= af2_core::session::CHAIN_SLOTS {
+        st.toast(tr("The file's rack is full (16 effects)."));
+        return;
     }
     // An empty rack left switched off would keep it from being heard.
     if st.file_chain.is_empty() {
         st.file_rack.bypass = false;
     }
+    let slot = crate::rack::slot_as_used(st, id);
     st.file_chain.push(slot);
-    let at = st.file_chain.len() - 1;
-    if show {
-        crate::rack::open_window(st, crate::rack::FILE, at);
-        st.want_effects = true;
-    }
 }
 
 /// In the Multitrack, an effect picked from the Effects menu goes into the
@@ -4883,6 +4874,41 @@ mod steady_windows {
             }
         }
     }
+    /// So do a native plug-in's, whose panel takes the room there is.
+    #[test]
+    fn native_plug_in_windows_do_not_grow() {
+        unsafe extern "C" fn drive_entry(v: u32) -> *const af2_plugin::abi::Descriptor {
+            af2_plugin::export::entry::<af2_drive::Drive>(v)
+        }
+        let lib = af2_native::manager().add_entry(drive_entry, "drive-steady").expect("the example loads");
+        let effect = format!("{}{}", af2_core::plugin::NATIVE_PREFIX, lib.id());
+        for target in [crate::rack::MENU, crate::rack::FILE, 0] {
+            let mut st = State::new();
+            st.engine = None;
+            st.session = af2_core::Session::new("t", 48_000, 0);
+            st.add_track_kind(af2_core::TrackKind::Audio);
+            let slot = crate::rack::new_slot(&effect);
+            crate::rack::chain_of(&mut st, target).unwrap().push(slot);
+            st.fx_windows.push((target, 0));
+            let ctx = egui::Context::default();
+            ctx.style_mut(|s| s.animation_time = 0.0);
+            let id = egui::Id::new(("fx-window-panel", target, 0usize));
+            let mut sizes = Vec::new();
+            for n in 0..200 {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1400.0))),
+                    time: Some(f64::from(n) / 60.0),
+                    ..Default::default()
+                };
+                let _ = ctx.run(input, |ctx| crate::rack::windows(ctx, &mut st));
+                sizes.extend(ctx.memory(|m| m.area_rect(id)).map(|r| r.size()));
+            }
+            assert!(sizes.len() > 150, "its own panel shows: {}", sizes.len());
+            let (early, late) = (sizes[4], sizes[sizes.len() - 1]);
+            assert!((late - early).length() < 1.0, "{target}: {early:?} grew to {late:?}");
+        }
+    }
+
     /// So does the Plug-In Manager, which shares its height out likewise.
     #[test]
     fn the_plugin_manager_does_not_grow() {

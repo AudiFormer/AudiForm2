@@ -2337,7 +2337,7 @@ The instrument's name is on the track's header. Click it to open the instrument'
 The panel shows the room from above, with the front at the top. Each track is a dot; a stereo track is a pair, L and R, around a diamond. = Панель показывает комнату сверху, перед — вверху. Каждая дорожка — точка; стереодорожка — пара L и R вокруг ромба.
 The power button beside an effect switches it off and on. Drag effects to change their order. = Кнопка питания рядом с эффектом выключает и включает его. Перетаскивайте эффекты, чтобы изменить их порядок.
 The stems appear in the Files panel, saved in a Separated folder next to the original. = Стемы появятся на панели «Файлы» и сохранятся в папке Separated рядом с оригиналом.
-To use several effects at once, build them up in the Effects panel's rack and press Apply there. = Чтобы применить несколько эффектов сразу, соберите их в стойке на панели «Эффекты» и нажмите там «Применить».
+To use several effects at once, press Add to Rack in each effect's window, then Apply in the Effects panel. = Чтобы использовать несколько эффектов сразу, нажмите «Добавить в рэк» в окне каждого эффекта, затем «Применить» на панели «Эффекты».
 Tracks keep their pans, so one session can hold a stereo mix and a surround mix. = Дорожки сохраняют панораму, поэтому в одном сеансе может быть и стерео-, и многоканальное сведение.
 Turn the mouse wheel over a dot to raise or lower it. = Вращайте колесико мыши над точкой, чтобы поднять или опустить ее.
 When it is done, press Add Tracks: each stem gets its own track under the clip's track, with that track's effects and settings. = Когда все будет готово, нажмите «Добавить дорожки»: каждый стем получит свою дорожку под дорожкой клипа, с ее эффектами и настройками.
@@ -2904,3 +2904,5 @@ Curve 2.5 kHz = Кривая 2.5 kHz
 Curve 5 kHz = Кривая 5 kHz
 Curve 9 kHz = Кривая 9 kHz
 Curve 15 kHz = Кривая 15 kHz
+Add to Rack = Добавить в рэк
+Moves the effect into the file's rack, after the ones there. It is not applied yet. = Переносит эффект в рэк файла, после уже имеющихся. Он ещё не применён.

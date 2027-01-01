@@ -2337,7 +2337,7 @@ The instrument's name is on the track's header. Click it to open the instrument'
 The panel shows the room from above, with the front at the top. Each track is a dot; a stereo track is a pair, L and R, around a diamond. = 패널은 공간을 위에서 내려다본 모습이며, 앞쪽이 위입니다. 각 트랙은 점이고, 스테레오 트랙은 마름모 양쪽의 L과 R 한 쌍입니다.
 The power button beside an effect switches it off and on. Drag effects to change their order. = 효과 옆의 전원 버튼으로 끄고 켭니다. 효과를 드래그하면 순서를 바꿀 수 있습니다.
 The stems appear in the Files panel, saved in a Separated folder next to the original. = 스템은 파일 패널에 나타나며, 원본 옆의 Separated 폴더에 저장됩니다.
-To use several effects at once, build them up in the Effects panel's rack and press Apply there. = 여러 효과를 한 번에 쓰려면 효과 패널의 랙에 쌓은 뒤 거기서 적용을 누릅니다.
+To use several effects at once, press Add to Rack in each effect's window, then Apply in the Effects panel. = 여러 효과를 한꺼번에 쓰려면 각 효과 창에서 '랙에 추가'를 누른 다음 '효과' 패널에서 '적용'을(를) 누르세요.
 Tracks keep their pans, so one session can hold a stereo mix and a surround mix. = 트랙의 팬은 그대로 남으므로, 한 세션에 스테레오 믹스와 서라운드 믹스를 함께 둘 수 있습니다.
 Turn the mouse wheel over a dot to raise or lower it. = 점 위에서 마우스 휠을 돌리면 높이를 올리거나 내릴 수 있습니다.
 When it is done, press Add Tracks: each stem gets its own track under the clip's track, with that track's effects and settings. = 끝나면 트랙 추가를 누릅니다. 각 스템이 클립의 트랙 아래에 자기 트랙을 갖고, 그 트랙의 효과와 설정을 이어받습니다.
@@ -2904,3 +2904,5 @@ Curve 2.5 kHz = 커브 2.5 kHz
 Curve 5 kHz = 커브 5 kHz
 Curve 9 kHz = 커브 9 kHz
 Curve 15 kHz = 커브 15 kHz
+Add to Rack = 랙에 추가
+Moves the effect into the file's rack, after the ones there. It is not applied yet. = 효과를 파일의 랙에서 기존 효과 뒤로 옮깁니다. 아직 적용되지는 않습니다.

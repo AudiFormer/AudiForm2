@@ -259,7 +259,7 @@ pub fn open_editor(st: &mut State, ti: usize) {
         return;
     }
     let title = format!("{}: {}", st.session.tracks[ti].name, f.info.name);
-    inst.open_editor(&title, crate::plugins::owner(), false);
+    inst.open_editor(&title, crate::plugins::owner(), false, 0);
 }
 
 /// Whether track `ti`'s instrument has stopped (crashed); the reason.

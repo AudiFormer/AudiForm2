@@ -14,7 +14,7 @@ use af2_dsp::noise::{self, NoisePrint};
 use af2_fx::effects::restore;
 
 use crate::i18n::tr;
-use crate::rack::FILE;
+use crate::rack::{in_file, FILE, MENU};
 use crate::state::State;
 
 /// The shortest stretch a print is learned from.
@@ -104,7 +104,7 @@ pub fn start(st: &mut State, target: u16, slot: usize, auto: bool) {
     }
     let (tx, rx) = channel();
     let mut work: Option<Box<dyn FnOnce() -> Option<String> + Send>> = None;
-    if target == FILE {
+    if in_file(target) {
         if let Some(d) = st.doc() {
             let (buf, sel) = (d.buf.clone(), d.sel.filter(|_| !auto));
             work = Some(Box::new(move || profile(&buf, sel)));
@@ -201,6 +201,9 @@ fn waiting(st: &State) -> Option<(u16, usize)> {
     if let Some(k) = find(&st.file_chain).filter(|_| st.doc().is_some()) {
         return Some((FILE, k));
     }
+    if let Some(k) = find(&st.menu_fx).filter(|_| st.doc().is_some()) {
+        return Some((MENU, k));
+    }
     st.session.tracks.iter().enumerate().find_map(|(t, tr)| Some((t as u16, find(&tr.chain)?)))
 }
 
@@ -218,20 +221,20 @@ fn give(st: &mut State, target: u16, slot: usize, d: Option<String>) {
         }
         s.data = d;
     }
-    if target != FILE {
+    if !in_file(target) {
         st.session_version += 1;
         st.session_dirty = true;
     }
 }
 
-/// Before the file's rack is applied: what is still being learned is
-/// learned now.
-pub fn settle(st: &mut State) {
-    for k in 0..st.file_chain.len() {
-        let s = &st.file_chain[k];
+/// Before the file's rack (or the effect open from the menu) is applied:
+/// what is still being learned is learned now.
+pub fn settle(st: &mut State, target: u16) {
+    for k in 0..crate::rack::chain_of(st, target).map_or(0, |c| c.len()) {
+        let Some(s) = crate::rack::chain_of(st, target).and_then(|c| c.get(k)) else { return };
         if s.effect == restore::NOISE && s.data.as_deref() == Some(AUTO) {
             let Some(buf) = st.doc().map(|d| d.buf.clone()) else { return };
-            give(st, FILE, k, profile(&buf, None));
+            give(st, target, k, profile(&buf, None));
         }
     }
 }
@@ -251,10 +254,8 @@ pub fn capture(st: &mut State) {
     }
     st.mode = crate::state::Mode::Waveform;
     if crate::ui::file_hears_rack(st) {
-        crate::ui::add_to_file_rack(st, restore::NOISE, true);
-        if let Some(k) = st.file_chain.iter().position(|s| s.effect == restore::NOISE) {
-            start(st, FILE, k, false);
-        }
+        crate::rack::open_from_menu(st, restore::NOISE);
+        start(st, MENU, 0, false);
     } else {
         st.fx_pick = Some(restore::NOISE.to_string());
         st.effect_dialog = true;

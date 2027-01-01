@@ -2337,7 +2337,7 @@ The instrument's name is on the track's header. Click it to open the instrument'
 The panel shows the room from above, with the front at the top. Each track is a dot; a stereo track is a pair, L and R, around a diamond. = O painel mostra a sala vista de cima, com a frente no alto. Cada faixa é um ponto; uma faixa estéreo é um par, L e R, em volta de um losango.
 The power button beside an effect switches it off and on. Drag effects to change their order. = O botão de ligar ao lado de um efeito o desliga e liga. Arraste os efeitos para mudar a ordem deles.
 The stems appear in the Files panel, saved in a Separated folder next to the original. = Os stems aparecem no painel Arquivos, salvos numa pasta Separated ao lado do original.
-To use several effects at once, build them up in the Effects panel's rack and press Apply there. = Para usar vários efeitos de uma vez, monte-os no rack do painel Efeitos e pressione Aplicar ali.
+To use several effects at once, press Add to Rack in each effect's window, then Apply in the Effects panel. = Para usar vários efeitos ao mesmo tempo, pressione Adicionar ao rack na janela de cada efeito e depois Aplicar no painel Efeitos.
 Tracks keep their pans, so one session can hold a stereo mix and a surround mix. = As faixas mantêm o pan, então uma sessão pode ter uma mixagem estéreo e uma surround.
 Turn the mouse wheel over a dot to raise or lower it. = Gire a roda do mouse sobre um ponto para subi-lo ou descê-lo.
 When it is done, press Add Tracks: each stem gets its own track under the clip's track, with that track's effects and settings. = Quando terminar, pressione Adicionar faixas: cada stem ganha sua faixa sob a faixa do clipe, com os efeitos e ajustes dessa faixa.
@@ -2904,3 +2904,5 @@ Curve 2.5 kHz = Curva 2.5 kHz
 Curve 5 kHz = Curva 5 kHz
 Curve 9 kHz = Curva 9 kHz
 Curve 15 kHz = Curva 15 kHz
+Add to Rack = Adicionar ao rack
+Moves the effect into the file's rack, after the ones there. It is not applied yet. = Move o efeito para o rack do arquivo, depois dos que já estão lá. Ainda não é aplicado.

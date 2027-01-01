@@ -1529,6 +1529,13 @@ fn fx_gallery() {
                 st.session.master_chain.push(crate::rack::new_slot(&id));
                 st.fx_windows = vec![(af2_engine::MASTER, 0)];
             }
+            // `AF2_GALLERY_FILE=1`: on an open file, picked from the menu.
+            if std::env::var_os("AF2_GALLERY_FILE").is_some() {
+                st.mode = Mode::Waveform;
+                st.current = Some(st.add_doc("a.wav".into(), None, af2_core::AudioBuffer::new(48_000, 2, 48_000)));
+                st.menu_fx = vec![crate::rack::new_slot(&id)];
+                st.fx_windows = vec![(crate::rack::MENU, 0)];
+            }
             let ctx = egui::Context::default();
             th.apply(&ctx);
             fixed_fonts(&ctx);

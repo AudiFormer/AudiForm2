@@ -151,6 +151,7 @@ fn a_vst2_drum_instrument_plays_a_kick_and_keeps_its_settings() {
             title: "VST2 test".into(),
             owner: 0,
             bypassed: false,
+            keys: 0,
         });
         eprintln!("editor: {m:?}");
         std::thread::sleep(Duration::from_secs(3));
@@ -805,7 +806,7 @@ fn vst2_editor_geometry() {
         let p = Plug::load(&conn, &path, &c.cid, 48_000, None, vec![]).unwrap();
         let title = format!("geometry {tag}");
         conn.allow_foreground();
-        let m = p.request(&Request::OpenEditor { title: title.clone(), owner, bypassed: false });
+        let m = p.request(&Request::OpenEditor { title: title.clone(), owner, bypassed: false, keys: 0 });
         eprintln!("== {tag}: {m:?}");
         // Time to draw (some paint white while their window loads).
         std::thread::sleep(Duration::from_secs(7));

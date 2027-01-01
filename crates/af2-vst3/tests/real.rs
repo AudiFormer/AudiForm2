@@ -75,6 +75,7 @@ fn real_plugins_scan_process_keep_settings_and_open_windows() {
                     title: c.name.clone(),
                     owner: 0,
                     bypassed: false,
+                    keys: 0,
                 }) {
                     Ok(_) => {
                         std::thread::sleep(Duration::from_millis(1500));
@@ -138,7 +139,7 @@ fn real_instruments_load_and_play() {
             eprintln!("state: {:?}", p.state().map(|s| s.len()));
             if c.has_editor {
                 eprintln!("opening its window");
-                let r = p.request(&Request::OpenEditor { title: c.name.clone(), owner: 0, bypassed: false });
+                let r = p.request(&Request::OpenEditor { title: c.name.clone(), owner: 0, bypassed: false, keys: 0 });
                 eprintln!("window: {:?}", r.as_ref().map(|_| ()));
                 std::thread::sleep(Duration::from_millis(3000));
                 // Playing with the window open.

@@ -36,7 +36,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
 /// Bumped whenever a frame or message changes shape.
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 
 pub const HELLO: u8 = 0;
 pub const CONTROL: u8 = 1;
@@ -246,8 +246,16 @@ pub enum Request {
         owner: u64,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         bypassed: bool,
+        /// As in [`Request::ShowKeys`].
+        #[serde(default, skip_serializing_if = "no_keys")]
+        keys: u8,
     },
     CloseEditor,
+    /// The keys for the open file on the window's strip: none (0), Apply
+    /// (1), or Apply and Add to Rack (2).
+    ShowKeys {
+        keys: u8,
+    },
     /// The slot's power changed in the app: show it on the window's strip.
     ShowBypassed {
         bypassed: bool,
@@ -312,6 +320,10 @@ pub enum Request {
     },
 }
 
+fn no_keys(k: &u8) -> bool {
+    *k == 0
+}
+
 fn is_zero(v: &u64) -> bool {
     *v == 0
 }
@@ -349,6 +361,10 @@ pub enum Message {
     /// The power button on the window's strip.
     BypassPicked {
         bypassed: bool,
+    },
+    /// Apply (or, with `add`, Add to Rack) on the window's strip.
+    KeyPicked {
+        add: bool,
     },
     /// Space pressed in the plug-in's window (Shift+Space: record).
     SpacePressed {
@@ -1041,6 +1057,7 @@ mod tests {
             title: "Vocal".into(),
             owner: 0,
             bypassed: false,
+            keys: 0,
         };
         let bytes = encode_control(4, &req);
         assert_eq!(

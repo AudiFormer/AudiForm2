@@ -22,7 +22,7 @@ use af2_fx::effects::parametric_eq::{self as eq, Kind, BANDS, SLOPES, SLOPE_ORDE
 use egui::{pos2, vec2, Align2, Color32, FontId, Mesh, Pos2, Rect, RichText, Sense, Shape, Stroke};
 
 use crate::i18n::tr;
-use crate::rack::{chain_of, FILE};
+use crate::rack::{chain_of, in_file};
 use crate::state::State;
 use crate::theme::{c, ca, lerp, Theme};
 
@@ -276,7 +276,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut State, target: u16, i: usize, th: &Theme
         released: false,
         label: String::new(),
     };
-    let rate = if target == FILE {
+    let rate = if in_file(target) {
         st.doc().map_or(48_000, |d| d.buf.rate)
     } else {
         st.session.rate
@@ -357,9 +357,9 @@ pub fn show(ui: &mut egui::Ui, st: &mut State, target: u16, i: usize, th: &Theme
         if let Some(s) = chain_of(st, target).and_then(|c| c.get_mut(i)) {
             s.values = v.vals.clone();
         }
-        if target == FILE {
+        if in_file(target) {
             // The Waveform editor plays through the file's rack.
-            st.live_file_slot(i);
+            st.live_file_slot(target, i);
             st.gesture = ui.input(|i| i.pointer.any_down()) || wheel_pending(ui);
         } else {
             st.live_slot(target, i);

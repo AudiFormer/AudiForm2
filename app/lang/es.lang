@@ -2337,7 +2337,7 @@ The instrument's name is on the track's header. Click it to open the instrument'
 The panel shows the room from above, with the front at the top. Each track is a dot; a stereo track is a pair, L and R, around a diamond. = El panel muestra la sala desde arriba, con el frente arriba. Cada pista es un punto; una pista estéreo es un par, L y R, alrededor de un rombo.
 The power button beside an effect switches it off and on. Drag effects to change their order. = El botón de encendido junto a un efecto lo apaga y lo enciende. Arrastre los efectos para cambiar su orden.
 The stems appear in the Files panel, saved in a Separated folder next to the original. = Los stems aparecen en el panel Archivos, guardados en una carpeta Separated junto al original.
-To use several effects at once, build them up in the Effects panel's rack and press Apply there. = Para usar varios efectos a la vez, júntelos en el rack del panel Efectos y pulse Aplicar allí.
+To use several effects at once, press Add to Rack in each effect's window, then Apply in the Effects panel. = Para usar varios efectos a la vez, pulse Añadir al rack en la ventana de cada efecto y luego Aplicar en el panel Efectos.
 Tracks keep their pans, so one session can hold a stereo mix and a surround mix. = Las pistas conservan su panorámica, así que una sesión puede tener una mezcla estéreo y otra envolvente.
 Turn the mouse wheel over a dot to raise or lower it. = Gire la rueda del ratón sobre un punto para subirlo o bajarlo.
 When it is done, press Add Tracks: each stem gets its own track under the clip's track, with that track's effects and settings. = Cuando termine, pulse Añadir pistas: cada stem tiene su propia pista bajo la del clip, con los efectos y ajustes de esa pista.
@@ -2904,3 +2904,5 @@ Curve 2.5 kHz = Curva 2.5 kHz
 Curve 5 kHz = Curva 5 kHz
 Curve 9 kHz = Curva 9 kHz
 Curve 15 kHz = Curva 15 kHz
+Add to Rack = Añadir al rack
+Moves the effect into the file's rack, after the ones there. It is not applied yet. = Mueve el efecto al rack del archivo, después de los que ya hay. Todavía no se aplica.

@@ -162,7 +162,7 @@ pub const SECTIONS: &[Section] = &[
                     mark("Pick an effect from the Effects menu. Its window opens, and you hear the effect as the recording plays."),
                     mark("Set its controls as you listen. The power button turns it off and on to compare; the recording itself has not changed yet."),
                     mark("Press Apply to change the recording. Ctrl+Z takes it back."),
-                    mark("To use several effects at once, build them up in the Effects panel's rack and press Apply there."),
+                    mark("To use several effects at once, press Add to Rack in each effect's window, then Apply in the Effects panel."),
                 ],
             },
             Topic {

@@ -35,6 +35,8 @@ pub enum Edit {
     Resize(i32, i32),
     EditorClosed,
     Bypass(bool),
+    /// Apply, or Add to Rack (true), on the window's bar.
+    Key(bool),
     /// Space in the plug-in's window, outside a text box (Shift: record).
     Space(bool),
     /// A preset file picked on the window's bar: load it.

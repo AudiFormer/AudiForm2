@@ -22,7 +22,7 @@ use egui::{pos2, vec2, Color32, FontId, Galley, Pos2, Rect, Rounding, Sense, Sha
 use af2_fx::effects::tube_master::{self as tm, TubeReading};
 
 use crate::fx_windows::layout::{GAP, GAP_L, GAP_S, PAD};
-use crate::rack::{chain_of, FILE};
+use crate::rack::{chain_of, in_file};
 use crate::state::State;
 use crate::theme::{c, ca, lerp, Theme};
 
@@ -849,7 +849,7 @@ pub fn claim(st: &mut State, target: u16, slot: usize, mi: usize, count: usize, 
     let mine = chain_of(st, target).and_then(|c| c.get(slot)).map_or(0, value);
     let mut used = vec![0u32; count];
     let tracks = &st.session.tracks;
-    let chains = [&st.session.master_chain, &st.file_chain]
+    let chains = [&st.session.master_chain, &st.file_chain, &st.menu_fx]
         .into_iter()
         .chain(tracks.iter().map(|t| &t.chain))
         .chain(tracks.iter().flat_map(|t| &t.clips).map(|c| &c.props.chain));
@@ -873,11 +873,11 @@ pub fn claim(st: &mut State, target: u16, slot: usize, mi: usize, count: usize, 
         }
         s.values[mi] = free as f32;
     }
-    if target != FILE {
+    if !in_file(target) {
         st.live_slot(target, slot);
         st.session_dirty = true;
     } else {
-        st.live_file_slot(slot);
+        st.live_file_slot(target, slot);
     }
     free
 }
@@ -1375,7 +1375,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut State, target: u16, slot: usize) -> bool {
         if let Some(s) = chain_of(st, target).and_then(|c| c.get_mut(slot)) {
             s.values = ed.vals;
         }
-        if target != FILE {
+        if !in_file(target) {
             st.live_slot(target, slot);
             let down = ui.input(|i| i.pointer.any_down());
             if !st.gesture {
@@ -1388,7 +1388,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut State, target: u16, slot: usize) -> bool {
         st.gesture = false;
         // Everything retunes while playing except the oversampling (its
         // latency changes): that rebuilds.
-        if target != FILE && os_changed {
+        if !in_file(target) && os_changed {
             st.session_version += 1;
         }
     }

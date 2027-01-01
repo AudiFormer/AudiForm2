@@ -578,6 +578,7 @@ fn main_loop(out: Out, rx: mpsc::Receiver<ToMain>, audio_tx: mpsc::Sender<(u32, 
                         Message::EditorClosed
                     }
                     Edit::Bypass(b) => Message::BypassPicked { bypassed: b },
+                    Edit::Key(add) => Message::KeyPicked { add },
                     Edit::Space(record) => Message::SpacePressed { record },
                     Edit::LoadPreset(path) => {
                         let loaded = l
@@ -904,8 +905,15 @@ fn handle(
             title,
             owner,
             bypassed,
+            keys,
         } => match plugins.get_mut(&id) {
-            Some(l) => open_editor(l, &title, owner, bypassed),
+            Some(l) => {
+                let answer = open_editor(l, &title, owner, bypassed);
+                if let Some(w) = l.plugin.window() {
+                    w.set_keys(keys);
+                }
+                answer
+            }
             None => err("The plug-in is not running."),
         },
         Request::CloseEditor => {
@@ -918,6 +926,12 @@ fn handle(
                     l.hidden.get_or_insert_with(Instant::now);
                     l.plugin.shown(false);
                 }
+            }
+            Message::Ok
+        }
+        Request::ShowKeys { keys } => {
+            if let Some(w) = plugins.get(&id).and_then(|l| l.plugin.window().as_ref()) {
+                w.set_keys(keys);
             }
             Message::Ok
         }

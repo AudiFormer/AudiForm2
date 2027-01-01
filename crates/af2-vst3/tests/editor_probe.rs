@@ -129,3 +129,42 @@ fn the_window_bar_steps_through_presets() {
     assert!(bypass, "Power switches it off");
     assert!(matches!(loaded, Some(Ok(()))), "the preset loads: {loaded:?}");
 }
+
+/// The keys for the open file on a real VST3's window: none at first, then
+/// Apply, then Add to Rack beside it, and what clicking them says. Holds
+/// the window for a look. Ignored: `AF2_BAR_VST3=<.vst3>`,
+/// `AF2_BAR_HOLD=<seconds>`.
+#[cfg(windows)]
+#[test]
+#[ignore]
+fn the_window_bar_has_the_files_keys() {
+    use af2_vst3::host::com::Edit;
+    use af2_vst3::host::editor;
+    let Some(b) = std::env::var_os("AF2_BAR_VST3") else {
+        return;
+    };
+    let hold: u64 = std::env::var("AF2_BAR_HOLD").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
+    af2_vst3::host::init_com();
+    let module = Arc::new(Module::open(&PathBuf::from(b)).expect("opens"));
+    let class = module.audio_classes().into_iter().next().expect("a class");
+    let (p, _a, _l) = Plugin::load(&module, &class.cid, 48_000.0, None, &[], &|_| {}).expect("loads");
+    let c = p.controller.clone().expect("a controller");
+    let w = editor::Window::open(&c, "Keys probe", 0, false, p.edits.clone()).expect("a window");
+    w.set_presets(af2_vst3::presets::Kind::Vst3(p.cid_hex.clone()), None, None);
+    let clicked = |keys: u8| {
+        w.set_keys(keys);
+        p.edits.lock().unwrap().clear();
+        w.click("apply");
+        w.click("rack");
+        let e = std::mem::take(&mut *p.edits.lock().unwrap());
+        e.into_iter().filter(|e| matches!(e, Edit::Key(_))).collect::<Vec<_>>()
+    };
+    assert!(clicked(0).is_empty());
+    assert_eq!(clicked(1), [Edit::Key(false)]);
+    assert_eq!(clicked(2), [Edit::Key(false), Edit::Key(true)]);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(hold);
+    while std::time::Instant::now() < end {
+        editor::pump_messages();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}

@@ -2337,7 +2337,7 @@ The instrument's name is on the track's header. Click it to open the instrument'
 The panel shows the room from above, with the front at the top. Each track is a dot; a stereo track is a pair, L and R, around a diamond. = Le panneau montre la pièce vue de dessus, l'avant en haut. Chaque piste est un point ; une piste stéréo est une paire, L et R, autour d'un losange.
 The power button beside an effect switches it off and on. Drag effects to change their order. = Le bouton marche/arrêt à côté d'un effet le coupe et le rallume. Faites glisser les effets pour changer leur ordre.
 The stems appear in the Files panel, saved in a Separated folder next to the original. = Les stems apparaissent dans le panneau Fichiers, enregistrés dans un dossier Separated à côté de l'original.
-To use several effects at once, build them up in the Effects panel's rack and press Apply there. = Pour utiliser plusieurs effets à la fois, rassemblez-les dans le rack du panneau Effets et appuyez sur Appliquer là.
+To use several effects at once, press Add to Rack in each effect's window, then Apply in the Effects panel. = Pour utiliser plusieurs effets à la fois, appuyez sur Ajouter au rack dans la fenêtre de chaque effet, puis sur Appliquer dans le panneau Effets.
 Tracks keep their pans, so one session can hold a stereo mix and a surround mix. = Les pistes gardent leur panoramique : une même session peut contenir un mixage stéréo et un mixage surround.
 Turn the mouse wheel over a dot to raise or lower it. = Tournez la molette de la souris sur un point pour le monter ou le descendre.
 When it is done, press Add Tracks: each stem gets its own track under the clip's track, with that track's effects and settings. = Une fois terminé, appuyez sur Ajouter des pistes : chaque stem a sa propre piste sous celle du clip, avec les effets et réglages de cette piste.
@@ -2904,3 +2904,5 @@ Curve 2.5 kHz = Courbe 2.5 kHz
 Curve 5 kHz = Courbe 5 kHz
 Curve 9 kHz = Courbe 9 kHz
 Curve 15 kHz = Courbe 15 kHz
+Add to Rack = Ajouter au rack
+Moves the effect into the file's rack, after the ones there. It is not applied yet. = Déplace l'effet dans le rack du fichier, après ceux qui s'y trouvent. Il n'est pas encore appliqué.

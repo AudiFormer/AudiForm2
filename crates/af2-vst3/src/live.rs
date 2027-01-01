@@ -381,6 +381,10 @@ pub enum Notice {
     Latency(u32),
     EditorClosed,
     BypassPicked(bool),
+    /// Apply (or Add to Rack) on the plug-in's window.
+    KeyPicked {
+        add: bool,
+    },
     /// Space in the plug-in's window: play or stop (true: record).
     Space(bool),
     Started,
@@ -646,6 +650,7 @@ impl Instance {
                     Notice::EditorClosed
                 }
                 Event::BypassPicked(b) => Notice::BypassPicked(b),
+                Event::KeyPicked(add) => Notice::KeyPicked { add },
                 Event::Space(r) => Notice::Space(r),
                 Event::Stopped(why) => {
                     self.editor_open.store(false, Ordering::Relaxed);
@@ -774,7 +779,7 @@ impl Instance {
     }
 
     /// Opens the plug-in's own window (in the background).
-    pub fn open_editor(self: &Arc<Self>, title: &str, owner: u64, bypassed: bool) {
+    pub fn open_editor(self: &Arc<Self>, title: &str, owner: u64, bypassed: bool, keys: u8) {
         let me = self.clone();
         let title = title.to_string();
         std::thread::spawn(move || {
@@ -795,6 +800,7 @@ impl Instance {
                 title,
                 owner,
                 bypassed,
+                keys,
             }) {
                 Ok(_) => me.editor_open.store(true, Ordering::Relaxed),
                 Err(e) => me.note(Notice::Error(e)),
@@ -812,6 +818,13 @@ impl Instance {
     pub fn show_bypassed(&self, b: bool) {
         if let Some(p) = self.plug() {
             p.tell(&Request::ShowBypassed { bypassed: b });
+        }
+    }
+
+    /// The keys for the open file on its window (see [`Request::ShowKeys`]).
+    pub fn show_keys(&self, keys: u8) {
+        if let Some(p) = self.plug() {
+            p.tell(&Request::ShowKeys { keys });
         }
     }
 

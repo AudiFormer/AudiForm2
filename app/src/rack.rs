@@ -19,7 +19,11 @@ use crate::theme::{c, ca, Theme};
 
 /// The rack of the open file in the Waveform editor (applied, not live).
 pub const FILE: u16 = u16::MAX - 1;
-/// Clip racks: targets from here up to [`FILE`] each name one clip (by
+/// The effect opened from the Effects menu in the Waveform editor: one at
+/// a time, in no rack, heard before the file's rack until it is applied,
+/// added to the rack or closed.
+pub const MENU: u16 = u16::MAX - 2;
+/// Clip racks: targets from here up to [`MENU`] each name one clip (by
 /// [`clip_target`]); track indexes stay below.
 pub const CLIP_BASE: u16 = 0x8000;
 
@@ -33,9 +37,15 @@ pub enum RackTab {
     Master,
 }
 
+/// Whether a rack target is the open file's: its rack, or the effect open
+/// from the menu. (Neither is part of the session.)
+pub fn in_file(target: u16) -> bool {
+    target == FILE || target == MENU
+}
+
 /// Whether a rack target names a clip.
 pub fn is_clip(target: u16) -> bool {
-    (CLIP_BASE..FILE).contains(&target)
+    (CLIP_BASE..MENU).contains(&target)
 }
 
 /// The rack target of clip `id`: the same one for as long as the app
@@ -46,7 +56,7 @@ pub fn clip_target(st: &State, id: ClipId) -> u16 {
         list.push(id);
         list.len() - 1
     });
-    CLIP_BASE + (k as u16).min(FILE - CLIP_BASE - 1)
+    CLIP_BASE + (k as u16).min(MENU - CLIP_BASE - 1)
 }
 
 /// The clip a rack target names.
@@ -102,7 +112,9 @@ pub fn cloning(ui: &egui::Ui) -> bool {
 }
 
 pub fn chain_of(st: &mut State, target: u16) -> Option<&mut Vec<EffectSlot>> {
-    if target == FILE {
+    if target == MENU {
+        Some(&mut st.menu_fx)
+    } else if target == FILE {
         Some(&mut st.file_chain)
     } else {
         st.chain_mut(target)
@@ -112,6 +124,7 @@ pub fn chain_of(st: &mut State, target: u16) -> Option<&mut Vec<EffectSlot>> {
 fn chain_ref(st: &State, target: u16) -> Option<&Vec<EffectSlot>> {
     match target {
         FILE => Some(&st.file_chain),
+        MENU => Some(&st.menu_fx),
         MASTER => Some(&st.session.master_chain),
         t if is_clip(t) => clip_chain(st, t),
         i => st.session.tracks.get(i as usize).map(|t| &t.chain),
@@ -121,6 +134,7 @@ fn chain_ref(st: &State, target: u16) -> Option<&Vec<EffectSlot>> {
 fn rack_of(st: &mut State, target: u16) -> Option<&mut Rack> {
     match target {
         FILE => Some(&mut st.file_rack),
+        MENU => None,
         MASTER => Some(&mut st.session.master_rack),
         t if is_clip(t) => clip_mut(st, t).map(|c| &mut c.props.rack),
         i => st.session.tracks.get_mut(i as usize).map(|t| &mut t.rack),
@@ -130,6 +144,7 @@ fn rack_of(st: &mut State, target: u16) -> Option<&mut Rack> {
 fn rack_ref(st: &State, target: u16) -> Rack {
     match target {
         FILE => st.file_rack,
+        MENU => Rack::default(),
         MASTER => st.session.master_rack,
         t if is_clip(t) => clip_ref(st, t).map(|c| c.props.rack).unwrap_or_default(),
         i => st
@@ -144,7 +159,7 @@ fn rack_ref(st: &State, target: u16) -> Rack {
 /// What a rack is called in titles.
 pub fn target_name(st: &State, target: u16) -> String {
     match target {
-        FILE => st.doc().map_or("No file".into(), |d| d.name.clone()),
+        FILE | MENU => st.doc().map_or("No file".into(), |d| d.name.clone()),
         MASTER => "Master".into(),
         t if is_clip(t) => clip_ref(st, t).map_or("(clip gone)".into(), |c| c.name.clone()),
         i => st
@@ -181,7 +196,7 @@ pub fn current_target(st: &State) -> Option<u16> {
 
 /// A rack edit is done: one undo step (session racks) and the mix hears it.
 fn structural(st: &mut State, target: u16, label: &str, before: af2_core::Session) {
-    if target != FILE {
+    if !in_file(target) {
         st.commit_session(label, before);
     }
 }
@@ -347,7 +362,7 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State) {
         .show_separator_line(true)
         .show_inside(ui, |ui| {
             ui.allocate_ui(vec2(w0, 200.0), |ui| rack_controls(ui, st, target, &th));
-            if target == FILE {
+            if in_file(target) {
                 file_apply(ui, st, &th);
             }
         });
@@ -396,7 +411,7 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State) {
             }
             // A MIDI track's instrument heads its rack, drawn as a slot of
             // its own: its effects come after it.
-            if !is_clip(target) && target != FILE && target != MASTER {
+            if !is_clip(target) && !in_file(target) && target != MASTER {
                 let ti = target as usize;
                 if st
                     .session
@@ -853,7 +868,7 @@ fn slots(ui: &mut egui::Ui, st: &mut State, target: u16, th: &Theme) {
         if let Some(s) = chain_of(st, target).and_then(|c| c.get_mut(i)) {
             s.bypass = !s.bypass;
         }
-        if let (true, Some(b)) = (target != FILE, before.clone()) {
+        if let (true, Some(b)) = (!in_file(target), before.clone()) {
             st.live_slot(target, i);
             st.commit_live("Bypass", b);
         }
@@ -1108,7 +1123,7 @@ fn rack_controls(ui: &mut egui::Ui, st: &mut State, target: u16, th: &Theme) {
         if let Some(x) = rack_of(st, target) {
             *x = r;
         }
-        if target != FILE {
+        if !in_file(target) {
             st.live_rack(target);
             if !st.gesture {
                 st.commit_live("Rack levels", before);
@@ -1124,14 +1139,145 @@ fn rack_controls(ui: &mut egui::Ui, st: &mut State, target: u16, th: &Theme) {
     }
 }
 
-/// Waveform: run the selection (or the whole file) through the rack.
-fn file_apply(ui: &mut egui::Ui, st: &mut State, th: &Theme) {
-    let target = match st.doc() {
+/// What Apply changes.
+fn applies_to(st: &State) -> &'static str {
+    match st.doc() {
         Some(d) if d.spectral_area().is_some() => "the spectral selection",
         Some(d) if d.sel.is_some() => "the selection",
         Some(_) => "the whole file",
         None => "no file open",
+    }
+}
+
+/// The keys in the bar of a file effect's window: Apply, and Add to Rack
+/// for one opened from the menu. True when the effect left the window.
+fn file_keys(ui: &mut egui::Ui, st: &mut State, target: u16, th: &Theme) -> bool {
+    let apply = egui::Button::new(RichText::new(tr("Apply")).strong().color(th.on_accent())).fill(c(th.accent));
+    let tip = format!("{}: {}", tr("Apply"), applies_to(st));
+    if ui.add_enabled(st.doc().is_some(), apply).on_hover_text(tip).clicked() {
+        if target == MENU {
+            apply_from_menu(st);
+        } else {
+            apply_file_rack(st);
+        }
+        return true;
+    }
+    if target == MENU
+        && ui
+            .button(tr("Add to Rack"))
+            .on_hover_text(tr("Moves the effect into the file's rack, after the ones there. It is not applied yet."))
+            .clicked()
+    {
+        menu_to_rack(st);
+        return true;
+    }
+    false
+}
+
+/// A new slot of effect `id` with the settings it was last used with.
+pub fn slot_as_used(st: &State, id: &str) -> EffectSlot {
+    let mut slot = new_slot(id);
+    if let Some((vals, data)) = st.fx_values.get(id).cloned() {
+        for (v, kept) in slot.values.iter_mut().zip(vals) {
+            *v = kept;
+        }
+        // (The noise learned was another recording's.)
+        if id != af2_fx::effects::restore::NOISE {
+            slot.data = data;
+        }
+    }
+    slot
+}
+
+/// Keeps a slot's settings for the next time its effect is picked. (A
+/// plug-in's stay with its running copy.)
+fn keep_settings(st: &mut State, s: &EffectSlot) {
+    if !af2_core::plugin::is_plugin(&s.effect) {
+        st.fx_values.insert(s.effect.clone(), (s.values.clone(), s.data.clone()));
+    }
+}
+
+/// Opens effect `id` on the open file, heard at once and in no rack.
+/// Picked again it is the one there; another takes its place.
+pub fn open_from_menu(st: &mut State, id: &str) {
+    if st.menu_fx.first().is_none_or(|s| s.effect != id) {
+        let slot = slot_as_used(st, id);
+        open_slot_from_menu(st, slot);
+    } else {
+        open_window(st, MENU, 0);
+    }
+}
+
+/// The same for a slot with its settings in it.
+pub fn open_slot_from_menu(st: &mut State, slot: EffectSlot) {
+    close_from_menu(st);
+    st.menu_fx = vec![slot];
+    st.session_version += 1;
+    open_window(st, MENU, 0);
+}
+
+/// The effect opened from the menu goes, unapplied; its settings are kept.
+pub fn close_from_menu(st: &mut State) {
+    for s in std::mem::take(&mut st.menu_fx) {
+        keep_settings(st, &s);
+        crate::plugins::close_editor(&s);
+        // (Running plug-ins no slot holds are let go of.)
+        st.session_version += 1;
+    }
+    st.fx_windows.retain(|(t, _)| *t != MENU);
+}
+
+/// Add to Rack: the effect opened from the menu becomes the last in the
+/// file's rack, its window still open.
+pub fn menu_to_rack(st: &mut State) {
+    if st.file_chain.len() >= CHAIN_SLOTS {
+        st.toast(tr("The file's rack is full (16 effects)."));
+        return;
+    }
+    let Some(slot) = st.menu_fx.pop() else { return };
+    // An empty rack left switched off would keep it from being heard.
+    if st.file_chain.is_empty() {
+        st.file_rack.bypass = false;
+    }
+    st.file_chain.push(slot);
+    let at = st.file_chain.len() - 1;
+    for w in &mut st.fx_windows {
+        if w.0 == MENU {
+            *w = (FILE, at);
+        }
+    }
+    crate::plugins::show_keys(st, FILE, at);
+    st.want_effects = true;
+}
+
+/// Apply on the effect opened from the menu: into the file, and its window
+/// closes. Switched off to compare, it is applied all the same.
+pub fn apply_from_menu(st: &mut State) {
+    crate::noise_print::settle(st, MENU);
+    crate::plugins::capture_all(st);
+    let Some(mut slot) = st.menu_fx.first().cloned() else { return };
+    slot.bypass = false;
+    keep_settings(st, &slot);
+    let name = slot_name(&slot);
+    let rack = Rack::default();
+    let chain = vec![slot];
+    let ran = chain[0].effect.clone();
+    let then = move |st: &mut State| {
+        // (Another may have been opened while a long Apply ran.)
+        if st.menu_fx.first().is_some_and(|s| s.effect == ran) {
+            close_from_menu(st);
+        }
     };
+    if run_chain(st, &chain, rack, &name, then) {
+        st.last_chain = Some((chain, rack, false));
+        st.last_effect = None;
+        st.last_heal = None;
+    }
+}
+
+/// Waveform: run the selection (or the whole file) through the rack.
+fn file_apply(ui: &mut egui::Ui, st: &mut State, th: &Theme) {
+    let target = applies_to(st);
     ui.horizontal(|ui| {
         let apply = egui::Button::new(RichText::new(tr("Apply")).strong().color(th.on_accent()))
             .fill(c(th.accent));
@@ -1151,7 +1297,8 @@ fn file_apply(ui: &mut egui::Ui, st: &mut State, th: &Theme) {
 }
 
 pub fn apply_file_rack(st: &mut State) {
-    crate::noise_print::settle(st);
+    crate::noise_print::settle(st, FILE);
+    crate::plugins::capture_all(st);
     let chain = st.file_chain.clone();
     let rack = st.file_rack;
     if rack.bypass {
@@ -1159,8 +1306,8 @@ pub fn apply_file_rack(st: &mut State) {
     }
     let Some(doc) = st.doc().map(|d| d.id) else { return };
     // The Effects menu brings each back with these settings.
-    for s in chain.iter().filter(|s| !af2_core::plugin::is_plugin(&s.effect)) {
-        st.fx_values.insert(s.effect.clone(), (s.values.clone(), s.data.clone()));
+    for s in &chain {
+        keep_settings(st, s);
     }
     let ran = chain.clone();
     if !run_chain(st, &chain, rack, APPLIED, move |st| applied(st, doc, ran, rack)) {
@@ -1448,7 +1595,7 @@ pub fn windows(ctx: &egui::Context, st: &mut State) {
                     if let Some(s) = chain_of(st, target).and_then(|c| c.get_mut(i)) {
                         s.bypass = !s.bypass;
                     }
-                    if target != FILE {
+                    if !in_file(target) {
                         st.live_slot(target, i);
                         st.commit_live("Bypass", before);
                     }
@@ -1457,7 +1604,12 @@ pub fn windows(ctx: &egui::Context, st: &mut State) {
                 if af2_core::plugin::is_plugin(&slot.effect) {
                     crate::plugin_face::info_button(ui, &th, target, i);
                 }
-                ui.label(RichText::new(format!("Slot {}", i + 1)).color(c(th.text_dim)));
+                if in_file(target) && file_keys(ui, st, target, &th) {
+                    return;
+                }
+                if target != MENU {
+                    ui.label(RichText::new(format!("Slot {}", i + 1)).color(c(th.text_dim)));
+                }
                 if af2_core::plugin::is_plugin(&slot.effect) {
                     // The presets, centred in the window (their width is
                     // measured as drawn and used the next frame).
@@ -1475,7 +1627,7 @@ pub fn windows(ctx: &egui::Context, st: &mut State) {
                     ui.ctx().data_mut(|d| d.insert_temp(wid, r.width()));
                 }
             });
-            if target != FILE
+            if !in_file(target)
                 && target != MASTER
                 && !is_clip(target)
                 && crate::fx::takes_key(&slot.effect)
@@ -1495,11 +1647,6 @@ pub fn windows(ctx: &egui::Context, st: &mut State) {
             } else {
                 face(ui, st, target, i, &slot.effect, &th);
             }
-            // The file's effects are applied from their windows too.
-            if target == FILE {
-                ui.add_space(6.0);
-                file_apply(ui, st, &th);
-            }
             if eq {
                 crate::eq_editor::settle(ui);
             } else if own.is_none() {
@@ -1511,6 +1658,9 @@ pub fn windows(ctx: &egui::Context, st: &mut State) {
             }
         });
         if !keep {
+            if target == MENU {
+                close_from_menu(st);
+            }
             st.fx_windows.retain(|w| *w != (target, i));
         }
     }
@@ -1658,7 +1808,7 @@ pub fn slot_controls(ui: &mut egui::Ui, st: &mut State, target: u16, i: usize, t
         if let Some(s) = chain_of(st, target).and_then(|c| c.get_mut(i)) {
             s.values = vals;
         }
-        if target != FILE {
+        if !in_file(target) {
             st.live_slot(target, i);
             let down = ui.input(|i| i.pointer.any_down());
             if !st.gesture {
@@ -1667,7 +1817,7 @@ pub fn slot_controls(ui: &mut egui::Ui, st: &mut State, target: u16, i: usize, t
             }
         } else {
             // The Waveform editor plays through the file's rack.
-            st.live_file_slot(i);
+            st.live_file_slot(target, i);
             st.gesture = ui.input(|i| i.pointer.any_down());
         }
     }
@@ -1675,7 +1825,7 @@ pub fn slot_controls(ui: &mut egui::Ui, st: &mut State, target: u16, i: usize, t
         st.gesture = false;
         // Effects that cannot retune while playing are rebuilt when a
         // change is finished.
-        if target != FILE && crate::fx::is_fx(&slot.effect) {
+        if !in_file(target) && crate::fx::is_fx(&slot.effect) {
             st.session_version += 1;
         }
     }

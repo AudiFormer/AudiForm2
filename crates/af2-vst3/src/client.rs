@@ -44,6 +44,8 @@ pub enum Event {
     Dirty,
     EditorClosed,
     BypassPicked(bool),
+    /// Apply, or Add to Rack (true), on its window.
+    KeyPicked(bool),
     /// Space in its window (true: Shift+Space, record).
     Space(bool),
     /// The plug-in stopped (crashed, hung); the reason in words.
@@ -157,6 +159,7 @@ impl Conn {
                                     Message::BypassPicked { bypassed } => {
                                         Event::BypassPicked(bypassed)
                                     }
+                                    Message::KeyPicked { add } => Event::KeyPicked(add),
                                     Message::SpacePressed { record } => Event::Space(record),
                                     _ => continue,
                                 };

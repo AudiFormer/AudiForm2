@@ -562,6 +562,11 @@ pub struct State {
     /// The Waveform editor's rack (applied to the file).
     pub file_chain: Vec<af2_core::EffectSlot>,
     pub file_rack: af2_core::Rack,
+    /// The effect opened on the file from the Effects menu, in no rack
+    /// (none or one; see [`crate::rack::MENU`]).
+    pub menu_fx: Vec<af2_core::EffectSlot>,
+    /// The clip that stands for the file in the mix it is heard through.
+    file_clip: Option<af2_core::ClipId>,
     /// The file rack as it was before each Apply on a file (undo, redo), so
     /// undoing an Apply brings its effects back to the rack.
     pub file_rack_undo: HashMap<
@@ -985,6 +990,8 @@ impl State {
             scope_job: None,
             fx_windows: Vec::new(),
             file_chain: Vec::new(),
+            menu_fx: Vec::new(),
+            file_clip: None,
             file_rack_undo: HashMap::new(),
             file_rack: Default::default(),
             rack_tab: Default::default(),
@@ -1941,15 +1948,17 @@ impl State {
                     })
                 }
                 // Through the file's rack, live (mono and stereo files).
-                Some(d) if self.file_rack_heard() && d.buf.num_channels() <= 2 => {
+                Some(d) if self.file_fx_heard() && d.buf.num_channels() <= 2 => {
                     let rate = self.engine.as_ref().map_or(d.buf.rate, |e| e.rate);
                     let buf = d
                         .chans
                         .audible(&d.buf)
                         .map_or_else(|| d.buf.clone(), Arc::new);
-                    let p = file_mix_program(buf, &self.file_chain, self.file_rack, rate);
+                    let (p, clip) = file_mix_program(buf, &self.menu_fx, &self.file_chain, self.file_rack, rate);
+                    self.file_clip = Some(clip);
                     if let af2_engine::Program::Mix(m) = &p {
                         self.rack_meters = m.tracks.iter().map(|t| t.meter.clone()).collect();
+                        self.clip_meters = m.clip_meters().into_iter().collect();
                     }
                     self.file_live = true;
                     p
@@ -2003,17 +2012,25 @@ impl State {
         !self.file_rack.bypass && self.file_chain.iter().any(|s| !s.bypass)
     }
 
-    /// A fingerprint of the file's rack: its slots (effect, values, power,
-    /// data) and its levels. 0 when the rack is not heard. Slot data (an
+    /// Whether anything changes what the Waveform editor plays: the file's
+    /// rack, or the effect open from the Effects menu.
+    pub fn file_fx_heard(&self) -> bool {
+        self.file_rack_heard() || self.menu_fx.iter().any(|s| !s.bypass)
+    }
+
+    /// A fingerprint of the file's rack and the effect open from the menu:
+    /// the slots (effect, values, power, data) and the rack's power and
+    /// levels. 0 when neither is heard. Slot data (an
     /// amp capture, an impulse response) can be large, so only its length
     /// and its ends are taken.
     fn file_fx_key(&self) -> u64 {
         use std::hash::{Hash, Hasher};
-        if !self.file_rack_heard() {
+        if !self.file_fx_heard() {
             return 0;
         }
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        for s in &self.file_chain {
+        (self.menu_fx.len(), self.file_rack.bypass).hash(&mut h);
+        for s in self.menu_fx.iter().chain(&self.file_chain) {
             s.effect.hash(&mut h);
             s.bypass.hash(&mut h);
             for v in &s.values {
@@ -2031,15 +2048,23 @@ impl State {
         h.finish() | 1
     }
 
-    /// A slot of the file's rack changed while the Waveform editor plays
-    /// through it: the playing rack takes the new settings.
-    pub fn live_file_slot(&mut self, slot: usize) {
+    /// A slot of the file's rack (or the effect open from the menu) changed
+    /// while the Waveform editor plays through it: what is playing takes
+    /// the new settings.
+    pub fn live_file_slot(&mut self, target: u16, slot: usize) {
         if !self.file_live {
             return;
         }
-        let Some(s) = self.file_chain.get(slot).cloned() else {
+        let Some(s) = crate::rack::chain_of(self, target).and_then(|c| c.get(slot)).cloned() else {
             return;
         };
+        if target == crate::rack::MENU {
+            if let (Some(e), Some(id)) = (&mut self.engine, self.file_clip) {
+                e.set_clip_param(id, slot, &s.values);
+                e.set_clip_bypass(id, slot, s.bypass);
+            }
+            return;
+        }
         if let Some(e) = &mut self.engine {
             e.set_param(0, slot, &s.values);
             e.set_bypass(0, slot, s.bypass);
@@ -3272,6 +3297,9 @@ impl State {
             crate::rack::clip_of(self, target)
                 .and_then(|id| self.clip_meters.get(&id))
                 .map_or((0.0, 0.0), |m| m.take())
+        } else if target == crate::rack::MENU {
+            let m = self.file_clip.filter(|_| self.file_live).and_then(|id| self.clip_meters.get(&id));
+            m.map_or((0.0, 0.0), |m| m.take())
         } else if target == crate::rack::FILE {
             // The Waveform editor's one-track mix, while it plays through
             // the file's rack.
@@ -3664,12 +3692,15 @@ mod view_tests {
 /// rack: the effects run live, as a Multitrack track's do. The track and
 /// master are left at unity (fader 0 dB, centred), so with the rack
 /// bypassed this plays the file as it is.
+/// (With `first`, heard before the rack: it sits on the clip, which is
+/// returned to change it by.)
 fn file_mix_program(
     buf: Arc<AudioBuffer>,
+    first: &[af2_core::EffectSlot],
     chain: &[af2_core::EffectSlot],
     rack: af2_core::Rack,
     rate: u32,
-) -> af2_engine::Program {
+) -> (af2_engine::Program, af2_core::ClipId) {
     let mut s = Session::new("file", rate, 0);
     let tid = s.add_track_of(af2_core::TrackKind::Audio);
     let media = s.alloc_id();
@@ -3688,7 +3719,10 @@ fn file_mix_program(
         t.chain = chain.to_vec();
         t.rack = rack;
         t.clips.push(af2_core::Clip {
-            props: Default::default(),
+            props: af2_core::ClipProps {
+                chain: first.to_vec(),
+                ..Default::default()
+            },
             id: clip,
             media,
             name: "file".into(),
@@ -3702,7 +3736,7 @@ fn file_mix_program(
             ext_id: None,
         });
     }
-    af2_engine::mix_program(&s, &|m| (m == media).then(|| buf.clone()), rate)
+    (af2_engine::mix_program(&s, &|m| (m == media).then(|| buf.clone()), rate), clip)
 }
 
 /// The session with everything that does not change the sound cleared, to
@@ -3768,7 +3802,7 @@ mod file_rack_tests {
         let rate = buf.rate;
         let secs = buf.frames() as f64 / f64::from(rate);
         af2_engine::render(
-            file_mix_program(buf.clone(), chain, rack, rate),
+            file_mix_program(buf.clone(), &[], chain, rack, rate).0,
             rate,
             0.0,
             secs,
@@ -3815,57 +3849,7 @@ mod file_rack_tests {
 mod apply_rack_tests {
     use super::*;
 
-    /// Any effect picked in the Waveform editor is on and heard at once,
-    /// with no Preview to press; the power button cuts it, and it comes
-    /// back with the settings it was last applied with.
-    #[test]
-    fn a_picked_effect_is_heard_at_once() {
-        crate::fx::register();
-        let mut st = State::new();
-        st.mode = Mode::Waveform;
-        let mut b = AudioBuffer::new(48_000, 2, 48_000);
-        b.channels.iter_mut().for_each(|ch| ch.iter_mut().for_each(|s| *s = 0.5));
-        let doc = st.add_doc("a.wav".into(), None, b);
-        st.current = Some(doc);
-        let (mut tab, mut cmd) = (None, None);
-        let items: Vec<_> = crate::fx_menu::categories().into_iter().flat_map(|(_, v)| v).collect();
-        let mut seen = 0;
-        for item in items {
-            let Some(id) = crate::fx_menu::live_id(&item) else { continue };
-            st.file_chain.clear();
-            st.fx_windows.clear();
-            st.file_rack.bypass = true;
-            crate::ui::pick_effect(&mut st, item, true, &mut tab, &mut cmd);
-            if cmd.take().is_some() {
-                continue; // (Invert, which just happens.)
-            }
-            assert_eq!(st.file_chain.len(), 1, "{id}");
-            assert!(!st.effect_dialog && st.file_rack_heard(), "{id} is heard");
-            assert_eq!(st.fx_windows, [(crate::rack::FILE, 0)], "{id}");
-            seen += 1;
-        }
-        assert!(seen > 25, "{seen}");
-        let pick = |st: &mut State| {
-            let item = crate::fx_menu::Item::Fx("af.gain".into(), "Gain".into());
-            crate::ui::pick_effect(st, item, true, &mut None, &mut None);
-        };
-        st.file_chain.clear();
-        pick(&mut st);
-        st.file_chain[0].bypass = true;
-        assert!(!st.file_rack_heard(), "the power button cuts it");
-        st.file_chain[0].bypass = false;
-        st.file_chain[0].values[0] = -6.0;
-        crate::rack::apply_file_rack(&mut st);
-        assert!(st.file_chain.is_empty());
-        pick(&mut st);
-        assert!((st.file_chain[0].values[0] + 6.0).abs() < 1e-6, "as last applied");
-    }
-
-    /// Center Channel Extractor from the Effects menu: in the file's rack,
-    /// so heard live, once however often it is picked, and applied there.
-    #[test]
-    fn the_center_extractor_opens_live_in_the_file() {
-        use af2_fx::effects::center::ID;
+    fn tone_file() -> State {
         crate::fx::register();
         let mut st = State::new();
         st.mode = Mode::Waveform;
@@ -3875,32 +3859,118 @@ mod apply_rack_tests {
                 *s = (i as f32 * 0.13).sin() * 0.5;
             }
         }
-        let doc = st.add_doc("a.wav".into(), None, b);
-        st.current = Some(doc);
-        let (mut tab, mut cmd) = (None, None);
-        for _ in 0..2 {
-            let item = crate::fx_menu::Item::Fx(ID.into(), "Center Channel Extractor".into());
-            crate::ui::pick_effect(&mut st, item, true, &mut tab, &mut cmd);
-        }
-        assert_eq!(st.file_chain.len(), 1);
-        assert_eq!(st.fx_windows, [(crate::rack::FILE, 0)]);
-        assert!(!st.effect_dialog && st.want_effects && st.file_rack_heard());
-        st.file_chain[0].values = crate::fx_windows::values_for(ID, &[("center".into(), -48.0)]);
-        let peak = |b: &AudioBuffer| b.channels[0][12_000..36_000].iter().fold(0f32, |a, s| a.max(s.abs()));
-        // Heard with the center gone before anything is applied...
+        st.current = Some(st.add_doc("a.wav".into(), None, b));
+        st
+    }
+
+    fn pick(st: &mut State, id: &str) {
+        let item = crate::fx_menu::Item::Fx(id.into(), id.into());
+        crate::ui::pick_effect(st, item, true, &mut None, &mut None);
+    }
+
+    /// What the Waveform editor plays.
+    fn heard(st: &State) -> AudioBuffer {
         let buf = st.doc().unwrap().buf.clone();
-        let heard = af2_engine::render(
-            file_mix_program(buf, &st.file_chain, st.file_rack, 48_000),
-            48_000,
-            0.0,
-            1.0,
-        );
-        assert!(peak(&heard) < 1e-3, "live: {}", peak(&heard));
-        assert!(peak(&st.doc().unwrap().buf) > 0.49, "the file is as it was");
-        // ...and Apply puts that in the file.
-        crate::rack::apply_file_rack(&mut st);
-        assert!(peak(&st.doc().unwrap().buf) < 1e-3);
-        assert!(st.file_chain.is_empty());
+        let (p, _) = file_mix_program(buf, &st.menu_fx, &st.file_chain, st.file_rack, 48_000);
+        af2_engine::render(p, 48_000, 0.0, 1.0)
+    }
+
+    fn peak(b: &AudioBuffer) -> f32 {
+        b.channels[0][12_000..36_000].iter().fold(0f32, |a, s| a.max(s.abs()))
+    }
+
+    /// Any effect picked from the menu in the Waveform editor is on and
+    /// heard at once, and the rack is left alone; closed, it is gone, and
+    /// it comes back with the settings it had.
+    #[test]
+    fn a_picked_effect_is_heard_at_once_and_not_in_the_rack() {
+        use crate::rack::MENU;
+        let mut st = tone_file();
+        let items: Vec<_> = crate::fx_menu::categories().into_iter().flat_map(|(_, v)| v).collect();
+        let (mut tab, mut cmd) = (None, None);
+        let mut seen = 0;
+        st.file_rack.bypass = true;
+        for item in items {
+            let Some(id) = crate::fx_menu::live_id(&item) else { continue };
+            crate::ui::pick_effect(&mut st, item, true, &mut tab, &mut cmd);
+            if cmd.take().is_some() {
+                continue; // (Invert, which just happens.)
+            }
+            assert!(st.file_chain.is_empty() && !st.effect_dialog, "{id}");
+            assert_eq!(st.menu_fx.len(), 1, "{id}: one at a time");
+            assert_eq!(st.menu_fx[0].effect, id);
+            assert!(st.file_fx_heard(), "{id} is heard");
+            assert_eq!(st.fx_windows, [(MENU, 0)], "{id}");
+            seen += 1;
+        }
+        assert!(seen > 25, "{seen}");
+        pick(&mut st, "af.gain");
+        st.menu_fx[0].bypass = true;
+        assert!(!st.file_fx_heard(), "the power button cuts it");
+        st.menu_fx[0].bypass = false;
+        st.menu_fx[0].values[0] = -6.0;
+        crate::rack::close_from_menu(&mut st);
+        assert!(st.menu_fx.is_empty() && st.fx_windows.is_empty() && !st.file_fx_heard());
+        assert!(peak(&st.doc().unwrap().buf) > 0.49, "closing it changes nothing");
+        pick(&mut st, "af.gain");
+        assert!((st.menu_fx[0].values[0] + 6.0).abs() < 1e-6, "as last used");
+    }
+
+    /// Heard before anything is applied; Apply puts just that in the file
+    /// and closes it, with the rack's own effects still waiting.
+    #[test]
+    fn what_is_open_from_the_menu_is_heard_then_applied() {
+        use af2_fx::effects::center::ID;
+        let mut st = tone_file();
+        let mut gain = crate::rack::new_slot("af.gain");
+        gain.values = crate::fx_windows::values_for("af.gain", &[("gain".into(), -6.0206)]);
+        st.file_chain.push(gain.clone());
+        st.file_rack.input_db = 1.0;
+        for _ in 0..2 {
+            pick(&mut st, "af.gain"); // (Picked again: the one there.)
+        }
+        st.menu_fx[0].values = gain.values.clone();
+        let before = heard(&st);
+        assert!((peak(&before) - 0.125 * 1.122).abs() < 2e-3, "both are heard: {}", peak(&before));
+        st.menu_fx[0].bypass = true; // (Switched off to compare.)
+        crate::rack::apply_from_menu(&mut st);
+        assert!((peak(&st.doc().unwrap().buf) - 0.25).abs() < 1e-3, "only its own change");
+        assert!(st.menu_fx.is_empty() && st.fx_windows.is_empty());
+        assert_eq!(st.file_chain.len(), 1, "the rack is as it was");
+        let after = heard(&st);
+        for (a, b) in before.channels[0][12_000..36_000].iter().zip(&after.channels[0][12_000..]) {
+            assert!((a - b).abs() < 1e-4, "Apply does not change what is heard: {a} {b}");
+        }
+        st.undo();
+        assert!(peak(&st.doc().unwrap().buf) > 0.49);
+        assert_eq!(st.file_chain.len(), 1, "undo leaves the rack alone too");
+        // Repeat Last Effect with Changes opens it again as applied.
+        crate::ui::repeat_effect_adjust(&mut st);
+        assert_eq!(st.menu_fx[0].values, gain.values);
+        st.file_chain.clear();
+        pick(&mut st, ID);
+        st.menu_fx[0].values = crate::fx_windows::values_for(ID, &[("center".into(), -48.0)]);
+        assert!(peak(&heard(&st)) < 1e-3);
+    }
+
+    /// Add to Rack moves it there, window and all.
+    #[test]
+    fn add_to_rack_moves_it_into_the_rack() {
+        use crate::rack::FILE;
+        let mut st = tone_file();
+        st.file_rack.bypass = true;
+        pick(&mut st, "af.gain");
+        st.menu_fx[0].values[0] = -3.0;
+        crate::rack::menu_to_rack(&mut st);
+        assert!(st.menu_fx.is_empty() && st.want_effects && st.file_rack_heard());
+        assert_eq!(st.file_chain[0].values[0], -3.0);
+        assert_eq!(st.fx_windows, [(FILE, 0)]);
+        // The same effect from the menu is a second one, out of the rack.
+        pick(&mut st, "af.gain");
+        assert_eq!((st.file_chain.len(), st.menu_fx.len()), (1, 1));
+        st.file_chain = vec![st.file_chain[0].clone(); 16];
+        crate::rack::menu_to_rack(&mut st);
+        assert_eq!((st.file_chain.len(), st.menu_fx.len()), (16, 1), "a full rack takes no more");
     }
 
     #[test]
