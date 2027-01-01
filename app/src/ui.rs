@@ -193,6 +193,8 @@ pub struct Caches {
     /// Per row of the spectrogram picture, the colour under its frequency
     /// scale (so the scale's words take a colour that reads on it).
     pub spectro_edge: Vec<[u8; 3]>,
+    /// The spectrogram of a take being recorded.
+    pub live_spectro: Option<crate::waveform::LivePicture>,
     pub drag: crate::multitrack::Drag,
     pub wave_drag: Option<crate::waveform::WaveDrag>,
     pub marker_edit: Option<usize>,

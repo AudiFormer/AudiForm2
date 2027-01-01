@@ -17,6 +17,7 @@ pub mod fft;
 pub mod generate;
 pub mod instrument;
 pub mod live;
+pub mod live_spectrum;
 pub mod loudness;
 pub mod noise;
 pub mod notes;

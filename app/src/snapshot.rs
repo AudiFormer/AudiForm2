@@ -1646,6 +1646,47 @@ fn closing_with_a_queue_and_a_stereo_take() {
     }
 }
 
+/// The editor's own spectrum of `AF2_PICTURE_FILE`, and under it what shows
+/// while the same sound is recorded (by hand: `-- --ignored`).
+#[test]
+#[ignore]
+fn a_take_beside_its_full_spectrum() {
+    use af2_dsp::live_spectrum::LiveSpectrum;
+    let Ok(file) = std::env::var("AF2_PICTURE_FILE") else { return };
+    let dir = out_dir().join("live-spectrum");
+    let _ = std::fs::create_dir_all(&dir);
+    let buf = af2_io::decode_file(std::path::Path::new(&file)).unwrap();
+    for th in Theme::builtins() {
+        let mut st = State::new();
+        st.engine = None;
+        st.theme = th.clone();
+        let takes: Vec<LiveSpectrum> = buf.channels.iter().map(|c| { let mut s = LiveSpectrum::new(buf.rate); s.push(c); s }).collect();
+        st.current = Some(st.add_doc("x".into(), None, buf.clone()));
+        let v = st.doc().unwrap().view;
+        st.spec_split = 0.1;
+        let ctx = egui::Context::default();
+        th.apply(&ctx);
+        fixed_fonts(&ctx);
+        let (mut textures, mut caches, mut live, mut out) = (Textures::default(), crate::ui::Caches::default(), None, None);
+        for _ in 0..3 {
+            let o = ui_frame(&ctx, vec2(1000.0, 800.0), |ctx| {
+                crate::widgets::set_theme(ctx, &th);
+                egui::TopBottomPanel::top("full").exact_height(430.0).show(ctx, |ui| crate::waveform::editor(ui, &mut st, &mut caches));
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let sa = ui.available_rect_before_wrap();
+                    crate::waveform::draw_live_spectrum(ui.painter(), &st, &mut live, sa, &v, 0.0, &takes.iter().collect::<Vec<_>>());
+                });
+            });
+            textures.set(&o.textures_delta);
+            out = Some(o);
+        }
+        let o = out.unwrap();
+        let painted = paint(&ctx, o.shapes, o.pixels_per_point, &textures, [1000, 800], &th);
+        let file: String = th.name.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+        save_png(&painted.image, &dir.join(format!("{file}.png")));
+    }
+}
+
 /// The AI Stems panel in every built-in theme: texts under 3:1 listed,
 /// pictures in `<target>/snapshots/stems/` (by hand: `-- --ignored`).
 #[test]

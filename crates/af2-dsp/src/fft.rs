@@ -87,6 +87,12 @@ pub fn spectrogram(
             let c = first_col + j;
             let centre = start as f64 + span * (c as f64 + 0.5) / columns as f64;
             let first = centre as i64 - size as i64 / 2;
+            // Past the sound's ends there is only silence (a long view over
+            // a file still being recorded into).
+            if first >= data.len() as i64 || first + size as i64 <= 0 {
+                *col = vec![-200.0; size / 2];
+                continue;
+            }
             for (k, z) in buf.iter_mut().enumerate() {
                 let idx = first + k as i64;
                 let s = if idx >= 0 && (idx as usize) < data.len() {

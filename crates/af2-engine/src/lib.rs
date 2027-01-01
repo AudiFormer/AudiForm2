@@ -1851,6 +1851,20 @@ impl Engine {
         }
     }
 
+    /// Keeps a coarse spectrogram of the recording just started, for
+    /// [`Engine::recording_spectra`].
+    pub fn watch_recording_spectrum(&mut self) {
+        self.recorders.iter_mut().for_each(record::Recorder::watch_spectrum);
+    }
+
+    /// The running takes' spectrograms so far: each source's index and
+    /// its channels, as [`Engine::recording_live`] gives them.
+    pub fn recording_spectra(&self, mut f: impl FnMut(usize, &[&af2_dsp::live_spectrum::LiveSpectrum])) {
+        for r in &self.recorders {
+            r.spectra().for_each(|(i, s)| f(i, &s));
+        }
+    }
+
     pub fn recording_level(&self) -> f32 {
         self.recorders
             .iter()

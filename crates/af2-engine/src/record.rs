@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use af2_dsp::live_spectrum::LiveSpectrum;
 use af2_core::chan::ChanBuilder;
 use af2_core::AudioBuffer;
 use af2_dsp::peaks::{PeaksBuilder, BLOCK as PEAK_BLOCK};
@@ -71,6 +72,9 @@ pub(crate) struct Recorder {
     tops: Vec<Vec<f32>>,
     /// Frames already summed into `live`.
     scanned: usize,
+    /// The take so far as a coarse spectrogram for each device channel a
+    /// target keeps (None: nobody looks at it, as on tracks).
+    spectra: Option<Vec<Option<LiveSpectrum>>>,
     pub(crate) rate: u32,
     pub(crate) channels: usize,
     pub(crate) peak: Arc<AtomicU32>,
@@ -261,6 +265,7 @@ impl Recorder {
             live: Vec::new(),
             tops: Vec::new(),
             scanned: 0,
+            spectra: None,
             peak,
             power: (0.0, 0),
             errors: Vec::new(),
@@ -310,6 +315,7 @@ impl Recorder {
             live: Vec::new(),
             tops: Vec::new(),
             scanned: 0,
+            spectra: None,
             rate,
             channels,
             peak,
@@ -450,6 +456,9 @@ impl Recorder {
                 one.extend(data.iter().skip(c).step_by(ch));
                 out.push(&one);
                 pk.push(&one);
+                if let Some(Some(s)) = self.spectra.as_mut().and_then(|s| s.get_mut(c)) {
+                    s.push(&one);
+                }
             }
             if let Some(w) = &self.copy {
                 w.push(data);
@@ -457,6 +466,41 @@ impl Recorder {
             self.fresh_in.drain(..n);
         }
         self.scan();
+    }
+
+    /// Keeps a coarse spectrogram of the take from here on.
+    pub(crate) fn watch_spectrum(&mut self) {
+        let kept = |c: usize| {
+            self.targets.iter().any(|t| t.channels.as_ref().is_none_or(|k| k.iter().any(|&k| usize::from(k) == c)))
+        };
+        let of = |c| kept(c).then(|| LiveSpectrum::new(self.rate));
+        self.spectra = Some((0..self.channels.max(1)).map(of).collect());
+    }
+
+    /// Each target's index and the spectrograms of its channels, those
+    /// [`Recorder::live`] shows.
+    pub(crate) fn spectra(&self) -> impl Iterator<Item = (usize, Vec<&LiveSpectrum>)> {
+        self.targets.iter().enumerate().filter_map(|(k, t)| {
+            let all = self.spectra.as_ref()?;
+            let chans = target_channels(t.channels.as_deref(), all.len());
+            let one = self.tops.get(k).and_then(|tops| self.one_side(t, tops));
+            let shown = one.map_or(chans.as_slice(), |k| &chans[k..=k]);
+            Some((t.index, shown.iter().filter_map(|&c| all.get(c)?.as_ref()).collect()))
+        })
+    }
+
+    /// The one channel shown of a plain input with a mic in one side.
+    fn one_side(&self, t: &Target, tops: &[f32]) -> Option<usize> {
+        match (&t.source, tops) {
+            (RecordSource::Input, &[a, b]) if t.channels.is_none() => {
+                if self.twin || b < SILENT_PEAK {
+                    Some(0)
+                } else {
+                    (a < SILENT_PEAK).then_some(1)
+                }
+            }
+            _ => None,
+        }
     }
 
     fn frames(&self) -> usize {
@@ -521,6 +565,9 @@ impl Recorder {
         self.live.clear();
         self.tops.clear();
         self.scanned = 0;
+        if self.spectra.is_some() {
+            self.watch_spectrum();
+        }
         if had > 0 && self.copy.take().map(safety::Writer::finish).is_some() {
             self.copy = safety::Writer::start(self.rate, self.channels);
         }
@@ -542,16 +589,7 @@ impl Recorder {
     /// mic in one side of a stereo device is kept mono, so it shows as one.
     pub(crate) fn live(&self) -> impl Iterator<Item = (usize, &[Vec<[f32; 2]>])> {
         self.targets.iter().zip(&self.live).zip(&self.tops).map(|((t, l), tops)| {
-            let one = match (&t.source, tops.as_slice()) {
-                (RecordSource::Input, &[a, b]) if t.channels.is_none() => {
-                    if self.twin || b < SILENT_PEAK {
-                        Some(0)
-                    } else {
-                        (a < SILENT_PEAK).then_some(1)
-                    }
-                }
-                _ => None,
-            };
+            let one = self.one_side(t, tops);
             (t.index, one.map_or(l.as_slice(), |k| &l[k..=k]))
         })
     }
@@ -891,6 +929,30 @@ mod tests {
     }
 
     #[test]
+    fn the_live_spectrum_shows_the_channels_the_overview_does() {
+        let tone = |i: usize, a: f32| (i as f32 * 0.2).sin() * a;
+        let run = |source: RecordSource, channels, a: f32, b: f32| {
+            let mut r = fake(vec![Target { index: 0, source, channels }], 2, Vec::new());
+            assert_eq!(r.spectra().count(), 0);
+            r.watch_spectrum();
+            for s in 0..20 {
+                r.fresh_in = (0..800).flat_map(|i| [tone(s * 800 + i, a), tone(s * 800 + i, b)]).collect();
+                r.take_in();
+            }
+            let (_, shown) = r.spectra().next().unwrap();
+            let top = |s: &&LiveSpectrum| *s.column(3).unwrap().iter().max().unwrap();
+            shown.iter().map(top).collect::<Vec<u8>>()
+        };
+        let both = run(RecordSource::Input, None, 0.5, 0.05);
+        assert!(both.len() == 2 && both[0] > both[1] + 30, "{both:?}");
+        // A mic in the right side only shows as the one it is kept as.
+        let right = run(RecordSource::Input, None, 0.0, 0.5);
+        assert!(right.len() == 1 && right[0] > 150, "{right:?}");
+        let second = RecordSource::Channels(crate::routing::InputPick { device: Some("SSL".into()), channels: vec![1] });
+        assert_eq!(run(second, Some(vec![1]), 0.05, 0.5), right);
+    }
+
+    #[test]
     fn a_source_added_mid_take_gets_its_channel_from_the_start_and_one_opened_late_is_padded() {
         use crate::routing::InputPick;
         let mono = |c: u16| {
@@ -953,6 +1015,7 @@ mod tests {
             live: Vec::new(),
             tops: Vec::new(),
             scanned: 0,
+            spectra: None,
             rate: 48_000,
             channels,
             peak: Arc::new(AtomicU32::new(0)),

@@ -2727,6 +2727,9 @@ impl State {
         let Some(e) = &mut self.engine else { return };
         match e.start_recording_from(&sources) {
             Ok(()) => {
+                if matches!(target, RecordTarget::File(..)) {
+                    e.watch_recording_spectrum();
+                }
                 self.recording_target = Some(target);
                 // The clips being recorded over fall silent (see
                 // `recording_cut`): the mix is built again.

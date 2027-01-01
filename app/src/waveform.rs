@@ -861,6 +861,7 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                 Color32::WHITE,
             );
         }
+        let live_edge = live_spectrum(&p, st, caches, sa, &v);
         let d = st.doc().unwrap();
         let lane_h = sa.height() / nch.min(SPEC_MAX_CH) as f32;
         let ny = d.buf.rate as f64 / 2.0;
@@ -868,7 +869,7 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
         // label beside it, and a heading at the top of each band. Nothing is
         // drawn behind it: the words sit on the spectrogram, each in the
         // colour that reads on what is under it there.
-        let edge = &caches.spectro_edge;
+        let edge = live_edge.as_ref().unwrap_or(&caches.spectro_edge);
         let ground_at = |y: f32| -> Vec<crate::theme::Rgb> {
             if edge.is_empty() {
                 return vec![th.wave_background];
@@ -2000,6 +2001,52 @@ mod wheel_tests {
         assert_eq!((v.start, v.len), (0.0, 10.0));
     }
 
+    /// A take's spectrum: a tone shows at its height, in the take's own
+    /// stretch of the view, and nothing is made again without news. An
+    /// hour of it draws as fast as a minute.
+    #[test]
+    fn a_take_shows_its_spectrum_as_it_grows() {
+        use af2_dsp::live_spectrum::LiveSpectrum;
+        let st = setup().0;
+        let sa = Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 300.0));
+        let ctx = egui::Context::default();
+        let (mut s, mut cache) = (LiveSpectrum::new(48_000), None);
+        let tone: Vec<f32> = (0..48_000).map(|i| (i as f32 * std::f32::consts::TAU * 3000.0 / 48_000.0).sin() * 0.5).collect();
+        let mut draw = |s: &LiveSpectrum, v: View| {
+            let out = ctx.run(Default::default(), |ctx| {
+                draw_live_spectrum(&ctx.debug_painter(), &st, &mut cache, sa, &v, 2.0, &[s]);
+            });
+            let pics = out.textures_delta.set.into_iter().filter_map(|(id, d)| match d.image {
+                egui::ImageData::Color(c) if id != egui::TextureId::default() => Some((*c).clone()),
+                _ => None,
+            });
+            (pics.last(), out.shapes.len())
+        };
+        let v = View { start: 0.0, len: 10.0 };
+        assert_eq!(draw(&s, v).1, 0, "nothing yet");
+        (0..4).for_each(|_| s.push(&tone));
+        let (pic, shapes) = draw(&s, v);
+        let pic = pic.expect("a picture");
+        assert_eq!(shapes, 1);
+        let nch = st.doc().unwrap().buf.num_channels();
+        let rows = pic.size[1] / nch;
+        let bright = |y: usize| { let p = pic.pixels[y * pic.size[0] + pic.size[0] / 2]; u32::from(p.r()) + u32::from(p.g()) + u32::from(p.b()) };
+        let y = (0..rows).max_by_key(|&y| bright(y)).unwrap();
+        let ny = f64::from(st.doc().unwrap().buf.rate) / 2.0;
+        let hz = st.spec.freq_at(1.0 - (y as f64 + 0.5) / rows as f64, ny);
+        assert!((hz - 3000.0).abs() < 500.0, "{hz}");
+        assert!(draw(&s, v).0.is_none(), "drawn again for nothing");
+        assert_eq!(draw(&s, View { start: 7.0, len: 2.0 }).1, 0, "past the take");
+        // An hour.
+        (0..3600).for_each(|_| s.push(&tone));
+        let t = std::time::Instant::now();
+        let (pic, _) = draw(&s, View { start: 0.0, len: 4000.0 });
+        let took = t.elapsed();
+        assert!(pic.unwrap().size[0] <= 481);
+        eprintln!("LIVE an hour drawn in {took:?}");
+        assert!(took.as_millis() < 60, "{took:?}");
+    }
+
     #[test]
     fn a_quick_pull_on_a_selection_edge_moves_that_edge() {
         use egui::PointerButton;
@@ -2171,6 +2218,137 @@ fn live_take(p: &egui::Painter, st: &State, wave: Rect, v: &View) {
         return;
     }
     live_take_at(p, st, wave, v, at);
+}
+
+/// A take's spectrum as last drawn.
+pub struct LivePicture {
+    tex: egui::TextureHandle,
+    /// What it was drawn from.
+    key: u64,
+    /// The colours of its last column, top down.
+    edge: Vec<[u8; 3]>,
+}
+
+/// While recording into this file: the take's spectrum so far, coarse and
+/// light to make, over what it replaces. The full one is made when the
+/// recording stops. Gives the colours under the frequency scale where the
+/// take reaches it.
+fn live_spectrum(p: &egui::Painter, st: &State, caches: &mut Caches, sa: Rect, v: &View) -> Option<Vec<[u8; 3]>> {
+    let e = st.engine.as_ref().filter(|e| e.is_recording());
+    let (Some(e), Some(crate::state::RecordTarget::File(doc, at))) = (e, st.recording_target) else {
+        caches.live_spectro = None;
+        return None;
+    };
+    if st.current != Some(doc) {
+        return None;
+    }
+    let mut edge = None;
+    e.recording_spectra(|i, chans| {
+        if i == 0 {
+            edge = draw_live_spectrum(p, st, &mut caches.live_spectro, sa, v, at, chans);
+        }
+    });
+    edge
+}
+
+/// A take's spectrum (a channel each in `chans`), recorded from `at`
+/// seconds on, in the open file's bands of `sa`. Each picture column
+/// stands for a fixed stretch of the take, so it does not shimmer as the
+/// view moves, and it is only made again when there is more to show.
+pub(crate) fn draw_live_spectrum(
+    p: &egui::Painter,
+    st: &State,
+    cache: &mut Option<LivePicture>,
+    sa: Rect,
+    v: &View,
+    at: f64,
+    chans: &[&af2_dsp::live_spectrum::LiveSpectrum],
+) -> Option<Vec<[u8; 3]>> {
+    use af2_dsp::live_spectrum::{band_at, BANDS};
+    use std::hash::{Hash, Hasher};
+    let d = st.doc()?;
+    let one = chans.first()?;
+    let (secs, total) = (one.column_secs(), one.columns());
+    let first = ((v.start - at) / secs).floor().max(0.0) as usize;
+    let last = (((v.start + v.len - at) / secs).ceil().max(0.0) as usize).min(total);
+    if first >= last {
+        return None;
+    }
+    let most = ((sa.width() / 3.0) as usize).clamp(32, 480);
+    let step = (last - first).div_ceil(most);
+    let (a, b) = (first / step, last.div_ceil(step));
+    let nch = d.buf.num_channels().clamp(1, SPEC_MAX_CH);
+    let rows = ((sa.height() / nch as f32 / 2.0) as usize).clamp(32, 192);
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    // (Columns come whole, so the count says what the last one holds.)
+    (d.id, at.to_bits(), a, b, step, last, rows, nch, chans.len()).hash(&mut h);
+    format!("{}{:?}{:?}{:?}", st.theme.name, st.theme.spectrum, st.spec, st.spec_colors).hash(&mut h);
+    let key = h.finish();
+    let x = |k: usize| time_to_x(v, sa, at + k as f64 * secs);
+    let seen = Rect::from_min_max(
+        pos2(time_to_x(v, sa, at).max(sa.left()), sa.top()),
+        pos2(x(last).min(sa.right()), sa.bottom()),
+    );
+    let cols = b - a;
+    if cache.as_ref().is_none_or(|c| c.key != key) {
+        let lut: Vec<Color32> =
+            crate::spectral_select::color_lut(st).iter().map(|&[r, g, b]| Color32::from_rgb(r, g, b)).collect();
+        let (ny, top) = (f64::from(d.buf.rate) / 2.0, f64::from(one.rate()) / 2.0);
+        // Each row's place between bands (None: over what the input has).
+        let places: Vec<Option<(usize, f32)>> = (0..rows)
+            .map(|y| {
+                let hz = st.spec.freq_at(1.0 - (y as f64 + 0.5) / rows as f64, ny);
+                let b = (band_at(hz.max(0.0), one.rate()) - 0.5).clamp(0.0, (BANDS - 1) as f64);
+                (hz <= top).then(|| (b as usize, b.fract() as f32))
+            })
+            .collect();
+        let mut img = egui::ColorImage::new([cols, rows * nch], lut[0]);
+        // A wide column looks at a few of the take's, so a long take costs
+        // no more than a short one.
+        const LOOK: usize = 4;
+        for lane in 0..nch {
+            // As the take goes into the file (record_input::fit_take).
+            let from = if nch == 1 { chans } else { std::slice::from_ref(&chans[lane.min(chans.len() - 1)]) };
+            for c in 0..cols {
+                let (k0, k1) = ((a + c) * step, ((a + c + 1) * step).min(total));
+                let looks = (k1 - k0).clamp(1, LOOK);
+                let mut sum = [0u32; BANDS];
+                for s in from {
+                    for l in 0..looks {
+                        let col = s.column(k0 + (k1 - k0) * l / looks).unwrap_or(&[0; BANDS]);
+                        sum.iter_mut().zip(col).for_each(|(t, v)| *t += u32::from(*v));
+                    }
+                }
+                let n = (looks * from.len()) as f32;
+                for (y, place) in places.iter().enumerate() {
+                    if let Some((b, f)) = *place {
+                        let (lo, hi) = (sum[b] as f32, sum[(b + 1).min(BANDS - 1)] as f32);
+                        let level = ((lo + (hi - lo) * f) / n).round() as usize;
+                        img.pixels[(lane * rows + y) * cols + c] = lut[level.min(lut.len() - 1)];
+                    }
+                }
+            }
+        }
+        let edge = img.pixels.chunks(cols).map(|r| [r[cols - 1].r(), r[cols - 1].g(), r[cols - 1].b()]).collect();
+        // (Into the same texture, as in `spectrogram_texture`.)
+        let tex = match cache.take() {
+            Some(mut c) => {
+                c.tex.set(img, egui::TextureOptions::LINEAR);
+                c.tex
+            }
+            None => p.ctx().load_texture("live-spectrum", img, egui::TextureOptions::LINEAR),
+        };
+        *cache = Some(LivePicture { tex, key, edge });
+    }
+    let c = cache.as_ref()?;
+    let whole = Rect::from_min_max(pos2(x(a * step), sa.top()), pos2(x(b * step), sa.bottom()));
+    p.with_clip_rect(p.clip_rect().intersect(seen)).image(
+        c.tex.id(),
+        whole,
+        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+        Color32::WHITE,
+    );
+    (seen.right() > sa.right() - SCALE_W).then(|| c.edge.clone())
 }
 
 /// A take being recorded: each of `lanes` (one or more channels drawn as
