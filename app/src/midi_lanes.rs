@@ -38,13 +38,15 @@ fn shown_key(id: ClipId) -> egui::Id {
 }
 
 /// The lanes clip `c` shows by default: velocity (while `velocity`, View >
-/// MIDI Velocity on Clips, is on) and every controller it moves.
+/// MIDI Velocity on Clips, is on) and every controller it moves. One only
+/// set where the clip starts (a MIDI file's levels and pans) is not
+/// shown, so the notes stay clear.
 pub fn default_lines(c: &MidiClip, velocity: bool) -> Vec<MidiLine> {
     let mut v = Vec::new();
     if velocity {
         v.push(MidiLine::Velocity);
     }
-    for e in &c.controls {
+    for e in c.controls.iter().filter(|e| e.at > 0.0) {
         let l = MidiLine::Control(e.controller);
         if !v.contains(&l) {
             v.push(l);
@@ -570,6 +572,13 @@ mod tests {
             default_lines(&c, true),
             vec![MidiLine::Velocity, MidiLine::Control(64)]
         );
+        c.controls.push(ControlEvent {
+            at: 0.0,
+            controller: 7,
+            value: 0.8,
+            channel: 0,
+        });
+        assert_eq!(default_lines(&c, false), vec![MidiLine::Control(64)], "a level set once");
         let v = toggled(default_lines(&c, true), MidiLine::Velocity);
         assert_eq!(v, vec![MidiLine::Control(64)]);
         assert_eq!(

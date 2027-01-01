@@ -1196,6 +1196,7 @@ const AUDIO_FILTER: &[&str] = af2_io::EXTENSIONS;
 
 pub fn open_dialog(st: &mut State) {
     let mut all: Vec<&str> = AUDIO_FILTER.to_vec();
+    all.extend(crate::sessions::MIDI_EXTENSIONS);
     all.extend([
         "af2",
         "af27",
@@ -1299,7 +1300,7 @@ fn close_current_file(st: &mut State) {
 /// File > Import > MIDI File.
 fn import_midi_file(st: &mut State) {
     if let Some(p) = crate::file_dialog::FileDialog::new()
-        .add_filter("MIDI files", &["mid", "midi", "smf"])
+        .add_filter("MIDI files", crate::sessions::MIDI_EXTENSIONS)
         .pick_file()
     {
         crate::tempo::import_midi(st, p);
@@ -4168,7 +4169,11 @@ impl App {
             eprintln!("drop not taken by the Multitrack; its area {mt_area:?}");
         }
         if let Some(d) = self.st.sessions.os_drop.take() {
-            let (audio, sessions) = crate::sessions::expand_paths(&d.paths);
+            let crate::sessions::Found {
+                audio,
+                midi,
+                sessions,
+            } = crate::sessions::expand_paths(&d.paths);
             self.st.say_unreadable(&d.paths);
             // On the Multitrack, outside its lanes: session clips still.
             let on_mt = d.pos.zip(mt_area).is_some_and(|(p, r)| r.contains(p));
@@ -4183,6 +4188,20 @@ impl App {
             }
             for a in audio {
                 self.st.load_file(a, None);
+            }
+            // MIDI has no editor of its own to open in: into the session,
+            // at the cursor when it was let go over the Multitrack.
+            if !midi.is_empty() {
+                let layout = if on_mt {
+                    crate::sessions::Layout::Drop {
+                        track: None,
+                        at: self.st.session_cursor,
+                        alt: false,
+                    }
+                } else {
+                    crate::sessions::Layout::AsTracks
+                };
+                self.st.import_paths(midi, layout);
             }
         }
         crate::sessions::windows(ctx, &mut self.st);
@@ -4254,7 +4273,7 @@ impl App {
         crate::video::frame(ctx, &mut self.st);
         crate::tempo::window(ctx, &mut self.st);
         crate::tempo::edit_popup(ctx, &mut self.st);
-        crate::tempo::replace_prompt(ctx, &mut self.st);
+        crate::tempo::midi_tempo_prompt(ctx, &mut self.st);
         crate::synth_ui::window(ctx, &mut self.st);
         about_window(ctx, &mut self.st);
         crate::guide::window(ctx, &mut self.st);

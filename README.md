@@ -74,7 +74,7 @@ cargo build --release -p audiform2 --features asio
   - Reverbs and Convolution Reverb, Modulation, Center Channel Extractor, Channel Mixer, Stereo Width, Phase Curve
   - Plus EQ, dynamics, restoration and more.
 - **3D Space sessions**: place tracks in a 5.1 to 7.1.4 room. Listen binaurally or folded to stereo.
-- **MIDI**: a piano roll with a Drums view, a built-in synth and drum kits, and recording from a MIDI keyboard or the computer keyboard.
+- **MIDI**: MIDI files opened or dropped onto the tracks, a piano roll with a Drums view, a built-in synth and drum kits, and recording from a MIDI keyboard or the computer keyboard.
 - **Analysis**:
   - Level Statistics (LUFS, true peak), the Phase Wheel and a spectrum analyzer.
   - Levels meters with adjustable sensitivity.
