@@ -238,6 +238,25 @@ fn band_color(th: &Theme, b: usize) -> Color32 {
     }
 }
 
+/// Where a window's graph bottom and the height under it are kept.
+fn fit_id(ui: &egui::Ui) -> egui::Id {
+    egui::Id::new(("eq-graph-fit", ui.layer_id()))
+}
+
+/// Called last in a window holding the editor: notes how much the window
+/// holds below the graph, for the graph to leave free on the next frame.
+pub fn settle(ui: &egui::Ui) {
+    let id = fit_id(ui);
+    let Some((bottom, was)) = ui.data(|d| d.get_temp::<(f32, f32)>(id)) else {
+        return;
+    };
+    let below = (ui.min_rect().bottom() - bottom).ceil();
+    if (below - was).abs() > 0.5 {
+        ui.data_mut(|d| d.insert_temp(id, (bottom, below)));
+        ui.ctx().request_repaint();
+    }
+}
+
 /// The Parametric EQ editor for slot `i` of rack `target`.
 pub fn show(ui: &mut egui::Ui, st: &mut State, target: u16, i: usize, th: &Theme) {
     let Some(slot) = chain_of(st, target).and_then(|c| c.get(i)).cloned() else {
@@ -311,13 +330,18 @@ pub fn show(ui: &mut egui::Ui, st: &mut State, target: u16, i: usize, th: &Theme
                 Stroke::new(1.0_f32, ca(th.accent, 70)),
             );
             ui.add_space(6.0);
-            let table_h = 4.0 * 27.0 + 16.0;
-            let graph_h = (ui.available_height() - table_h).clamp(170.0, 900.0);
+            // The graph takes the height the window has left over. What sits
+            // under it is measured (see `settle`), never guessed: a guess too
+            // small makes the window a little taller on every frame.
+            let (_, below) = ui.data(|d| d.get_temp(fit_id(ui))).unwrap_or((0.0_f32, 220.0_f32));
+            let graph_h = (ui.available_height() - below).floor().clamp(170.0, 900.0);
             ui.horizontal(|ui| {
                 master(ui, &mut v, graph_h, th);
                 let w = ui.available_width().max(320.0);
                 let (rect, resp) =
                     ui.allocate_exact_size(vec2(w, graph_h), Sense::click_and_drag());
+                let id = fit_id(ui);
+                ui.data_mut(|d| d.insert_temp(id, (rect.bottom(), below)));
                 graph(ui, st, &mut v, rect, &resp, rate, view, (target, i), th);
             });
             ui.add_space(8.0);

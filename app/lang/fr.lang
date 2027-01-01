@@ -2313,7 +2313,7 @@ Open the AI Stems panel from the Window menu, or choose Effects > Special > AI S
 Pick a model in the Vocals, Instruments or Denoise tab. Each shows its quality score (SDR: higher is cleaner) and its size. = Choisissez un modèle dans l'onglet Voix, Instruments ou Débruitage. Chacun affiche son score de qualité (SDR : plus c'est haut, plus c'est propre) et sa taille.
 Pick a speaker layout and press Turn On 3D Space. = Choisissez une disposition d'enceintes et appuyez sur Activer l'Espace 3D.
 Pick an effect from the Effects menu, set it and press Apply to change the selection (or the whole recording when nothing is selected). = Choisissez un effet dans le menu Effets, réglez-le et appuyez sur Appliquer pour modifier la sélection (ou tout l'enregistrement quand rien n'est sélectionné).
-Pick an effect from the Effects menu. Its window opens. = Choisissez un effet dans le menu Effets. Sa fenêtre s'ouvre.
+Pick an effect from the Effects menu. Its window opens, and you hear the effect as the recording plays. = Choisissez un effet dans le menu Effets. Sa fenêtre s'ouvre et vous entendez l'effet pendant la lecture de l'enregistrement.
 Placing tracks in the room = Placer les pistes dans la pièce
 Play a MIDI keyboard into a MIDI track and the notes are kept, ready to edit. = Jouez sur un clavier MIDI dans une piste MIDI : les notes sont gardées, prêtes à être éditées.
 Press Apply to change the recording. Ctrl+Z takes it back. = Appuyez sur Appliquer pour modifier l'enregistrement. Ctrl+Z l'annule.
@@ -2327,7 +2327,7 @@ Select a track, then pick an effect from the Effects menu: it goes into that tra
 Select the clip and press Separate in the AI Stems panel. = Sélectionnez le clip et appuyez sur Séparer dans le panneau Stems IA.
 Select the part to change, or select nothing to change the whole recording. = Sélectionnez la partie à modifier, ou rien pour modifier tout l'enregistrement.
 Separate a clip in the Multitrack editor and its stems can go straight onto tracks of their own. = Séparez un clip dans l'éditeur multipiste et ses stems peuvent aller directement sur leurs propres pistes.
-Set its controls, and press Preview to hear the result without changing anything. = Réglez ses commandes et appuyez sur Aperçu pour entendre le résultat sans rien modifier.
+Set its controls as you listen. The power button turns it off and on to compare; the recording itself has not changed yet. = Réglez les commandes en écoutant. Le bouton marche/arrêt coupe et remet l'effet pour comparer ; l'enregistrement lui-même n'a pas encore changé.
 Song = Chanson
 Splitting a recording into stems = Séparer un enregistrement en stems
 Stems from a clip = Stems d'un clip

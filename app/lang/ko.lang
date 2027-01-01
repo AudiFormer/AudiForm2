@@ -2313,7 +2313,7 @@ Open the AI Stems panel from the Window menu, or choose Effects > Special > AI S
 Pick a model in the Vocals, Instruments or Denoise tab. Each shows its quality score (SDR: higher is cleaner) and its size. = 보컬, 악기, 노이즈 제거 탭에서 모델을 고릅니다. 각 모델의 품질 점수(SDR: 높을수록 깨끗함)와 크기가 표시됩니다.
 Pick a speaker layout and press Turn On 3D Space. = 스피커 배치를 고르고 3D 공간 켜기를 누릅니다.
 Pick an effect from the Effects menu, set it and press Apply to change the selection (or the whole recording when nothing is selected). = 효과 메뉴에서 효과를 골라 설정하고 적용을 누르면 선택 영역이 바뀝니다(선택이 없으면 녹음 전체).
-Pick an effect from the Effects menu. Its window opens. = 효과 메뉴에서 효과를 고르면 그 창이 열립니다.
+Pick an effect from the Effects menu. Its window opens, and you hear the effect as the recording plays. = 이펙트 메뉴에서 이펙트를 고르면 창이 열리고, 녹음을 재생할 때 이펙트가 적용된 소리가 들립니다.
 Placing tracks in the room = 트랙을 공간에 배치하기
 Play a MIDI keyboard into a MIDI track and the notes are kept, ready to edit. = MIDI 키보드로 MIDI 트랙에 연주하면 노트가 남아 바로 편집할 수 있습니다.
 Press Apply to change the recording. Ctrl+Z takes it back. = 적용을 누르면 녹음이 바뀝니다. Ctrl+Z로 되돌릴 수 있습니다.
@@ -2327,7 +2327,7 @@ Select a track, then pick an effect from the Effects menu: it goes into that tra
 Select the clip and press Separate in the AI Stems panel. = 클립을 선택하고 AI 스템 패널에서 분리를 누릅니다.
 Select the part to change, or select nothing to change the whole recording. = 바꿀 부분을 선택하거나, 아무것도 선택하지 않으면 녹음 전체가 바뀝니다.
 Separate a clip in the Multitrack editor and its stems can go straight onto tracks of their own. = 멀티트랙 편집기에서 클립을 분리하면 스템을 바로 각자의 트랙에 놓을 수 있습니다.
-Set its controls, and press Preview to hear the result without changing anything. = 컨트롤을 설정하고 미리 보기를 누르면 아무것도 바꾸지 않고 결과를 들을 수 있습니다.
+Set its controls as you listen. The power button turns it off and on to compare; the recording itself has not changed yet. = 들으면서 컨트롤을 조정하세요. 전원 버튼으로 켜고 끄며 비교할 수 있고, 녹음 자체는 아직 바뀌지 않았습니다.
 Song = 노래
 Splitting a recording into stems = 녹음을 스템으로 나누기
 Stems from a clip = 클립에서 스템 만들기

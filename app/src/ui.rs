@@ -1046,10 +1046,15 @@ pub fn repeat_effect_adjust(st: &mut State) {
             }
             // The file's rack: its effects back in the rack, as applied.
             Some((chain, rack, _)) => {
+                let one = chain.len() == 1;
                 st.file_chain = chain;
                 st.file_rack = rack;
                 if st.doc().is_some() {
                     st.mode = Mode::Waveform;
+                }
+                st.want_effects = true;
+                if one {
+                    crate::rack::open_window(st, crate::rack::FILE, 0);
                 }
                 st.toast(tr(
                     "The rack holds the effects last applied: change them and press Apply.",
@@ -2209,7 +2214,10 @@ pub(crate) fn pick_effect(
             };
             if let Some(c) = own {
                 *cmd = Some(c);
-            } else if !add_to_track_rack(st, e.realtime().then(|| e.id().to_string())) {
+            } else if add_to_track_rack(st, e.realtime().then(|| e.id().to_string())) {
+            } else if e.realtime() && file_hears_rack(st) {
+                add_to_file_rack(st, e.id(), show);
+            } else {
                 st.effect = e;
                 st.fx_pick = None;
                 if show {
@@ -2217,23 +2225,11 @@ pub(crate) fn pick_effect(
                 }
             }
         }
-        // Set by ear against the whole mix: heard live from the file's
-        // rack, whose Apply puts it in the file.
-        Item::Fx(id, _) if id == af2_fx::effects::center::ID => {
-            if add_to_track_rack(st, Some(id.clone())) {
-                return;
-            }
-            // Picked again: the one there, not a second on top.
-            match st.file_chain.iter().position(|s| s.effect == id) {
-                Some(at) => {
-                    crate::rack::open_window(st, crate::rack::FILE, at);
-                    st.want_effects = true;
-                }
-                None => add_to_file_rack(st, &id),
-            }
-        }
         Item::Fx(id, _) => {
-            if !add_to_track_rack(st, Some(id.clone())) {
+            if add_to_track_rack(st, Some(id.clone())) {
+            } else if file_hears_rack(st) {
+                add_to_file_rack(st, &id, show);
+            } else {
                 st.fx_pick = Some(id);
                 if show {
                     st.effect_dialog = true;
@@ -2242,7 +2238,7 @@ pub(crate) fn pick_effect(
         }
         Item::Plugin(id, _) => {
             if !add_to_track_rack(st, Some(id.clone())) {
-                add_to_file_rack(st, &id);
+                add_to_file_rack(st, &id, true);
             }
         }
         Item::Stems => *open_tab = Some(Tab::AiSeparation),
@@ -2258,17 +2254,48 @@ pub(crate) fn pick_effect(
     }
 }
 
-/// The Waveform editor: an effect into the file's rack, heard live, with
-/// its window and the rack (its Apply) in view.
-fn add_to_file_rack(st: &mut State, id: &str) {
+/// Whether the Waveform editor plays the open file through its rack
+/// (a surround file it plays as it is, so effects there have a Preview).
+fn file_hears_rack(st: &State) -> bool {
+    st.doc().is_none_or(|d| d.buf.num_channels() <= 2)
+}
+
+/// The Waveform editor: an effect into the file's rack, on and heard from
+/// the start, until Apply puts it in the file. `show` brings up its window
+/// and the rack. Picked again, it is the one there, not a second on top
+/// (the rack's own Add Effect adds more).
+fn add_to_file_rack(st: &mut State, id: &str, show: bool) {
+    if !af2_core::plugin::is_plugin(id) {
+        if let Some(at) = st.file_chain.iter().position(|s| s.effect == id) {
+            if show {
+                crate::rack::open_window(st, crate::rack::FILE, at);
+                st.want_effects = true;
+            }
+            return;
+        }
+    }
     if st.file_chain.len() >= 16 {
         st.toast(tr("The file's rack is full (16 effects)."));
         return;
     }
-    st.file_chain.push(crate::rack::new_slot(id));
+    let mut slot = crate::rack::new_slot(id);
+    // With the settings it was last applied with.
+    if let Some((vals, data)) = st.fx_values.get(id).cloned() {
+        for (v, kept) in slot.values.iter_mut().zip(vals) {
+            *v = kept;
+        }
+        slot.data = data;
+    }
+    // An empty rack left switched off would keep it from being heard.
+    if st.file_chain.is_empty() {
+        st.file_rack.bypass = false;
+    }
+    st.file_chain.push(slot);
     let at = st.file_chain.len() - 1;
-    crate::rack::open_window(st, crate::rack::FILE, at);
-    st.want_effects = true;
+    if show {
+        crate::rack::open_window(st, crate::rack::FILE, at);
+        st.want_effects = true;
+    }
 }
 
 /// In the Multitrack, an effect picked from the Effects menu goes into the
@@ -2313,7 +2340,7 @@ fn effect_dialog(ctx: &egui::Context, st: &mut State) {
         egui::Id::new(("af2-popup", "ui.rs", 0)),
         RichText::new(tr(&name)).strong(),
     )
-    .id(egui::Id::new(("effect-dialog", &key)))
+    .id(egui::Id::new((if eq { "effect-dialog-eq" } else { "effect-dialog" }, &key)))
     .open(&mut open)
     .resizable(eq)
     .collapsible(false);
@@ -2324,7 +2351,9 @@ fn effect_dialog(ctx: &egui::Context, st: &mut State) {
     };
     window.show(ctx, |ui| {
         crate::panels::effects(ui, st);
-        if !eq {
+        if eq {
+            crate::eq_editor::settle(ui);
+        } else {
             let w = ui.min_rect().width().ceil();
             if (w - fit).abs() > 0.5 {
                 ui.ctx().data_mut(|d| d.insert_temp(fit_id, w));
@@ -4800,5 +4829,80 @@ fn clip_note(st: &State) -> String {
             b.frames() as f64 / b.rate.max(1) as f64
         ),
         None => "AudiForm 2".into(),
+    }
+}
+
+#[cfg(test)]
+mod steady_windows {
+    use super::*;
+
+    /// The Parametric EQ's windows keep the size they open at.
+    #[test]
+    fn the_eq_windows_do_not_grow() {
+        crate::fx::register();
+        let eq = af2_fx::effects::parametric_eq::ID;
+        for th in crate::theme::Theme::builtins() {
+            for dialog in [false, true] {
+                let mut st = State::new();
+                st.engine = None;
+                st.theme = th.clone();
+                st.session = af2_core::Session::new("t", 48_000, 0);
+                if dialog {
+                    st.fx_pick = Some(eq.to_string());
+                    st.effect_dialog = true;
+                } else {
+                    st.mode = Mode::Multitrack;
+                    st.add_track_kind(af2_core::TrackKind::Audio);
+                    st.session.tracks[0].chain.push(crate::rack::new_slot(eq));
+                    st.fx_windows.push((0, 0));
+                }
+                let id = if dialog {
+                    egui::Id::new(("effect-dialog-eq", eq))
+                } else {
+                    egui::Id::new(("fx-window-eq", 0u16, 0usize))
+                };
+                let ctx = egui::Context::default();
+                th.apply(&ctx);
+                ctx.style_mut(|s| s.animation_time = 0.0);
+                let mut sizes = Vec::new();
+                for n in 0..200 {
+                    let input = egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1400.0))),
+                        time: Some(f64::from(n) / 60.0),
+                        ..Default::default()
+                    };
+                    let _ = ctx.run(input, |ctx| {
+                        crate::widgets::set_theme(ctx, &th);
+                        if dialog {
+                            effect_dialog(ctx, &mut st);
+                        } else {
+                            crate::rack::windows(ctx, &mut st);
+                        }
+                    });
+                    sizes.push(ctx.memory(|m| m.area_rect(id)).expect("the window shows").size());
+                }
+                let (early, late) = (sizes[4], sizes[199]);
+                assert!((late - early).length() < 1.0, "{} dialog {dialog}: {early:?} grew to {late:?}", th.name);
+                assert!(late.y < 640.0, "{} dialog {dialog}: opens {late:?}", th.name);
+            }
+        }
+    }
+    /// So does the Plug-In Manager, which shares its height out likewise.
+    #[test]
+    fn the_plugin_manager_does_not_grow() {
+        let mut st = State::new();
+        st.engine = None;
+        crate::plugin_manager::open();
+        let ctx = egui::Context::default();
+        let mut sizes = Vec::new();
+        for _ in 0..200 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1400.0))),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| crate::plugin_manager::window(ctx, &mut st));
+            sizes.push(ctx.memory(|m| m.area_rect("plugin-manager")).expect("the window shows").size());
+        }
+        assert!((sizes[199] - sizes[4]).length() < 1.0, "{:?} grew to {:?}", sizes[4], sizes[199]);
     }
 }

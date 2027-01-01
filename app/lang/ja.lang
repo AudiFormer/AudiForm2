@@ -2313,7 +2313,7 @@ Open the AI Stems panel from the Window menu, or choose Effects > Special > AI S
 Pick a model in the Vocals, Instruments or Denoise tab. Each shows its quality score (SDR: higher is cleaner) and its size. = 「ボーカル」「インストゥルメント」「ノイズ除去」タブでモデルを選びます。各モデルに品質スコア（SDR：高いほどきれい）とサイズが表示されます。
 Pick a speaker layout and press Turn On 3D Space. = スピーカー配置を選び、「3D 空間をオン」を押します。
 Pick an effect from the Effects menu, set it and press Apply to change the selection (or the whole recording when nothing is selected). = エフェクトメニューからエフェクトを選んで設定し、「適用」を押すと選択範囲が変わります（何も選択していなければ録音全体）。
-Pick an effect from the Effects menu. Its window opens. = エフェクトメニューからエフェクトを選ぶと、そのウィンドウが開きます。
+Pick an effect from the Effects menu. Its window opens, and you hear the effect as the recording plays. = エフェクトメニューからエフェクトを選ぶとウィンドウが開き、録音を再生するとエフェクトがかかった音が聞こえます。
 Placing tracks in the room = トラックを部屋に配置する
 Play a MIDI keyboard into a MIDI track and the notes are kept, ready to edit. = MIDI キーボードで MIDI トラックに演奏すると、ノートが残り、あとで編集できます。
 Press Apply to change the recording. Ctrl+Z takes it back. = 「適用」を押すと録音が変わります。Ctrl+Z で元に戻せます。
@@ -2327,7 +2327,7 @@ Select a track, then pick an effect from the Effects menu: it goes into that tra
 Select the clip and press Separate in the AI Stems panel. = クリップを選択し、AI ステムパネルで「分離」を押します。
 Select the part to change, or select nothing to change the whole recording. = 変えたい部分を選択します。何も選択しなければ録音全体が対象です。
 Separate a clip in the Multitrack editor and its stems can go straight onto tracks of their own. = マルチトラックエディターでクリップを分離すると、ステムをそのままそれぞれのトラックに置けます。
-Set its controls, and press Preview to hear the result without changing anything. = コントロールを設定し、「プレビュー」を押すと、何も変えずに結果を聴けます。
+Set its controls as you listen. The power button turns it off and on to compare; the recording itself has not changed yet. = 聴きながらコントロールを設定します。電源ボタンでオンとオフを切り替えて比べられます。録音そのものはまだ変わっていません。
 Song = 曲
 Splitting a recording into stems = 録音をステムに分ける
 Stems from a clip = クリップからステムを作る

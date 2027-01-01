@@ -2313,7 +2313,7 @@ Open the AI Stems panel from the Window menu, or choose Effects > Special > AI S
 Pick a model in the Vocals, Instruments or Denoise tab. Each shows its quality score (SDR: higher is cleaner) and its size. = Выберите модель на вкладке «Вокал», «Инструменты» или «Шумоподавление». У каждой указаны оценка качества (SDR: чем выше, тем чище) и размер.
 Pick a speaker layout and press Turn On 3D Space. = Выберите расстановку колонок и нажмите «Включить 3D-пространство».
 Pick an effect from the Effects menu, set it and press Apply to change the selection (or the whole recording when nothing is selected). = Выберите эффект в меню «Эффекты», настройте его и нажмите «Применить», чтобы изменить выделение (или всю запись, если ничего не выделено).
-Pick an effect from the Effects menu. Its window opens. = Выберите эффект в меню «Эффекты». Откроется его окно.
+Pick an effect from the Effects menu. Its window opens, and you hear the effect as the recording plays. = Выберите эффект в меню «Эффекты». Откроется его окно, и вы услышите эффект при воспроизведении записи.
 Placing tracks in the room = Размещение дорожек в комнате
 Play a MIDI keyboard into a MIDI track and the notes are kept, ready to edit. = Играйте на MIDI-клавиатуре в MIDI-дорожку — ноты сохранятся и их можно будет редактировать.
 Press Apply to change the recording. Ctrl+Z takes it back. = Нажмите «Применить», чтобы изменить запись. Ctrl+Z вернет все назад.
@@ -2327,7 +2327,7 @@ Select a track, then pick an effect from the Effects menu: it goes into that tra
 Select the clip and press Separate in the AI Stems panel. = Выделите клип и нажмите «Разделить» на панели «ИИ-стемы».
 Select the part to change, or select nothing to change the whole recording. = Выделите часть, которую нужно изменить, или ничего не выделяйте, чтобы изменить всю запись.
 Separate a clip in the Multitrack editor and its stems can go straight onto tracks of their own. = Разделите клип в редакторе мультитрека — и его стемы можно сразу разложить по собственным дорожкам.
-Set its controls, and press Preview to hear the result without changing anything. = Настройте параметры и нажмите «Предпрослушивание», чтобы услышать результат, ничего не меняя.
+Set its controls as you listen. The power button turns it off and on to compare; the recording itself has not changed yet. = Настраивайте регуляторы на слух. Кнопка питания выключает и включает эффект для сравнения; сама запись пока не изменена.
 Song = Песня
 Splitting a recording into stems = Разделение записи на стемы
 Stems from a clip = Стемы из клипа

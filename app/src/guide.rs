@@ -159,8 +159,8 @@ pub const SECTIONS: &[Section] = &[
                 intro: mark("In the Waveform editor an effect changes the recording itself, once you press Apply."),
                 steps: &[
                     mark("Select the part to change, or select nothing to change the whole recording."),
-                    mark("Pick an effect from the Effects menu. Its window opens."),
-                    mark("Set its controls, and press Preview to hear the result without changing anything."),
+                    mark("Pick an effect from the Effects menu. Its window opens, and you hear the effect as the recording plays."),
+                    mark("Set its controls as you listen. The power button turns it off and on to compare; the recording itself has not changed yet."),
                     mark("Press Apply to change the recording. Ctrl+Z takes it back."),
                     mark("To use several effects at once, build them up in the Effects panel's rack and press Apply there."),
                 ],
@@ -1372,7 +1372,7 @@ fn effect_window(p: &egui::Painter, r: Rect, th: &Theme, t: f64) {
         Rounding::ZERO,
         ca(th.selection, th.selection_alpha.max(50)),
     );
-    // Preview plays the selection through the effect.
+    // The selection plays through the effect.
     if (0.3..0.7).contains(&f) {
         let x = sel.left() + sel.width() * ((f - 0.3) / 0.4);
         p.line_segment(
@@ -1402,12 +1402,10 @@ fn effect_window(p: &egui::Painter, r: Rect, th: &Theme, t: f64) {
         knob(p, pos2(x, win.top() + 60.0), 12.0, turn, th);
     }
     let bw = (win.width() - 30.0) / 2.0;
-    let prev = Rect::from_min_size(pos2(win.left() + 10.0, win.bottom() - 36.0), vec2(bw, 24.0));
-    let apply = Rect::from_min_size(pos2(prev.right() + 10.0, prev.top()), vec2(bw, 24.0));
-    button(p, prev, &tr("Preview"), (0.3..0.7).contains(&f), th);
+    let apply = Rect::from_min_size(pos2(win.center().x - bw / 2.0, win.bottom() - 36.0), vec2(bw, 24.0));
     button(p, apply, &tr("Apply"), (0.7..0.8).contains(&f), th);
     let at = if f < 0.7 {
-        prev.center()
+        pos2(win.left() + win.width() * 0.5, win.top() + 60.0)
     } else {
         apply.center()
     };

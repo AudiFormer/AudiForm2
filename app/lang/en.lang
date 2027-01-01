@@ -1620,7 +1620,7 @@ Pick a section, such as Vocals, Drums or Enhancement, then a model from one of i
 Pick a speaker layout and press Turn On 3D Space. =
 Pick a theme: =
 Pick an effect from the Effects menu, set it and press Apply to change the selection (or the whole recording when nothing is selected). =
-Pick an effect from the Effects menu. Its window opens. =
+Pick an effect from the Effects menu. Its window opens, and you hear the effect as the recording plays. =
 Pick any number of files on this computer: they are separated one after another with this model, without opening them. The results go into a Separated folder beside each. =
 Pick files in the Files panel first =
 Pick the default straight away (Mono 1 of your interface, say); kept when AudiForm 2 restarts. Also in Settings > Audio Devices. =
@@ -2027,7 +2027,7 @@ Set aside with its unsaved changes. Double-click to bring it to the front, or dr
 Set channel =
 Set every track to… =
 Set it to the end of the view now =
-Set its controls, and press Preview to hear the result without changing anything. =
+Set its controls as you listen. The power button turns it off and on to compare; the recording itself has not changed yet. =
 Set note pitch =
 Set pan =
 Set the quiet and sound levels from this recording's own noise floor and speaking level =

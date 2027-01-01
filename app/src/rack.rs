@@ -1156,6 +1156,10 @@ pub fn apply_file_rack(st: &mut State) {
         return;
     }
     let Some(doc) = st.doc().map(|d| d.id) else { return };
+    // The Effects menu brings each back with these settings.
+    for s in chain.iter().filter(|s| !af2_core::plugin::is_plugin(&s.effect)) {
+        st.fx_values.insert(s.effect.clone(), (s.values.clone(), s.data.clone()));
+    }
     let ran = chain.clone();
     if !run_chain(st, &chain, rack, APPLIED, move |st| applied(st, doc, ran, rack)) {
         return;
@@ -1425,7 +1429,7 @@ pub fn windows(ctx: &egui::Context, st: &mut State) {
                 window = window.max_width(fit.max(200.0));
             }
             window = window
-                .id(egui::Id::new(("fx-window", target, i)))
+                .id(egui::Id::new((if eq { "fx-window-eq" } else { "fx-window" }, target, i)))
                 .resizable(eq)
                 .default_size(if eq {
                     crate::eq_editor::DEFAULT_SIZE
@@ -1489,12 +1493,14 @@ pub fn windows(ctx: &egui::Context, st: &mut State) {
             } else {
                 face(ui, st, target, i, &slot.effect, &th);
             }
-            // Opened from the Effects menu, it is applied from here too.
-            if target == FILE && slot.effect == af2_fx::effects::center::ID {
+            // The file's effects are applied from their windows too.
+            if target == FILE {
                 ui.add_space(6.0);
                 file_apply(ui, st, &th);
             }
-            if !eq && own.is_none() {
+            if eq {
+                crate::eq_editor::settle(ui);
+            } else if own.is_none() {
                 let w = ui.min_rect().width().ceil();
                 if (w - fit).abs() > 0.5 {
                     ui.ctx().data_mut(|d| d.insert_temp(fit_id, w));

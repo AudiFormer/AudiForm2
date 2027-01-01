@@ -2313,7 +2313,7 @@ Open the AI Stems panel from the Window menu, or choose Effects > Special > AI S
 Pick a model in the Vocals, Instruments or Denoise tab. Each shows its quality score (SDR: higher is cleaner) and its size. = Wählen Sie ein Modell im Reiter Gesang, Instrumente oder Entrauschen. Jedes zeigt seine Qualitätsbewertung (SDR: höher ist sauberer) und seine Größe.
 Pick a speaker layout and press Turn On 3D Space. = Wählen Sie eine Lautsprecheranordnung und klicken Sie auf 3D-Raum einschalten.
 Pick an effect from the Effects menu, set it and press Apply to change the selection (or the whole recording when nothing is selected). = Wählen Sie einen Effekt aus dem Menü Effekte, stellen Sie ihn ein und klicken Sie auf Anwenden, um die Auswahl zu verändern (oder die ganze Aufnahme, wenn nichts ausgewählt ist).
-Pick an effect from the Effects menu. Its window opens. = Wählen Sie einen Effekt aus dem Menü Effekte. Sein Fenster öffnet sich.
+Pick an effect from the Effects menu. Its window opens, and you hear the effect as the recording plays. = Wählen Sie einen Effekt aus dem Menü Effekte. Sein Fenster öffnet sich, und Sie hören den Effekt, während die Aufnahme läuft.
 Placing tracks in the room = Spuren im Raum platzieren
 Play a MIDI keyboard into a MIDI track and the notes are kept, ready to edit. = Spielen Sie auf einem MIDI-Keyboard in eine MIDI-Spur, und die Noten bleiben erhalten, bereit zum Bearbeiten.
 Press Apply to change the recording. Ctrl+Z takes it back. = Klicken Sie auf Anwenden, um die Aufnahme zu verändern. Ctrl+Z nimmt es zurück.
@@ -2327,7 +2327,7 @@ Select a track, then pick an effect from the Effects menu: it goes into that tra
 Select the clip and press Separate in the AI Stems panel. = Wählen Sie den Clip und klicken Sie im Bereich KI-Stems auf Trennen.
 Select the part to change, or select nothing to change the whole recording. = Wählen Sie den Teil aus, der sich ändern soll, oder nichts, um die ganze Aufnahme zu ändern.
 Separate a clip in the Multitrack editor and its stems can go straight onto tracks of their own. = Trennen Sie einen Clip im Mehrspur-Editor, und seine Stems können direkt auf eigene Spuren.
-Set its controls, and press Preview to hear the result without changing anything. = Stellen Sie die Regler ein und klicken Sie auf Vorschau, um das Ergebnis zu hören, ohne etwas zu verändern.
+Set its controls as you listen. The power button turns it off and on to compare; the recording itself has not changed yet. = Stellen Sie die Regler beim Hören ein. Mit dem Ein/Aus-Schalter vergleichen Sie mit und ohne Effekt; die Aufnahme selbst ist noch unverändert.
 Song = Song
 Splitting a recording into stems = Eine Aufnahme in Stems zerlegen
 Stems from a clip = Stems aus einem Clip

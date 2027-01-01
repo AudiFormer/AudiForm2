@@ -3812,6 +3812,52 @@ mod file_rack_tests {
 mod apply_rack_tests {
     use super::*;
 
+    /// Any effect picked in the Waveform editor is on and heard at once,
+    /// with no Preview to press; the power button cuts it, and it comes
+    /// back with the settings it was last applied with.
+    #[test]
+    fn a_picked_effect_is_heard_at_once() {
+        crate::fx::register();
+        let mut st = State::new();
+        st.mode = Mode::Waveform;
+        let mut b = AudioBuffer::new(48_000, 2, 48_000);
+        b.channels.iter_mut().for_each(|ch| ch.iter_mut().for_each(|s| *s = 0.5));
+        let doc = st.add_doc("a.wav".into(), None, b);
+        st.current = Some(doc);
+        let (mut tab, mut cmd) = (None, None);
+        let items: Vec<_> = crate::fx_menu::categories().into_iter().flat_map(|(_, v)| v).collect();
+        let mut seen = 0;
+        for item in items {
+            let Some(id) = crate::fx_menu::live_id(&item) else { continue };
+            st.file_chain.clear();
+            st.fx_windows.clear();
+            st.file_rack.bypass = true;
+            crate::ui::pick_effect(&mut st, item, true, &mut tab, &mut cmd);
+            if cmd.take().is_some() {
+                continue; // (Invert, which just happens.)
+            }
+            assert_eq!(st.file_chain.len(), 1, "{id}");
+            assert!(!st.effect_dialog && st.file_rack_heard(), "{id} is heard");
+            assert_eq!(st.fx_windows, [(crate::rack::FILE, 0)], "{id}");
+            seen += 1;
+        }
+        assert!(seen > 30, "{seen}");
+        let pick = |st: &mut State| {
+            let item = crate::fx_menu::Item::Fx("af.gain".into(), "Gain".into());
+            crate::ui::pick_effect(st, item, true, &mut None, &mut None);
+        };
+        st.file_chain.clear();
+        pick(&mut st);
+        st.file_chain[0].bypass = true;
+        assert!(!st.file_rack_heard(), "the power button cuts it");
+        st.file_chain[0].bypass = false;
+        st.file_chain[0].values[0] = -6.0;
+        crate::rack::apply_file_rack(&mut st);
+        assert!(st.file_chain.is_empty());
+        pick(&mut st);
+        assert!((st.file_chain[0].values[0] + 6.0).abs() < 1e-6, "as last applied");
+    }
+
     /// Center Channel Extractor from the Effects menu: in the file's rack,
     /// so heard live, once however often it is picked, and applied there.
     #[test]

@@ -2313,7 +2313,7 @@ Open the AI Stems panel from the Window menu, or choose Effects > Special > AI S
 Pick a model in the Vocals, Instruments or Denoise tab. Each shows its quality score (SDR: higher is cleaner) and its size. = 在“人声”“乐器”或“降噪”选项卡中选择一个模型。每个模型都显示质量分数（SDR：越高越干净）和大小。
 Pick a speaker layout and press Turn On 3D Space. = 选择扬声器布局，然后按“开启 3D 空间”。
 Pick an effect from the Effects menu, set it and press Apply to change the selection (or the whole recording when nothing is selected). = 从“效果”菜单中选一个效果，调好后按“应用”即可改变选区（未选中任何内容时改变整段录音）。
-Pick an effect from the Effects menu. Its window opens. = 从“效果”菜单中选一个效果，它的窗口会打开。
+Pick an effect from the Effects menu. Its window opens, and you hear the effect as the recording plays. = 从“效果”菜单中选择一个效果。其窗口会打开,播放录音时即可听到该效果。
 Placing tracks in the room = 在房间中放置轨道
 Play a MIDI keyboard into a MIDI track and the notes are kept, ready to edit. = 用 MIDI 键盘在 MIDI 轨道上演奏，音符会被保留下来，随时可以编辑。
 Press Apply to change the recording. Ctrl+Z takes it back. = 按“应用”即可改变录音。按 Ctrl+Z 可撤销。
@@ -2327,7 +2327,7 @@ Select a track, then pick an effect from the Effects menu: it goes into that tra
 Select the clip and press Separate in the AI Stems panel. = 选中剪辑，然后在“AI 音轨分离”面板中按“分离”。
 Select the part to change, or select nothing to change the whole recording. = 选中要改变的部分；什么都不选则改变整段录音。
 Separate a clip in the Multitrack editor and its stems can go straight onto tracks of their own. = 在多轨编辑器中分离剪辑，它的分轨可以直接放到各自的轨道上。
-Set its controls, and press Preview to hear the result without changing anything. = 调好它的控件，按“预览”即可在不改变任何内容的情况下试听结果。
+Set its controls as you listen. The power button turns it off and on to compare; the recording itself has not changed yet. = 边听边调整控件。电源按钮可关闭和打开效果以便比较;录音本身尚未改变。
 Song = 歌曲
 Splitting a recording into stems = 把录音拆成分轨
 Stems from a clip = 从剪辑生成分轨
