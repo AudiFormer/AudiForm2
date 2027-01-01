@@ -56,6 +56,7 @@ mod tests {
                 rate: 48_000,
                 tempo: None,
                 key: uid,
+                heard: None,
             };
             let ctx = egui::Context::default();
             let mut width = 0.0;

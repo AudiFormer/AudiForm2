@@ -38,6 +38,7 @@ pub enum Scene {
     SpaceListen,
     Stems,
     StemTracks,
+    Envelope,
 }
 
 /// One topic: a title, what it is for, and the steps.
@@ -148,6 +149,17 @@ pub const SECTIONS: &[Section] = &[
                     mark("Use headphones while you record, so the microphone does not pick up your speakers."),
                 ],
             },
+            Topic {
+                title: mark("Recording into a file"),
+                scene: Scene::Waveform,
+                intro: mark("The Waveform editor records too: into a new file, or into the one that is open."),
+                steps: &[
+                    mark("Make a file with File > New Audio File, then press Shift+Space to record and Space to stop."),
+                    mark("The waveform is drawn as you record, and so is the spectrum when it is showing."),
+                    mark("When you stop, the view zooms out to show the whole recording."),
+                    mark("A take is copied to disk while it records: if the computer stops, AudiForm 2 brings it back the next time it starts."),
+                ],
+            },
         ],
     },
     Section {
@@ -175,6 +187,38 @@ pub const SECTIONS: &[Section] = &[
                     mark("The power button beside an effect switches it off and on. Drag effects to change their order."),
                     mark("Click fx above the track headers to see every track's effects in its header."),
                     mark("To give one clip its own effects, right-click it and choose Clip Effects..."),
+                    mark("The bin beside an effect in the rack takes it out."),
+                ],
+            },
+            Topic {
+                title: mark("Gain Envelope"),
+                scene: Scene::Envelope,
+                intro: mark("Draw how loud a recording is from moment to moment, right on its waveform."),
+                steps: &[
+                    mark("Choose Effects > Amplitude and Compression > Gain Envelope. A line appears across the waveform, or across the selection."),
+                    mark("Click the line to add a point, and drag points up or down. The waveform changes as you drag, and you hear it as the recording plays."),
+                    mark("Double-click or right-click a point to remove it. Smooth curves rounds the corners."),
+                    mark("Press Apply to change the recording. Ctrl+Z takes it back."),
+                ],
+            },
+            Topic {
+                title: mark("Cleaning up old recordings"),
+                scene: Scene::Waveform,
+                intro: mark("Noise, clicks, clipped peaks, tape dropouts and missing frequencies each have a tool, all under Effects > Noise Reduction / Restoration."),
+                steps: &[
+                    mark("Noise Reducer takes out steady noise such as hiss and hum. It can learn the noise by itself, or from a selection that holds only noise."),
+                    mark("Clicks and Mouth Noise, Clipped Peaks, Frequency Notches and Tape Dropouts scan first, then list what they found: repair one, or all of them."),
+                    mark("Effects > Spectrum has the tools that work on the spectrum picture: select a sound there and heal it, or paint over it with the Spot Repair Tool."),
+                ],
+            },
+            Topic {
+                title: mark("Lining up two versions of a recording"),
+                scene: Scene::Waveform,
+                intro: mark("Two transfers of the same recording never run at quite the same speed. Sync Recordings makes a copy of one that keeps in step with the other."),
+                steps: &[
+                    mark("Open both files, then choose Effects > Sync Recordings..."),
+                    mark("Pick the one to follow and the one to change, and press the button to start."),
+                    mark("The synced copy opens as a new file. Put both on tracks to hear or mix them together."),
                 ],
             },
         ],
@@ -264,7 +308,7 @@ pub const SECTIONS: &[Section] = &[
                     mark("Open the AI Stems panel from the Window menu, or choose Effects > Special > AI Stem Separation..."),
                     mark("Pick a section, such as Vocals, Drums or Enhancement, then a model from one of its lists. Each shows its quality score (SDR: higher is cleaner) and its size."),
                     mark("Open a file in the Waveform editor, select a clip, or pick a file in the Files panel, then press Separate. Anything not downloaded yet is downloaded first."),
-                    mark("The stems appear in the Files panel, saved in a Separated folder next to the original."),
+                    mark("The stems open in the Files panel. Save the ones you want to keep: the rest are deleted when AudiForm 2 closes."),
                 ],
             },
             Topic {
@@ -275,6 +319,27 @@ pub const SECTIONS: &[Section] = &[
                     mark("Select the clip and press Separate in the AI Stems panel."),
                     mark("When it is done, press Add Tracks: each stem gets its own track under the clip's track, with that track's effects and settings."),
                     mark("One Ctrl+Z removes them all again."),
+                ],
+            },
+            Topic {
+                title: mark("Several files, one after another"),
+                scene: Scene::Stems,
+                intro: mark("Separate or clean up a whole list of files without waiting for each one."),
+                steps: &[
+                    mark("Pick the files in the Files panel: Ctrl+click adds one, Shift+click picks a run of them."),
+                    mark("Press Separate in the AI Stems panel. They run in order, and you can keep working."),
+                    mark("Each file's results open in the Files panel as it finishes."),
+                    mark("Choose Files... runs files from your computer without opening them first."),
+                ],
+            },
+            Topic {
+                title: mark("Finding the right model"),
+                scene: Scene::Stems,
+                intro: mark("There are models for dozens of instruments, and for repairing sound."),
+                steps: &[
+                    mark("Type an instrument in the search box above the sections. When no model is made for it, the closest ones are listed."),
+                    mark("The Stereo section has models that find the center of a stereo recording, and can make a 5.1 file from it."),
+                    mark("To add a model of your own, put its .ckpt and .yaml files in the models folder (the Import Model box opens it). Move To on its card lists it in another section."),
                 ],
             },
         ],
@@ -288,6 +353,7 @@ const DONE: Topic = Topic {
     intro: mark("That's the tour. Everything in it, and a little more, is in Help > Getting Started whenever you want it."),
     steps: &[
         mark("Point at any button to see what it does."),
+        mark("Something wrong? Help > Report a Problem... writes it up for you to send."),
         mark("Help > Getting Started has these guides, split into topics."),
     ],
 };
@@ -530,7 +596,7 @@ fn guide(ui: &mut egui::Ui, st: &mut State, th: &Theme, t: f64) {
             ui.spacing_mut().item_spacing.y = 1.0;
             egui::ScrollArea::vertical()
                 .id_salt("af2-guide-topics")
-                .max_height(540.0)
+                .max_height((ui.ctx().screen_rect().height() - 250.0).clamp(300.0, 660.0))
                 .show(ui, |ui| {
                     for (s, sec) in SECTIONS.iter().enumerate() {
                         ui.add_space(4.0);
@@ -646,6 +712,30 @@ pub fn draw_scene(p: &egui::Painter, r: Rect, scene: Scene, th: &Theme, t: f64) 
         Scene::SpaceListen => space_listen(&p, r, th, t),
         Scene::Stems => stems(&p, r, th, t),
         Scene::StemTracks => stem_tracks(&p, r, th, t),
+        Scene::Envelope => envelope(&p, r, th, t),
+    }
+}
+
+/// A gain line over a waveform: one point moves, and the wave with it.
+fn envelope(p: &egui::Painter, r: Rect, th: &Theme, t: f64) {
+    let s = swing(t, 5.0);
+    let pts = [(0.0, 0.5), (0.28, 0.5), (0.5, 0.12 + 0.7 * s), (0.72, 0.5), (1.0, 0.5)];
+    let level = |x: f32| {
+        let k = pts.windows(2).position(|w| x <= w[1].0).unwrap_or(pts.len() - 2);
+        let (a, b) = (pts[k], pts[k + 1]);
+        a.1 + (b.1 - a.1) * ((x - a.0) / (b.0 - a.0)).clamp(0.0, 1.0)
+    };
+    let at = |x: f32, y: f32| pos2(r.left() + x * r.width(), r.bottom() - y * r.height());
+    let n = (r.width() / 2.0) as usize;
+    for k in 0..n {
+        let x = k as f32 / n as f32;
+        let h = (wave_at(x, 1.3) * 2.0 * level(x)).min(1.0) * r.height() * 0.48;
+        let q = at(x, 0.5);
+        p.line_segment([q - vec2(0.0, h), q + vec2(0.0, h)], Stroke::new(1.2_f32, c(th.wave_peak)));
+    }
+    p.add(egui::Shape::line(pts.iter().map(|q| at(q.0, q.1)).collect(), Stroke::new(2.0_f32, c(th.text))));
+    for (k, q) in pts.iter().enumerate() {
+        p.circle(at(q.0, q.1), if k == 2 { 6.0 } else { 4.0 }, c(th.accent), Stroke::new(1.5_f32, c(th.text)));
     }
 }
 
@@ -2020,6 +2110,7 @@ mod tests {
                 Scene::SpaceListen,
                 Scene::Stems,
                 Scene::StemTracks,
+                Scene::Envelope,
             ] {
                 for t in [0.0, 0.7, 2.9, 100.3] {
                     draw_scene(

@@ -436,8 +436,10 @@ pub fn open_save_as(st: &mut State) {
     let (id, name, folder) = (
         d.id,
         stem_of(&d.name),
+        // (Not AudiForm 2's own folder: what is there goes on closing.)
         d.path
             .as_ref()
+            .filter(|p| !crate::ai_results::holds(p))
             .and_then(|p| p.parent().map(Path::to_path_buf)),
     );
     let remembered = open_with(st, Purpose::SaveDoc(id), name, folder);
@@ -544,7 +546,8 @@ pub fn save_in_place(st: &mut State) {
         return;
     }
     let Some(d) = st.doc() else { return };
-    let Some(path) = d.path.clone() else {
+    // (An AI result not kept yet needs a place of its own.)
+    let Some(path) = d.path.clone().filter(|p| !crate::ai_results::holds(p)) else {
         open_save_as(st);
         return;
     };

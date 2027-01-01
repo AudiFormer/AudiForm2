@@ -680,6 +680,7 @@ impl App {
             Cmd::GenerateNoise => st.generate.noise_open = true,
             Cmd::GenerateTones => st.generate.tones_open = true,
             Cmd::GenerateSilence => generate_silence(st),
+            Cmd::ConvertToMono => convert_to_mono(st),
             Cmd::InsertSessionClip => crate::linked::insert_dialog(st),
             Cmd::SyncRecordings => crate::sync_recordings::open(st),
             Cmd::ReportProblem => st.report.feedback(),
@@ -1585,6 +1586,7 @@ fn menus(app: &mut App, ui: &mut egui::Ui) {
                 Cmd::Crop,
                 Cmd::Delete,
                 Cmd::SelectAll,
+                Cmd::ConvertToMono,
                 Cmd::AddMarker,
             ] {
                 cmd_item(ui, km, c, c.label(), true, &mut cmd);
@@ -1995,7 +1997,9 @@ fn menus(app: &mut App, ui: &mut egui::Ui) {
             });
         });
         ui.menu_button(tr("Window"), |ui| {
-            for t in Tab::ALL {
+            let mut tabs = Tab::ALL;
+            tabs.sort_by_key(|t| tr(t.title()).to_lowercase());
+            for t in tabs {
                 if ui.button(tr(t.title())).clicked() {
                     open_tab = Some(t);
                     ui.close_menu();
@@ -2155,7 +2159,12 @@ fn effects_menu(
         cmd_item(ui, km, Cmd::GenerateSilence, "Silence (5 s)", true, cmd);
     });
     ui.menu_button(tr("Spectrum"), |ui| {
-        crate::spectral_select::effects_submenu(ui, st)
+        crate::spectral_select::effects_submenu(ui, st);
+        cmd_item(ui, km, Cmd::AutoHeal, "Auto Heal Selection", has_doc, cmd)
+            .on_hover_text(tr(
+                "Repairs the spectral selection, or the time selection at every frequency, with the Spectral Repair settings",
+            ))
+            .on_disabled_hover_text(no_doc);
     });
     ui.separator();
     cmd_item(ui, km, Cmd::MatchLoudness, "Match Loudness", true, cmd);
@@ -2173,12 +2182,6 @@ fn effects_menu(
         "Opens the Noise Reducer with the noise learned from the selection (select only noise)",
     ))
     .on_disabled_hover_text(no_doc);
-    cmd_item(ui, km, Cmd::AutoHeal, "Auto Heal Selection", has_doc, cmd)
-        .on_hover_text(tr(
-            "Repairs the spectral selection, or the time selection at every frequency, with the Spectral Repair settings",
-        ))
-        .on_disabled_hover_text(no_doc);
-    crate::spectral_repair::menu_item(ui, st);
     ui.separator();
     let show = st.prefs.show_effects_on_pick;
     if let Some(item) = crate::fx_menu::effect_list(ui, false) {
@@ -2221,7 +2224,12 @@ pub(crate) fn pick_effect(
             } else {
                 st.effect = e;
                 st.fx_pick = None;
-                if show {
+                // (Its line is drawn on the waveform, so it always opens.)
+                let line = e == af2_dsp::Effect::GainEnvelope;
+                if line && st.doc().is_some() {
+                    st.mode = Mode::Waveform;
+                }
+                if show || line {
                     st.effect_dialog = true;
                 }
             }
@@ -2250,7 +2258,28 @@ pub(crate) fn pick_effect(
                 st.diag.found.clear();
                 st.diag.scanned = None;
             }
-            *open_tab = Some(Tab::Diagnostics);
+            st.diag.window = true;
+        }
+    }
+}
+
+/// Folds the open file down to one channel, the average of the ones it
+/// has (two the same come out as they were), as one undo step.
+pub(crate) fn convert_to_mono(st: &mut State) {
+    match st.doc().map(|d| d.buf.num_channels()) {
+        None => st.toast(tr("Open a file in the Waveform editor first")),
+        Some(0 | 1) => st.toast(tr("This file is already mono")),
+        Some(_) => {
+            crate::edit_job::on_file(
+                st,
+                "Convert to Mono",
+                |b| af2_dsp::resample::remix(b, 1),
+                |st| {
+                    if let Some(d) = st.doc_mut() {
+                        d.channel_mask = None;
+                    }
+                },
+            );
         }
     }
 }
@@ -2309,7 +2338,7 @@ fn add_to_track_rack(st: &mut State, id: Option<String>) -> bool {
 }
 
 /// The Effects menu's own window: one effect applied to the file.
-fn effect_dialog(ctx: &egui::Context, st: &mut State) {
+pub(crate) fn effect_dialog(ctx: &egui::Context, st: &mut State) {
     if !st.effect_dialog {
         return;
     }
@@ -2322,11 +2351,9 @@ fn effect_dialog(ctx: &egui::Context, st: &mut State) {
     let eq = crate::eq_editor::is_eq(&key);
     let fit_id = egui::Id::new(("effect-dialog-fit", &key));
     let fit: f32 = ctx.data(|d| d.get_temp(fit_id)).unwrap_or(360.0);
-    let mut window = crate::ui::popup(
-        ctx,
-        egui::Id::new(("af2-popup", "ui.rs", 0)),
-        RichText::new(tr(&name)).strong(),
-    )
+    let id = egui::Id::new(("af2-popup", "ui.rs", 0));
+    let opening = ctx.data(|d| d.get_temp::<u64>(id)).is_none_or(|l| l + 1 < ctx.cumulative_pass_nr());
+    let mut window = crate::ui::popup(ctx, id, RichText::new(tr(&name)).strong())
     .id(egui::Id::new((if eq { "effect-dialog-eq" } else { "effect-dialog" }, &key)))
     .open(&mut open)
     .resizable(eq)
@@ -2336,6 +2363,11 @@ fn effect_dialog(ctx: &egui::Context, st: &mut State) {
     } else {
         window.default_width(320.0).max_width(fit.max(200.0))
     };
+    if opening && crate::gain_envelope_ui::active(st).is_some() {
+        // Low down, clear of the waveform its line is drawn on.
+        let r = ctx.screen_rect();
+        window = window.current_pos(egui::pos2(r.center().x, r.top() + r.height() * 0.76));
+    }
     window.show(ctx, |ui| {
         crate::panels::effects(ui, st);
         if eq {
@@ -3522,6 +3554,7 @@ impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.window.flush();
         crate::wayland_dnd::stop();
+        crate::ai_results::clear();
     }
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
@@ -4336,6 +4369,8 @@ impl App {
             self.show_tab(Tab::Effects);
         }
         crate::rack::windows(ctx, &mut self.st);
+        crate::diagnostics::show_window(ctx, &mut self.st);
+        crate::files_panel::in_use_window(ctx, &mut self.st);
         crate::new_dialogs::show(ctx, &mut self.st);
         crate::podcast_tools::show(ctx, &mut self.st);
         crate::crash::show(ctx, &mut self.st);

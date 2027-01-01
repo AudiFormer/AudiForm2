@@ -513,10 +513,12 @@ fn take_into_file(st: &mut State, doc: crate::state::DocId, at: f64, take: Take)
             let pick: Vec<usize> = (0..want).map(|k| k.min(have - 1)).collect();
             let buf = fit_take(buf, d.buf.rate, want);
             d.set_buffer_peaks("Record", buf, r.peaks.pick(&pick));
+            d.view = crate::state::View::fit(d.duration());
         }
         _ if samples <= AT_ONCE => {
             let b = recorded_into(&d.buf, at, buf);
             d.set_buffer("Record", b);
+            d.view = crate::state::View::fit(d.duration());
         }
         _ => {
             let (take, old) = (Arc::new(buf), d.buf.clone());
@@ -560,6 +562,7 @@ fn poll_file_takes(st: &mut State) {
         match (d, done) {
             (Some(d), Some((b, p))) => {
                 d.set_buffer_peaks("Record", b, p);
+                d.view = crate::state::View::fit(d.duration());
                 d.copies.extend(f.copy);
             }
             _ => {

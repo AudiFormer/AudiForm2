@@ -108,6 +108,7 @@ pub enum Cmd {
     GenerateNoise,
     GenerateTones,
     GenerateSilence,
+    ConvertToMono,
     InsertSessionClip,
     SyncRecordings,
     ResetLayout,
@@ -242,6 +243,7 @@ impl Cmd {
         Cmd::GenerateNoise,
         Cmd::GenerateTones,
         Cmd::GenerateSilence,
+        Cmd::ConvertToMono,
         Cmd::InsertSessionClip,
         Cmd::SyncRecordings,
         Cmd::ResetLayout,
@@ -376,6 +378,7 @@ impl Cmd {
             Cmd::GenerateNoise => "Generate Noise...",
             Cmd::GenerateTones => "Generate Tones...",
             Cmd::GenerateSilence => "Generate Silence (5 s)",
+            Cmd::ConvertToMono => "Convert to Mono",
             Cmd::InsertSessionClip => "Insert Session as Clip...",
             Cmd::SyncRecordings => "Sync Recordings...",
             Cmd::ResetLayout => "Reset Layout",
@@ -509,6 +512,7 @@ impl Cmd {
             Cmd::GenerateNoise => "Effects",
             Cmd::GenerateTones => "Effects",
             Cmd::GenerateSilence => "Effects",
+            Cmd::ConvertToMono => "Edit",
             Cmd::InsertSessionClip => "Multitrack",
             Cmd::SyncRecordings => "Multitrack",
             Cmd::ResetLayout => "View",
@@ -739,6 +743,7 @@ impl Cmd {
             | Cmd::GenerateNoise
             | Cmd::GenerateTones
             | Cmd::GenerateSilence
+            | Cmd::ConvertToMono
             | Cmd::InsertSessionClip
             | Cmd::SyncRecordings
             | Cmd::ResetLayout

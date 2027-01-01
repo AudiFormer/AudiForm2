@@ -94,6 +94,10 @@ pub struct Model {
     /// and Remove also takes it off the list.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub custom: bool,
+    /// The kind (of [`KINDS`]) the user listed an imported model under;
+    /// empty for [`IMPORTED`].
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub kind: String,
     /// A vocal-parts splitter: its outputs are the parts it hears in pitch
     /// order, highest first, the unused ones near-silent. The user picks
     /// how many parts come back (see [`parts`]).
@@ -1408,13 +1412,14 @@ pub const KINDS: [&str; 29] = [
 ];
 
 /// The headings inside a kind's list, in order.
-pub const PARTS: [&str; 6] = [
+pub const PARTS: [&str; 7] = [
     "",
     "Scored on the vocals",
     "Fuller instrumentals, scored on the instrumental",
     "Lead and backing (karaoke)",
     "Duets",
     "Choir: soprano, alto, tenor, bass",
+    IMPORTED,
 ];
 
 /// The stem `m` is listed for in `tab`: a several-stem model is also in the
@@ -1429,7 +1434,10 @@ pub fn stem_for<'a>(m: &'a Model, tab: &str) -> Option<&'a str> {
 /// Its kind, and the heading inside that kind's list, in its own tab.
 fn kind_of(m: &Model) -> (&'static str, &'static str) {
     if m.custom {
-        return (IMPORTED, "");
+        return match KINDS.iter().find(|k| **k == m.kind && **k != IMPORTED) {
+            Some(k) => (k, IMPORTED),
+            None => (IMPORTED, ""),
+        };
     }
     let plain = |k| (k, "");
     match (m.category.as_str(), m.target_name.as_str()) {
@@ -1500,6 +1508,129 @@ pub fn count_in(models: &[Model], tab: &str) -> usize {
 pub fn matches(m: &Model, words: &str) -> bool {
     let all = format!("{} {} {} {}", m.name, m.category, m.output_names().join(" "), kind_of(m).0).to_lowercase();
     words.to_lowercase().split_whitespace().all(|w| all.contains(w))
+}
+
+/// The kinds of model `tab` has of its own, in order: where an imported
+/// one can be listed.
+pub fn kinds_in(models: &[Model], tab: &str) -> Vec<&'static str> {
+    let has = |k: &str| {
+        models
+            .iter()
+            .any(|m| !m.hidden && !m.custom && tab_named(&m.category) == tab && kind_of(m).0 == k)
+    };
+    KINDS.into_iter().filter(|k| has(k)).collect()
+}
+
+/// Where a model being imported likely belongs (its tab and kind), by what
+/// it gives, else by the words of its name; None when neither says.
+pub fn place_for(models: &[Model], outputs: &[String], name: &str) -> Option<(&'static str, &'static str)> {
+    let own = || models.iter().filter(|m| !m.hidden && !m.custom);
+    let place = |m: &Model| (tab_named(&m.category), kind_of(m).0);
+    if outputs.len() >= 4 {
+        let all = |m: &&Model| m.stems.len() >= 4 && outputs.iter().all(|o| m.stems.iter().any(|s| s.name.eq_ignore_ascii_case(o)));
+        if let Some(m) = own().find(all) {
+            return Some(place(m));
+        }
+    }
+    let first = outputs.first()?;
+    if let Some(m) = own().find(|m| m.target_name.eq_ignore_ascii_case(first)) {
+        return Some(place(m));
+    }
+    let asks = |w: &str| own().find(|m| m.target_name.to_lowercase().split_whitespace().any(|t| t == w)).map(place);
+    let words = format!("{first} {name}").to_lowercase();
+    let mut words = words.split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() >= 4);
+    words.find_map(|w| match w {
+        "denoise" | "denoiser" | "noise" => Some(("Enhancement", "Denoise")),
+        "dereverb" | "deecho" | "reverb" | "echo" => Some(("Enhancement", "Reverb, echo and effects")),
+        "karaoke" | "duet" | "choir" | "satb" => Some(("Vocals", "Several voices")),
+        "vocal" | "voice" | "inst" | "instrumental" => Some(("Vocals", "Vocals and instrumental")),
+        w => asks(w),
+    })
+}
+
+/// What people look for, and the results that come nearest to it, best
+/// first. (Where no model is made for an instrument, one made for its
+/// relatives often catches it.)
+const NEAREST: [(&str, &[&str]); 24] = [
+    ("xylophone vibraphone vibes celesta celeste mallet mallets metallophone kalimba", &["Marimba", "Glockenspiel", "Bells"]),
+    ("chimes carillon tubular triangle", &["Wind chimes", "Bells", "Triangle", "Glockenspiel"]),
+    ("cowbell claps clap snaps shaker maracas bongos conga cabasa woodblock claves guiro", &["Percussion", "Congas", "Tambourine"]),
+    ("kick snare hihat hi-hat cymbal cymbals toms ride crash", &["Kick", "Snare", "Drums"]),
+    ("timpani timpanis kettledrum", &["Timpani", "Percussion", "Orchestra"]),
+    ("rhodes wurlitzer clavinet electric-piano epiano keyboard", &["Keys", "Digital piano", "Piano"]),
+    ("hammond organ harmonium accordion mellotron", &["Organ", "Accordion", "Keys"]),
+    ("harpsichord clavichord", &["Harpsichord", "Piano", "Keys"]),
+    ("ukulele uke banjo mandolin bouzouki lute sitar dobro lap-steel", &["Ukulele", "Banjo", "Mandolin", "Acoustic guitar"]),
+    ("fiddle violins", &["Violin", "Strings"]),
+    ("upright contrabass standup", &["Double bass", "Bass"]),
+    ("sax saxophones", &["Saxophone", "Woodwind"]),
+    ("horn horns cornet flugelhorn bugle", &["Trumpet", "Brass", "French horn"]),
+    ("oboe recorder piccolo whistle panpipe ocarina", &["Flute", "Oboe", "Woodwind"]),
+    ("bagpipe bagpipes", &["Bagpipes", "Accordion", "Woodwind"]),
+    ("harmonica melodica", &["Harmonica", "Accordion"]),
+    ("moog pad lead arp theremin", &["Synth"]),
+    ("singer singing voice acapella acappella choir choral", &["Vocals", "Soprano"]),
+    ("karaoke backing harmony harmonies", &["Lead vocals", "Instrumental"]),
+    ("hiss noise hum crackle clean cleanup", &["Denoised", "Clean"]),
+    ("echo delay dereverb room wet dry", &["Dry vocals", "No reverb"]),
+    ("loud loudness brickwall clipped limiter declip", &["De-limited", "Restored"]),
+    ("mp3 upscale hires hi-res treble bandwidth", &["Restored", "Super-resolution"]),
+    ("surround 5.1 upmix widen mono", &["Center"]),
+];
+
+/// The models nearest to what was looked for, when none has it in its
+/// name: by related instruments, then by a misspelling.
+pub fn closest<'a>(models: &'a [Model], words: &str) -> Vec<&'a Model> {
+    let words = words.to_lowercase();
+    let words: Vec<&str> = words.split_whitespace().filter(|w| w.chars().count() >= 3).collect();
+    let mut out: Vec<&Model> = Vec::new();
+    let mut add = |name: &str| {
+        // (Made for exactly that first, then what mentions it.)
+        let made = |m: &&Model| m.target_name.eq_ignore_ascii_case(name);
+        let shown = || models.iter().filter(|m| !m.hidden);
+        for m in shown().filter(made).chain(shown().filter(|m| matches(m, name))) {
+            if !out.iter().any(|o| o.id == m.id) {
+                out.push(m);
+            }
+        }
+    };
+    for w in &words {
+        for (asked, near) in NEAREST {
+            if asked.split(' ').any(|a| a.starts_with(w) || (a.len() >= 4 && w.starts_with(a)) || off_by(a, w)) {
+                near.iter().for_each(|n| add(n));
+            }
+        }
+    }
+    let names: std::collections::BTreeSet<String> = models
+        .iter()
+        .filter(|m| !m.hidden)
+        .flat_map(|m| m.output_names())
+        .flat_map(|n| n.to_lowercase().split_whitespace().map(str::to_string).collect::<Vec<_>>())
+        .collect();
+    for n in names.iter().filter(|n| words.iter().any(|w| off_by(n, w))) {
+        add(n);
+    }
+    out.truncate(8);
+    out
+}
+
+/// The same word but for a slip or two of the keys.
+fn off_by(a: &str, b: &str) -> bool {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    if a.len().min(b.len()) < 4 || a.len().abs_diff(b.len()) > 2 {
+        return false;
+    }
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.iter().enumerate() {
+        let mut corner = row[0];
+        row[0] = i + 1;
+        for (j, y) in b.iter().enumerate() {
+            let sub = corner + usize::from(x != y);
+            corner = row[j + 1];
+            row[j + 1] = sub.min(corner + 1).min(row[j] + 1);
+        }
+    }
+    row[b.len()] <= if a.len() >= 7 { 2 } else { 1 }
 }
 
 /// The kind a model is listed under in its own section.
@@ -2007,6 +2138,41 @@ mod tests {
         assert_eq!(two.clone().brought_up_to_date(), two);
     }
 
+    #[test]
+    fn a_search_with_no_model_gives_its_relatives() {
+        let all = catalog(&Dirs { own: std::env::temp_dir().join("af2-none"), legacy: None });
+        let gives = |w: &str| {
+            assert!(!all.iter().any(|m| !m.hidden && matches(m, w)), "{w} has a model");
+            closest(&all, w).iter().map(|m| m.target_name.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(gives("xylophone")[..3], ["Marimba", "Glockenspiel", "Bells"]);
+        assert!(gives("vibraphone").contains(&"Marimba".into()));
+        assert!(gives("bagpipes").contains(&"Accordion".into()));
+        assert!(gives("saxaphone").contains(&"Saxophone".into()), "{:?}", gives("saxaphone"));
+        assert!(gives("qqqqqq").is_empty());
+        // Every relative named is one some model has.
+        for (asked, near) in NEAREST {
+            assert!(near.iter().any(|n| all.iter().any(|m| !m.hidden && matches(m, n))), "{asked}");
+        }
+    }
+
+    #[test]
+    fn an_import_is_placed_by_what_it_gives() {
+        let all = catalog(&Dirs { own: std::env::temp_dir().join("af2-none"), legacy: None });
+        let at = |o: &[&str], n: &str| place_for(&all, &o.iter().map(|s| s.to_string()).collect::<Vec<_>>(), n);
+        assert_eq!(at(&["Saxophone", "Other"], "x"), Some(("Wind", "Woodwind")));
+        assert_eq!(at(&["target", "other"], "mbr violin v2"), Some(("Strings", "Bowed strings")));
+        assert_eq!(at(&["dry", "other"], "big dereverb"), Some(("Enhancement", "Reverb, echo and effects")));
+        assert_eq!(at(&["target", "other"], "mbr 01"), None);
+        // Listed there, under its own heading.
+        let mut m = all.iter().find(|m| m.target_name == "Saxophone").unwrap().clone();
+        (m.id, m.custom, m.kind) = ("mine".into(), true, "Woodwind".into());
+        let list = [all.clone(), vec![m]].concat();
+        let g = groups(&list, "Wind");
+        let wood = g.iter().find(|g| g.kind == "Woodwind").unwrap();
+        assert!(wood.parts.iter().any(|p| p.0 == IMPORTED && p.1[0].id == "mine"));
+    }
+
     fn test_catalog() -> Vec<Model> {
         catalog(&Dirs {
             own: std::env::temp_dir().join("af2-none"),
@@ -2077,7 +2243,7 @@ mod tests {
         assert_eq!(vocals[0].parts[1].1[0].id, "unwa-large-v2-inst");
         assert!(vocals[0].parts[1].1.iter().all(|m| m.target_name == "Instrumental"));
         let heads: Vec<_> = vocals[1].parts.iter().map(|p| p.0).collect();
-        assert_eq!(heads, PARTS[3..]);
+        assert_eq!(heads, PARTS[3..6]);
         let ids = |t: &str, k: usize| groups(&c, t)[k].models().map(|m| m.id.as_str()).collect::<Vec<_>>();
         assert!(ids("Enhancement", 0).contains(&"voice-denoise"));
         assert_eq!(ids("Enhancement", 1).len(), 5);

@@ -27,7 +27,7 @@ pub enum Mode {
     Multitrack,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct View {
     pub start: f64,
     pub len: f64,
@@ -1494,9 +1494,7 @@ impl State {
     /// Its waveform leaves the editor (and stops playing) with it.
     pub fn close_doc(&mut self, id: DocId) {
         if self.doc_used(id) {
-            self.error(tr(
-                "That file is used in an open session. Remove its clips first.",
-            ));
+            self.files_ui.in_use = vec![id];
             return;
         }
         if crate::edit_job::refuse_doc(self, id) {
@@ -1954,7 +1952,7 @@ impl State {
                         .chans
                         .audible(&d.buf)
                         .map_or_else(|| d.buf.clone(), Arc::new);
-                    let (p, clip) = file_mix_program(buf, &self.menu_fx, &self.file_chain, self.file_rack, rate);
+                    let (p, clip) = file_mix_program(buf, &self.menu_fx, &self.file_chain, self.file_rack, crate::gain_envelope_ui::lane(self), rate);
                     self.file_clip = Some(clip);
                     if let af2_engine::Program::Mix(m) = &p {
                         self.rack_meters = m.tracks.iter().map(|t| t.meter.clone()).collect();
@@ -2015,7 +2013,7 @@ impl State {
     /// Whether anything changes what the Waveform editor plays: the file's
     /// rack, or the effect open from the Effects menu.
     pub fn file_fx_heard(&self) -> bool {
-        self.file_rack_heard() || self.menu_fx.iter().any(|s| !s.bypass)
+        self.file_rack_heard() || self.menu_fx.iter().any(|s| !s.bypass) || crate::gain_envelope_ui::key(self) != 0
     }
 
     /// A fingerprint of the file's rack and the effect open from the menu:
@@ -2029,7 +2027,7 @@ impl State {
             return 0;
         }
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (self.menu_fx.len(), self.file_rack.bypass).hash(&mut h);
+        (self.menu_fx.len(), self.file_rack.bypass, crate::gain_envelope_ui::key(self)).hash(&mut h);
         for s in self.menu_fx.iter().chain(&self.file_chain) {
             s.effect.hash(&mut h);
             s.bypass.hash(&mut h);
@@ -2938,9 +2936,13 @@ impl State {
             }
         };
         let at = over.start;
+        let was_empty = d.buf.frames() == 0;
         let b = d.buf.replaced(over, c);
         let rate = b.rate as f64;
         d.set_buffer_moving("Paste", b, over, len);
+        if was_empty {
+            d.view = View::fit(d.duration());
+        }
         d.sel = Some((at as f64 / rate, (at + len) as f64 / rate));
     }
 
@@ -3693,12 +3695,13 @@ mod view_tests {
 /// master are left at unity (fader 0 dB, centred), so with the rack
 /// bypassed this plays the file as it is.
 /// (With `first`, heard before the rack: it sits on the clip, which is
-/// returned to change it by.)
+/// returned to change it by. `line` is the Gain Envelope being shaped.)
 fn file_mix_program(
     buf: Arc<AudioBuffer>,
     first: &[af2_core::EffectSlot],
     chain: &[af2_core::EffectSlot],
     rack: af2_core::Rack,
+    line: Option<af2_core::automation::Lane>,
     rate: u32,
 ) -> (af2_engine::Program, af2_core::ClipId) {
     let mut s = Session::new("file", rate, 0);
@@ -3721,6 +3724,7 @@ fn file_mix_program(
         t.clips.push(af2_core::Clip {
             props: af2_core::ClipProps {
                 chain: first.to_vec(),
+                lanes: line.into_iter().collect(),
                 ..Default::default()
             },
             id: clip,
@@ -3802,7 +3806,7 @@ mod file_rack_tests {
         let rate = buf.rate;
         let secs = buf.frames() as f64 / f64::from(rate);
         af2_engine::render(
-            file_mix_program(buf.clone(), &[], chain, rack, rate).0,
+            file_mix_program(buf.clone(), &[], chain, rack, None, rate).0,
             rate,
             0.0,
             secs,
@@ -3871,7 +3875,7 @@ mod apply_rack_tests {
     /// What the Waveform editor plays.
     fn heard(st: &State) -> AudioBuffer {
         let buf = st.doc().unwrap().buf.clone();
-        let (p, _) = file_mix_program(buf, &st.menu_fx, &st.file_chain, st.file_rack, 48_000);
+        let (p, _) = file_mix_program(buf, &st.menu_fx, &st.file_chain, st.file_rack, crate::gain_envelope_ui::lane(st), 48_000);
         af2_engine::render(p, 48_000, 0.0, 1.0)
     }
 

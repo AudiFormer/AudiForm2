@@ -156,6 +156,8 @@ pub struct FilesUi {
     /// The sort column and whether it is reversed; None: opening order.
     pub sort: Option<(Col, bool)>,
     pub filter: String,
+    /// Files that could not be closed, for the window that says why.
+    pub in_use: Vec<DocId>,
     /// Files whose channels are listed under them.
     pub expanded: HashSet<DocId>,
     band: Option<Band>,
@@ -1640,6 +1642,9 @@ fn remove_midi(st: &mut State, ids: &[ClipId]) {
 /// writes each in place; one that does not save stays open; Cancel
 /// closes nothing and gives false).
 pub fn close_files(st: &mut State, ids: Vec<crate::state::DocId>) -> bool {
+    // The ones open sessions play stay, and a window says which and why.
+    let (used, ids): (Vec<_>, Vec<_>) = ids.into_iter().partition(|&d| st.doc_used(d));
+    st.files_ui.in_use = used;
     let edited: Vec<_> = ids
         .iter()
         .copied()
@@ -1676,6 +1681,99 @@ pub fn close_files(st: &mut State, ids: Vec<crate::state::DocId>) -> bool {
         }
     }
     true
+}
+
+/// The clips of open sessions that play `doc`: each session's name and how
+/// many (the one in front first).
+fn clips_of(st: &State, doc: DocId) -> Vec<(String, usize)> {
+    let count = |s: &af2_core::Session, docs: &HashMap<af2_core::MediaId, DocId>| {
+        s.tracks.iter().flat_map(|t| &t.clips).filter(|c| docs.get(&c.media) == Some(&doc)).count()
+    };
+    std::iter::once((st.session.name.clone(), count(&st.session, &st.media_docs)))
+        .chain(st.sessions.parked.iter().map(|p| (p.session.name.clone(), count(&p.session, &p.media_docs))))
+        .filter(|(_, n)| *n > 0)
+        .collect()
+}
+
+/// Why files could not be closed: what plays them, and what can be done.
+pub fn in_use_window(ctx: &egui::Context, st: &mut State) {
+    let used: Vec<DocId> = st.files_ui.in_use.iter().copied().filter(|&d| st.doc_used(d)).collect();
+    if used.is_empty() {
+        st.files_ui.in_use.clear();
+        return;
+    }
+    let th = st.theme.clone();
+    // Clips of a session that isn't in front are not touched from here.
+    let elsewhere = used.iter().any(|&d| {
+        st.sessions
+            .parked
+            .iter()
+            .any(|p| p.session.tracks.iter().flat_map(|t| &t.clips).any(|c| p.media_docs.get(&c.media) == Some(&d)))
+    });
+    let (mut open, mut keep, mut remove, mut show) = (true, false, false, false);
+    let title = if used.len() == 1 { tr("File in Use") } else { tr("Files in Use") };
+    crate::ui::popup(ctx, egui::Id::new(("af2-popup", "files_panel.rs", "in-use")), title)
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            ui.set_max_width(440.0);
+            ui.label(if used.len() == 1 {
+                tr("This file can't be removed while a session plays it:")
+            } else {
+                tr("These files can't be removed while a session plays them:")
+            });
+            ui.add_space(4.0);
+            egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+                for &d in &used {
+                    let Some(name) = st.doc_by_id(d).map(|x| x.name.clone()) else { continue };
+                    ui.label(RichText::new(name).strong());
+                    for (session, n) in clips_of(st, d) {
+                        ui.label(RichText::new(tr!("Clips in \u{201c}{0}\u{201d}: {1}", session, n)).color(c(th.text_dim)));
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            ui.label(RichText::new(tr("Removing it from here never deletes the file on disk.")).size(11.0).color(c(th.text_dim)));
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                keep = ui.button(tr("Keep")).clicked();
+                show = ui.add_enabled(!elsewhere, egui::Button::new(tr("Show Clips"))).clicked();
+                remove = ui
+                    .add_enabled(!elsewhere, egui::Button::new(tr("Remove Clips and File")))
+                    .on_hover_text(tr("Takes its clips off the tracks, then closes the file. Undo brings the clips back once the file is open again."))
+                    .on_disabled_hover_text(tr("Another open session plays it: switch to that session or close it first."))
+                    .clicked();
+            });
+        });
+    let front: Vec<ClipId> = st
+        .session
+        .tracks
+        .iter()
+        .flat_map(|t| &t.clips)
+        .filter(|c| st.media_docs.get(&c.media).is_some_and(|d| used.contains(d)))
+        .map(|c| c.id)
+        .collect();
+    if show {
+        st.mode = Mode::Multitrack;
+        st.selected_clip = front.first().copied();
+        st.clip_sel = front;
+    } else if remove {
+        let before = st.session.clone();
+        for t in &mut st.session.tracks {
+            t.clips.retain(|c| !front.contains(&c.id));
+        }
+        st.selected_clip = None;
+        st.clip_sel.clear();
+        st.commit_session("Remove Clips", before);
+        st.files_ui.in_use.clear();
+        close_files(st, used);
+        return;
+    }
+    if !open || keep || show {
+        st.files_ui.in_use.clear();
+    }
 }
 
 #[cfg(test)]

@@ -25,7 +25,7 @@ use af2_dsp::tape_repair::{self, DropRule, Dropout, Notch, NotchRule};
 use af2_dsp::watch::Watch;
 use egui::RichText;
 
-use crate::i18n::tr;
+use crate::i18n::{mark, tr};
 use crate::state::{DocId, Mode, State};
 use crate::theme::c;
 
@@ -46,6 +46,11 @@ impl Kind {
     pub const ALL: [Kind; 6] =
         [Kind::Silence, Kind::Clicks, Kind::Clipping, Kind::Notches, Kind::Dropouts, Kind::Audio];
 
+    /// Mends damage (the others find and mark).
+    pub fn repairs(self) -> bool {
+        !matches!(self, Kind::Silence | Kind::Audio)
+    }
+
     /// Scans and fixes in the background.
     fn long(self) -> bool {
         matches!(self, Kind::Notches | Kind::Dropouts)
@@ -53,12 +58,12 @@ impl Kind {
 
     pub fn name(self) -> &'static str {
         match self {
-            Kind::Silence => "Pauses and Dead Air",
-            Kind::Clicks => "Clicks and Mouth Noise",
-            Kind::Clipping => "Clipped Peaks",
-            Kind::Notches => "Frequency Notches",
-            Kind::Dropouts => "Tape Dropouts",
-            Kind::Audio => "Mark Sound",
+            Kind::Silence => mark("Pauses and Dead Air"),
+            Kind::Clicks => mark("Clicks and Mouth Noise"),
+            Kind::Clipping => mark("Clipped Peaks"),
+            Kind::Notches => mark("Frequency Notches"),
+            Kind::Dropouts => mark("Tape Dropouts"),
+            Kind::Audio => mark("Mark Sound"),
         }
     }
 
@@ -209,6 +214,8 @@ pub struct Diagnostics {
     /// so an edit made elsewhere shows the list is out of date.
     pub scanned: Option<(DocId, u64)>,
     pub show_settings: bool,
+    /// Its window is open (picked from Effects), for one kind alone.
+    pub window: bool,
     job: Option<ScanJob>,
 }
 
@@ -228,6 +235,7 @@ impl Default for Diagnostics {
             found: Vec::new(),
             scanned: None,
             show_settings: false,
+            window: false,
             job: None,
         }
     }
@@ -575,7 +583,30 @@ fn db_drag(
     ui.end_row();
 }
 
+/// The window a scan or repair picked from Effects opens in, like any
+/// effect's.
+pub fn show_window(ctx: &egui::Context, st: &mut State) {
+    if !st.diag.window {
+        return;
+    }
+    let mut open = true;
+    crate::ui::popup(ctx, egui::Id::new(("af2-popup", "diagnostics.rs", 0)), tr(st.diag.kind.name()))
+        .open(&mut open)
+        .collapsible(true)
+        .resizable(true)
+        .default_size([360.0, 380.0])
+        .min_size([300.0, 220.0])
+        .show(ctx, |ui| body(ui, st, true));
+    st.diag.window = open;
+}
+
 pub fn panel(ui: &mut egui::Ui, st: &mut State) {
+    body(ui, st, false);
+}
+
+/// The scan, its settings and what it found; `alone` for the one kind its
+/// window is for.
+fn body(ui: &mut egui::Ui, st: &mut State, alone: bool) {
     let th = st.theme.clone();
     let dim = |t: &str| RichText::new(t).size(10.0).color(c(th.text_dim));
     if st.mode != Mode::Waveform || st.doc().is_none() {
@@ -593,17 +624,19 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State) {
     let stale = d.scanned.is_some_and(|s| s != (doc_id, version)) && !d.found.is_empty();
 
     ui.horizontal(|ui| {
-        egui::ComboBox::from_id_salt("diag-kind")
-            .selected_text(d.kind.name())
-            .show_ui(ui, |ui| {
-                for k in Kind::ALL {
-                    if ui.selectable_value(&mut d.kind, k, k.name()).changed() {
-                        d.found.clear();
-                        d.scanned = None;
-                        d.stop_scan();
+        if !alone {
+            egui::ComboBox::from_id_salt("diag-kind")
+                .selected_text(tr(d.kind.name()))
+                .show_ui(ui, |ui| {
+                    for k in Kind::ALL {
+                        if ui.selectable_value(&mut d.kind, k, tr(k.name())).changed() {
+                            d.found.clear();
+                            d.scanned = None;
+                            d.stop_scan();
+                        }
                     }
-                }
-            });
+                });
+        }
         let mut name = RichText::new(format!("⚙ {}", tr("Settings")));
         if d.show_settings {
             name = name.color(ui.visuals().selection.stroke.color);

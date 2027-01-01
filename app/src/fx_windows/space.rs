@@ -542,6 +542,7 @@ pub fn verb(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
                     rate: env.rate,
                     tempo: env.tempo,
                     key: env.key,
+                    heard: None,
                 };
                 super::studio::panel(ui, fx, &studio_env);
                 spatial_note(

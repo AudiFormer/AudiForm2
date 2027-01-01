@@ -200,7 +200,8 @@ pub fn effects(ui: &mut egui::Ui, st: &mut State) {
     let mut vals = st.effect_values(e);
     let specs = e.params();
     ui.add_space(4.0);
-    if e == af2_dsp::Effect::GainEnvelope {
+    let on_wave = e == af2_dsp::Effect::GainEnvelope;
+    if on_wave {
         crate::gain_envelope_ui::editor(ui, st, &mut vals);
     } else if specs.is_empty() {
         ui.label(RichText::new(tr("No settings.")).color(c(th.text_dim)));
@@ -228,8 +229,15 @@ pub fn effects(ui: &mut egui::Ui, st: &mut State) {
         {
             st.mode = Mode::Waveform;
             st.apply_effect(e);
+            if on_wave && st.doc().is_some() {
+                // Its line is in the sound now: the next one starts flat.
+                st.effect_values.remove(&e);
+                st.effect_dialog = false;
+            }
         }
-        if ui
+        // (Shaped on the waveform, it is heard as the file plays.)
+        let live = on_wave && st.doc().is_none_or(|d| d.buf.num_channels() <= 2);
+        if !live && ui
             .button(tr("Preview"))
             .on_hover_text(tr("Play the processed selection without changing the file"))
             .clicked()

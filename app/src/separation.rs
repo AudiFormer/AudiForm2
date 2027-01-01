@@ -19,13 +19,15 @@
 //! the source's channels and layout with the channels not separated
 //! silent (see [`af2_separation::multichannel`]).
 //!
-//! Results always go into the Files panel, written to a `Separated`
-//! folder beside the saved session (for clips) or beside the source file.
+//! Results open in the Files panel from a folder of this run's own (see
+//! [`crate::ai_results`]) until they are saved; with Save results beside
+//! the original on, they are written to a `Separated` folder beside the
+//! saved session (for clips) or the source file instead.
 //! For clips, the panel then offers new tracks under each clip's track,
 //! copying that track's effects and settings, with copies of the clips
 //! playing the results. One undo removes them.
 //!
-//! Several files queue up: Queue Files, the files picked in the Files
+//! Several files queue up: Choose Files, the files picked in the Files
 //! panel, or Separate again while one runs. Each keeps the model and
 //! settings it was queued with; one that fails or is cancelled does not
 //! stop the rest. Downloads run beside a separation, and only the files
@@ -198,17 +200,14 @@ struct Prefs {
     /// A center and wide model makes one 5.1 file instead.
     #[serde(default)]
     surround: bool,
-    /// The results of several files in a row open in the Files panel too.
-    #[serde(default = "yes")]
-    open_results: bool,
+    /// Results are written to a Separated folder beside the original
+    /// instead of AudiForm 2's own, which is cleared on closing.
+    #[serde(default)]
+    keep_beside: bool,
 }
 
 /// The grid's last box, after the sections.
 const IMPORT: &str = "Import Model";
-
-fn yes() -> bool {
-    true
-}
 
 impl Default for Prefs {
     fn default() -> Self {
@@ -227,7 +226,7 @@ impl Default for Prefs {
             stems_off: HashMap::new(),
             everything_else: false,
             surround: false,
-            open_results: true,
+            keep_beside: false,
         }
     }
 }
@@ -263,8 +262,8 @@ pub struct SeparationUi {
     everything_else: bool,
     /// A center and wide model makes one 5.1 file instead.
     surround: bool,
-    /// The results of several files in a row open in the Files panel too.
-    open_results: bool,
+    /// Results go beside the original, not to AudiForm 2's own folder.
+    keep_beside: bool,
     /// Separations waiting their turn, first one next.
     waiting: Vec<Want>,
     /// The one whose turn it is.
@@ -322,6 +321,8 @@ struct ImportForm {
     draft: sep::import::Draft,
     name: String,
     category: String,
+    /// The kind it is listed under there.
+    kind: String,
     outputs: Vec<String>,
     /// Its results are vocal parts in pitch order (see `sep::parts`).
     parts_splitter: bool,
@@ -355,7 +356,7 @@ impl SeparationUi {
             stems_off: p.stems_off,
             everything_else: p.everything_else,
             surround: p.surround,
-            open_results: p.open_results,
+            keep_beside: p.keep_beside,
             waiting: Vec::new(),
             now: None,
             done: Vec::new(),
@@ -395,7 +396,7 @@ impl SeparationUi {
             stems_off: self.stems_off.clone(),
             everything_else: self.everything_else,
             surround: self.surround,
-            open_results: self.open_results,
+            keep_beside: self.keep_beside,
         };
         let _ = std::fs::create_dir_all(data_dir());
         if let Ok(t) = serde_json::to_string_pretty(&p) {
@@ -1145,7 +1146,7 @@ fn loaded(st: &mut State, step: Step, flag: bool) {
             st.separation.catalog = None;
             st.separation.tab = m.category.clone();
             st.separation.home = false;
-            st.separation.pick(&m.category, sep::IMPORTED, &m.id);
+            st.separation.pick(&m.category, sep::kind_name(&m), &m.id);
             st.toast(tr!("{0} is imported.", m.name));
         }
         Step::Read(..) | Step::Separate(_) => {}
@@ -1198,6 +1199,11 @@ fn prepare(st: &mut State, mut want: Want, source: Source, set: Set) {
         want.set = set;
     }
     want.from = Origin::Open(source.clone());
+    let mut source = source;
+    // (Notes are a file to take elsewhere, never opened as one: they stay.)
+    if !st.separation.keep_beside && !want.model.makes_midi() {
+        source.out_dir = crate::ai_results::dir();
+    }
     let models = missing(st, &want.model);
     if !models.is_empty() && !want.agreed {
         let wants = vec![want];
@@ -1283,8 +1289,7 @@ pub fn poll(st: &mut State) {
 }
 
 fn finished(st: &mut State, req: Request, outputs: Vec<(String, PathBuf)>, notes: &[String], over_db: f32) {
-    // One of several: its results come in quietly, not to the front, and
-    // only if they are wanted there.
+    // One of several: its results come in quietly, not to the front.
     let several = !st.separation.waiting.is_empty() || st.separation.tally != (0, 0);
     let first = outputs.first().map(|(_, p)| p);
     ended(st, Ok(first.unwrap_or(&req.source.out_dir).clone()));
@@ -1303,23 +1308,16 @@ fn finished(st: &mut State, req: Request, outputs: Vec<(String, PathBuf)>, notes
         }
         return;
     }
-    let open = !several || st.separation.open_results || !req.source.clips.is_empty();
-    if open {
-        for (_, p) in &outputs {
-            if several {
-                st.load_quietly(p.clone());
-            } else {
-                st.load_file(p.clone(), None);
-            }
+    for (_, p) in &outputs {
+        if several {
+            st.load_quietly(p.clone());
+        } else {
+            st.load_file(p.clone(), None);
         }
     }
     let names: Vec<&str> = outputs.iter().map(|(n, _)| n.as_str()).collect();
     let names = names.join(", ");
-    let mut msg = if open {
-        tr!("Separated {0} into {1}; the results are in the Files panel.", req.source.label, names)
-    } else {
-        tr!("Separated {0} into {1}.", req.source.label, names)
-    };
+    let mut msg = tr!("Separated {0} into {1}; the results are in the Files panel.", req.source.label, names);
     for n in notes {
         msg.push(' ');
         msg.push_str(n);
@@ -1582,6 +1580,21 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                     }
                 }
                 queue_list(ui, st, &th);
+                let unsaved = crate::ai_results::unsaved(st).len();
+                if unsaved > 0 {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .button(tr("Save Results…"))
+                            .on_hover_text(tr("Saves every result not saved yet to a folder you choose"))
+                            .clicked()
+                        {
+                            action = Some(Box::new(|st| {
+                                crate::ai_results::save_all(st);
+                            }));
+                        }
+                        ui.label(dim(&tr!("{0} unsaved results, deleted when AudiForm 2 closes.", unsaved)));
+                    });
+                }
                 if !home {
                     let src = describe(st);
                     let native = model.as_ref().is_some_and(|m| m.native() && !m.splits());
@@ -1593,7 +1606,12 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                     if let Some(m) = &model {
                         ui.label(dim(&tr!("Model: {0}", m.name)));
                     }
+                    // Several files picked in the Files panel: all of them,
+                    // in order.
+                    let picked = st.files_ui.selected.clone();
+                    let many = picked.len() > 1;
                     ui.label(match &src {
+                        _ if many => tr!("{0} files picked in the Files panel, one after another.", picked.len()),
                         Some(s) if busy => tr!("Next: {0}.", s.label),
                         Some(s) if notes => tr!("Writes the notes of {0} to a MIDI file.", s.label),
                         Some(s) if native => tr!("Enhances {0}.", s.label),
@@ -1617,28 +1635,24 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                         )
                         .fill(c(th.accent));
                         if ui
-                            .add_enabled(src.is_some() && model.is_some() && !none_picked, b)
+                            .add_enabled((many || src.is_some()) && model.is_some() && !none_picked, b)
+                            .on_hover_text(tr("Pick several files in the Files panel to run them all, one after another"))
                             .clicked()
                         {
                             if let Some(m) = model.clone() {
-                                action = Some(Box::new(move |st| separate(st, m)));
+                                action = Some(Box::new(move |st| {
+                                    if many {
+                                        separate_docs(st, &picked, &m);
+                                    } else {
+                                        separate(st, m);
+                                    }
+                                }));
                             }
                         }
                         let ready = model.is_some() && !none_picked;
-                        let picked = st.files_ui.selected.clone();
-                        if picked.len() > 1
-                            && ui
-                                .add_enabled(ready, egui::Button::new(tr!("Queue {0} Picked Files", picked.len())))
-                                .on_hover_text(tr("Each file picked in the Files panel, whole, one after another with this model"))
-                                .clicked()
-                        {
-                            if let Some(m) = model.clone() {
-                                action = Some(Box::new(move |st| separate_docs(st, &picked, &m)));
-                            }
-                        }
                         if ui
-                            .add_enabled(ready, egui::Button::new(tr("Queue Files…")))
-                            .on_hover_text(tr("Pick any number of files on this computer: they are separated one after another with this model, without opening them. The results go into a Separated folder beside each."))
+                            .add_enabled(ready, egui::Button::new(tr("Choose Files…")))
+                            .on_hover_text(tr("Files on this computer, one after another with this model. The results open in the Files panel."))
                             .clicked()
                         {
                             if let Some(m) = model.clone() {
@@ -1793,6 +1807,16 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                                     }
                                 }
                             });
+                            if m.custom && stem.is_none() {
+                                ui.horizontal(|ui| {
+                                    ui.label(dim(tr("Your import")));
+                                    let now = (sep::tab_named(&m.category), sep::kind_name(m));
+                                    if let Some((t, k)) = place_menu(ui, &catalog, tr("Move To"), now) {
+                                        let id = m.id.clone();
+                                        action = Some(Box::new(move |st| move_import(st, &id, t, k)));
+                                    }
+                                });
+                            }
                             if on && m.picks_stems() {
                                 match stem {
                                     Some(n) => one_stem_setting(ui, st, n),
@@ -1835,6 +1859,13 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                         }
                         ui.label(dim(tr("Each moment is separated this many times in overlapping pieces and blended, which hides the seams between pieces. 2 is what the models were measured with.")));
                         ui.label(dim(tr("A graphics card is usually many times faster. If it cannot be used, the processor is used instead.")));
+                        let mut keep = st.separation.keep_beside;
+                        ui.checkbox(&mut keep, tr("Save results beside the original file"))
+                            .on_hover_text(tr("In a folder named Separated. Off, results stay inside AudiForm 2 until you save them, and the ones you don't are deleted when it closes."));
+                        if keep != st.separation.keep_beside {
+                            st.separation.keep_beside = keep;
+                            st.separation.save();
+                        }
                         cutoff_setting(ui, st);
                         steps_setting(ui, st);
                         parts_setting(ui, st);
@@ -1897,6 +1928,18 @@ fn job_bar(
         ui.label(dim(n));
     }
     ui.add_space(4.0);
+}
+
+/// Lists the imported model `id` in another section, and goes there.
+fn move_import(st: &mut State, id: &str, tab: &str, kind: &str) {
+    let kept = if kind == sep::IMPORTED { "" } else { kind };
+    if let Err(e) = sep::import::place(&st.sep_dirs, id, tab, kept) {
+        return st.error(e);
+    }
+    st.separation.catalog = None;
+    st.separation.tab = tab.into();
+    st.separation.pick(tab, kind, id);
+    st.separation.save();
 }
 
 /// The system's dialog for the files to queue.
@@ -2002,13 +2045,6 @@ fn queue_list(ui: &mut egui::Ui, st: &mut State, th: &crate::theme::Theme) {
     }
     if clear {
         s.done.clear();
-    }
-    let mut open = s.open_results;
-    ui.checkbox(&mut open, tr("Open the results in the Files panel"))
-        .on_hover_text(tr("Off, a long queue takes less memory: the results are only written to their folders"));
-    if open != s.open_results {
-        s.open_results = open;
-        s.save();
     }
     if !s.home {
         ui.separator();
@@ -2152,18 +2188,41 @@ fn open_import(st: &mut State, ckpt: PathBuf, yaml: PathBuf, tab: &str) {
     match sep::import::read_config(&text) {
         Ok(draft) => {
             let name = ckpt.file_stem().map(|s| s.to_string_lossy().replace('_', " ")).unwrap_or_default();
+            // Where it likely belongs; else the section it is added from.
+            let catalog = st.separation.catalog.clone().unwrap_or_else(|| sep::catalog(&st.sep_dirs));
+            let (category, kind) = sep::place_for(&catalog, &draft.outputs(), &name).unwrap_or((sep::tab_named(tab), sep::IMPORTED));
             st.separation.importing = Some(ImportForm {
                 outputs: draft.outputs(),
                 ckpt,
                 yaml,
                 draft,
                 name,
-                category: tab.into(),
+                category: category.into(),
+                kind: kind.into(),
                 parts_splitter: false,
             });
         }
         Err(e) => st.error(e),
     }
+}
+
+/// A menu of the sections, and in each the kinds of model it lists, to
+/// pick where an imported model goes.
+fn place_menu(ui: &mut egui::Ui, catalog: &[Model], text: &str, now: (&str, &str)) -> Option<(&'static str, &'static str)> {
+    let mut picked = None;
+    ui.menu_button(text, |ui| {
+        for t in sep::TABS {
+            ui.menu_button(tr(t), |ui| {
+                for k in sep::kinds_in(catalog, t).into_iter().chain([sep::IMPORTED]) {
+                    if ui.selectable_label(now == (t, k), tr(k)).clicked() {
+                        picked = Some((t, k));
+                        ui.close_menu();
+                    }
+                }
+            });
+        }
+    });
+    picked
 }
 
 /// The Import Model form: what the settings say, the name, the tab and
@@ -2196,13 +2255,11 @@ fn import_form(ctx: &egui::Context, st: &mut State) {
                 ui.text_edit_singleline(&mut f.name);
                 ui.end_row();
                 ui.label(tr("Section"));
-                egui::ComboBox::from_id_salt("separation_import_tab")
-                    .selected_text(tr(&f.category))
-                    .show_ui(ui, |ui| {
-                        for t in sep::TABS {
-                            ui.selectable_value(&mut f.category, t.to_string(), tr(t));
-                        }
-                    });
+                let catalog = st.separation.catalog.as_deref().unwrap_or_default();
+                let now = format!("{} \u{203a} {}", tr(&f.category), tr(&f.kind));
+                if let Some((t, k)) = place_menu(ui, catalog, &now, (&f.category, &f.kind)) {
+                    (f.category, f.kind) = (t.into(), k.into());
+                }
                 ui.end_row();
                 let rest = f.draft.target.is_some();
                 for (k, o) in f.outputs.iter_mut().enumerate() {
@@ -2244,6 +2301,7 @@ fn import_form(ctx: &egui::Context, st: &mut State) {
             let catalog = st.separation.catalog.clone().unwrap_or_else(|| sep::catalog(&st.sep_dirs));
             let id = sep::import::new_id(&f.name, &catalog);
             let mut m = sep::import::entry(&f.draft, &id, &f.name, &f.category, &f.outputs, "", 0);
+            m.kind = if f.kind == sep::IMPORTED { String::new() } else { f.kind.clone() };
             m.parts_splitter = f.parts_splitter && f.draft.target.is_none() && f.outputs.len() >= 3;
             st.separation.loads.push(Step::Import(m, f.ckpt));
         }
@@ -2366,7 +2424,7 @@ fn model_list(
         .selected_text(&now.name)
         .show_ui(ui, |ui| {
             for (part, models) in &g.parts {
-                if g.parts.len() > 1 {
+                if g.parts.len() > 1 && !part.is_empty() {
                     ui.label(RichText::new(tr(part)).size(11.0).strong().color(c(th.text_dim)));
                 }
                 for m in models {
@@ -2626,7 +2684,12 @@ fn sections(
         let mut found: Vec<&Model> = catalog.iter().filter(|m| !m.hidden && sep::matches(m, &find)).collect();
         found.sort_by_key(|m| !here(m));
         if found.is_empty() {
-            ui.label(dim(tr("No model has that in its name.")));
+            found = sep::closest(catalog, &find);
+            ui.label(dim(if found.is_empty() {
+                tr("No model has that in its name.")
+            } else {
+                tr("No model for exactly that. The closest:")
+            }));
         }
         for m in found {
             let mut text = format!("{}  \u{b7}  {}", m.name, tr(&m.category));
@@ -3223,7 +3286,6 @@ mod tests {
         std::fs::write(&file, b"no model").unwrap();
         assert_eq!(missing(&st, &m).len(), 0);
         st.separation.waiting = wants;
-        st.separation.open_results = false;
         let turn = |st: &mut State| {
             assert!(matches!(st.separation.step, Some(Step::Separate(_))));
             st.separation.cancel.store(true, Ordering::Relaxed);
@@ -3332,7 +3394,6 @@ mod tests {
         let dir = PathBuf::from(std::env::var("AF2_QUEUE_DIR").expect("AF2_QUEUE_DIR"));
         let mut st = State::new();
         st.engine = None;
-        st.separation.open_results = true;
         let catalog = sep::catalog(&st.sep_dirs);
         let m = catalog.iter().find(|m| m.id == "mel-roformer-kim").unwrap().clone();
         st.separation.catalog = Some(catalog);

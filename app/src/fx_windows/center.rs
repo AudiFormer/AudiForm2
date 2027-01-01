@@ -32,6 +32,7 @@ use super::parts;
 use super::space::{self, Look};
 use super::{Env, Fx};
 use crate::i18n::tr;
+use crate::state::State;
 use crate::theme::{c, ca, lerp, Theme};
 use crate::widgets;
 
@@ -202,7 +203,7 @@ pub fn panel(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
             let stage_w = w - 2.0 * FADER_W - GAP_S;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
-                stage(ui, fx, &th, vec2(stage_w, STAGE_H), extract, pan, phase);
+                stage(ui, fx, &th, vec2(stage_w, STAGE_H), extract, pan, phase, env, (lo, hi));
                 ui.add_space(GAP_S);
                 for (key, name) in [
                     ("center", crate::i18n::mark("Center")),
@@ -371,6 +372,152 @@ fn hint(ui: &mut egui::Ui, th: &Theme, w: f32, text: &str) {
     ui.add(egui::Label::new(RichText::new(tr(text)).size(11.0).color(ca(th.text, 150))).wrap());
 }
 
+/// Samples looked at for the picture.
+const LOOK_AT: usize = 4096;
+/// Slices of the arc, left to right.
+const SLICES: usize = 47;
+
+/// The stereo sound at the playhead in what rack `target` works on: the
+/// open file, or the clips there on its track (every track's, for the
+/// Master). None where there is nothing in stereo to show.
+pub fn listen(st: &State, target: u16) -> Option<[Vec<f32>; 2]> {
+    let t = st.position();
+    let mut out = [vec![0.0f32; LOOK_AT], vec![0.0f32; LOOK_AT]];
+    let mut add = |buf: &af2_core::AudioBuffer, secs: f64, gain: f32| {
+        let n = buf.num_channels();
+        if n == 0 || n > 2 || secs < 0.0 {
+            return;
+        }
+        let from = (secs * f64::from(buf.rate)) as usize;
+        for (k, o) in out.iter_mut().enumerate() {
+            let ch = &buf.channels[k.min(n - 1)];
+            for (o, s) in o.iter_mut().zip(ch.iter().skip(from)) {
+                *o += s * gain;
+            }
+        }
+    };
+    if crate::rack::in_file(target) {
+        add(&st.doc()?.buf, t, 1.0);
+        return Some(out);
+    }
+    for (i, track) in st.session.tracks.iter().enumerate() {
+        if track.mute || (target != af2_engine::MASTER && i != target as usize) {
+            continue;
+        }
+        for c in track.clips.iter().filter(|c| !c.muted && t >= c.start && t < c.start + c.length) {
+            if let Some(b) = st.media_buffer(c.media) {
+                add(&b, t - c.start + c.offset, 1.0);
+            }
+        }
+    }
+    Some(out)
+}
+
+/// How loud each slice of the arc is (every frequency, then only those in
+/// `range`), and how much is out of phase: power, the lows held back as
+/// hearing does.
+fn place(heard: &[Vec<f32>; 2], rate: u32, range: (f64, f64)) -> ([[f32; SLICES]; 2], f32) {
+    let n = heard[0].len();
+    let mut out = [[0.0f32; SLICES]; 2];
+    let mut behind = 0.0;
+    // Both channels in one transform: left the real part, right the other.
+    let hann = |i: usize| 0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / n as f64).cos();
+    let mut re: Vec<f64> = (0..n).map(|i| f64::from(heard[0][i]) * hann(i)).collect();
+    let mut im: Vec<f64> = (0..n).map(|i| f64::from(heard[1][i]) * hann(i)).collect();
+    af2_dsp::fft::fft(&mut re, &mut im, false);
+    for k in 2..n / 2 {
+        let f = k as f64 * f64::from(rate) / n as f64;
+        let (a, b, x, y) = (re[k], im[k], re[n - k], im[n - k]);
+        let (l, r) = (((a + x) / 2.0, (b - y) / 2.0), ((b + y) / 2.0, (x - a) / 2.0));
+        let (pl, pr) = (l.0 * l.0 + l.1 * l.1, r.0 * r.0 + r.1 * r.1);
+        let power = (pl + pr) * (f / 1000.0).min(4.0) / (n * n) as f64;
+        if power <= 1e-14 {
+            continue;
+        }
+        let both = (l.0 * r.0 + l.1 * r.1) / (pl * pr).sqrt().max(1e-30);
+        if both < -0.5 && pl.min(pr) > 0.05 * pl.max(pr) {
+            behind += power as f32;
+            continue;
+        }
+        let side = pr.sqrt().atan2(pl.sqrt()) / std::f64::consts::FRAC_PI_2;
+        let slice = ((side * SLICES as f64) as usize).min(SLICES - 1);
+        out[0][slice] += power as f32;
+        if f >= range.0 && f <= range.1 {
+            out[1][slice] += power as f32;
+        }
+    }
+    (out, behind)
+}
+
+/// What the picture held last frame: bars fall back slowly.
+#[derive(Clone)]
+struct Held {
+    bars: [[f32; SLICES]; 2],
+    behind: f32,
+}
+
+/// The sound at the playhead on the stage: a ray for each direction, as
+/// long as it is loud there, the part inside the frequency range lit.
+fn sound(ui: &egui::Ui, p: &egui::Painter, th: &Theme, env: &Env, range: (f64, f64), s: f32, at: &dyn Fn(Pos2) -> Pos2) {
+    let Some(heard) = &env.heard else { return };
+    let (now, behind) = place(heard, env.rate, range);
+    // 60 dB from the longest ray to none.
+    let long = |v: f32| ((10.0 * v.max(1e-12).log10() + 62.0) / 60.0).clamp(0.0, 1.0);
+    let id = env.key.with("cce-sound");
+    let fall = if env.playing { ui.input(|i| i.stable_dt).min(0.1) * 1.6 } else { 1.0 };
+    let mut held: Held = ui.data(|d| d.get_temp(id)).unwrap_or(Held { bars: [[0.0; SLICES]; 2], behind: 0.0 });
+    for (h, n) in held.bars.iter_mut().flatten().zip(now.iter().flatten()) {
+        *h = long(*n).max(*h - fall);
+    }
+    held.behind = long(behind).max(held.behind - fall);
+    let step = 2.0 * REACH / SLICES as f32;
+    let (from, room) = (18.0, RAD - 24.0);
+    for (k, col) in [(0, ca(th.text, 46)), (1, ca(th.accent, 190))] {
+        for (i, v) in held.bars[k].iter().enumerate().filter(|(_, v)| **v > 0.01) {
+            let a = -REACH + (i as f32 + 0.5) * step;
+            let (r0, r1, half) = (from, from + v * room, step * 0.36);
+            let quad = vec![at(pt(a - half, r0)), at(pt(a - half, r1)), at(pt(a + half, r1)), at(pt(a + half, r0))];
+            p.add(Shape::convex_polygon(quad, col, Stroke::NONE));
+        }
+    }
+    // Out of phase: behind the listener, to both sides.
+    if held.behind > 0.01 {
+        let w = held.behind * 70.0;
+        let y = CY + 11.0;
+        let r = Rect::from_min_max(at(pos2(CX - w, y)), at(pos2(CX + w, y + 3.0)));
+        p.rect_filled(r, 1.5 * s, ca(th.accent_alt, 150));
+    }
+    ui.data_mut(|d| d.insert_temp(id, held));
+    if env.playing {
+        ui.ctx().request_repaint();
+    }
+}
+
+#[cfg(test)]
+mod sound_tests {
+    use super::*;
+
+    #[test]
+    fn a_sound_shows_where_it_stands() {
+        let tone = |g: f32| (0..LOOK_AT).map(|i| g * (i as f32 * 0.13).sin()).collect::<Vec<f32>>();
+        let peak = |b: &[f32; SLICES]| (0..SLICES).max_by(|a, c| b[*a].total_cmp(&b[*c])).unwrap();
+        let all = (20.0, 20_000.0);
+        let (c, behind) = place(&[tone(0.5), tone(0.5)], 44_100, all);
+        assert_eq!(peak(&c[0]), SLICES / 2);
+        assert_eq!(c[0], c[1]);
+        assert!(behind < c[0][SLICES / 2] * 0.01);
+        let (l, _) = place(&[tone(0.5), tone(0.0)], 44_100, all);
+        assert_eq!(peak(&l[0]), 0);
+        let (r, _) = place(&[tone(0.1), tone(0.5)], 44_100, all);
+        assert!(peak(&r[0]) > SLICES * 3 / 4);
+        // Opposite phase is behind, and a tone outside the range unlit.
+        let (o, behind) = place(&[tone(0.5), tone(-0.5)], 44_100, all);
+        assert!(behind > 100.0 * o[0].iter().sum::<f32>());
+        let (b, _) = place(&[tone(0.5), tone(0.5)], 44_100, (5_000.0, 20_000.0));
+        assert!(b[1][SLICES / 2] < b[0][SLICES / 2] * 0.01);
+    }
+}
+
 /// The stage seen from above between its curtains, with the light to
 /// drag.
 #[allow(clippy::too_many_arguments)]
@@ -382,6 +529,8 @@ fn stage(
     extract: usize,
     pan: f64,
     phase: f64,
+    env: &Env,
+    range: (f64, f64),
 ) {
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let s = (rect.width() / SW).min(rect.height() / SH);
@@ -464,6 +613,8 @@ fn stage(
         }
         p.add(Shape::mesh(mesh));
     }
+    // The sound itself, where it stands.
+    sound(ui, &p, th, env, range, s, &at);
     // The arc, its ends' names and the listener.
     p.add(Shape::line(
         arc_pts(RAD, -REACH, REACH).into_iter().map(at).collect(),

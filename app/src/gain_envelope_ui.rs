@@ -1,25 +1,31 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) The Audiform2 contributors.
 
-//! The Gain Envelope's editor in the Effect panel: the selection's sound
-//! with a gain line over it. Click to add a point, drag points to shape
-//! the line, double-click or right-click a point to remove it. The sound
-//! is drawn twice, as it is (dim) and as it will be (bright), so the
-//! effect of the line shows before Apply.
+//! The Gain Envelope. Its line is drawn and edited on the waveform itself,
+//! over the selection (or the whole file): click the line to add a point,
+//! drag points to shape it, double-click or right-click a point to remove
+//! it. The waveform is drawn as it will be, and a playing file is heard
+//! through it, until Apply. The window holds the shape in miniature, the
+//! ready-made shapes, Smooth curves, Apply and Reset.
 
 use egui::{pos2, vec2, Color32, Pos2, Rect, RichText, Sense, Stroke};
+
+use af2_core::automation::{Curve, Lane, LanePoint, LaneTarget};
+use af2_dsp::Effect;
 
 use af2_dsp::Envelope;
 
 use crate::i18n::tr;
-use crate::state::State;
+use crate::state::{Mode, State};
 use crate::theme::c;
 
-/// Height of the drawing, in points.
-const HEIGHT: f32 = 190.0;
+/// Height of the window's miniature, in points.
+const HEIGHT: f32 = 64.0;
 /// Point handles: drawn radius, and how close a click must be to take one.
 const DOT: f32 = 5.0;
-const GRAB: f32 = 9.0;
+const GRAB: f32 = 10.0;
+/// How close to the line the pointer takes it rather than the waveform.
+const LINE_GRAB: f32 = 7.0;
 /// The gain lines with labels.
 const MARKS: [f32; 5] = [12.0, 0.0, -12.0, -24.0, -48.0];
 
@@ -32,32 +38,74 @@ fn db_of(level: f32) -> f32 {
     Envelope::MIN_DB + level.clamp(0.0, 1.0) * (Envelope::MAX_DB - Envelope::MIN_DB)
 }
 
-/// The peak of each of `cols` columns across the selection, all channels
-/// together. Reads at most a few hundred samples a column, enough for a
-/// picture.
-fn columns(st: &State, cols: usize) -> Vec<f32> {
-    let Some(d) = st.doc() else {
-        return Vec::new();
-    };
-    let r = d.target();
-    let len = r.end.saturating_sub(r.start);
-    if len == 0 || cols == 0 {
-        return Vec::new();
+/// The line being edited, when the Gain Envelope's window is open on the
+/// file in the Waveform editor, and the stretch of the file (seconds) it
+/// runs across.
+pub fn active(st: &State) -> Option<(Envelope, (f64, f64))> {
+    if !st.effect_dialog || st.fx_pick.is_some() || st.effect != Effect::GainEnvelope || st.mode != Mode::Waveform {
+        return None;
     }
-    let mut out = vec![0.0f32; cols];
-    let mut buf = vec![0.0f32; 384];
-    for ch in &d.buf.channels {
-        for (k, peak) in out.iter_mut().enumerate() {
-            let a = r.start + len * k / cols;
-            let b = (r.start + len * (k + 1) / cols).max(a + 1).min(r.end);
-            let n = (b - a).min(buf.len());
-            ch.read(a, &mut buf[..n]);
-            for s in &buf[..n] {
-                *peak = peak.max(s.abs());
-            }
+    let d = st.doc()?;
+    let r = d.target();
+    if r.end <= r.start {
+        return None;
+    }
+    let rate = f64::from(d.buf.rate.max(1));
+    let env = Envelope::from_values(&st.effect_values(Effect::GainEnvelope));
+    Some((env, (r.start as f64 / rate, r.end as f64 / rate)))
+}
+
+/// A line that changes nothing (every point at 0 dB).
+fn flat(env: &Envelope) -> bool {
+    env.points.iter().all(|p| p.1.abs() < 1e-3)
+}
+
+/// The gain the line gives at `t` seconds of the file (1 outside it).
+pub fn gain_at(env: &Envelope, span: (f64, f64), t: f64) -> f32 {
+    if t < span.0 || t > span.1 {
+        return 1.0;
+    }
+    af2_core::time::db_to_gain(env.db_at(((t - span.0) / (span.1 - span.0).max(1e-9)) as f32))
+}
+
+/// The line as a clip's volume lane, to play the file through it.
+pub fn lane(st: &State) -> Option<Lane> {
+    let (env, span) = active(st).filter(|(e, _)| !flat(e))?;
+    let len = span.1 - span.0;
+    let at = |t: f32| LanePoint { time: span.0 + f64::from(t) * len, value: f64::from(env.db_at(t)), curve: Curve::Linear };
+    let mut lane = Lane::new(LaneTarget::Volume);
+    let end = st.doc().map_or(0.0, |d| d.duration());
+    // Outside a selection the file plays as it is.
+    if span.0 > 1e-6 {
+        lane.points.push(LanePoint { time: (span.0 - 1e-4).max(0.0), value: 0.0, curve: Curve::Linear });
+    }
+    let mut ts: Vec<f32> = vec![0.0, 1.0];
+    ts.extend(env.points.iter().map(|p| p.0));
+    if env.smooth {
+        for w in env.points.windows(2) {
+            ts.extend((1..24).map(|k| w[0].0 + (w[1].0 - w[0].0) * k as f32 / 24.0));
         }
     }
-    out
+    ts.sort_by(f32::total_cmp);
+    ts.dedup();
+    lane.points.extend(ts.into_iter().map(at));
+    if span.1 < end - 1e-6 {
+        lane.points.push(LanePoint { time: span.1 + 1e-4, value: 0.0, curve: Curve::Linear });
+    }
+    Some(lane)
+}
+
+/// What the line does to the sound, as a number for
+/// [`State::file_fx_key`] (0: nothing).
+pub fn key(st: &State) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let Some((env, span)) = active(st).filter(|(e, _)| !flat(e)) else { return 0 };
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (env.smooth, span.0.to_bits(), span.1.to_bits()).hash(&mut h);
+    for p in &env.points {
+        (p.0.to_bits(), p.1.to_bits()).hash(&mut h);
+    }
+    h.finish() | 1
 }
 
 /// Ready-made shapes.
@@ -78,29 +126,38 @@ fn presets() -> [(&'static str, Envelope); 5] {
     ]
 }
 
-/// Draws the editor and edits `vals` (the effect's stored values).
-pub fn editor(ui: &mut egui::Ui, st: &State, vals: &mut Vec<f32>) {
-    let th = st.theme.clone();
-    let mut env = Envelope::from_values(vals);
-    let w = ui.available_width().max(240.0);
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, HEIGHT), Sense::click_and_drag());
-    let plot = rect.shrink2(vec2(30.0, 8.0)).translate(vec2(12.0, 0.0));
+/// Where gains sit in the waveform's area: 20 dB at its top, -60 at its
+/// bottom, with room for a point's handle at both.
+fn plot_of(wave: Rect) -> Rect {
+    wave.shrink2(vec2(0.0, 9.0))
+}
+
+fn y_of(plot: Rect, db: f32) -> f32 {
+    plot.bottom() - level(db) * plot.height()
+}
+
+/// The pointer on the line over the waveform. Away from it the waveform
+/// has the pointer as usual (to select, to move the cursor).
+pub fn input(ui: &egui::Ui, st: &mut State, wave: Rect) {
+    let drag_id = egui::Id::new("gain-env-drag");
+    let Some((mut env, span)) = active(st) else {
+        if ui.data_mut(|d| d.remove_temp::<usize>(drag_id)).is_some() {
+            st.gesture = false;
+        }
+        return;
+    };
+    let Some(view) = st.doc().map(|d| d.view) else { return };
+    let plot = plot_of(wave);
+    let len = (span.1 - span.0).max(1e-9);
     let to_screen = |t: f32, db: f32| {
-        pos2(
-            plot.left() + t * plot.width(),
-            plot.bottom() - level(db) * plot.height(),
-        )
+        pos2(crate::waveform::time_to_x(&view, wave, span.0 + f64::from(t) * len), y_of(plot, db))
     };
     let from_screen = |p: Pos2| {
         (
-            ((p.x - plot.left()) / plot.width()).clamp(0.0, 1.0),
-            db_of((plot.bottom() - p.y) / plot.height()),
+            (((crate::waveform::x_to_time(&view, wave, p.x) - span.0) / len) as f32).clamp(0.0, 1.0),
+            db_of((plot.bottom() - p.y) / plot.height().max(1.0)),
         )
     };
-
-    // Which point a press lands on, kept while the drag lasts.
-    let drag_id = ui.id().with("gain-env-drag");
-    let mut dragging: Option<usize> = ui.data(|d| d.get_temp(drag_id));
     let near = |p: Pos2, env: &Envelope| {
         env.points
             .iter()
@@ -110,159 +167,194 @@ pub fn editor(ui: &mut egui::Ui, st: &State, vals: &mut Vec<f32>) {
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(i, _)| i)
     };
-    let hover = resp.hover_pos();
-    let hovered = hover.and_then(|p| near(p, &env));
-
-    if resp.drag_started() {
-        if let Some(p) = resp.interact_pointer_pos() {
-            dragging = near(p, &env).or_else(|| {
-                // A press on empty space puts a point there and takes it.
-                let (t, db) = from_screen(p);
-                env.points.push((t, db));
-                env.points.sort_by(|a, b| a.0.total_cmp(&b.0));
-                env.points.iter().position(|&q| q == (t, db))
-            });
-        }
+    // (Measured along the line a little to both sides: a steep stretch is
+    // as easy to take as a level one.)
+    let on_line = |p: Pos2, env: &Envelope| {
+        let (x0, x1) = (to_screen(0.0, 0.0).x, to_screen(1.0, 0.0).x);
+        p.x >= x0 - 2.0
+            && p.x <= x1 + 2.0
+            && (-6..=6).any(|k| {
+                let q = pos2(p.x + k as f32, p.y);
+                let (t, _) = from_screen(q);
+                to_screen(t, env.db_at(t)).distance(p) <= LINE_GRAB
+            })
+    };
+    let mut dragging: Option<usize> = ui.data(|d| d.get_temp(drag_id));
+    let free = ui.input(|i| !i.pointer.any_down());
+    let hover = ui
+        .input(|i| i.pointer.hover_pos())
+        .filter(|p| wave.contains(*p) && crate::widgets::press_is_here(ui, *p));
+    let taken = hover.is_some_and(|p| near(p, &env).is_some() || on_line(p, &env));
+    // The line keeps the pointer from a press on it until it is let go.
+    let held_id = egui::Id::new("gain-env-held");
+    let held = ui.data(|d| d.get_temp::<bool>(held_id)).unwrap_or(false);
+    let own = dragging.is_some() || if free { taken } else { held };
+    ui.data_mut(|d| d.insert_temp(held_id, own));
+    if !own {
+        return;
     }
-    if resp.dragged() {
-        if let (Some(i), Some(p)) = (dragging, resp.interact_pointer_pos()) {
-            if i < env.points.len() {
-                let (mut t, db) = from_screen(p);
-                // A point stays between its neighbours.
-                let lo = if i == 0 { 0.0 } else { env.points[i - 1].0 + 1e-4 };
-                let hi = env.points.get(i + 1).map_or(1.0, |q| q.0 - 1e-4);
-                t = t.clamp(lo, hi.max(lo));
-                env.points[i] = (t, db);
-            }
+    let resp = ui.interact(wave, egui::Id::new("gain-env-line"), Sense::click_and_drag());
+    let was = env.clone();
+    let add = |env: &mut Envelope, p: Pos2| {
+        let (t, _) = from_screen(p);
+        // (On the line where it is, so adding a point changes nothing.)
+        let at = (t, env.db_at(t));
+        env.points.push(at);
+        env.points.sort_by(|a, b| a.0.total_cmp(&b.0));
+        env.points.iter().position(|&q| q == at)
+    };
+    if resp.drag_started_by(egui::PointerButton::Primary) {
+        let p = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos());
+        dragging = p.and_then(|p| near(p, &env).or_else(|| add(&mut env, p)));
+    }
+    if resp.dragged_by(egui::PointerButton::Primary) {
+        if let (Some(i), Some(p)) = (dragging.filter(|&i| i < env.points.len()), resp.interact_pointer_pos()) {
+            let (t, db) = from_screen(p);
+            // A point stays between its neighbours, and lands on 0 dB when
+            // it is close to it (Alt: no snapping).
+            let lo = if i == 0 { 0.0 } else { env.points[i - 1].0 + 1e-6 };
+            let hi = env.points.get(i + 1).map_or(1.0, |q| q.0 - 1e-6);
+            let snap = !ui.input(|i| i.modifiers.alt) && (p.y - y_of(plot, 0.0)).abs() < 4.0;
+            env.points[i] = (t.clamp(lo, hi.max(lo)), if snap { 0.0 } else { db });
         }
     }
     if resp.drag_stopped() {
         dragging = None;
     }
-    if resp.clicked() && dragging.is_none() {
-        if let Some(p) = resp.interact_pointer_pos() {
-            if near(p, &env).is_none() {
-                let (t, db) = from_screen(p);
-                env.points.push((t, db));
-                env.points.sort_by(|a, b| a.0.total_cmp(&b.0));
-            }
-        }
-    }
-    if (resp.double_clicked() || resp.secondary_clicked()) && env.points.len() > 2 {
-        if let Some(i) = resp.interact_pointer_pos().and_then(|p| near(p, &env)) {
+    let on_point = resp.interact_pointer_pos().and_then(|p| near(p, &env));
+    if resp.double_clicked() || resp.secondary_clicked() {
+        if let Some(i) = on_point.filter(|_| env.points.len() > 2) {
             env.points.remove(i);
             dragging = None;
+        }
+    } else if resp.clicked() {
+        if let (None, Some(p)) = (on_point, resp.interact_pointer_pos()) {
+            add(&mut env, p);
         }
     }
     ui.data_mut(|d| match dragging {
         Some(i) => d.insert_temp(drag_id, i),
         None => d.remove::<usize>(drag_id),
     });
+    st.gesture = dragging.is_some();
+    if env != was {
+        st.effect_values.insert(Effect::GainEnvelope, env.to_values());
+        ui.ctx().request_repaint();
+    }
+    ui.ctx().set_cursor_icon(if dragging.is_some() {
+        egui::CursorIcon::Grabbing
+    } else if hover.is_some_and(|p| near(p, &env).is_some()) {
+        egui::CursorIcon::Grab
+    } else {
+        egui::CursorIcon::Crosshair
+    });
+}
 
-    // ---- drawing
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 6.0, c(th.wave_background));
-    let grid = c(th.grid);
-    let dim = c(th.text_dim);
+/// The line and its points over the waveform, drawn in `wave`.
+pub fn draw(ui: &egui::Ui, p: &egui::Painter, st: &State, wave: Rect) {
+    let Some((env, span)) = active(st) else { return };
+    let Some(view) = st.doc().map(|d| d.view) else { return };
+    let th = &st.theme;
+    let p = &p.with_clip_rect(wave.intersect(p.clip_rect()));
+    let plot = plot_of(wave);
+    let len = (span.1 - span.0).max(1e-9);
+    let x_of = |t: f32| crate::waveform::time_to_x(&view, wave, span.0 + f64::from(t) * len);
+    let (x0, x1) = (x_of(0.0).max(wave.left()), x_of(1.0).min(wave.right()));
+    if x1 <= x0 {
+        return;
+    }
+    // A colour that reads over the waveform as well as beside it, with a
+    // dark (or light) edge under it.
+    let ground = [th.wave_background, th.wave_peak, th.wave_centre];
+    let ink = crate::theme::readable(&ground, &[th.accent_alt, th.marker, th.text, [255, 255, 255], [0, 0, 0]], 3.0);
+    let edge = crate::theme::readable(&[ink], &[[0, 0, 0], [255, 255, 255]], 3.0);
+    // 0 dB and the other marks, short ticks with their gains at the left.
     for db in MARKS {
-        let y = to_screen(0.0, db).y;
-        let stroke = if db == 0.0 {
-            Stroke::new(1.0_f32, dim.gamma_multiply(0.8))
-        } else {
-            Stroke::new(1.0_f32, grid)
-        };
-        painter.line_segment([pos2(plot.left(), y), pos2(plot.right(), y)], stroke);
-        painter.text(
-            pos2(rect.left() + 6.0, y),
-            egui::Align2::LEFT_CENTER,
-            if db > 0.0 { format!("+{db:.0}") } else { format!("{db:.0}") },
-            egui::FontId::proportional(10.0),
-            dim,
-        );
+        let y = y_of(plot, db);
+        let words = if db > 0.0 { format!("+{db:.0} dB") } else { format!("{db:.0} dB") };
+        if db == 0.0 {
+            let mut x = x0;
+            while x < x1 {
+                p.line_segment([pos2(x, y), pos2((x + 4.0).min(x1), y)], Stroke::new(1.0_f32, crate::theme::ca(ink, 110)));
+                x += 9.0;
+            }
+        }
+        let g = p.layout_no_wrap(words, egui::FontId::proportional(9.0), c(ink));
+        let r = Rect::from_min_size(pos2(x0 + 6.0, y - g.size().y / 2.0), g.size());
+        p.rect_filled(r.expand2(vec2(3.0, 0.0)), 2.0, crate::theme::ca(edge, 130));
+        p.galley(r.min, g, c(ink));
     }
-    // The sound, before (dim) and after (bright), mirrored about the middle.
-    let cols = (plot.width() / 2.0).max(1.0) as usize;
-    let peaks = columns(st, cols);
-    let mid = plot.center().y;
-    let half = plot.height() * 0.42;
-    let before = c(th.wave_peak).gamma_multiply(0.28);
-    let after = c(th.wave_peak);
-    for (k, &pk) in peaks.iter().enumerate() {
-        let t = (k as f32 + 0.5) / cols as f32;
-        let x = plot.left() + t * plot.width();
-        let a = pk.min(1.0) * half;
-        let g = af2_core::time::db_to_gain(env.db_at(t));
-        let b = (pk * g).min(1.5) * half;
-        painter.line_segment([pos2(x, mid - a), pos2(x, mid + a)], Stroke::new(1.6_f32, before));
-        painter.line_segment([pos2(x, mid - b), pos2(x, mid + b)], Stroke::new(1.6_f32, after));
-    }
-    if peaks.is_empty() {
-        painter.text(
-            plot.center(),
-            egui::Align2::CENTER_CENTER,
-            tr("Open a file to see its sound here"),
-            egui::FontId::proportional(11.0),
-            dim,
-        );
-    }
-    // The gain line, with a soft band under it.
-    let accent = c(th.accent);
-    let line: Vec<Pos2> = (0..=160)
-        .map(|i| {
-            let t = i as f32 / 160.0;
-            to_screen(t, env.db_at(t))
+    let n = ((x1 - x0) / 2.0).ceil().max(1.0) as usize;
+    let mut line: Vec<Pos2> = (0..=n)
+        .map(|k| {
+            let x = x0 + (x1 - x0) * k as f32 / n as f32;
+            let t = ((crate::waveform::x_to_time(&view, wave, x) - span.0) / len) as f32;
+            pos2(x, y_of(plot, env.db_at(t)))
         })
         .collect();
-    let floor = plot.bottom();
-    for pair in line.windows(2) {
-        let quad = vec![pair[0], pair[1], pos2(pair[1].x, floor), pos2(pair[0].x, floor)];
-        painter.add(egui::Shape::convex_polygon(
-            quad,
-            accent.gamma_multiply(0.07),
-            Stroke::NONE,
-        ));
-    }
-    painter.add(egui::Shape::line(line, Stroke::new(2.2_f32, accent)));
+    // (A corner between two of those still shows as one.)
+    line.extend(env.points.iter().map(|&(t, db)| pos2(x_of(t), y_of(plot, db))).filter(|q| q.x >= x0 && q.x <= x1));
+    line.sort_by(|a, b| a.x.total_cmp(&b.x));
+    p.add(egui::Shape::line(line.clone(), Stroke::new(4.0_f32, crate::theme::ca(edge, 150))));
+    p.add(egui::Shape::line(line, Stroke::new(2.0_f32, c(ink))));
+    let dragging: Option<usize> = ui.data(|d| d.get_temp(egui::Id::new("gain-env-drag")));
+    let pointer = ui.input(|i| i.pointer.hover_pos()).filter(|q| wave.contains(*q));
+    let mut told = None;
     for (i, &(t, db)) in env.points.iter().enumerate() {
-        let p = to_screen(t, db);
-        let hot = Some(i) == hovered || Some(i) == dragging;
-        painter.circle(
-            p,
-            if hot { DOT + 1.5 } else { DOT },
-            if hot { accent } else { c(th.wave_background) },
-            Stroke::new(2.0_f32, accent),
-        );
+        let q = pos2(x_of(t), y_of(plot, db));
+        if q.x < wave.left() - DOT || q.x > wave.right() + DOT {
+            continue;
+        }
+        let hot = dragging == Some(i) || (dragging.is_none() && pointer.is_some_and(|m| m.distance(q) <= GRAB));
+        p.circle(q, if hot { DOT + 2.0 } else { DOT }, c(ink), Stroke::new(1.5_f32, c(edge)));
+        if hot {
+            told = Some((q, t, db));
+        }
     }
-    // What the pointer is over: the point's place and gain, else the line's.
-    if let Some(p) = hover.filter(|p| plot.expand(4.0).contains(*p)) {
-        let (t, db) = match dragging.or(hovered) {
-            Some(i) => env.points[i],
-            None => {
-                let (t, _) = from_screen(p);
-                (t, env.db_at(t))
-            }
-        };
-        let text = format!("{:.0}%   {}{:.1} dB", t * 100.0, if db > 0.0 { "+" } else { "" }, db);
-        let tag = painter.layout_no_wrap(text, egui::FontId::monospace(11.0), c(th.text));
-        let at = pos2(
-            (rect.right() - tag.size().x - 10.0).max(rect.left()),
-            rect.top() + 6.0,
-        );
-        painter.rect_filled(
-            Rect::from_min_size(at - vec2(4.0, 2.0), tag.size() + vec2(8.0, 4.0)),
-            3.0,
-            c(th.panel_raised).gamma_multiply(0.92),
-        );
-        painter.galley(at, tag, Color32::WHITE);
+    // The point held or under the pointer: its time and gain.
+    if let Some((q, t, db)) = told {
+        let time = st.time_ctx().format(span.0 + f64::from(t) * len);
+        let text = format!("{time}   {}{db:.1} dB", if db > 0.0 { "+" } else { "" });
+        let g = p.layout_no_wrap(text, egui::FontId::monospace(11.0), c(th.text));
+        let size = g.size() + vec2(10.0, 6.0);
+        let x = if q.x + 12.0 + size.x > wave.right() { q.x - 12.0 - size.x } else { q.x + 12.0 };
+        let y = (q.y - size.y - 8.0).max(wave.top() + 2.0);
+        let r = Rect::from_min_size(pos2(x, y), size);
+        p.rect_filled(r, 3.0, c(th.panel_raised));
+        p.rect_stroke(r, 3.0, Stroke::new(1.0_f32, c(th.border)));
+        p.galley(r.min + vec2(5.0, 3.0), g, Color32::WHITE);
     }
-    painter.rect_stroke(rect, 6.0, Stroke::new(1.0_f32, c(th.border)));
-    if hovered.is_some() || dragging.is_some() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
-    } else if resp.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
-    }
+}
 
-    // ---- under the drawing
+/// The window's own part: the shape in miniature, the ready-made shapes
+/// and Smooth curves. Edits `vals` (the effect's stored values).
+pub fn editor(ui: &mut egui::Ui, st: &State, vals: &mut Vec<f32>) {
+    let th = st.theme.clone();
+    let mut env = Envelope::from_values(vals);
+    let (rect, _) = ui.allocate_exact_size(vec2(340.0, HEIGHT), Sense::hover());
+    let plot = rect.shrink2(vec2(8.0, 6.0));
+    let p = ui.painter_at(rect);
+    p.rect_filled(rect, 4.0, c(th.wave_background));
+    let zero = y_of(plot, 0.0);
+    p.line_segment([pos2(plot.left(), zero), pos2(plot.right(), zero)], Stroke::new(1.0_f32, c(th.grid)));
+    let line = (0..=160)
+        .map(|i| {
+            let t = i as f32 / 160.0;
+            pos2(plot.left() + t * plot.width(), y_of(plot, env.db_at(t)))
+        })
+        .collect();
+    p.add(egui::Shape::line(line, Stroke::new(1.8_f32, c(th.accent))));
+    p.rect_stroke(rect, 4.0, Stroke::new(1.0_f32, c(th.border)));
+    ui.add_space(4.0);
+    ui.label(
+        RichText::new(if st.doc().is_some() {
+            tr("Shape the line on the waveform: click it to add a point, drag to move one, double-click or right-click to remove it.")
+        } else {
+            tr("Open a file in the Waveform editor first.")
+        })
+        .size(11.0)
+        .color(c(th.text_dim)),
+    );
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         ui.checkbox(&mut env.smooth, tr("Smooth curves"))
@@ -274,12 +366,93 @@ pub fn editor(ui: &mut egui::Ui, st: &State, vals: &mut Vec<f32>) {
             }
         }
     });
-    ui.label(
-        RichText::new(tr(
-            "Click to add a point, drag to move it, double-click or right-click to remove it.",
-        ))
-        .size(10.0)
-        .color(dim),
-    );
     *vals = env.to_values();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use af2_core::AudioBuffer;
+
+    fn open() -> State {
+        let mut st = State::new();
+        st.engine = None;
+        let buf = AudioBuffer { rate: 1000, channels: af2_core::chans(vec![vec![0.5; 4000]]) };
+        let id = st.add_doc("a.wav".into(), None, buf);
+        st.current = Some(id);
+        st.mode = Mode::Waveform;
+        st.effect = Effect::GainEnvelope;
+        st.effect_dialog = true;
+        st
+    }
+
+    /// One frame of the waveform editor with the pointer doing `events`.
+    fn frame(ctx: &egui::Context, st: &mut State, caches: &mut crate::ui::Caches, events: Vec<egui::Event>) {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 400.0))),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| crate::waveform::editor(ui, st, caches));
+        });
+    }
+
+    #[test]
+    fn a_drag_on_the_line_shapes_it_and_away_from_it_selects() {
+        let mut st = open();
+        let ctx = egui::Context::default();
+        let mut caches = crate::ui::Caches::default();
+        frame(&ctx, &mut st, &mut caches, vec![]);
+        frame(&ctx, &mut st, &mut caches, vec![]);
+        // Where the line is: found by where the pointer takes hold of it.
+        let press = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        let drag = |ctx: &egui::Context, st: &mut State, caches: &mut crate::ui::Caches, a: Pos2, b: Pos2| {
+            for ev in [vec![egui::Event::PointerMoved(a)], vec![], vec![press(a, true)], vec![egui::Event::PointerMoved(a.lerp(b, 0.5))], vec![egui::Event::PointerMoved(b)], vec![press(b, false)], vec![]] {
+                frame(ctx, st, caches, ev);
+            }
+        };
+        let was = st.effect_values(Effect::GainEnvelope);
+        let mut hit = None;
+        for y in (30..380).step_by(6) {
+            let a = pos2(400.0, y as f32);
+            drag(&ctx, &mut st, &mut caches, a, a + vec2(0.0, 60.0));
+            if st.effect_values(Effect::GainEnvelope) != was {
+                hit = Some(y);
+                break;
+            }
+            assert!(!st.gesture);
+        }
+        assert!(hit.is_some(), "the line can be taken");
+        let env = Envelope::from_values(&st.effect_values(Effect::GainEnvelope));
+        assert_eq!(env.points.len(), Envelope::from_values(&was).points.len() + 1);
+        assert!(env.points.iter().any(|p| p.1 < -3.0), "{:?}", env.points);
+        assert!(!st.gesture, "let go");
+        // Far from the line the waveform still selects.
+        let before = st.effect_values(Effect::GainEnvelope);
+        let y = hit.unwrap() as f32 + 100.0;
+        drag(&ctx, &mut st, &mut caches, pos2(150.0, y), pos2(250.0, y));
+        assert_eq!(st.effect_values(Effect::GainEnvelope), before);
+        assert!(st.doc().unwrap().sel.is_some());
+    }
+
+    #[test]
+    fn it_is_heard_only_while_it_does_something_and_only_over_its_stretch() {
+        let mut st = open();
+        assert_eq!(key(&st), 0);
+        assert!(lane(&st).is_none() && !st.file_fx_heard());
+        st.effect_values.insert(Effect::GainEnvelope, vec![0.0, 0.0, -12.0, 1.0, -12.0]);
+        st.doc_mut().unwrap().sel = Some((1.0, 2.0));
+        assert!(key(&st) != 0 && st.file_fx_heard());
+        let l = lane(&st).unwrap();
+        let first = l.points.first().unwrap();
+        assert!(first.value == 0.0 && first.time < 1.0);
+        assert!(l.points.iter().filter(|p| (1.0..=2.0).contains(&p.time)).all(|p| (p.value + 12.0).abs() < 1e-3));
+        assert!(l.points.last().unwrap().value == 0.0);
+        let (env, span) = active(&st).unwrap();
+        assert!((gain_at(&env, span, 1.5) - 0.2512).abs() < 1e-3);
+        assert_eq!(gain_at(&env, span, 0.5), 1.0);
+        st.effect_dialog = false;
+        assert_eq!(key(&st), 0);
+    }
 }

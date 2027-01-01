@@ -585,6 +585,18 @@ pub(crate) fn slot_actions(
     }
 }
 
+/// A bin in the middle of `r`.
+fn bin_icon(p: &egui::Painter, r: Rect, col: egui::Color32) {
+    let s = Stroke::new(1.2_f32, col);
+    let at = |x: f32, y: f32| r.center() + vec2(x, y);
+    p.line_segment([at(-5.0, -3.5), at(5.0, -3.5)], s);
+    p.add(egui::Shape::line(vec![at(-2.0, -3.5), at(-2.0, -5.5), at(2.0, -5.5), at(2.0, -3.5)], s));
+    p.add(egui::Shape::line(vec![at(-4.0, -3.5), at(-3.2, 5.5), at(3.2, 5.5), at(4.0, -3.5)], s));
+    for x in [-1.2, 1.2] {
+        p.line_segment([at(x, -1.0), at(x, 3.2)], s);
+    }
+}
+
 /// The sixteen rows, as the leading editor lays them out: number, power,
 /// name, and a menu on every row (empty ones add an effect there).
 fn slots(ui: &mut egui::Ui, st: &mut State, target: u16, th: &Theme) {
@@ -672,10 +684,21 @@ fn slots(ui: &mut egui::Ui, st: &mut State, target: u16, th: &Theme) {
             [arrow.left_top(), arrow.left_bottom()],
             Stroke::new(1.0_f32, ca(th.border, 120)),
         );
+        // Remove, beside it on a row that has an effect.
+        let bin = Rect::from_min_max(pos2(arrow.left() - 22.0, rect.top()), arrow.left_bottom());
+        if slot.is_some() {
+            let br = ui
+                .interact(bin, ui.id().with(("rack-bin", target, row)), Sense::click())
+                .on_hover_text(tr("Remove"));
+            bin_icon(&p, bin, if br.hovered() { c(th.meter_high) } else { c(th.text_dim) });
+            if br.clicked() {
+                removed = *slot_i;
+            }
+        }
         // The name.
         let name_r = Rect::from_min_max(
             pos2(pow_cell.right() + 6.0, rect.top()),
-            pos2(arrow.left() - 4.0, rect.bottom()),
+            pos2(if slot.is_some() { bin.left() } else { arrow.left() } - 4.0, rect.bottom()),
         );
         if let Some((i, s)) = slot {
             let id = ui.id().with(("rack-slot", target, i));
@@ -1541,6 +1564,19 @@ fn presets_row(ui: &mut egui::Ui, st: &mut State, target: u16, th: &Theme) {
 
 // ------------------------------------------------------------ windows
 
+/// `t` in at most `n` letters, its middle left out when it is longer.
+fn shorten(t: &str, n: usize) -> String {
+    let all: Vec<char> = t.chars().collect();
+    if all.len() <= n {
+        return t.to_string();
+    }
+    let keep = n.saturating_sub(1);
+    let tail = keep / 3;
+    let head: String = all[..keep - tail].iter().collect();
+    let tail: String = all[all.len() - tail..].iter().collect();
+    format!("{}\u{2026}{}", head.trim_end(), tail)
+}
+
 /// Every open effect window.
 pub fn windows(ctx: &egui::Context, st: &mut State) {
     let th = st.theme.clone();
@@ -1552,13 +1588,18 @@ pub fn windows(ctx: &egui::Context, st: &mut State) {
         };
         let mut keep = true;
         let eq = crate::eq_editor::is_eq(&slot.effect);
-        let title = format!("{}: {}", target_name(st, target), slot_name(&slot));
         // egui never shrinks a window that is not resizable (it keeps the
         // widest it has been, even across runs), so an effect window could
         // stay far wider than its face. Each window is held to the width
         // its contents took last frame (nothing in it fills the width).
         let fit_id = egui::Id::new(("fx-window-fit", target, i));
         let fit: f32 = ctx.data(|d| d.get_temp(fit_id)).unwrap_or(360.0);
+        // The effect first, then what it is on, shortened to fit: a long
+        // file name must not make the window wider than its face.
+        let what = slot_name(&slot);
+        let room = ((fit - 90.0) / 7.5) as usize;
+        let on = shorten(&target_name(st, target), room.saturating_sub(what.chars().count() + 3).max(8));
+        let title = format!("{what} \u{2013} {on}");
         let mut window = crate::ui::popup(
             ctx,
             egui::Id::new(("fx-window", target, i)),

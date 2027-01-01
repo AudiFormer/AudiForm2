@@ -1900,41 +1900,78 @@ fn transport_buttons() {
     }
 }
 
-/// The Gain Envelope's editor in the Effect panel, as a picture for looking
-/// at by hand: `-- --ignored gain_envelope_shot`, in `<target>/snapshots/`.
+/// The Gain Envelope on the waveform with its window, the Center Channel
+/// Extractor with sound on its stage, a repair's window, the rack's bins
+/// and the file-in-use window, to look at by hand: `-- --ignored
+/// editor_window_shots`, in `<target>/snapshots/windows/`.
 #[test]
 #[ignore]
-fn gain_envelope_shot() {
-    for th in [Theme::analog(), Theme::zero_point(), Theme::synth_sunset()] {
-        let mut st = State::new();
-        st.engine = None;
-        st.theme = th.clone();
-        let id = st.add_doc("Sine and noise.wav".into(), None, test_audio());
-        st.current = Some(id);
-        st.effect = af2_dsp::Effect::GainEnvelope;
-        st.effect_values.insert(
-            af2_dsp::Effect::GainEnvelope,
-            vec![1.0, 0.0, -30.0, 0.2, 0.0, 0.55, -9.0, 1.0, 4.0],
-        );
-        let ctx = egui::Context::default();
-        th.apply(&ctx);
-        fixed_fonts(&ctx);
-        ctx.style_mut(|s| s.animation_time = 0.0);
-        let screen = vec2(420.0, 520.0);
-        let mut textures = Textures::default();
-        let mut out = None;
-        for _ in 0..3 {
-            let o = ui_frame(&ctx, screen, |ctx| {
-                crate::widgets::set_theme(ctx, &th);
-                egui::CentralPanel::default().show(ctx, |ui| crate::panels::effects(ui, &mut st));
-            });
-            textures.set(&o.textures_delta);
-            out = Some(o);
+fn editor_window_shots() {
+    let dir = out_dir().join("windows");
+    let _ = std::fs::create_dir_all(&dir);
+    for th in [Theme::analog(), Theme::zero_point(), Theme::synth_sunset(), Theme::default()] {
+        for scene in ["envelope", "center", "repair", "rack", "in-use"] {
+            let mut st = State::new();
+            st.engine = None;
+            st.theme = th.clone();
+            let id = st.add_doc("A song with quite a long name, take 2 (remastered).wav".into(), None, test_audio());
+            st.current = Some(id);
+            st.mode = crate::state::Mode::Waveform;
+            match scene {
+                "envelope" => {
+                    st.effect = af2_dsp::Effect::GainEnvelope;
+                    st.effect_values.insert(st.effect, vec![1.0, 0.0, -30.0, 0.2, 0.0, 0.55, -9.0, 1.0, 4.0]);
+                    st.effect_dialog = true;
+                }
+                "center" => crate::rack::open_from_menu(&mut st, af2_fx::effects::center::ID),
+                "repair" => {
+                    st.diag.kind = crate::diagnostics::Kind::Dropouts;
+                    st.diag.window = true;
+                }
+                "rack" => {
+                    for e in ["af.limiter", af2_fx::effects::center::ID] {
+                        let slot = crate::rack::slot_as_used(&st, e);
+                        st.file_chain.push(slot);
+                    }
+                }
+                _ => {
+                    st.session.tracks.clear();
+                    let t = st.add_track_kind(af2_core::TrackKind::Audio);
+                    st.place_doc(id, t, 0.0);
+                    crate::files_panel::close_files(&mut st, vec![id]);
+                }
+            }
+            let ctx = egui::Context::default();
+            th.apply(&ctx);
+            fixed_fonts(&ctx);
+            ctx.style_mut(|s| s.animation_time = 0.0);
+            let screen = vec2(900.0, 640.0);
+            let mut textures = Textures::default();
+            let mut caches = crate::ui::Caches::default();
+            let mut out = None;
+            for _ in 0..4 {
+                let o = ui_frame(&ctx, screen, |ctx| {
+                    crate::widgets::set_theme(ctx, &th);
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if scene == "rack" {
+                            crate::rack::panel(ui, &mut st);
+                        } else {
+                            crate::waveform::editor(ui, &mut st, &mut caches);
+                        }
+                    });
+                    crate::ui::effect_dialog(ctx, &mut st);
+                    crate::rack::windows(ctx, &mut st);
+                    crate::diagnostics::show_window(ctx, &mut st);
+                    crate::files_panel::in_use_window(ctx, &mut st);
+                });
+                textures.set(&o.textures_delta);
+                out = Some(o);
+            }
+            let o = out.unwrap();
+            let painted = paint(&ctx, o.shapes, o.pixels_per_point, &textures, [900, 640], &th);
+            let k: String = th.name.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+            save_png(&painted.image, &dir.join(format!("{scene}-{k}.png")));
         }
-        let o = out.unwrap();
-        let painted = paint(&ctx, o.shapes, o.pixels_per_point, &textures, [420, 520], &th);
-        let k: String = th.name.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
-        save_png(&painted.image, &out_dir().join(format!("gain-envelope-{k}.png")));
     }
 }
 

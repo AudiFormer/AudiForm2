@@ -31,7 +31,7 @@ impl Item {
             Item::Fx(_, n) => n.clone(),
             Item::Stems => "AI Stem Separation...".to_string(),
             Item::Spatialize => "Spatialize to Surround...".to_string(),
-            Item::Diagnose(k) => format!("{}...", k.name()),
+            Item::Diagnose(k) => k.name().to_string(),
             Item::Plugin(_, n) => n.clone(),
         }
     }
@@ -210,7 +210,7 @@ pub fn categories() -> Vec<(&'static str, Vec<Item>)> {
     put("Special", Item::Stems);
     put("Stereo Imagery", Item::Spatialize);
     for k in crate::diagnostics::Kind::ALL {
-        put("Diagnostics", Item::Diagnose(k));
+        put(if k.repairs() { "Noise Reduction / Restoration" } else { "Diagnostics" }, Item::Diagnose(k));
     }
     out
 }
@@ -424,8 +424,12 @@ mod tests {
         assert!(cats
             .iter()
             .any(|(c, v)| *c == "Special" && v.contains(&Item::Stems)));
-        let (_, diag) = cats.iter().find(|(c, _)| *c == "Diagnostics").unwrap();
-        assert_eq!(diag.len(), crate::diagnostics::Kind::ALL.len());
+        // The scans that repair are with the repairs.
+        for k in crate::diagnostics::Kind::ALL {
+            let at = if k.repairs() { "Noise Reduction / Restoration" } else { "Diagnostics" };
+            let (_, v) = cats.iter().find(|(c, _)| *c == at).unwrap();
+            assert!(v.contains(&Item::Diagnose(k)), "{}", k.name());
+        }
     }
 
     #[test]

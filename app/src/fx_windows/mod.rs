@@ -317,6 +317,8 @@ pub struct Env {
     pub tempo: Option<f64>,
     /// The window's own id, for state that lasts between frames.
     pub key: egui::Id,
+    /// The stereo sound at the playhead, for a picture of where it is.
+    pub heard: Option<[Vec<f32>; 2]>,
 }
 
 impl Env {
@@ -415,6 +417,7 @@ pub fn custom(ui: &mut egui::Ui, st: &mut State, target: u16, i: usize, th: &The
         rate,
         tempo,
         key: uid,
+        heard: (slot.effect == af2_fx::effects::center::ID).then(|| center::listen(st, target)).flatten(),
     };
     if !fx.ctls.is_empty() {
         presets_row(ui, &mut fx, th, env.tempo);
@@ -1366,6 +1369,7 @@ mod key_census {
             rate: 48_000,
             tempo: Some(120.0),
             key: uid,
+            heard: None,
         };
         let ctx = egui::Context::default();
         for _ in 0..2 {

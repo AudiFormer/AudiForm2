@@ -207,6 +207,7 @@ pub fn entry(draft: &Draft, id: &str, name: &str, category: &str, outputs: &[Str
         input_cutoff_hz: None,
         steps: Vec::new(),
         custom: true,
+        kind: String::new(),
         parts_splitter: false,
         parts: None,
         then_drums: None,
@@ -275,6 +276,16 @@ pub fn import(dirs: &Dirs, ckpt: &Path, mut m: Model) -> Result<Model, String> {
         let _ = std::fs::remove_file(ckpt);
     }
     Ok(m)
+}
+
+/// Lists the imported model `id` under `category` and `kind` from now on.
+pub fn place(dirs: &Dirs, id: &str, category: &str, kind: &str) -> Result<(), String> {
+    let mut list = read_list(dirs)?;
+    for v in list.iter_mut().filter(|v| v["id"] == id) {
+        v["category"] = category.into();
+        v["kind"] = kind.into();
+    }
+    write_list(dirs, &list)
 }
 
 /// Takes an imported model out of the user list and deletes its file.

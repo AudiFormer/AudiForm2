@@ -8,6 +8,7 @@ mod i18n;
 mod af1_import;
 mod app_icon;
 mod ara_tracks;
+mod ai_results;
 mod archive;
 mod gain_envelope_ui;
 mod backlit;

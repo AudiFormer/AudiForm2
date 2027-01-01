@@ -1378,6 +1378,7 @@ impl Sessions {
     pub fn load() -> Sessions {
         let recovery = find_recoverable();
         sweep_caches(&recovery);
+        crate::ai_results::tidy();
         Sessions {
             recent: load_recent(),
             recovery,
@@ -1423,7 +1424,7 @@ pub fn touch_lock() {
     let _ = std::fs::write(lock_file(std::process::id()), now_secs().to_string());
 }
 
-fn lock_held(pid: u32) -> bool {
+pub fn lock_held(pid: u32) -> bool {
     if pid == std::process::id() {
         return true;
     }
@@ -2361,7 +2362,7 @@ impl State {
     /// its audio. 24-bit FLAC for a 24-bit session (16-bit FLAC for a
     /// 16-bit one), 32-bit float WAV for a 32-bit session or for audio
     /// over full scale (FLAC would clip it). A take still waiting in the
-    /// recordings folder counts as unsaved too. Returns how many files
+    /// recordings folder and an AI result not kept yet count as unsaved too. Returns how many files
     /// were written.
     pub fn write_unsaved_media(&mut self, session_file: &Path) -> usize {
         let Some(dir) = session_file.parent().map(Path::to_path_buf) else {
@@ -2383,7 +2384,7 @@ impl State {
                     .get(&m.id)
                     .and_then(|d| self.docs.iter().find(|x| x.id == *d))
                     .and_then(|d| d.path.clone());
-                if let Some(p) = doc_path.filter(|p| p.is_file() && !inside(p, &takes)) {
+                if let Some(p) = doc_path.filter(|p| p.is_file() && !inside(p, &takes) && !crate::ai_results::holds(p)) {
                     m.path = Some(p);
                 }
             }
@@ -2397,7 +2398,7 @@ impl State {
                 let d = *self.media_docs.get(&m.id)?;
                 let doc = self.doc_by_id(d)?;
                 let file = m.path.clone().or_else(|| doc.path.clone());
-                let has_file = file.is_some_and(|p| p.is_file() && !inside(&p, &takes));
+                let has_file = file.is_some_and(|p| p.is_file() && !inside(&p, &takes) && !crate::ai_results::holds(&p));
                 (!has_file).then_some((m.id, d))
             })
             .collect();

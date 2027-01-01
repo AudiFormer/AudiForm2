@@ -3371,3 +3371,44 @@ mod silent_tests {
         assert!(af2_engine::health::SILENT_OUTPUT.load(std::sync::atomic::Ordering::Relaxed));
     }
 }
+
+/// A paste into an empty file shows all of it; Convert to Mono averages;
+/// a file a session plays says so instead of closing.
+#[test]
+fn paste_mono_and_files_in_use() {
+    use af2_core::AudioBuffer;
+    let mut st = State::new();
+    st.engine = None;
+    let two = AudioBuffer { rate: 1000, channels: af2_core::chans(vec![vec![0.5; 30_000], vec![0.1; 30_000]]) };
+    st.clipboards[st.clip_slot] = Some(two);
+    st.new_file(1000, 2);
+    st.edit_paste();
+    let d = st.doc().unwrap();
+    assert_eq!(d.view, crate::state::View::fit(30.0));
+    let id = d.id;
+    // A paste into a file with sound in it leaves the zoom alone.
+    st.doc_mut().unwrap().view = crate::state::View::fit(5.0);
+    st.edit_paste();
+    assert_eq!(st.doc().unwrap().view, crate::state::View::fit(5.0));
+
+    crate::ui::convert_to_mono(&mut st);
+    let t = std::time::Instant::now();
+    while st.edit_job.is_some() && t.elapsed().as_secs() < 20 {
+        crate::edit_job::poll(&mut st);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let d = st.doc().unwrap();
+    assert_eq!(d.buf.num_channels(), 1);
+    assert!((d.buf.channels[0][100] - 0.3).abs() < 1e-6);
+    st.undo();
+    assert_eq!(st.doc().unwrap().buf.num_channels(), 2);
+
+    let track = st.add_track_kind(af2_core::TrackKind::Audio);
+    st.place_doc(id, track, 0.0);
+    st.doc_mut().unwrap().dirty = false;
+    let free = st.add_doc("free.wav".into(), None, AudioBuffer::new(1000, 1, 10));
+    assert!(crate::files_panel::close_files(&mut st, vec![id, free]));
+    assert!(st.doc_by_id(free).is_none());
+    assert!(st.doc_by_id(id).is_some());
+    assert_eq!(st.files_ui.in_use, [id]);
+}

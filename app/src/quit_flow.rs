@@ -37,6 +37,8 @@ pub struct QuitFlow {
     saved: bool,
     /// Close Anyway: AI Stems was told to stop, then.
     stopping: Option<std::time::Instant>,
+    /// The AI results nobody saved may go.
+    results: bool,
 }
 
 /// How a frame of the close went.
@@ -129,7 +131,10 @@ impl QuitFlow {
     /// None when nothing is unsaved or running.
     pub fn start(st: &State) -> Option<QuitFlow> {
         let queue = unsaved(st);
-        let busy = st.edit_job.is_some() || st.sync_rec.running() || st.separation.active();
+        let busy = st.edit_job.is_some()
+            || st.sync_rec.running()
+            || st.separation.active()
+            || !crate::ai_results::unsaved(st).is_empty();
         (!queue.is_empty() || busy).then_some(QuitFlow {
             queue,
             waiting: None,
@@ -137,6 +142,7 @@ impl QuitFlow {
             edit: false,
             saved: false,
             stopping: None,
+            results: false,
         })
     }
 }
@@ -150,7 +156,63 @@ pub fn run(ctx: &egui::Context, st: &mut State, flow: &mut QuitFlow) -> Outcome 
             other => return other,
         }
     }
-    stems(st, flow, |st| ask_stems(ctx, st))
+    if let Outcome::Done = stems(st, flow, |st| ask_stems(ctx, st)) {
+        return results(st, flow, |st| ask_results(ctx, st));
+    }
+    Outcome::Asking
+}
+
+/// What to do with the AI results nobody saved.
+#[derive(Clone, Copy, PartialEq)]
+enum Keep {
+    Save,
+    Delete,
+    Cancel,
+}
+
+/// The last question: results still only in AudiForm 2's own folder are
+/// deleted with it.
+fn results(st: &mut State, flow: &mut QuitFlow, ask: impl FnOnce(&State) -> Option<Keep>) -> Outcome {
+    if flow.results || crate::ai_results::unsaved(st).is_empty() {
+        return Outcome::Done;
+    }
+    match ask(st) {
+        Some(Keep::Cancel) => return Outcome::Cancelled,
+        Some(Keep::Delete) => flow.results = true,
+        // (Cancelled or failed: asked again.)
+        Some(Keep::Save) => flow.results = crate::ai_results::save_all(st),
+        None => return Outcome::Asking,
+    }
+    if flow.results {
+        Outcome::Done
+    } else {
+        Outcome::Asking
+    }
+}
+
+fn ask_results(ctx: &egui::Context, st: &State) -> Option<Keep> {
+    let n = crate::ai_results::unsaved(st).len();
+    let text = match n {
+        1 => tr("1 AI Stems result isn't saved. It is deleted when AudiForm 2 closes.").to_string(),
+        _ => tr!("{0} AI Stems results aren't saved. They are deleted when AudiForm 2 closes.", n),
+    };
+    let mut answer = None;
+    question(ctx, st, &text, |ui, th| {
+        let b = |t: &str| egui::Button::new(tr(t)).min_size(egui::vec2(84.0, 26.0));
+        if ui.add(main_button(th, tr("Save All..."))).clicked() {
+            answer = Some(Keep::Save);
+        }
+        if ui.add(b("Delete")).clicked() {
+            answer = Some(Keep::Delete);
+        }
+        if ui.add(b("Cancel")).clicked() {
+            answer = Some(Keep::Cancel);
+        }
+    });
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        answer = answer.or(Some(Keep::Cancel));
+    }
+    answer
 }
 
 /// How long closing waits for AI Stems to stop (it takes a moment to put

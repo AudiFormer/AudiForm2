@@ -432,6 +432,8 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
     if spec_area.is_some() {
         crate::spectral_select::divider(ui, st, body, (wave_area.bottom() + 2.0).round());
     }
+    // The Gain Envelope's line, while its window is open.
+    crate::gain_envelope_ui::input(ui, st, wave_area);
     // The channel names switch channels on and off (on top of the rest).
     let switches = channel_switches(ui, st, wave_area, spec_area);
 
@@ -730,13 +732,22 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
         Some((a, b)) => (time_to_x(&v, wave_area, a), time_to_x(&v, wave_area, b)),
         None => (f32::NEG_INFINITY, f32::INFINITY),
     };
-    let hud_fn = move |x: f32| match hud_gain {
-        Some(g) if x >= hud_span.0 && x <= hud_span.1 => g,
-        _ => 1.0,
+    // And the Gain Envelope's line, as it is being shaped.
+    let line = crate::gain_envelope_ui::active(st);
+    let hud_fn = |x: f32| {
+        let hud = match hud_gain {
+            Some(g) if x >= hud_span.0 && x <= hud_span.1 => g,
+            _ => 1.0,
+        };
+        let shaped = line.as_ref().map_or(1.0, |(env, span)| {
+            crate::gain_envelope_ui::gain_at(env, *span, x_to_time(&v, wave_area, x))
+        });
+        hud * shaped
     };
+    let gains = hud_gain.is_some() || line.is_some();
     for ch in 0..nch {
         let gained: Option<&dyn Fn(f32) -> f32> =
-            (hud_gain.is_some() && d.chans.is_on(ch)).then_some(&hud_fn as &dyn Fn(f32) -> f32);
+            (gains && d.chans.is_on(ch)).then_some(&hud_fn as &dyn Fn(f32) -> f32);
         let lane = Rect::from_min_size(
             pos2(wave_area.left(), wave_area.top() + lane_h * ch as f32),
             vec2(wave_area.width(), lane_h),
@@ -980,6 +991,7 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
         crate::ruler::ghost(&p, time_to_x(&v, body, g), ruler.top(), body.bottom(), &th);
     }
     live_take(&p, st, wave_area, &v);
+    crate::gain_envelope_ui::draw(ui, &p, st, wave_area);
     let x = time_to_x(&v, body, pos);
     if x >= body.left() && x <= body.right() {
         playhead(&p, x, ruler.top(), body.bottom(), &th);
