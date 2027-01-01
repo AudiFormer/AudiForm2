@@ -261,7 +261,7 @@ fn applies_to(st: &State) -> (&'static str, &'static str) {
 
 /// Where the window's effect sits in the borrowed chain: past any slot a
 /// rack has, so its widgets are never taken for a rack window's.
-const DIALOG_SLOT: usize = 40;
+pub const DIALOG_SLOT: usize = 40;
 
 /// An Audiform effect applied to the selection or file: the same face as
 /// in a rack, then Apply, Preview and Reset.

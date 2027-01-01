@@ -862,6 +862,9 @@ const BREATH_GATE: &[FactoryPreset] = &[
 const NOISE_REDUCER: &[FactoryPreset] = &[
     ("Light", &[("reduction", 6.0), ("strength", 1.5)]),
     ("Strong", &[("reduction", 20.0), ("strength", 3.0), ("smoothing", 70.0)]),
+    ("Tape Hiss", &[("reduction", 12.0), ("low", 2500.0)]),
+    ("Hum and Whine", &[("reduction", 6.0), ("tonal_link", 0.0), ("tonal_reduction", 30.0), ("fft", 2.0)]),
+    ("Speech", &[("reduction", 15.0), ("smoothing", 60.0), ("release", 80.0)]),
 ];
 
 const HISS_REDUCER: &[FactoryPreset] = &[

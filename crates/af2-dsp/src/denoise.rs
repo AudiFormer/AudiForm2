@@ -254,17 +254,46 @@ impl Frames {
     }
 }
 
+/// The frequencies the reduction curve is set at.
+pub const CURVE: usize = 8;
+pub const CURVE_HZ: [f32; CURVE] = [60.0, 150.0, 400.0, 1000.0, 2500.0, 5000.0, 9000.0, 15_000.0];
+
+/// A reduction curve at `hz` (straight between its points in pitch).
+pub fn curve_at(curve: &[f32; CURVE], hz: f32) -> f32 {
+    let k = CURVE_HZ.iter().position(|f| hz < *f).unwrap_or(CURVE);
+    if k == 0 || k == CURVE {
+        return curve[k.min(CURVE - 1)];
+    }
+    let t = (hz / CURVE_HZ[k - 1]).ln() / (CURVE_HZ[k] / CURVE_HZ[k - 1]).ln();
+    curve[k - 1] + (curve[k] - curve[k - 1]) * t
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Settings {
     /// How far noise is turned down.
     pub reduction_db: f32,
     /// How far over the learned noise still counts as noise.
     pub threshold_db: f32,
+    /// The same two for the noise's own tones: the lines of a hum, a
+    /// whine, a fan's whistle, which stand out of the noise around them.
+    pub tonal_reduction_db: f32,
+    pub tonal_threshold_db: f32,
     /// 0 to 1: how much evidence it takes to let something through. More
     /// leaves steadier noise behind, less keeps more faint detail.
     pub smoothing: f32,
-    /// Everything under this is left alone.
+    /// Everything under this is left alone, and everything over `below_hz`
+    /// (0: no upper end).
     pub above_hz: f32,
+    pub below_hz: f32,
+    /// How long the gain takes to fall 20 dB once a sound has ended.
+    pub release_ms: f32,
+    /// 0 to 1: how gradually it goes from noise to sound (0.5: as
+    /// measured to be best).
+    pub knee: f32,
+    /// 0 to 1: how far the noise left behind is evened out to white.
+    pub whitening: f32,
+    /// More or less reduction (dB) at each of [`CURVE_HZ`].
+    pub curve: [f32; CURVE],
     /// How many seconds back the noise is looked for, while no profile
     /// is set.
     pub learn_s: f32,
@@ -277,8 +306,15 @@ impl Default for Settings {
         Settings {
             reduction_db: 12.0,
             threshold_db: 0.0,
+            tonal_reduction_db: 12.0,
+            tonal_threshold_db: 0.0,
             smoothing: 0.5,
             above_hz: 0.0,
+            below_hz: 0.0,
+            release_ms: 0.0,
+            knee: 0.5,
+            whitening: 0.0,
+            curve: [0.0; CURVE],
             learn_s: 10.0,
             removed: false,
         }
@@ -331,6 +367,16 @@ pub struct Denoiser {
     sub: usize,
     sub_frames: usize,
     seen: usize,
+    /// What the settings and the noise come to per bin: what the noise is
+    /// multiplied by to be compared, and the gain (ln) of pure noise.
+    scale: Vec<f32>,
+    floor: Vec<f32>,
+    /// Worked out again when the noise or the settings change.
+    stale: bool,
+    /// The gain (ln) of the last frame.
+    last: Vec<f32>,
+    /// How alike the two channels' noise is, when they run as a pair.
+    alike: f32,
     /// The last frame put out: power per bin, before and after.
     before: Vec<f32>,
     after: Vec<f32>,
@@ -338,8 +384,13 @@ pub struct Denoiser {
 
 impl Denoiser {
     pub fn new(rate: u32, set: Settings) -> Denoiser {
+        Denoiser::sized(rate, size_for(rate.max(1)), set)
+    }
+
+    /// With frames of `size` samples (a power of two). Longer ones tell
+    /// notes apart better, shorter ones keep attacks crisper.
+    pub fn sized(rate: u32, size: usize, set: Settings) -> Denoiser {
         let rate = rate.max(1);
-        let size = size_for(rate);
         let bins = size / 2 + 1;
         let mut plan = RealFftPlanner::<f32>::new();
         let (fwd, inv) = (plan.plan_fft_forward(size), plan.plan_fft_inverse(size));
@@ -382,12 +433,18 @@ impl Denoiser {
             sub: 0,
             sub_frames: 0,
             seen: 0,
+            scale: zero(),
+            floor: zero(),
+            stale: true,
+            last: zero(),
+            alike: 1.0,
             before: zero(),
             after: zero(),
         }
     }
 
     pub fn set(&mut self, set: Settings) {
+        self.stale |= self.set != set;
         self.set = set;
     }
 
@@ -398,6 +455,7 @@ impl Denoiser {
         if let Some(p) = p.filter(|_| self.learned) {
             p.bins(self.size, self.rate, &mut self.noise);
         }
+        self.stale = true;
     }
 
     pub fn latency(&self) -> usize {
@@ -414,6 +472,7 @@ impl Denoiser {
                 v.fill(0.0);
             }
         }
+        self.last.fill(0.0);
         self.count = 0;
     }
 
@@ -428,6 +487,38 @@ impl Denoiser {
     /// when a frame was worked on.
     #[inline]
     pub fn tick(&mut self, v: &mut f32) -> bool {
+        if !self.feed(v) {
+            return false;
+        }
+        self.listen();
+        self.judge(None);
+        self.put_out();
+        true
+    }
+
+    /// Two channels of one recording, `a` and `b`, judged together: what
+    /// is heard in both stands out of two noises sooner than out of one.
+    /// (Both made alike and always ticked together.)
+    #[inline]
+    pub fn tick_pair(a: &mut Denoiser, b: &mut Denoiser, l: &mut f32, r: &mut f32) -> bool {
+        let worked = a.feed(l);
+        if b.feed(r) != worked || !worked {
+            return false;
+        }
+        a.listen();
+        b.listen();
+        a.compare(b);
+        b.alike = a.alike;
+        a.judge(Some(b));
+        b.judge(Some(a));
+        a.put_out();
+        b.put_out();
+        true
+    }
+
+    /// Takes one sample and gives one. True when a frame is full.
+    #[inline]
+    fn feed(&mut self, v: &mut f32) -> bool {
         let x = if v.is_finite() { *v } else { 0.0 };
         self.inp[self.size - self.hop + self.count] = x;
         *v = self.acc[self.count];
@@ -439,9 +530,63 @@ impl Denoiser {
         self.acc.copy_within(self.hop.., 0);
         let end = self.size - self.hop;
         self.acc[end..].fill(0.0);
-        self.step();
-        self.inp.copy_within(self.hop.., 0);
         true
+    }
+
+    /// How alike the noise of the two channels is (a mono recording's is
+    /// one and the same, and proves nothing twice).
+    fn compare(&mut self, other: &Denoiser) {
+        let t = self.at % RING;
+        let (x, y) = (&self.rows[t], &other.rows[t]);
+        let (mut cross, mut px, mut py) = (Complex32::default(), 1e-20f32, 1e-20f32);
+        for b in 0..x.spec.len() {
+            if x.over3[b] < 3.0 && y.over3[b] < 3.0 && self.noise[b] > 0.0 && other.noise[b] > 0.0 {
+                // (Each bin counts the same, however loud its noise.)
+                let k = 1.0 / (self.noise[b] * other.noise[b]).sqrt().max(1e-16);
+                cross += x.spec[b] * y.spec[b].conj() * k;
+                px += x.over[b];
+                py += y.over[b];
+            }
+        }
+        if px > 20.0 && py > 20.0 {
+            let c = (cross.norm_sqr() / (px * py)).min(1.0);
+            self.alike += (c - self.alike) * 0.05;
+        }
+    }
+
+    /// The settings and the noise, worked out per bin.
+    fn prepare(&mut self) {
+        const DB: f32 = std::f32::consts::LN_10 / 20.0;
+        let bins = self.noise.len();
+        let s = self.set;
+        spread(&self.noise, 1, &mut self.tmp);
+        let hz = |b: usize| b as f32 * self.rate as f32 / self.size as f32;
+        // The noise's level where it matters, for the whitening.
+        let (lo, hi) = ((200.0 / hz(1)) as usize, ((10_000.0 / hz(1)) as usize).min(bins - 1));
+        let level = |v: f32| 10.0 * v.max(1e-20).log10();
+        let mean = if s.whitening > 0.0 && hi > lo {
+            self.tmp[lo..hi].iter().map(|v| level(*v)).sum::<f32>() / (hi - lo) as f32
+        } else {
+            0.0
+        };
+        for b in 0..bins {
+            // A tone in the noise stands over both its sides. (Rumble
+            // and hiss slope, and stand over one.)
+            let low = |r: std::ops::Range<usize>| self.tmp[r].iter().fold(f32::MAX, |m, v| m.min(*v));
+            let left = if b >= 3 { low(b.saturating_sub(12)..b - 2) } else { f32::MAX };
+            let right = if b + 3 < bins { low(b + 3..(b + 13).min(bins)) } else { f32::MAX };
+            let base = if left == f32::MAX { right } else if right == f32::MAX { left } else { left.max(right) };
+            let over = self.tmp[b] / base.max(1e-20);
+            let tone = ((over - 3.0) / 3.0).clamp(0.0, 1.0);
+            let mix = |plain: f32, tonal: f32| plain + (tonal - plain) * tone;
+            let mut cut = mix(s.reduction_db.abs(), s.tonal_reduction_db.abs()) + curve_at(&s.curve, hz(b));
+            if s.whitening > 0.0 {
+                cut += (s.whitening * (level(self.tmp[b]) - mean)).clamp(-24.0, 24.0);
+            }
+            self.floor[b] = -cut.clamp(0.0, 80.0) * DB;
+            self.scale[b] = 10f32.powf(mix(s.threshold_db, s.tonal_threshold_db) / 10.0);
+        }
+        self.stale = false;
     }
 
     /// The noise as the lowest level of the last few seconds.
@@ -504,10 +649,10 @@ impl Denoiser {
         }
     }
 
-    fn step(&mut self) {
+    /// The new frame: its power over the noise.
+    fn listen(&mut self) {
         let bins = self.now.len();
         let t = self.at;
-        let at = move |back: usize| (t + 2 * RING - back) % RING;
         for ((f, x), w) in self.frame.iter_mut().zip(&self.inp).zip(&self.win) {
             *f = x * w;
         }
@@ -516,34 +661,52 @@ impl Denoiser {
             .process_with_scratch(&mut self.frame, &mut self.rows[t % RING].spec, &mut self.scratch);
         if !self.learned {
             self.follow();
+            self.stale = true;
         }
-        let scale = 10f32.powf(self.set.threshold_db / 10.0);
-        {
-            let r = &mut self.rows[t % RING];
-            for b in 0..bins {
-                // (Nothing known of the noise: nothing is taken.)
-                r.over[b] = (r.spec[b].norm_sqr() / (self.noise[b] * scale).max(1e-16)).min(MOST);
-            }
-            spread(&r.over, 1, &mut r.over3);
-            spread(&r.over, 4, &mut r.over9);
+        if self.stale {
+            self.prepare();
         }
+        let r = &mut self.rows[t % RING];
+        for b in 0..bins {
+            // (Nothing known of the noise: nothing is taken.)
+            r.over[b] = (r.spec[b].norm_sqr() / (self.noise[b] * self.scale[b]).max(1e-16)).min(MOST);
+        }
+        spread(&r.over, 1, &mut r.over3);
+        spread(&r.over, 4, &mut r.over9);
+    }
+
+    /// What is sound and what is noise, [`AHEAD`] frames back, by what
+    /// this channel holds and, in a pair, by both together.
+    fn judge(&mut self, other: Option<&Denoiser>) {
+        let bins = self.now.len();
+        let t = self.at;
+        let at = move |back: usize| (t + 2 * RING - back) % RING;
         // How sure it is, two frames back.
         let c = 2.5 + 5.0 * self.set.smoothing.clamp(0.0, 1.0);
         {
             let [r0, r1, r2, r3, r4] = [at(4), at(3), at(2), at(1), at(0)];
             let (sure, look) = (&mut self.tmp, &mut self.tmp2);
             let k = &self.rows;
-            for b in 0..bins {
+            // How far over the noise, held, struck and spread out, each
+            // against how much such an average of noise sways.
+            let stands = |k: &[Row], b: usize| {
                 let (x1, x2, x3) = (k[r1].over3[b], k[r2].over3[b], k[r3].over3[b]);
                 let mid = x1 + x2 + x3;
                 let long = (k[r0].over3[b] + mid + k[r4].over3[b]) / 5.0 - 1.0;
                 let wide = (k[r1].over9[b] + k[r2].over9[b] + k[r3].over9[b]) / 3.0 - 1.0;
-                // (Each against how much such an average of noise sways.)
-                let z = (long * 2.739)
-                    .max((mid / 3.0 - 1.0) * 2.121)
-                    .max(wide * 3.674)
-                    .max((k[r2].over9[b] - 1.0) * 2.121);
-                sure[b] = 1.0 / (1.0 + (-(z - c).clamp(-20.0, 20.0) * 1.5).exp());
+                (long, [long * 2.739, (mid / 3.0 - 1.0) * 2.121, wide * 3.674, (k[r2].over9[b] - 1.0) * 2.121])
+            };
+            let steep = 1.5 * 16f32.powf(0.5 - self.set.knee.clamp(0.0, 1.0));
+            // An average of two unlike noises sways less.
+            let both = 0.5 / (0.5 * (1.0 + self.alike)).sqrt();
+            for b in 0..bins {
+                let (long, own) = stands(k, b);
+                let mut z = own.iter().fold(f32::MIN, |m, v| m.max(*v));
+                if let Some(o) = other {
+                    let (_, theirs) = stands(&o.rows, b);
+                    z = own.iter().zip(&theirs).fold(z, |m, (x, y)| m.max((x + y) * both));
+                }
+                sure[b] = 1.0 / (1.0 + (-(z - c).clamp(-20.0, 20.0) * steep).exp());
                 let f = long.max(0.0);
                 let g = f / (1.0 + f);
                 look[b] = g * g * k[r2].over[b];
@@ -562,21 +725,36 @@ impl Denoiser {
             }
             spread(&self.tmp, 1, &mut self.rows[d].firm3);
         }
-        // The gain, [`AHEAD`] frames back.
-        let floor = 10f32.powf(-self.set.reduction_db.abs() / 20.0);
-        let ln_floor = floor.ln();
-        let from = (self.set.above_hz * self.size as f32 / self.rate as f32) as usize;
+    }
+
+    /// The gain, [`AHEAD`] frames back, and the sound through it.
+    fn put_out(&mut self) {
+        let bins = self.now.len();
+        let t = self.at;
+        let at = move |back: usize| (t + 2 * RING - back) % RING;
+        let bin = |hz: f32| (hz * self.size as f32 / self.rate as f32) as usize;
+        let from = bin(self.set.above_hz);
+        let to = if self.set.below_hz > 0.0 { bin(self.set.below_hz) } else { bins };
+        // (ln of the gain, a frame.)
+        let fall = if self.set.release_ms > 0.0 {
+            std::f32::consts::LN_10 * self.hop as f32 * 1000.0 / (self.set.release_ms * self.rate as f32)
+        } else {
+            f32::MAX
+        };
         let d = at(AHEAD);
         for b in 0..bins {
             let k = &self.rows;
             let s = k[d].spec[b];
-            let g = if b < from {
+            let g = if b < from || b > to {
                 1.0
             } else {
                 let p = (k[at(6)].firm3[b] + k[d].firm3[b] + k[at(4)].firm3[b]) / 3.0;
                 let xi = [7, 6, 5, 4, 3].iter().map(|j| k[at(*j)].look3[b]).sum::<f32>() / 5.0;
-                let g = (xi / (1.0 + xi)).max(floor);
-                (g.ln() * p + ln_floor * (1.0 - p)).exp()
+                let floor = self.floor[b];
+                let g = (xi / (1.0 + xi)).max(1e-9).ln().max(floor);
+                let g = (g * p + floor * (1.0 - p)).max(self.last[b] - fall);
+                self.last[b] = g;
+                g.exp()
             };
             let y = s * if self.set.removed { 1.0 - g } else { g };
             self.before[b] = s.norm_sqr();
@@ -593,6 +771,7 @@ impl Denoiser {
             *a += f * w * norm;
         }
         self.at = (self.at + 1) % (RING * 1024);
+        self.inp.copy_within(self.hop.., 0);
     }
 }
 
@@ -743,6 +922,30 @@ mod tests {
         let (a, b) = (go(false), go(true));
         let worst = (0..x.len()).map(|i| (a[i] + b[i] - x[i]).abs()).fold(0.0, f32::max);
         assert!(worst < 1e-5, "{worst}");
+    }
+
+    /// Release holds the noise open a while after a sound ends.
+    #[test]
+    fn release_lets_go_slowly() {
+        let rate = 44_100usize;
+        let noise = rush(rate * 4, 9, 0.01);
+        let p = Profile::learn(&rush(rate, 77, 0.01), rate as u32);
+        let x: Vec<f32> = noise
+            .iter()
+            .enumerate()
+            .map(|(i, v)| v * if i < 2 * rate { 20.0 } else { 1.0 })
+            .collect();
+        let after = |release_ms| {
+            let mut y = x.clone();
+            let mut d = Denoiser::new(rate as u32, Settings { reduction_db: 30.0, release_ms, ..Default::default() });
+            d.set_profile(Some(&p));
+            run(&mut d, &mut y, |_| true);
+            let at = 2 * rate + rate * 3 / 10;
+            db(rms(&y[at..at + rate / 20])) - db(rms(&noise))
+        };
+        let (quick, slow) = (after(0.0), after(600.0));
+        assert!(quick < -25.0, "{quick}");
+        assert!((-16.0..-5.0).contains(&slow), "{slow}");
     }
 
     /// A chord held far longer than the learn time is not noise.

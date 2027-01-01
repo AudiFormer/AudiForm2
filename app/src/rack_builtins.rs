@@ -495,7 +495,7 @@ pub fn all() -> Vec<Builtin> {
             "Reduce Background Noise",
             vec![s("af.noise_reducer", &[])],
         ),
-        b(REPAIR, "Reduce Hiss", vec![s("af.hiss_reducer", &[])]),
+        b(REPAIR, "Reduce Hiss", vec![s("af.noise_reducer", &[("reduction", 10.0), ("low", 3000.0)])]),
         b(REPAIR, "Reduce Room Echo", vec![s("af.room_reducer", &[])]),
         b(SPOKEN, "Voice Clean-Up", spoken_voice()),
         b(

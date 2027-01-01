@@ -372,7 +372,7 @@ impl Cmd {
             Cmd::Exit => "Exit",
             Cmd::PasteToNew => "Paste to New File",
             Cmd::CaptureNoisePrint => "Capture Noise Print",
-            Cmd::ReduceNoise => "Reduce Noise with Print...",
+            Cmd::ReduceNoise => "Noise Reducer",
             Cmd::GenerateNoise => "Generate Noise...",
             Cmd::GenerateTones => "Generate Tones...",
             Cmd::GenerateSilence => "Generate Silence (5 s)",

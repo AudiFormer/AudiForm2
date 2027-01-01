@@ -671,9 +671,9 @@ impl App {
                 }
             }
             Cmd::ReduceNoise => {
-                if st.doc().is_some() {
-                    st.noise_print.open = true;
-                }
+                let item = crate::fx_menu::Item::Fx(af2_fx::effects::restore::NOISE.into(), String::new());
+                let mut tab = None;
+                pick_effect(st, item, true, &mut tab, &mut None);
             }
             Cmd::GenerateNoise => st.generate.noise_open = true,
             Cmd::GenerateTones => st.generate.tones_open = true,
@@ -2160,17 +2160,8 @@ fn effects_menu(
         cmd,
     )
     .on_hover_text(tr(
-        "Learn the background noise from the selection (select only noise)",
+        "Opens the Noise Reducer with the noise learned from the selection (select only noise)",
     ))
-    .on_disabled_hover_text(no_doc);
-    cmd_item(
-        ui,
-        km,
-        Cmd::ReduceNoise,
-        "Reduce Noise with Print...",
-        has_doc,
-        cmd,
-    )
     .on_disabled_hover_text(no_doc);
     cmd_item(ui, km, Cmd::AutoHeal, "Auto Heal Selection", has_doc, cmd)
         .on_hover_text(tr(
@@ -2256,7 +2247,7 @@ pub(crate) fn pick_effect(
 
 /// Whether the Waveform editor plays the open file through its rack
 /// (a surround file it plays as it is, so effects there have a Preview).
-fn file_hears_rack(st: &State) -> bool {
+pub(crate) fn file_hears_rack(st: &State) -> bool {
     st.doc().is_none_or(|d| d.buf.num_channels() <= 2)
 }
 
@@ -2264,7 +2255,7 @@ fn file_hears_rack(st: &State) -> bool {
 /// the start, until Apply puts it in the file. `show` brings up its window
 /// and the rack. Picked again, it is the one there, not a second on top
 /// (the rack's own Add Effect adds more).
-fn add_to_file_rack(st: &mut State, id: &str, show: bool) {
+pub(crate) fn add_to_file_rack(st: &mut State, id: &str, show: bool) {
     if !af2_core::plugin::is_plugin(id) {
         if let Some(at) = st.file_chain.iter().position(|s| s.effect == id) {
             if show {
@@ -2284,7 +2275,10 @@ fn add_to_file_rack(st: &mut State, id: &str, show: bool) {
         for (v, kept) in slot.values.iter_mut().zip(vals) {
             *v = kept;
         }
-        slot.data = data;
+        // (The noise learned was another recording's.)
+        if id != af2_fx::effects::restore::NOISE {
+            slot.data = data;
+        }
     }
     // An empty rack left switched off would keep it from being heard.
     if st.file_chain.is_empty() {
@@ -4356,7 +4350,7 @@ impl App {
         crate::sync_recordings::show(ctx, &mut self.st);
         crate::voice_denoise::show(ctx, &mut self.st);
         crate::separation::windows(ctx, &mut self.st);
-        crate::noise_print::show(ctx, &mut self.st);
+        crate::noise_print::tend(&mut self.st);
         crate::edit_job::show(ctx, &self.st);
         crate::spectral_repair::show(ctx, &mut self.st);
         let docked_now = self.dock.find_tab(&Tab::Pitch).is_some();

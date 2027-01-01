@@ -100,8 +100,9 @@ pub const TOP_LEVEL: [Effect; 6] = [
 /// to Audiform's Dynamics, Limiter, Breath Gate, De-Esser and Gain.
 /// High-Pass, Low-Pass, Notch, Hum Remover and Remove DC Offset give
 /// theirs to Audiform's Precision Filter, Notch Filter, Hum Cut and DC
-/// Offset Fix.
-pub const RETIRED: [Effect; 14] = [
+/// Offset Fix, and Noise Reduction to the Noise Reducer.
+pub const RETIRED: [Effect; 15] = [
+    Effect::NoiseReduction,
     Effect::Echo,
     Effect::ParametricEq,
     Effect::Compressor,
@@ -122,12 +123,14 @@ pub const RETIRED: [Effect; 14] = [
 /// in the menus or the rack: the Studio Reverb and the Convolution
 /// Reverb (the Reverb's Studio and Impulse Response tabs), and Phase
 /// Rotate and the Center Remover (retired in Audiform too: Phase Curve
-/// and the Center Channel Extractor do what they did).
+/// and the Center Channel Extractor do what they did), and the Hiss
+/// Reducer (the Noise Reducer with a range).
 pub const HIDDEN_FX: &[&str] = &[
     "af.studio_reverb",
     "af.convolution_reverb",
     "af.phase_rotate",
     "af.center_remover",
+    af2_fx::effects::restore::HISS,
 ];
 
 /// Where a built-in effect goes.

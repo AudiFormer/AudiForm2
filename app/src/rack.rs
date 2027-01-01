@@ -930,7 +930,8 @@ pub fn new_slot(id: &str) -> EffectSlot {
         effect: id.to_string(),
         bypass: false,
         sidechain: None,
-        data: None,
+        // (The Noise Reducer learns the noise by itself to begin with.)
+        data: (id == af2_fx::effects::restore::NOISE).then(|| crate::noise_print::AUTO.to_string()),
         ext_id: None,
     }
 }
@@ -1150,6 +1151,7 @@ fn file_apply(ui: &mut egui::Ui, st: &mut State, th: &Theme) {
 }
 
 pub fn apply_file_rack(st: &mut State) {
+    crate::noise_print::settle(st);
     let chain = st.file_chain.clone();
     let rack = st.file_rack;
     if rack.bypass {

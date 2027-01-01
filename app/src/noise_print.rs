@@ -1,53 +1,39 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) The Audiform2 contributors.
 
-//! Noise profiles. In the Waveform editor: select a stretch of only
-//! background (room tone before anyone speaks), Capture Noise Print, then
-//! Reduce Noise with Print on the file or a selection; the print is kept
-//! per channel until the next capture. And for the Noise Reducer and Hiss
-//! Reducer in any rack: their Learn button takes the noise from the
-//! selection, or from the quietest moments when nothing is selected.
+//! Noise profiles for the Noise Reducer. Put in a rack it learns the
+//! noise by itself, from the quietest moments of the file, clip or track
+//! it is on. Its Learn button (and Capture Noise Print, in the Waveform
+//! editor) takes it from the selection instead: a stretch of only
+//! background, like the room before anyone speaks.
 
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 
 use af2_core::AudioBuffer;
-use af2_dsp::denoise::Settings;
 use af2_dsp::noise::{self, NoisePrint};
 use af2_fx::effects::restore;
-use egui::RichText;
 
 use crate::i18n::tr;
 use crate::rack::FILE;
 use crate::state::State;
-use crate::theme::c;
 
 /// The shortest stretch a print is learned from.
 pub const MIN_SECS: f64 = 0.25;
 
-pub struct NoisePrintUi {
-    /// One print per channel, the rate it was learned at and the length
-    /// it was learned from.
-    pub print: Option<(Vec<NoisePrint>, u32, f64)>,
-    pub open: bool,
-    pub set: Settings,
-    learning: Option<Learning>,
-}
+/// What a slot's data says until its noise has been learned.
+pub const AUTO: &str = "auto";
 
-impl Default for NoisePrintUi {
-    fn default() -> Self {
-        Self {
-            print: None,
-            open: false,
-            set: Settings { reduction_db: 12.0, ..Default::default() },
-            learning: None,
-        }
-    }
+#[derive(Default)]
+pub struct NoisePrintUi {
+    learning: Option<Learning>,
 }
 
 /// A profile being learned for a rack's slot, in the background.
 struct Learning {
     target: u16,
     slot: usize,
+    /// Begun by itself: nothing is said if it finds nothing.
+    auto: bool,
     rx: Receiver<Option<String>>,
 }
 
@@ -56,8 +42,9 @@ pub fn busy(st: &State, target: u16, slot: usize) -> bool {
     st.noise_print.learning.as_ref().is_some_and(|l| (l.target, l.slot) == (target, slot))
 }
 
-/// The profile learned for this slot, once, when it is ready.
-pub fn learned(st: &mut State, target: u16, slot: usize) -> Option<String> {
+/// The profile learned for this slot (none: there was nothing to learn
+/// from), once, when it is ready.
+pub fn learned(st: &mut State, target: u16, slot: usize) -> Option<Option<String>> {
     if !busy(st, target, slot) {
         return None;
     }
@@ -65,12 +52,12 @@ pub fn learned(st: &mut State, target: u16, slot: usize) -> Option<String> {
     if got == Err(TryRecvError::Empty) {
         return None;
     }
-    st.noise_print.learning = None;
+    let auto = st.noise_print.learning.take().is_some_and(|l| l.auto);
     let d = got.ok().flatten();
-    if d.is_none() {
+    if d.is_none() && !auto {
         st.error(tr("There was no sound to learn the noise from."));
     }
-    d
+    Some(d)
 }
 
 /// The slot's own live picture (see `restore::view`).
@@ -100,18 +87,30 @@ fn profile(buf: &AudioBuffer, sel: Option<(f64, f64)>) -> Option<String> {
     any.then(|| restore::profile_json(&found))
 }
 
-/// Learns the noise for a rack's slot from the sound that reaches it.
-pub fn learn_for(st: &mut State, target: u16, slot: usize) {
+/// Learns the noise for a rack's slot from the sound that reaches it: by
+/// itself (`auto`, from all of it, after any other) or because Learn was
+/// pressed (from the selection if there is one, in place of any other).
+pub fn start(st: &mut State, target: u16, slot: usize, auto: bool) {
     use af2_engine::MASTER;
+    if auto {
+        let busy = |l: &Learning| {
+            (l.target, l.slot) == (target, slot)
+                || l.slot != crate::panels::DIALOG_SLOT
+                || l.rx.try_recv() == Err(TryRecvError::Empty)
+        };
+        if st.noise_print.learning.as_ref().is_some_and(busy) {
+            return;
+        }
+    }
     let (tx, rx) = channel();
     let mut work: Option<Box<dyn FnOnce() -> Option<String> + Send>> = None;
     if target == FILE {
         if let Some(d) = st.doc() {
-            let (buf, sel) = (d.buf.clone(), d.sel);
+            let (buf, sel) = (d.buf.clone(), d.sel.filter(|_| !auto));
             work = Some(Box::new(move || profile(&buf, sel)));
         }
     } else {
-        let sel = st.session_sel;
+        let sel = st.session_sel.filter(|_| !auto);
         let mut s = st.heard_session().into_owned();
         // The effects from this one on are not in what it hears.
         let mut whose = None;
@@ -140,6 +139,11 @@ pub fn learn_for(st: &mut State, target: u16, slot: usize) {
         let get = move |m| media.get(&m).cloned();
         if let Some(id) = whose {
             if s.tracks.iter().any(|t| t.id == id && t.kind == af2_core::TrackKind::Bus) {
+                if auto {
+                    let (_, rx) = channel();
+                    st.noise_print.learning = Some(Learning { target, slot, auto, rx });
+                    return;
+                }
                 st.toast(tr("A bus can't be learned from: put the effect on a track, a clip or the Master, or use Adaptive."));
                 return;
             }
@@ -159,118 +163,109 @@ pub fn learn_for(st: &mut State, target: u16, slot: usize) {
         }
     }
     let Some(work) = work else {
+        if auto {
+            // (Over at once, with nothing found.)
+            let (_, rx) = channel();
+            st.noise_print.learning = Some(Learning { target, slot, auto, rx });
+            return;
+        }
         st.error(tr("There was no sound to learn the noise from."));
         return;
     };
     std::thread::spawn(move || {
         let _ = tx.send(work());
     });
-    st.noise_print.learning = Some(Learning { target, slot, rx });
+    st.noise_print.learning = Some(Learning { target, slot, auto, rx });
 }
 
-/// Learns a print from the selection.
+/// Learns what is still to be learned and hands it to the slots, whether
+/// or not their windows are open. Called every frame.
+pub fn tend(st: &mut State) {
+    // One that is done goes to its slot, whoever asked for it (the effect
+    // window off the rack takes its own).
+    let at = st.noise_print.learning.as_ref().map(|l| (l.target, l.slot));
+    if let Some((target, slot)) = at.filter(|a| a.1 != crate::panels::DIALOG_SLOT) {
+        if let Some(d) = learned(st, target, slot) {
+            give(st, target, slot, d);
+        }
+    }
+    let Some((target, slot)) = waiting(st) else { return };
+    start(st, target, slot, true);
+}
+
+/// The first Noise Reducer still to learn its noise.
+fn waiting(st: &State) -> Option<(u16, usize)> {
+    let find = |c: &[af2_core::EffectSlot]| {
+        c.iter().position(|s| s.effect == restore::NOISE && s.data.as_deref() == Some(AUTO))
+    };
+    if let Some(k) = find(&st.file_chain).filter(|_| st.doc().is_some()) {
+        return Some((FILE, k));
+    }
+    st.session.tracks.iter().enumerate().find_map(|(t, tr)| Some((t as u16, find(&tr.chain)?)))
+}
+
+fn give(st: &mut State, target: u16, slot: usize, d: Option<String>) {
+    let at = af2_fx::info(restore::NOISE).and_then(|i| i.params.iter().position(|p| p.key == "profile"));
+    if let Some(s) = crate::rack::chain_of(st, target).and_then(|c| c.get_mut(slot)) {
+        // (The slot may hold another effect by now; and when nothing was
+        // found, the noise learned before stays.)
+        let takes = s.effect == restore::NOISE || s.effect == restore::HISS;
+        if !takes || (d.is_none() && s.data.as_deref() != Some(AUTO)) {
+            return;
+        }
+        if let Some(v) = at.and_then(|k| s.values.get_mut(k)).filter(|_| d.is_some()) {
+            *v = 1.0;
+        }
+        s.data = d;
+    }
+    if target != FILE {
+        st.session_version += 1;
+        st.session_dirty = true;
+    }
+}
+
+/// Before the file's rack is applied: what is still being learned is
+/// learned now.
+pub fn settle(st: &mut State) {
+    for k in 0..st.file_chain.len() {
+        let s = &st.file_chain[k];
+        if s.effect == restore::NOISE && s.data.as_deref() == Some(AUTO) {
+            let Some(buf) = st.doc().map(|d| d.buf.clone()) else { return };
+            give(st, FILE, k, profile(&buf, None));
+        }
+    }
+}
+
+/// Capture Noise Print: the Noise Reducer, with the noise learned from
+/// the selection.
 pub fn capture(st: &mut State) {
     let Some(d) = st.doc() else {
         st.error(tr("Open a file in the Waveform editor first."));
         return;
     };
-    let Some((a, b)) = d.sel.filter(|s| s.1 - s.0 >= MIN_SECS) else {
+    if d.sel.is_none_or(|s| s.1 - s.0 < MIN_SECS) {
         st.toast(tr(
             "Select at least a quarter of a second of only background noise first.",
         ));
         return;
-    };
-    let r = d.frames_of((a, b));
-    let seg = d.buf.slice(r);
-    let rate = d.buf.rate;
-    let prints: Vec<NoisePrint> = seg.channels.iter().map(|c| noise::learn(c, rate)).collect();
-    st.noise_print.print = Some((prints, rate, b - a));
-    st.toast(format!("Noise print captured from {:.2} s", b - a));
-}
-
-pub fn show(ctx: &egui::Context, st: &mut State) {
-    if !st.noise_print.open {
-        return;
     }
-    let th = st.theme.clone();
-    let mut open = true;
-    let mut apply = false;
-    egui::Window::new(tr("Reduce Noise with Print"))
-        .open(&mut open)
-        .resizable(false)
-        .show(ctx, |ui| {
-            let np = &mut st.noise_print;
-            match &np.print {
-                Some((_, rate, secs)) => ui.label(
-                    RichText::new(format!("Print: {secs:.2} s at {rate} Hz"))
-                        .size(11.0)
-                        .color(c(th.text_dim)),
-                ),
-                None => ui.label(
-                    RichText::new(tr("No print yet: select only background noise and use Effects > Capture Noise Print."))
-                        .size(11.0)
-                        .color(c(th.meter_high)),
-                ),
-            };
-            egui::Grid::new("np").num_columns(2).show(ui, |ui| {
-                ui.label(tr("Reduction"));
-                ui.add(egui::Slider::new(&mut np.set.reduction_db, 0.0..=40.0).suffix(" dB"));
-                ui.end_row();
-                ui.label(tr("Threshold"));
-                ui.add(egui::Slider::new(&mut np.set.threshold_db, -6.0..=6.0).fixed_decimals(1).suffix(" dB"))
-                    .on_hover_text(tr("Higher treats more of the sound as noise"));
-                ui.end_row();
-                ui.label(tr("Smoothing"));
-                let mut pc = np.set.smoothing * 100.0;
-                if ui
-                    .add(egui::Slider::new(&mut pc, 0.0..=100.0).fixed_decimals(0).suffix(" %"))
-                    .on_hover_text(tr("Higher leaves a steadier background; lower keeps more faint detail"))
-                    .changed()
-                {
-                    np.set.smoothing = pc / 100.0;
-                }
-                ui.end_row();
-                ui.label("");
-                ui.checkbox(&mut np.set.removed, tr("Output Noise Only"));
-                ui.end_row();
-            });
-            if ui
-                .add_enabled(np.print.is_some(), egui::Button::new(tr("Apply")))
-                .clicked()
-            {
-                apply = true;
-            }
-        });
-    if apply {
-        let set = st.noise_print.set;
-        let Some((prints, rate, _)) = st.noise_print.print.clone() else {
-            return;
-        };
-        let fft = crate::spectral_select::edit_fft(st);
-        let Some(d) = st.doc() else { return };
-        if d.buf.rate != rate {
-            st.toast(tr(
-                "The print was captured at another sample rate: capture one from this file.",
-            ));
-            return;
+    st.mode = crate::state::Mode::Waveform;
+    if crate::ui::file_hears_rack(st) {
+        crate::ui::add_to_file_rack(st, restore::NOISE, true);
+        if let Some(k) = st.file_chain.iter().position(|s| s.effect == restore::NOISE) {
+            start(st, FILE, k, false);
         }
-        // (With a spectral selection, only the sounds it covers.)
-        let r = d.fx_target(fft);
-        let total = r.len() * d.buf.num_channels();
-        let run = move |mut seg: af2_core::AudioBuffer, _: &_, watch: &_| {
-            let rate = seg.rate;
-            noise::reduce_channels(&mut seg.channels, rate, Some(&prints), &set, watch);
-            seg
-        };
-        crate::edit_job::on_range(st, "Noise Reduction (print)", r, total, run, |_| {});
-        open = false;
+    } else {
+        st.fx_pick = Some(restore::NOISE.to_string());
+        st.effect_dialog = true;
+        start(st, FILE, crate::panels::DIALOG_SLOT, false);
     }
-    st.noise_print.open = open;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use af2_dsp::denoise::Settings;
 
     #[test]
     fn a_print_from_one_channel_serves_the_rest() {
@@ -323,11 +318,11 @@ mod tests {
         let target = ti;
         st.chain_mut(target).unwrap().push(crate::rack::new_slot(restore::NOISE));
         st.session_sel = Some((0.1, 0.9));
-        learn_for(&mut st, target, 0);
+        start(&mut st, target, 0, false);
         assert!(busy(&st, target, 0) && !busy(&st, target, 1));
         let d = loop {
             if let Some(d) = learned(&mut st, target, 0) {
-                break d;
+                break d.expect("it found nothing");
             }
             assert!(busy(&st, target, 0), "it found nothing");
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -343,5 +338,50 @@ mod tests {
         let (a, b) = (view_for(&mut st, target, 0), view_for(&mut st, target, 1));
         assert!(a > 0 && b > 0 && a != b);
         assert_eq!(a, view_for(&mut st, target, 0));
+    }
+    /// Picked from the menu it learns the noise by itself, and is then
+    /// heard turning it down; Apply does not wait to be asked twice.
+    #[test]
+    fn it_learns_by_itself() {
+        crate::fx::register();
+        let rate = 48_000;
+        let noise = hiss(rate * 6, 3, 0.01);
+        let x: Vec<f32> = noise
+            .iter()
+            .enumerate()
+            .map(|(i, v)| v + if (i / rate) % 2 == 0 { 0.0 } else { (i as f32 * 0.05).sin() * 0.2 })
+            .collect();
+        let pick = || {
+            let mut st = State::new();
+            st.mode = crate::state::Mode::Waveform;
+            let b = AudioBuffer { rate: rate as u32, channels: vec![x.clone().into(), x.clone().into()] };
+            st.current = Some(st.add_doc("x".into(), None, b));
+            // (What is selected is to be cleaned, not learned from.)
+            st.doc_mut().unwrap().sel = Some((1.2, 1.8));
+            let item = crate::fx_menu::Item::Fx(restore::NOISE.into(), String::new());
+            crate::ui::pick_effect(&mut st, item, false, &mut None, &mut None);
+            assert_eq!(st.file_chain[0].data.as_deref(), Some(AUTO));
+            st
+        };
+        let mut st = pick();
+        for _ in 0..2000 {
+            tend(&mut st);
+            if waiting(&st).is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let got = restore::profile_of(st.file_chain[0].data.as_deref());
+        let over = 10.0 * (got[0].density[900] / (0.01f32.powi(2) / rate as f32)).log10();
+        assert!(over.abs() < 2.0, "{over}");
+        // Applied before it had the time to learn.
+        let mut st = pick();
+        st.doc_mut().unwrap().sel = None;
+        crate::rack::apply_file_rack(&mut st);
+        let buf = st.doc().unwrap().buf.clone();
+        let rms = |v: &[f32]| (v.iter().map(|x| x * x).sum::<f32>() / v.len() as f32).sqrt();
+        let quiet = 2 * rate + 12_000..3 * rate - 12_000;
+        let cut = 20.0 * (rms(&buf.channels[0][quiet.clone()]) / rms(&noise[quiet])).log10();
+        assert!((-13.0..-10.5).contains(&cut), "{cut}");
     }
 }

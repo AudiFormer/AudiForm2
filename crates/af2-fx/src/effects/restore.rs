@@ -20,7 +20,7 @@
 //!   frequency, overlap-add back.
 
 use super::{choice, num, toggle, EffectInfo, Params, Processor};
-use af2_dsp::denoise::{Denoiser, Profile, Settings};
+use af2_dsp::denoise::{Denoiser, Profile, Settings, CURVE};
 use af2_dsp::repair::{self, Scratch, Span};
 use realfft::num_complex::Complex32;
 use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
@@ -77,8 +77,35 @@ pub fn noise_info() -> EffectInfo {
             choice("profile", "Noise Profile", &["Adaptive", "Learned"], 0),
             toggle("removed", "Output Noise Only", false),
             num("meter", "Meter", "", 0.0, (VIEWS - 1) as f64, 0.0, 1.0).hidden(),
+            toggle("tonal_link", "Link Tonal", true),
+            num("tonal_reduction", "Tonal Reduction", "dB", 0.0, 40.0, 12.0, 0.5),
+            num("tonal_strength", "Tonal Threshold", "", 0.5, 8.0, 2.0, 0.01).log(),
+            num("low", "From", "Hz", 20.0, 12_000.0, 20.0, 1.0).log(),
+            num("high", "To", "Hz", 200.0, 20_000.0, 20_000.0, 1.0).log(),
+            num("release", "Release", "ms", 0.0, 1000.0, 0.0, 1.0),
+            num("knee", "Knee", "%", 0.0, 100.0, 50.0, 1.0),
+            num("whitening", "Whitening", "%", 0.0, 100.0, 0.0, 1.0),
+            choice("fft", "FFT Size", &["2048", "4096", "8192"], 1),
+            toggle("stereo_link", "Stereo Link", true),
+            num("curve1", "Curve 60 Hz", "dB", -20.0, 20.0, 0.0, 0.1),
+            num("curve2", "Curve 150 Hz", "dB", -20.0, 20.0, 0.0, 0.1),
+            num("curve3", "Curve 400 Hz", "dB", -20.0, 20.0, 0.0, 0.1),
+            num("curve4", "Curve 1 kHz", "dB", -20.0, 20.0, 0.0, 0.1),
+            num("curve5", "Curve 2.5 kHz", "dB", -20.0, 20.0, 0.0, 0.1),
+            num("curve6", "Curve 5 kHz", "dB", -20.0, 20.0, 0.0, 0.1),
+            num("curve7", "Curve 9 kHz", "dB", -20.0, 20.0, 0.0, 0.1),
+            num("curve8", "Curve 15 kHz", "dB", -20.0, 20.0, 0.0, 0.1),
         ],
     }
+}
+
+/// The reduction curve's controls, in the order of `CURVE_HZ`.
+pub const CURVE_KEYS: [&str; CURVE] =
+    ["curve1", "curve2", "curve3", "curve4", "curve5", "curve6", "curve7", "curve8"];
+
+/// How many times the usual frame the `fft` control asks for.
+pub fn fft_times(v: f64) -> f64 {
+    2f64.powf(v.round().clamp(0.0, 2.0) - 1.0)
 }
 
 pub fn hiss_info() -> EffectInfo {
@@ -559,15 +586,19 @@ pub struct Reducer {
     shown: bool,
     /// The bins of each band of the picture.
     bands: Vec<(usize, usize)>,
+    size: usize,
+    usual: usize,
+    link: bool,
 }
 
 impl Reducer {
     pub fn new(p: &Params, rate: u32, data: Option<&str>) -> Self {
         let set = Self::settings(p);
-        let size = af2_dsp::denoise::size_for(rate);
+        let usual = af2_dsp::denoise::size_for(rate.max(1));
+        let size = Self::size(p, usual);
         let bin = |k: f64| (band_hz(k) * size as f64 / f64::from(rate.max(1))).round() as usize;
         let mut s = Reducer {
-            ch: [Denoiser::new(rate, set), Denoiser::new(rate, set)],
+            ch: [Denoiser::sized(rate, size, set), Denoiser::sized(rate, size, set)],
             learned: profile_of(data),
             using: false,
             view: view(0),
@@ -576,47 +607,78 @@ impl Reducer {
                 .map(|k| (bin(k as f64 - 0.5), bin(k as f64 + 0.5)))
                 .map(|(a, b)| (a.min(size / 2), b.max(a + 1).min(size / 2 + 1)))
                 .collect(),
+            size,
+            usual,
+            link: false,
         };
         s.update(p);
         s
     }
 
+    /// A control only one of the two effects has.
+    fn find(p: &Params, k: &str) -> Option<f64> {
+        p.values().find(|v| v.0 == k).map(|v| v.1)
+    }
+
+    fn size(p: &Params, usual: usize) -> usize {
+        (usual as f64 * Self::find(p, "fft").map_or(1.0, fft_times)) as usize
+    }
+
     fn settings(p: &Params) -> Settings {
-        let find = |k: &str| p.values().find(|v| v.0 == k).map(|v| v.1);
+        let find = |k: &str| Self::find(p, k);
+        let share = |k: &str, d: f32| find(k).map_or(d, |v| (v / 100.0) as f32);
+        let over = |v: f64| 10.0 * (v.max(0.1) / 2.0).log10() as f32;
+        let (reduction, strength) = (p.get("reduction"), p.get("strength"));
+        let apart = find("tonal_link").is_some_and(|v| v < 0.5);
+        let tonal = |k: &str, same: f64| find(k).filter(|_| apart).unwrap_or(same);
+        let low = find("freq").or(find("low")).unwrap_or(0.0);
         Settings {
-            reduction_db: p.get("reduction") as f32,
-            threshold_db: 10.0 * (p.get("strength").max(0.1) / 2.0).log10() as f32,
-            // (Neither control is on both effects.)
-            smoothing: find("smoothing").map_or(0.5, |v| (v / 100.0) as f32),
-            above_hz: find("freq").unwrap_or(0.0) as f32,
+            reduction_db: reduction as f32,
+            threshold_db: over(strength),
+            tonal_reduction_db: tonal("tonal_reduction", reduction) as f32,
+            tonal_threshold_db: over(tonal("tonal_strength", strength)),
+            smoothing: share("smoothing", 0.5),
+            // (At its end, a range control is open.)
+            above_hz: if low <= 20.5 { 0.0 } else { low as f32 },
+            below_hz: find("high").filter(|v| *v < 19_950.0).unwrap_or(0.0) as f32,
+            release_ms: find("release").unwrap_or(0.0) as f32,
+            knee: share("knee", 0.5),
+            whitening: share("whitening", 0.0),
+            curve: CURVE_KEYS.map(|k| find(k).unwrap_or(0.0) as f32),
             learn_s: p.get("learn") as f32,
             removed: p.get("removed") >= 0.5,
         }
     }
 
-    fn show(&self) {
-        let (l, r) = (self.ch[0].spectra(), self.ch[1].spectra());
+    fn show(view: &View, bands: &[(usize, usize)], a: &Denoiser, b: &Denoiser) {
+        let (l, r) = (a.spectra(), b.spectra());
         let put = |to: &[AtomicU32; BANDS], a: &[f32], b: &[f32]| {
-            for (o, (from, end)) in to.iter().zip(&self.bands) {
+            for (o, (from, end)) in to.iter().zip(bands) {
                 let most = |x: &[f32]| x[*from..*end].iter().fold(0.0f32, |m, v| m.max(*v));
                 let db = 10.0 * (most(a).max(most(b)) / l.3).max(1e-20).log10();
                 o.store(db.to_bits(), Relaxed);
             }
         };
-        put(&self.view.before, l.0, r.0);
-        put(&self.view.after, l.1, r.1);
-        put(&self.view.noise, l.2, r.2);
-        self.view.beat.fetch_add(1, Relaxed);
+        put(&view.before, l.0, r.0);
+        put(&view.after, l.1, r.1);
+        put(&view.noise, l.2, r.2);
+        view.beat.fetch_add(1, Relaxed);
     }
 }
 
 impl Processor for Reducer {
     fn process(&mut self, buf: &mut [f32]) {
+        let [a, b] = &mut self.ch;
         for f in buf.as_chunks_mut::<2>().0 {
-            let worked = self.ch[0].tick(&mut f[0]);
-            self.ch[1].tick(&mut f[1]);
+            let [l, r] = f;
+            let worked = if self.link {
+                Denoiser::tick_pair(a, b, l, r)
+            } else {
+                b.tick(r);
+                a.tick(l)
+            };
             if worked && self.shown {
-                self.show();
+                Self::show(self.view, &self.bands, a, b);
             }
         }
     }
@@ -631,6 +693,11 @@ impl Processor for Reducer {
     }
 
     fn update(&mut self, p: &Params) -> bool {
+        // Another frame size is another processor.
+        if Self::size(p, self.usual) != self.size {
+            return false;
+        }
+        self.link = Self::find(p, "stereo_link").is_some_and(|v| v >= 0.5);
         let set = Self::settings(p);
         let using = p.get("profile") >= 0.5 && !self.learned.is_empty();
         for (c, d) in self.ch.iter_mut().enumerate() {
@@ -745,6 +812,53 @@ mod tests {
         run(&mut p, &mut mixed);
         let ratio = rms(&mixed[tail..]) / rms(&tone[tail..]);
         assert!((ratio - 1.0).abs() < 0.1, "{ratio}");
+    }
+
+    /// The range, the curve and the noise's own tones each do their part.
+    #[test]
+    fn noise_reducer_works_where_it_is_told() {
+        let frames = 48_000 * 4;
+        let mut r = rng(5);
+        // Noise with a whine in it.
+        let x: Vec<f32> = (0..frames)
+            .flat_map(|i| {
+                let w = (std::f32::consts::TAU * 3000.0 * i as f32 / 48_000.0).sin() * 0.01;
+                [r() * 0.01 + w, r() * 0.01 + w]
+            })
+            .collect();
+        let left: Vec<f32> = x.iter().step_by(2).copied().collect();
+        let data = profile_json(&[Profile::learn(&left, 48_000)]);
+        // The level near `hz` after, against before.
+        let change = |set: &[(&str, f64)], hz: f32| {
+            let mut set = set.to_vec();
+            set.push(("profile", 1.0));
+            let pairs: Vec<(String, f64)> = set.iter().map(|(k, v)| (k.to_string(), *v)).collect();
+            let mut p = crate::build_with(NOISE, 48_000, &params_from(NOISE, &pairs).unwrap(), Some(&data), None).unwrap();
+            let mut y = x.clone();
+            run(&mut p, &mut y);
+            let level = |v: &[f32]| {
+                let out: Vec<f32> = v.iter().step_by(2).copied().collect();
+                let d = Profile::learn(&out[96_000..180_000], 48_000).density;
+                let k = (hz * 2.0 * (d.len() - 1) as f32 / 48_000.0).round() as usize;
+                10.0 * d[k - 3..k + 4].iter().sum::<f32>().log10()
+            };
+            level(&y) - level(&x)
+        };
+        let near = |got: f32, want: f32, what: &str| assert!((got - want).abs() < 1.5, "{what}: {got} for {want}");
+        let base = [("reduction", 20.0)];
+        near(change(&base, 1000.0), -20.0, "all of it");
+        near(change(&base, 3000.0), -20.0, "the whine too");
+        let apart = [("reduction", 6.0), ("tonal_link", 0.0), ("tonal_reduction", 30.0)];
+        near(change(&apart, 1000.0), -6.0, "the hiss lightly");
+        near(change(&apart, 3000.0), -30.0, "the whine hard");
+        let range = [("reduction", 20.0), ("low", 2000.0), ("high", 9000.0)];
+        near(change(&range, 1000.0), 0.0, "under the range");
+        near(change(&range, 5000.0), -20.0, "in it");
+        near(change(&range, 12_000.0), 0.0, "over it");
+        near(change(&[("reduction", 12.0), ("curve4", 10.0)], 1000.0), -22.0, "the curve");
+        for fft in [0.0, 2.0] {
+            near(change(&[("reduction", 20.0), ("fft", fft)], 1000.0), -20.0, "another frame size");
+        }
     }
 
     #[test]

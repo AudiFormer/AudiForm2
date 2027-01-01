@@ -6,7 +6,8 @@
 //!
 //! * **Noise Reducer** and **Hiss Reducer**: the sound as it plays, before
 //!   and after, over the noise they take out (learned or followed). On the
-//!   Hiss Reducer the split frequency is a line to drag.
+//!   Noise Reducer the reduction curve and the range are dragged there, on
+//!   the Hiss Reducer the split frequency.
 //! * **Room Reducer**: a word and its room tail in time, the tail as heard
 //!   after the cut, between its two big dials.
 //! * **Click Repair**: an oscilloscope trace with clicks of several sizes
@@ -210,15 +211,177 @@ pub fn noise_reducer(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
         ui.add_space(GAP_S);
         profile_row(ui, fx, W);
         ui.add_space(GAP_S);
-        layout::row(ui, W, &[BAR, 130.0, 95.0, 95.0, 95.0, BAR], |ui, i| match i {
+        layout::row(ui, W, &[BAR, 120.0, 100.0, 90.0, 90.0, BAR], |ui, i| match i {
             0 => parts::level_bar(ui, env, false, 92.0),
             1 => fx.knob(ui, "reduction", 78.0, "", &[0.0, 10.0, 20.0, 30.0, 40.0]),
             2 => fx.knob_fmt(ui, "strength", KNOB, "", &[], &threshold),
-            3 => fx.knob(ui, "smoothing", KNOB, "", &[]),
-            4 => fx.knob(ui, "learn", KNOB, "", &[]),
+            3 => {
+                let on = !fx.on("tonal_link");
+                ui.add_enabled_ui(on, |ui| fx.knob(ui, "tonal_reduction", KNOB, "", &[]))
+                    .response
+                    .on_hover_text(tr("Hum, whine and whistles in the noise, turned down on their own. Switch Link Tonal off to set it."));
+            }
+            4 => {
+                let on = !fx.on("tonal_link");
+                ui.add_enabled_ui(on, |ui| fx.knob_fmt(ui, "tonal_strength", KNOB, "", &[], &threshold));
+            }
             _ => parts::level_bar(ui, env, true, 92.0),
         });
+        ui.add_space(GAP_S);
+        layout::cells(ui, W, 5, |ui, i| match i {
+            0 => fx.knob(ui, "smoothing", KNOB, "", &[]),
+            1 => fx.knob(ui, "release", KNOB, "", &[]),
+            2 => fx.knob(ui, "knee", KNOB, "", &[]),
+            3 => fx.knob(ui, "whitening", KNOB, "", &[]),
+            _ => {
+                let on = !fx.on("profile");
+                ui.add_enabled_ui(on, |ui| fx.knob(ui, "learn", KNOB, "", &[]));
+            }
+        });
+        ui.add_space(GAP_S);
+        layout::centred(ui, W, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = GAP_S;
+                ui.label(egui::RichText::new(tr("FFT Size")).size(11.0).color(c(th.text_dim)));
+                fx.choice(
+                    ui,
+                    "fft",
+                    &[
+                        "Keeps attacks crisper",
+                        "Best for most sounds",
+                        "Tells notes and hum apart better, and softens attacks",
+                    ],
+                );
+                fx.toggle(ui, "tonal_link", "");
+                fx.toggle(ui, "stereo_link", "");
+            });
+        });
     });
+}
+
+/// The reduction curve's colour: the theme's marker, or its text where
+/// the marker would pass for the output's line.
+fn curve_col(th: &Theme) -> [u8; 3] {
+    let far = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).map(|(x, y)| x.abs_diff(y) as u32).sum::<u32>();
+    if far(th.marker, th.accent).min(far(th.marker, th.accent_alt)) > 130 { th.marker } else { th.text }
+}
+
+/// What is being dragged on the noise graph.
+#[derive(Clone, Copy, PartialEq)]
+enum Grip {
+    Point(usize),
+    Low,
+    High,
+}
+
+/// The reduction curve's points and the range's two edges, drawn on the
+/// graph and dragged there.
+fn shape(ui: &egui::Ui, p: &egui::Painter, th: &Theme, fx: &mut Fx, plot: &crate::graph::Plot, resp: &egui::Response) {
+    use af2_dsp::denoise::{curve_at, CURVE_HZ};
+    use af2_fx::effects::restore::CURVE_KEYS;
+    // Zero sits in the middle; a dB is a dB of the graph.
+    const MID: f64 = -62.0;
+    let r = plot.rect;
+    let curve = |fx: &Fx| CURVE_KEYS.map(|k| fx.get(k) as f32);
+    let point = |fx: &Fx, k: usize| pos2(plot.x(f64::from(CURVE_HZ[k])), plot.y(MID + fx.get(CURVE_KEYS[k])));
+    let edge = |fx: &Fx, g: Grip| match g {
+        Grip::Low => plot.x(fx.get("low").max(plot.f_lo)),
+        _ => plot.x(fx.get("high").min(plot.f_hi)),
+    };
+    let near = |fx: &Fx, at: Pos2| {
+        let dots = (0..CURVE_HZ.len()).map(|k| (Grip::Point(k), point(fx, k).distance(at)));
+        // (The edges are taken by their tabs at the top.)
+        let tab = |g| (g, pos2(edge(fx, g), r.top() + 5.0).distance(at));
+        dots.chain([tab(Grip::Low), tab(Grip::High)])
+            .filter(|(_, d)| *d < 14.0)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(g, _)| g)
+    };
+    let id = fx.uid.with("noise-grip");
+    let mut held: Option<Grip> = ui.data(|d| d.get_temp(id));
+    if resp.drag_started() {
+        held = ui.input(|i| i.pointer.press_origin()).and_then(|at| near(fx, at));
+    }
+    if let (Some(g), Some(at)) = (held, resp.interact_pointer_pos().filter(|_| resp.dragged())) {
+        match g {
+            Grip::Point(k) => {
+                let y = plot.y_hi + (plot.y_lo - plot.y_hi) * f64::from((at.y - r.top()) / r.height());
+                fx.set_live(CURVE_KEYS[k], ((y - MID) * 2.0).round() / 2.0);
+            }
+            Grip::Low => {
+                let hz = if at.x <= r.left() + 2.0 { 20.0 } else { plot.hz(at.x).round() };
+                fx.set_live("low", hz.min(fx.get("high") * 0.8));
+            }
+            Grip::High => {
+                let hz = if at.x >= r.right() - 2.0 { 20_000.0 } else { plot.hz(at.x).round() };
+                fx.set_live("high", hz.max(fx.get("low") * 1.25));
+            }
+        }
+    }
+    if resp.drag_stopped() {
+        fx.released = true;
+        held = None;
+    }
+    let over = held.or_else(|| resp.hover_pos().and_then(|at| near(fx, at)));
+    if resp.double_clicked() {
+        match over {
+            Some(Grip::Point(k)) => fx.set(CURVE_KEYS[k], 0.0),
+            Some(Grip::Low) => fx.set("low", 20.0),
+            Some(Grip::High) => fx.set("high", 20_000.0),
+            None => {}
+        }
+    }
+    ui.data_mut(|d| match held {
+        Some(g) => d.insert_temp(id, g),
+        None => d.remove::<Grip>(id),
+    });
+    match over {
+        Some(Grip::Point(_)) => ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical),
+        Some(_) => ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal),
+        None => {}
+    }
+    // Outside the range, nothing is touched.
+    let (x0, x1) = (edge(fx, Grip::Low), edge(fx, Grip::High));
+    let shade = ca(th.text_dim, if th.dark { 26 } else { 34 });
+    p.rect_filled(Rect::from_min_max(r.min, pos2(x0, r.bottom())), 0.0, shade);
+    p.rect_filled(Rect::from_min_max(pos2(x1, r.top()), r.max), 0.0, shade);
+    let kilo = |hz: f64| if hz >= 1000.0 { format!("{:.1} kHz", hz / 1000.0) } else { format!("{hz:.0} Hz") };
+    for (g, x, key, align) in [(Grip::Low, x0, "low", Align2::LEFT_TOP), (Grip::High, x1, "high", Align2::RIGHT_TOP)] {
+        let lit = over == Some(g);
+        let col = if lit { c(th.text) } else { ca(th.text, 170) };
+        p.line_segment([pos2(x, r.top()), pos2(x, r.bottom())], Stroke::new(1.0_f32, ca(th.text, if lit { 200 } else { 90 })));
+        p.rect_filled(Rect::from_center_size(pos2(x, r.top() + 5.0), vec2(8.0, 10.0)), Rounding::same(2.0), col);
+        let name = tr(if key == "low" { "From" } else { "To" });
+        let dx = if key == "low" { 8.0 } else { -8.0 };
+        text(p, pos2(x + dx, r.top()), align, &format!("{name} {}", kilo(fx.get(key))), 9.5, col);
+    }
+    // The curve.
+    let v = curve(fx);
+    let flat = v.iter().all(|d| d.abs() < 0.05);
+    let own = curve_col(th);
+    let col = ca(own, if flat { 120 } else { 235 });
+    let line: Vec<Pos2> = (0..=96)
+        .map(|k| x0 + (x1 - x0) * k as f32 / 96.0)
+        .map(|x| pos2(x, plot.y(MID + f64::from(curve_at(&v, plot.hz(x) as f32)))))
+        .collect();
+    p.add(Shape::line(line, Stroke::new(1.5_f32, col)));
+    for k in 0..CURVE_HZ.len() {
+        let at = point(fx, k);
+        let lit = over == Some(Grip::Point(k));
+        p.circle(at, if lit { 5.5 } else { 4.0 }, c(own), Stroke::new(1.0_f32, c(th.background)));
+        if lit {
+            let t = format!("{}  {:+.1} dB", kilo(f64::from(CURVE_HZ[k])), fx.get(CURVE_KEYS[k]));
+            let right = at.x > r.right() - 90.0;
+            text(
+                p,
+                at + vec2(if right { -9.0 } else { 9.0 }, -8.0),
+                if right { Align2::RIGHT_BOTTOM } else { Align2::LEFT_BOTTOM },
+                &t,
+                10.5,
+                c(th.text),
+            );
+        }
+    }
 }
 
 pub fn hiss_reducer(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
@@ -249,10 +412,10 @@ fn profile_row(ui: &mut egui::Ui, fx: &mut Fx, w: f32) {
                 "profile",
                 &[
                     "Follows the noise as it plays, over the learn time. Best for speech and sounds with pauses.",
-                    "Uses the noise you had it learn. Best for music.",
+                    "Uses the noise it learned from this recording. Best for music.",
                 ],
             );
-            let has = fx.data.is_some();
+            let has = fx.data.as_deref().is_some_and(|d| d != crate::noise_print::AUTO);
             let name = if has { tr("Learn Again") } else { tr("Learn") };
             let b = ui
                 .add_enabled(!fx.learning, egui::Button::new(name))
@@ -274,7 +437,7 @@ fn profile_row(ui: &mut egui::Ui, fx: &mut Fx, w: f32) {
 fn noise_graph(ui: &mut egui::Ui, th: &Theme, fx: &mut Fx, env: &Env, w: f32, split: bool) {
     use af2_fx::effects::restore::{band_hz, profile_of, view, BANDS};
     let th = &on_screen(th);
-    let (rect, p, resp) = screen(ui, th, vec2(w, 190.0), split);
+    let (rect, p, resp) = screen(ui, th, vec2(w, if split { 190.0 } else { 220.0 }), true);
     let plot = crate::graph::Plot {
         rect: Rect::from_min_max(rect.min + vec2(6.0, 20.0), rect.max - vec2(34.0, 16.0)),
         f_lo: 30.0,
@@ -362,8 +525,10 @@ fn noise_graph(ui: &mut egui::Ui, th: &Theme, fx: &mut Fx, env: &Env, w: f32, sp
         caps(&p, pos2(plot.rect.left() + 4.0, y), Align2::LEFT_TOP, tr("Untouched"), c(th.text_dim));
         caps(&p, pos2(plot.rect.right() - 2.0, y), Align2::RIGHT_TOP, tr("Hiss"), col);
     } else {
+        shape(ui, &p, th, fx, &plot, &resp);
         let mut x = plot.rect.left() + 4.0;
-        for (name, col) in [("Input", th.text_dim), ("Output", th.accent), ("Noise", th.accent_alt)] {
+        let keys = [("Input", th.text_dim), ("Output", th.accent), ("Noise", th.accent_alt), ("Reduction Curve", curve_col(th))];
+        for (name, col) in keys {
             p.line_segment([pos2(x, y + 5.0), pos2(x + 12.0, y + 5.0)], Stroke::new(2.0_f32, c(col)));
             let t = text(&p, pos2(x + 16.0, y - 1.0), Align2::LEFT_TOP, tr(name), 10.0, c(th.text_dim));
             x = t.right() + 16.0;
@@ -383,7 +548,8 @@ fn profile_line(
     use std::hash::{Hash, Hasher};
     let data = fx.data.as_deref()?;
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    (data, rate).hash(&mut h);
+    let fft = fx.k("fft").map_or(1.0, |_| af2_fx::effects::restore::fft_times(fx.get("fft")));
+    (data, rate, fft.to_bits()).hash(&mut h);
     let id = fx.uid.with("profile-line");
     let key = h.finish();
     if let Some((k, v)) = ui.data(|d| d.get_temp::<(u64, Vec<f32>)>(id)) {
@@ -395,7 +561,7 @@ fn profile_line(
     if all.is_empty() {
         return None;
     }
-    let size = af2_dsp::denoise::size_for(rate) as f32;
+    let size = (af2_dsp::denoise::size_for(rate) as f64 * fft) as f32;
     let scale = rate as f32 * size * 0.5 / (size / std::f32::consts::PI).powi(2);
     let most = |lo: f64, hi: f64| {
         let of = |p: &af2_dsp::denoise::Profile| {

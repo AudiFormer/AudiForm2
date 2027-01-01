@@ -75,7 +75,8 @@ mod tests {
                     texts.push('|');
                 }
             }
-            for ctl in c.iter().filter(|c| !c.hidden) {
+            // (The reduction curve is points on the graph.)
+            for ctl in c.iter().filter(|c| !c.hidden && !c.key.starts_with("curve")) {
                 // (A pick-one control shows its options.)
                 if !ctl.choices.is_empty() {
                     assert!(ctl.choices.iter().all(|o| texts.contains(crate::i18n::tr(o).as_ref() as &str)), "{id}: {texts}");

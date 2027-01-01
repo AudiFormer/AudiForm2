@@ -2075,7 +2075,7 @@ fn restoration_pictures() {
             fx.process(&mut x);
             st.session.tracks[0].chain.push(slot);
             st.fx_windows.push((0, 0));
-            shoot(&th, vec2(620.0, 520.0), &dir.join(format!("{}-{name}.png", ["noise", "hiss"][k])), |ctx| {
+            shoot(&th, vec2(620.0, 660.0), &dir.join(format!("{}-{name}.png", ["noise", "hiss"][k])), |ctx| {
                 crate::rack::windows(ctx, &mut st);
             });
         }

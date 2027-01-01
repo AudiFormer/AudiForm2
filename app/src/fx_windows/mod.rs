@@ -373,9 +373,18 @@ pub fn custom(ui: &mut egui::Ui, st: &mut State, target: u16, i: usize, th: &The
         if let Some(k) = fx.k("meter") {
             fx.vals[k] = free as f32;
         }
+        if slot.data.as_deref() == Some(crate::noise_print::AUTO) {
+            crate::noise_print::start(st, target, i, true);
+        }
         if let Some(d) = crate::noise_print::learned(st, target, i) {
-            fx.new_data = Some(Some(d));
-            fx.set("profile", 1.0);
+            let found = d.is_some();
+            // (Nothing found: the last one stays, or it goes without.)
+            if found || slot.data.as_deref() == Some(crate::noise_print::AUTO) {
+                fx.new_data = Some(d);
+            }
+            if found {
+                fx.set("profile", 1.0);
+            }
         }
         fx.learning = crate::noise_print::busy(st, target, i);
     }
@@ -417,7 +426,7 @@ pub fn custom(ui: &mut egui::Ui, st: &mut State, target: u16, i: usize, th: &The
         .map_or(columns as Panel, |(_, p)| *p);
     panel(ui, &mut fx, &env);
     if std::mem::take(&mut fx.learn) {
-        crate::noise_print::learn_for(st, target, i);
+        crate::noise_print::start(st, target, i, false);
     }
     if playing {
         ui.ctx()
@@ -590,6 +599,8 @@ impl PresetItem {
 /// Sets `fx` to `item`. A tempo-following preset takes `tempo`.
 fn load_preset(fx: &mut Fx, item: &PresetItem, tempo: Option<f64>) -> bool {
     let tempo = tempo.unwrap_or_else(|| fx.get("tempo"));
+    // Where a noise reducer takes its noise from is this recording's.
+    let profile = fx.k("profile").map(|_| fx.get("profile"));
     let defaults = |fx: &mut Fx| {
         for k in 0..fx.ctls.len() {
             let key = fx.ctls[k].key.clone();
@@ -618,6 +629,9 @@ fn load_preset(fx: &mut Fx, item: &PresetItem, tempo: Option<f64>) -> bool {
             }
         }
     }
+    if let Some(v) = profile {
+        fx.set("profile", v);
+    }
     if fx.on("sync") && fx.k("tempo").is_some() {
         fx.set("tempo", tempo);
     }
@@ -628,7 +642,7 @@ fn load_preset(fx: &mut Fx, item: &PresetItem, tempo: Option<f64>) -> bool {
 /// setting. The Channel Mixer's hidden ones are settings: its routes past
 /// left and right.
 fn own_state(fx: &Fx, c: &Ctl) -> bool {
-    c.hidden && fx.id != af2_fx::effects::mixer::ID
+    (c.hidden && fx.id != af2_fx::effects::mixer::ID) || c.key == "profile"
 }
 
 /// Whether every control sits at its default (hidden ones, which the

@@ -3841,7 +3841,7 @@ mod apply_rack_tests {
             assert_eq!(st.fx_windows, [(crate::rack::FILE, 0)], "{id}");
             seen += 1;
         }
-        assert!(seen > 30, "{seen}");
+        assert!(seen > 25, "{seen}");
         let pick = |st: &mut State| {
             let item = crate::fx_menu::Item::Fx("af.gain".into(), "Gain".into());
             crate::ui::pick_effect(st, item, true, &mut None, &mut None);
