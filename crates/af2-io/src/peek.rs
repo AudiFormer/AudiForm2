@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
+use symphonia::core::codecs::{CodecParameters, DecoderOptions, CODEC_TYPE_NULL};
 use symphonia::core::errors::Error as SymError;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
 use symphonia::core::io::{MediaSource, MediaSourceStream};
@@ -57,11 +57,26 @@ fn probe_source(src: Box<dyn MediaSource>, ext: &str) -> Option<f64> {
         .tracks()
         .iter()
         .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)?;
-    let p = &t.codec_params;
-    match (p.n_frames, p.sample_rate) {
-        (Some(n), Some(r)) if n > 0 && r > 0 => Some(n as f64 / r as f64),
-        _ => None,
+    let frames = total_frames(&t.codec_params)?;
+    Some(frames as f64 / t.codec_params.sample_rate? as f64)
+}
+
+/// A packet's time as a frame. Most files count in frames; Matroska in
+/// milliseconds.
+fn to_frame(p: &CodecParameters, ts: u64) -> u64 {
+    match (p.time_base, p.sample_rate) {
+        (Some(tb), Some(rate)) => {
+            let t = tb.calc_time(ts);
+            ((t.seconds as f64 + t.frac) * rate as f64).round() as u64
+        }
+        _ => ts,
     }
+}
+
+/// The whole length in frames, when the header says.
+fn total_frames(p: &CodecParameters) -> Option<u64> {
+    p.sample_rate.filter(|&r| r > 0)?;
+    p.n_frames.map(|n| to_frame(p, n)).filter(|&n| n > 0)
 }
 
 /// How long [`read_overview`] may take.
@@ -150,14 +165,8 @@ pub fn read_overview(
     let mut decoder = make()?;
     let rate = params.sample_rate.unwrap_or(0).max(1) as u64;
     // Packet times to frames.
-    let to_frame = |ts: u64| match params.time_base {
-        Some(tb) => {
-            let t = tb.calc_time(ts);
-            ((t.seconds as f64 + t.frac) * rate as f64).round() as u64
-        }
-        None => ts,
-    };
-    let total = params.n_frames.filter(|&n| n > 0);
+    let to_frame = |ts: u64| to_frame(&params, ts);
+    let total = total_frames(&params);
     // No length known: fixed blocks, spread over the buckets at the end.
     const BLOCK: u64 = 4096;
     let mut blocks: Vec<f32> = Vec::new();
@@ -518,6 +527,130 @@ mod tests {
         assert!(filled >= 60, "{filled} of 64 filled");
         assert!(peaks[127] > 0.8, "{}", peaks[127]);
         assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+    }
+
+    /// A Matroska file of `secs` seconds: a picture track's packets (not
+    /// real ones) and an MP3 sound growing louder, a second to a cluster,
+    /// each starting with its pictures, as a video does.
+    fn video(name: &str, secs: u32) -> PathBuf {
+        let mp3 = write(
+            "sound.mp3",
+            Container::Mp3,
+            SampleFormat::I16,
+            &swell(48_000, 1, secs as f64),
+        );
+        let mut from = open_format(Box::new(File::open(mp3).unwrap()), "mp3").unwrap();
+        // (time in milliseconds, its bytes)
+        let mut packets = Vec::new();
+        while let Ok(p) = from.next_packet() {
+            packets.push((p.ts() / 48, p.data.to_vec()));
+        }
+        fn el(id: &[u8], body: &[u8]) -> Vec<u8> {
+            let mut v = id.to_vec();
+            v.extend((body.len() as u64 | 1 << 56).to_be_bytes());
+            v.extend(body);
+            v
+        }
+        fn num(id: &[u8], n: u64) -> Vec<u8> {
+            el(id, &n.to_be_bytes())
+        }
+        let text = |id: &[u8], t: &str| el(id, t.as_bytes());
+        let head = [
+            num(&[0x42, 0x86], 1),
+            num(&[0x42, 0xF7], 1),
+            num(&[0x42, 0xF2], 4),
+            num(&[0x42, 0xF3], 8),
+            text(&[0x42, 0x82], "matroska"),
+            num(&[0x42, 0x87], 4),
+            num(&[0x42, 0x85], 2),
+        ]
+        .concat();
+        // Times in milliseconds.
+        let info = [
+            num(&[0x2A, 0xD7, 0xB1], 1_000_000),
+            el(&[0x44, 0x89], &(secs as f64 * 1000.0).to_be_bytes()),
+        ]
+        .concat();
+        let picture = [
+            num(&[0xD7], 1),
+            num(&[0x73, 0xC5], 1),
+            num(&[0x83], 1),
+            text(&[0x86], "V_UNCOMPRESSED"),
+            el(&[0xE0], &[num(&[0xB0], 32), num(&[0xBA], 32)].concat()),
+        ]
+        .concat();
+        let sound = [
+            num(&[0xD7], 2),
+            num(&[0x73, 0xC5], 2),
+            num(&[0x83], 2),
+            text(&[0x86], "A_MPEG/L3"),
+            el(
+                &[0xE1],
+                &[
+                    el(&[0xB5], &48000f64.to_be_bytes()),
+                    num(&[0x9F], 1),
+                ]
+                .concat(),
+            ),
+        ]
+        .concat();
+        let tracks = [el(&[0xAE], &picture), el(&[0xAE], &sound)].concat();
+        let mut body = el(&[0x15, 0x49, 0xA9, 0x66], &info);
+        body.extend(el(&[0x16, 0x54, 0xAE, 0x6B], &tracks));
+        let block = |track: u8, at: u16, data: &[u8]| {
+            let mut b = vec![0x80 | track];
+            b.extend(at.to_be_bytes());
+            b.push(0x80);
+            b.extend(data);
+            el(&[0xA3], &b)
+        };
+        for s in 0..secs {
+            let mut c = num(&[0xE7], s as u64 * 1000);
+            for k in 0..25u16 {
+                c.extend(block(1, k * 40, &[0; 500]));
+            }
+            for (at, data) in packets.iter().filter(|p| p.0 / 1000 == s as u64) {
+                c.extend(block(2, (at % 1000) as u16, data));
+            }
+            body.extend(el(&[0x1F, 0x43, 0xB6, 0x75], &c));
+        }
+        let p = tmp(name);
+        let all = [el(&[0x1A, 0x45, 0xDF, 0xA3], &head), el(&[0x18, 0x53, 0x80, 0x67], &body)];
+        std::fs::write(&p, all.concat()).unwrap();
+        p
+    }
+
+    #[test]
+    fn a_videos_pictures_leave_no_gaps_in_its_sound() {
+        let p = video("video.mkv", 120);
+        assert_eq!(probe_duration(&p), Some(120.0));
+        let budget = Budget {
+            sequential: Duration::ZERO,
+            total: Duration::from_secs(10),
+        };
+        let (peaks, _) = overview(&p, 60, budget);
+        let filled = peaks.chunks(2).filter(|p| !p[0].is_nan()).count();
+        assert_eq!(filled, 60);
+        for (b, p) in peaks.chunks(2).enumerate() {
+            let want = 0.9 * b as f32 / 60.0;
+            // (MP3 begun partway overshoots by up to a fifth.)
+            assert!((p[1] - want).abs() < 0.03 + 0.2 * want, "{b}: {} {want}", p[1]);
+        }
+    }
+
+    /// `AF2_PEEK=<audio or video file>`: how much of it is pictured in the
+    /// usual time. (`-- --ignored --nocapture`)
+    #[test]
+    #[ignore]
+    fn a_real_file_is_pictured() {
+        let p = PathBuf::from(std::env::var("AF2_PEEK").expect("AF2_PEEK"));
+        let t = Instant::now();
+        let secs = probe_duration(&p);
+        let header = t.elapsed();
+        let (peaks, _) = overview(&p, 1024, Budget::default());
+        let filled = peaks.chunks(2).filter(|p| !p[0].is_nan()).count();
+        eprintln!("{secs:?} s (read in {header:?}), {filled} of 1024 in {:?}", t.elapsed());
+        assert!(filled > 900);
     }
 
     #[test]
