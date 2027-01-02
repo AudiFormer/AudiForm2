@@ -132,7 +132,14 @@ impl<T: Numeric> Widget for Slider<'_, T> {
             x
         };
         ui.horizontal(|ui| {
-            let width = ui.spacing().slider_width.max(110.0);
+            // egui's own default is a little short; a width a panel asks for
+            // is kept, so a narrow panel's names aren't cut off.
+            let asked = ui.spacing().slider_width;
+            let width = if asked == egui::style::Spacing::default().slider_width {
+                110.0
+            } else {
+                asked
+            };
             let h = ui.spacing().interact_size.y.max(18.0);
             let (rect, mut resp) = ui.allocate_exact_size(vec2(width, h), Sense::click_and_drag());
             let groove = Rect::from_min_max(

@@ -792,7 +792,7 @@ pub fn spot_controls(ui: &mut egui::Ui, st: &mut State, ti: usize) {
     let mut ch = false;
     let mut rebuild = false;
     // The sliders give way before their names do, in a narrow panel.
-    ui.spacing_mut().slider_width = (ui.available_width() - 135.0).clamp(30.0, 100.0);
+    ui.spacing_mut().slider_width = (ui.available_width() - 140.0).clamp(30.0, 110.0);
     {
         let p = &mut st.session.tracks[ti].pos;
         let mut height = p.z * 100.0;
