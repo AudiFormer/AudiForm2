@@ -894,12 +894,13 @@ pub fn add_note_tracks(
 fn background(shared: &Shared, f: impl FnOnce() -> Result<(), String> + Send + 'static) {
     let p = shared.clone();
     std::thread::spawn(move || {
-        let r = f();
-        if let Ok(mut g) = p.lock() {
-            g.done = true;
-            if let Err(e) = r {
-                g.error = Some(e);
-            }
+        // A panic ends the job with an error rather than leaving the panel
+        // busy, and a lock it poisoned is still taken.
+        let r = sep::catch_panic(f);
+        let mut g = p.lock().unwrap_or_else(|e| e.into_inner());
+        g.done = true;
+        if let Err(e) = r {
+            g.error = Some(e);
         }
     });
 }
@@ -1071,7 +1072,7 @@ fn ready(st: &mut State) -> Option<usize> {
 /// Looks after the downloads: ends the one that is through, starts the next.
 fn poll_loads(st: &mut State) {
     let over = st.separation.load.as_ref().and_then(|l| {
-        let g = l.shared.lock().ok()?;
+        let g = l.shared.lock().unwrap_or_else(|e| e.into_inner());
         g.done.then(|| (g.error.clone(), g.flag))
     });
     if let Some((error, flag)) = over {
@@ -1245,7 +1246,7 @@ pub fn poll(st: &mut State) {
         return next(st);
     };
     let (error, outputs, notes, over_db) = {
-        let Ok(g) = job.lock() else { return };
+        let g = job.lock().unwrap_or_else(|e| e.into_inner());
         if !g.done {
             return;
         }
@@ -3626,6 +3627,33 @@ training:
         assert_eq!(s.media(made[1].0).unwrap().rate, 44_100);
         // The original is untouched.
         assert_eq!(s.tracks[0].clips[0].media, mid);
+    }
+
+    /// A job that panics ends (done, with an error) and the panel lets go
+    /// of it, even when the panic poisoned the progress lock.
+    #[test]
+    fn a_job_that_panics_ends_with_an_error() {
+        let shared: Shared = Arc::new(Mutex::new(sep::Progress::default()));
+        let p = shared.clone();
+        background(&shared, move || {
+            let _g = p.lock().unwrap();
+            panic!("model file truncated");
+        });
+        let t = std::time::Instant::now();
+        while !shared.lock().unwrap_or_else(|e| e.into_inner()).done {
+            assert!(t.elapsed().as_secs() < 10, "the job never ended");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let error = shared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .error
+            .clone();
+        assert!(error.unwrap().contains("model file truncated"));
+        let mut st = State::new();
+        st.separation.job = Some(shared);
+        poll(&mut st);
+        assert!(st.separation.job.is_none(), "the panel is no longer busy");
     }
 
     #[test]
