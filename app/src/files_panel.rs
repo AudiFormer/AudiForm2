@@ -1578,17 +1578,10 @@ pub fn drop_midi(st: &mut State, ids: &[ClipId], track: Option<TrackId>, at: f64
     n
 }
 
+/// Takes `items` off the Files panel. Sessions go before files, so a file
+/// only they play goes with them; nothing more goes once one is kept.
 pub fn close_items(st: &mut State, items: Vec<Item>) -> bool {
-    let docs: Vec<DocId> = items
-        .iter()
-        .filter_map(|i| match i {
-            Item::Doc(d) => Some(*d),
-            _ => None,
-        })
-        .collect();
-    if !docs.is_empty() && !close_files(st, docs) {
-        return false;
-    }
+    let front = items.contains(&Item::Session(st.sessions.key)) && !st.front_is_blank();
     let midi: Vec<ClipId> = items
         .iter()
         .filter_map(|i| match i {
@@ -1596,7 +1589,8 @@ pub fn close_items(st: &mut State, items: Vec<Item>) -> bool {
             _ => None,
         })
         .collect();
-    if !midi.is_empty() {
+    // (A session that goes takes its MIDI clips along.)
+    if !midi.is_empty() && !front {
         remove_midi(st, &midi);
     }
     for it in &items {
@@ -1613,7 +1607,14 @@ pub fn close_items(st: &mut State, items: Vec<Item>) -> bool {
         }
         st.files_ui.others.retain(|x| *x != *it);
     }
-    true
+    let docs: Vec<DocId> = items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Doc(d) if st.doc_by_id(*d).is_some() => Some(*d),
+            _ => None,
+        })
+        .collect();
+    docs.is_empty() || close_files(st, docs)
 }
 
 /// Takes MIDI clips out of the session, as one undoable step.
@@ -1846,6 +1847,25 @@ mod tests {
 mod close_tests {
     use super::*;
     use af2_core::AudioBuffer;
+
+    /// A session and the file only it plays, removed together, both go.
+    #[test]
+    fn a_session_and_its_file_go_together() {
+        let mut st = State::new();
+        st.engine = None;
+        let id = st.add_doc("take.wav".into(), None, af2_core::AudioBuffer::new(48_000, 1, 4_800));
+        st.session.tracks.clear();
+        let t = st.add_track_kind(af2_core::TrackKind::Audio);
+        st.place_doc(id, t, 0.0);
+        st.session_dirty = false;
+        let key = st.sessions.key;
+        assert!(st.doc_used(id) && !st.front_is_blank());
+        assert!(close_items(&mut st, vec![Item::Doc(id)]));
+        assert_eq!(st.files_ui.in_use, [id], "alone, the file stays");
+        assert!(close_items(&mut st, vec![Item::Doc(id), Item::Session(key)]));
+        assert!(st.doc_by_id(id).is_none() && st.files_ui.in_use.is_empty());
+        assert!(st.sessions.key != key || st.front_is_blank());
+    }
 
     #[test]
     fn delete_closes_the_picked_unedited_files_only() {

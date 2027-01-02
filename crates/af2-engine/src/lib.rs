@@ -295,12 +295,67 @@ impl HeadRender {
         }
     }
 
+    /// What `n` frames of a speaker bed (`speakers()` wide) sound like.
+    fn hear(&mut self, bed: &[f32], n: usize, out: &mut [f32]) {
+        self.bin.process(&bed[..n * self.speakers], &mut out[..n * 2]);
+        if self.mode == SurroundPlay::Speakers {
+            self.xtc.process(&mut out[..n * 2]);
+        }
+        for v in &mut out[..n * 2] {
+            *v *= self.gain;
+        }
+    }
+
     /// Renders `n` frames as the speaker bed itself, `speakers()` wide,
     /// for the device's speaker outputs.
     fn render_bed(&mut self, buf: &AudioBuffer, t0: f64, dt: f64, n: usize, out: &mut [f32]) {
         self.fill_bed(buf, t0, dt, n);
         let s = self.speakers;
         out[..n * s].copy_from_slice(&self.bed[..n * s]);
+    }
+}
+
+/// How a surround file's speakers are heard when it plays as a mix (through
+/// its effects): as [`HeadRender`] has the file itself, or folded.
+pub struct FileListen {
+    head: Option<HeadRender>,
+    /// Per speaker of the bed: its share to the left and the right.
+    fold: Vec<[f32; 2]>,
+}
+
+impl FileListen {
+    fn new(n: usize, mask: Option<u32>, rate: u32, mode: SurroundPlay) -> FileListen {
+        use af2_space::channels::{names, targets, Target};
+        let layout = file_layout(n, mask);
+        let speakers = af2_space::speakers(layout).len();
+        let mut fold = vec![[0.0f32; 2]; speakers];
+        for (ch, t) in targets(layout, &names(n, mask)).iter().enumerate() {
+            // (A channel's share of the plain fold goes with its speaker.)
+            let mut one = AudioBuffer::new(rate.max(1), n, 8);
+            one.channels[ch].fill(1.0);
+            let (l, r) = stereo_frame(&one, 4.0);
+            let gains = Target::gains(t);
+            let power: f32 = gains.iter().map(|g| g * g).sum::<f32>().max(1e-9);
+            for (f, g) in fold.iter_mut().zip(gains.iter()) {
+                f[0] += l * g / power;
+                f[1] += r * g / power;
+            }
+        }
+        FileListen { head: HeadRender::new(n, mask, rate, mode).filter(|h| !h.is_direct()), fold }
+    }
+
+    /// `n` frames of the bed as they are heard, into stereo `out`.
+    pub(crate) fn process(&mut self, bed: &[f32], n: usize, out: &mut [f32]) {
+        if let Some(h) = &mut self.head {
+            return h.hear(bed, n, out);
+        }
+        for (o, f) in out[..n * 2].chunks_exact_mut(2).zip(bed.chunks_exact(self.fold.len())) {
+            o.fill(0.0);
+            for (v, g) in f.iter().zip(&self.fold) {
+                o[0] += v * g[0];
+                o[1] += v * g[1];
+            }
+        }
     }
 }
 
@@ -1992,6 +2047,20 @@ pub fn mix_program(
     rate: u32,
 ) -> Program {
     Program::Mix(Box::new(mix::build(session, media, rate)))
+}
+
+/// A surround file of `n` channels playing as a 3D mix (`session` holds it
+/// on [`file_layout`]'s speakers), heard as [`buffer_program_for`] has it.
+pub fn file_mix_program_for(
+    session: &af2_core::Session,
+    media: &dyn Fn(af2_core::MediaId) -> Option<Arc<AudioBuffer>>,
+    (n, mask): (usize, Option<u32>),
+    mode: SurroundPlay,
+    rate: u32,
+) -> Program {
+    let mut m = mix::build(session, media, rate);
+    m.listen = Some(Box::new(FileListen::new(n, mask, rate, mode)));
+    Program::Mix(Box::new(m))
 }
 
 fn render_with(program: Program, rate: u32, from: f64, to: f64, bed_out: bool) -> AudioBuffer {

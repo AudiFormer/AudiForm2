@@ -253,14 +253,8 @@ pub fn capture(st: &mut State) {
         return;
     }
     st.mode = crate::state::Mode::Waveform;
-    if crate::ui::file_hears_rack(st) {
-        crate::rack::open_from_menu(st, restore::NOISE);
-        start(st, MENU, 0, false);
-    } else {
-        st.fx_pick = Some(restore::NOISE.to_string());
-        st.effect_dialog = true;
-        start(st, FILE, crate::panels::DIALOG_SLOT, false);
-    }
+    crate::rack::open_from_menu(st, restore::NOISE);
+    start(st, MENU, 0, false);
 }
 
 #[cfg(test)]

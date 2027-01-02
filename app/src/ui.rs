@@ -1042,19 +1042,11 @@ pub fn repeat_effect_adjust(st: &mut State) {
         None => match st.last_chain.clone() {
             // One effect from an effect window: that window, its settings in.
             Some((chain, _, false)) if chain.len() == 1 => {
-                let slot = &chain[0];
-                if file_hears_rack(st) {
-                    let slot = slot.clone();
-                    if st.doc().is_some() {
-                        st.mode = Mode::Waveform;
-                    }
-                    crate::rack::open_slot_from_menu(st, slot);
-                    return;
+                let slot = chain[0].clone();
+                if st.doc().is_some() {
+                    st.mode = Mode::Waveform;
                 }
-                st.fx_values
-                    .insert(slot.effect.clone(), (slot.values.clone(), slot.data.clone()));
-                st.fx_pick = Some(slot.effect.clone());
-                st.effect_dialog = true;
+                crate::rack::open_slot_from_menu(st, slot);
             }
             // The file's rack: its effects back in the rack, as applied.
             Some((chain, rack, _)) => {
@@ -2010,6 +2002,7 @@ fn menus(app: &mut App, ui: &mut egui::Ui) {
             }
             ui.separator();
             cmd_item(ui, km, Cmd::ResetLayout, "Reset Layout", true, &mut cmd);
+            crate::addons::menu(ui, st);
         });
         ui.menu_button(tr("Help"), |ui| {
             if ui
@@ -2222,7 +2215,7 @@ pub(crate) fn pick_effect(
             if let Some(c) = own {
                 *cmd = Some(c);
             } else if add_to_track_rack(st, e.realtime().then(|| e.id().to_string())) {
-            } else if e.realtime() && file_hears_rack(st) {
+            } else if e.realtime() {
                 open_on_file(st, e.id(), show);
             } else {
                 st.effect = e;
@@ -2238,14 +2231,8 @@ pub(crate) fn pick_effect(
             }
         }
         Item::Fx(id, _) => {
-            if add_to_track_rack(st, Some(id.clone())) {
-            } else if file_hears_rack(st) {
+            if !add_to_track_rack(st, Some(id.clone())) {
                 open_on_file(st, &id, show);
-            } else {
-                st.fx_pick = Some(id);
-                if show {
-                    st.effect_dialog = true;
-                }
             }
         }
         Item::Plugin(id, _) => {
@@ -2285,12 +2272,6 @@ pub(crate) fn convert_to_mono(st: &mut State) {
             );
         }
     }
-}
-
-/// Whether the Waveform editor plays the open file through its rack
-/// (a surround file it plays as it is, so effects there have a Preview).
-pub(crate) fn file_hears_rack(st: &State) -> bool {
-    st.doc().is_none_or(|d| d.buf.num_channels() <= 2)
 }
 
 /// The Waveform editor: an effect picked from the menu, on and heard from

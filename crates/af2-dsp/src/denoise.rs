@@ -851,6 +851,8 @@ struct Drift {
     even: Vec<f32>,
     seen: usize,
     per_s: f32,
+    /// The bands between the cliffs (see [`CLIFF`]).
+    within: std::ops::Range<usize>,
 }
 
 struct Band {
@@ -880,6 +882,10 @@ const UNDER: f32 = 3.5;
 /// How much steeper than where it started the noise may become (dB an
 /// octave).
 const STEEP: f32 = 3.0;
+/// Between two bands side by side, a fall no noise has by itself (dB): past
+/// it a filter has emptied the recording (above an MP3's 16 kHz, or a CD's
+/// 22 kHz in a file at a higher rate), and it says nothing of the noise.
+const CLIFF: f32 = 15.0;
 /// How fast the noise followed may rise and fall (dB a second).
 const CLIMB: f32 = 8.0;
 const DROP: f32 = 30.0;
@@ -920,6 +926,7 @@ impl Drift {
             even: vec![0.0; bins],
             seen: 0,
             per_s: rate as f32 / (size / 4) as f32,
+            within: 0..usize::MAX,
         };
         d.start(None);
         d
@@ -964,7 +971,11 @@ impl Drift {
                 k += 1;
             }
             let (x, y) = (&self.bands[k], &self.bands[(k + 1).min(n - 1)]);
-            let t = ((b as f32 - x.mid) / (y.mid - x.mid).max(1.0)).clamp(0.0, 1.0);
+            let mut t = ((b as f32 - x.mid) / (y.mid - x.mid).max(1.0)).clamp(0.0, 1.0);
+            // (Nothing runs across a cliff.)
+            if self.within.contains(&k) != self.within.contains(&(k + 1)) {
+                t = if b < x.to { 0.0 } else { 1.0 };
+            }
             let moved = x.moved + (y.moved - x.moved) * t;
             *o = self.base[b] * (moved * (std::f32::consts::LN_10 / 10.0)).exp();
         }
@@ -1010,10 +1021,20 @@ impl Drift {
         // So each goes by those beside it too, by their worth, and never
         // stands much over any: sound can only make the noise seem louder.
         let (up, down) = (CLIMB / self.per_s, DROP / self.per_s);
+        // (From the middle out, to the first cliff on either side.)
+        let level = |k: usize| self.bands[k].aim;
+        let n = self.bands.len();
+        let heard = |k: usize| self.bands[k].trust > 0.0;
+        let mid = (0..n).filter(|k| heard(*k)).max_by(|a, b| level(*a).total_cmp(&level(*b))).unwrap_or(0);
+        let top = (mid + 1..n).find(|k| heard(*k) && level(*k) < level(k - 1) - CLIFF).unwrap_or(n);
+        let low = (0..mid).rev().find(|k| heard(*k) && level(*k) < level(k + 1) - CLIFF).map_or(0, |k| k + 1);
+        self.within = low..top;
         for k in 0..self.bands.len() {
             let own = &self.bands[k];
             let (mut sum, mut all, mut most) = (0.03 * own.moved, 0.03, f32::MAX);
-            for (j, b) in self.bands.iter().enumerate().filter(|(_, b)| b.trust > 0.0) {
+            // (Past a cliff each goes by itself.)
+            let near = if k < low { 0..low } else if k >= top { top..n } else { low..top };
+            for (j, b) in self.bands.iter().enumerate().filter(|(j, b)| b.trust > 0.0 && near.contains(j)) {
                 let w = b.trust * NEAR[j.abs_diff(k).min(NEAR.len() - 1)];
                 sum += w * b.aim;
                 all += w;
@@ -1310,5 +1331,51 @@ mod tests {
         let late = 9 * rate..11 * rate;
         let (got, want) = (db(rms(&y[late.clone()])), db(rms(&chord[late])));
         assert!((got - want).abs() < 0.3, "{got} for {want}");
+    }
+}
+
+#[cfg(test)]
+mod cliff_tests {
+    use super::*;
+
+    /// A recording a filter emptied above some frequency (a CD at twice the
+    /// rate, an MP3): the noise below is followed as ever.
+    #[test]
+    fn an_empty_top_does_not_hide_the_noise() {
+        let rate = 88_200;
+        let mut seed = 7u32;
+        let mut rng = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            (seed as f32 / u32::MAX as f32) * 2.0 - 1.0
+        };
+        // Noise, steeply filtered at 16 kHz (a long windowed sinc).
+        let n = 255;
+        let fc = 16_000.0 / rate as f32;
+        let taps: Vec<f32> = (0..n)
+            .map(|i| {
+                let x = i as f32 - (n / 2) as f32;
+                let s = if x == 0.0 { 2.0 * fc } else { (std::f32::consts::TAU * fc * x).sin() / (std::f32::consts::PI * x) };
+                let w = std::f32::consts::TAU * i as f32 / (n - 1) as f32;
+                s * (0.42 - 0.5 * w.cos() + 0.08 * (2.0 * w).cos())
+            })
+            .collect();
+        let raw: Vec<f32> = (0..rate as usize * 4 + n).map(|_| rng() * 0.01).collect();
+        let x: Vec<f32> = raw.windows(n).map(|w| w.iter().zip(&taps).map(|(a, b)| a * b).sum()).collect();
+        let set = Settings { track: true, reduction_db: 12.0, ..Default::default() };
+        let mut d = Denoiser::new(rate, set);
+        x.iter().for_each(|v| {
+            d.tick(&mut v.clone());
+        });
+        let known = Profile::learn(&x, rate);
+        let size = (d.noise.len() - 1) * 2;
+        let mut want = vec![0.0; d.noise.len()];
+        known.bins(size, rate, &mut want);
+        for hz in [300.0, 1_000.0, 4_000.0, 9_000.0, 12_000.0] {
+            let b = (hz * size as f32 / rate as f32) as usize;
+            let off = 10.0 * (d.noise[b] / want[b]).log10();
+            assert!(off.abs() < 3.0, "{hz} Hz: {off:.1} dB off");
+        }
     }
 }

@@ -2413,6 +2413,7 @@ fn score_text(m: &Model, tab: &str) -> String {
 
 /// The list to pick one of `g`'s models from, `now` showing; the id of one
 /// picked.
+#[cfg_attr(not(test), allow(unused_variables))]
 fn model_list(
     ui: &mut egui::Ui,
     st: &State,

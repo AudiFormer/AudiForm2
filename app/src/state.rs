@@ -528,6 +528,8 @@ pub struct State {
     pub show_about: bool,
     /// Help > Report a Problem, and the report of a crash.
     pub report: crate::crash::Window,
+    /// Window > Add-ons: the ones running.
+    pub addons: crate::addons::Addons,
     /// Getting Started: the first-run tour and Help's guide.
     pub guide: crate::guide::GuideUi,
     /// Updates: the background check and its window.
@@ -981,6 +983,7 @@ impl State {
             tool: Tool::Move,
             show_about: false,
             report: Default::default(),
+            addons: Default::default(),
             guide: Default::default(),
             updater: Default::default(),
             desktop_entry: Default::default(),
@@ -1987,14 +1990,16 @@ impl State {
                         _ => Arc::new(AudioBuffer::new(self.session.rate, 2, 0)),
                     })
                 }
-                // Through the file's rack, live (mono and stereo files).
-                Some(d) if self.file_fx_heard() && d.buf.num_channels() <= 2 => {
+                // Through the file's rack, live (a surround file as 3D Space
+                // plays one, then heard as Preferences say).
+                Some(d) if self.file_fx_heard() => {
                     let rate = self.engine.as_ref().map_or(d.buf.rate, |e| e.rate);
                     let buf = d
                         .chans
                         .audible(&d.buf)
                         .map_or_else(|| d.buf.clone(), Arc::new);
-                    let (p, clip) = file_mix_program(buf, &self.menu_fx, &self.file_chain, self.file_rack, crate::gain_envelope_ui::lane(self), rate);
+                    let surround = (d.speaker_mask(), self.surround_play());
+                    let (p, clip) = file_mix_program(buf, &self.menu_fx, &self.file_chain, self.file_rack, crate::gain_envelope_ui::lane(self), rate, surround);
                     self.file_clip = Some(clip);
                     if let af2_engine::Program::Mix(m) = &p {
                         self.rack_meters = m.tracks.iter().map(|t| t.meter.clone()).collect();
@@ -2526,6 +2531,7 @@ impl State {
         crate::spectral_select::poll(self);
         crate::edit_job::poll(self);
         crate::sync_recordings::poll(self);
+        crate::addons::poll(self);
         self.prerender_poll();
         // While notes are dragged: a new mix a few times a second, not
         // every frame (the last one follows the moment the drag rests).
@@ -3763,7 +3769,9 @@ mod view_tests {
 /// master are left at unity (fader 0 dB, centred), so with the rack
 /// bypassed this plays the file as it is.
 /// (With `first`, heard before the rack: it sits on the clip, which is
-/// returned to change it by. `line` is the Volume Curve being shaped.)
+/// returned to change it by. `line` is the Volume Curve being shaped.
+/// `surround` says what a file of more than two channels has on each and
+/// how it is listened to.)
 fn file_mix_program(
     buf: Arc<AudioBuffer>,
     first: &[af2_core::EffectSlot],
@@ -3771,8 +3779,16 @@ fn file_mix_program(
     rack: af2_core::Rack,
     line: Option<af2_core::automation::Lane>,
     rate: u32,
+    surround: (Option<u32>, af2_engine::SurroundPlay),
 ) -> (af2_engine::Program, af2_core::ClipId) {
+    let (n, (mask, play)) = (buf.num_channels(), surround);
     let mut s = Session::new("file", rate, 0);
+    if n > 2 {
+        s.space = Some(af2_engine::file_layout(n, mask));
+        if play == af2_engine::SurroundPlay::Direct {
+            s.monitor = af2_core::space::Monitor::Speakers;
+        }
+    }
     let tid = s.add_track_of(af2_core::TrackKind::Audio);
     let media = s.alloc_id();
     let length = buf.frames() as f64 / f64::from(buf.rate.max(1));
@@ -3793,6 +3809,13 @@ fn file_mix_program(
             props: af2_core::ClipProps {
                 chain: first.to_vec(),
                 lanes: line.into_iter().collect(),
+                lfe_direct: true,
+                speakers: (n > 2).then(|| {
+                    af2_space::channels::names(n, mask)
+                        .into_iter()
+                        .map(|to| af2_core::session::SpeakerSend { to, level: 1.0 })
+                        .collect()
+                }),
                 ..Default::default()
             },
             id: clip,
@@ -3808,7 +3831,13 @@ fn file_mix_program(
             ext_id: None,
         });
     }
-    (af2_engine::mix_program(&s, &|m| (m == media).then(|| buf.clone()), rate), clip)
+    let media = |m| (m == media).then(|| buf.clone());
+    let program = if n > 2 {
+        af2_engine::file_mix_program_for(&s, &media, (n, mask), play, rate)
+    } else {
+        af2_engine::mix_program(&s, &media, rate)
+    };
+    (program, clip)
 }
 
 /// The session with everything that does not change the sound cleared, to
@@ -3874,7 +3903,7 @@ mod file_rack_tests {
         let rate = buf.rate;
         let secs = buf.frames() as f64 / f64::from(rate);
         af2_engine::render(
-            file_mix_program(buf.clone(), &[], chain, rack, None, rate).0,
+            file_mix_program(buf.clone(), &[], chain, rack, None, rate, (None, af2_engine::SurroundPlay::Fold)).0,
             rate,
             0.0,
             secs,
@@ -3943,7 +3972,7 @@ mod apply_rack_tests {
     /// What the Waveform editor plays.
     fn heard(st: &State) -> AudioBuffer {
         let buf = st.doc().unwrap().buf.clone();
-        let (p, _) = file_mix_program(buf, &st.menu_fx, &st.file_chain, st.file_rack, crate::gain_envelope_ui::lane(st), 48_000);
+        let (p, _) = file_mix_program(buf, &st.menu_fx, &st.file_chain, st.file_rack, crate::gain_envelope_ui::lane(st), 48_000, (None, af2_engine::SurroundPlay::Fold));
         af2_engine::render(p, 48_000, 0.0, 1.0)
     }
 
@@ -3986,6 +4015,54 @@ mod apply_rack_tests {
         assert!(peak(&st.doc().unwrap().buf) > 0.49, "closing it changes nothing");
         pick(&mut st, "af.gain");
         assert!((st.menu_fx[0].values[0] + 6.0).abs() < 1e-6, "as last used");
+    }
+
+    /// A surround file plays through its effects too: as it does without
+    /// any, apart from what they do, on headphones, folded and straight to
+    /// the speakers.
+    #[test]
+    fn a_surround_file_is_heard_through_its_effects() {
+        use af2_engine::SurroundPlay as P;
+        let rate = 48_000;
+        let mut b = AudioBuffer::new(rate, 6, rate as usize);
+        for (k, ch) in b.channels.iter_mut().enumerate() {
+            for (i, v) in ch.iter_mut().enumerate() {
+                *v = 0.1 * (i as f32 * 0.01 * (k as f32 + 1.3)).sin();
+            }
+        }
+        let b = Arc::new(b);
+        let mut gain = crate::rack::new_slot("af.gain");
+        gain.values = crate::fx_windows::values_for("af.gain", &[("gain".into(), -6.0206)]);
+        let eq = crate::rack::new_slot("af.parametric_eq");
+        for play in [P::Headphones, P::Fold, P::Speakers, P::Direct] {
+            let direct = play == P::Direct;
+            let out = |p| if direct { af2_engine::render_bed(p, rate, 0.0, 1.0) } else { af2_engine::render(p, rate, 0.0, 1.0) };
+            let plain = out(af2_engine::buffer_program_for(b.clone(), None, play, rate));
+            for (first, chain, line) in [
+                (vec![gain.clone()], vec![], None),
+                (vec![], vec![gain.clone()], None),
+                (vec![eq.clone()], vec![gain.clone()], None),
+            ] {
+                let (p, _) = file_mix_program(b.clone(), &first, &chain, Default::default(), line, rate, (None, play));
+                let fx = out(p);
+                assert_eq!(fx.num_channels(), plain.num_channels());
+                for (c, (x, y)) in fx.channels.iter().zip(&plain.channels).enumerate() {
+                    for i in (12_000..36_000).step_by(7) {
+                        assert!((x[i] - y[i] * 0.5).abs() < 2e-3, "{play:?} channel {c} at {i}: {} {}", x[i], y[i] * 0.5);
+                    }
+                }
+            }
+        }
+        // And the editor plays it so, with the effect's window open.
+        let mut st = State::new();
+        st.engine = None;
+        let id = st.add_doc("surround.wav".into(), None, (*b).clone());
+        st.current = Some(id);
+        pick(&mut st, "af.parametric_eq");
+        assert_eq!(st.menu_fx.len(), 1);
+        assert!(st.file_fx_heard() && !st.effect_dialog);
+        st.sync_program();
+        assert!(st.file_live, "its settings reach what is playing");
     }
 
     /// Heard before anything is applied; Apply puts just that in the file

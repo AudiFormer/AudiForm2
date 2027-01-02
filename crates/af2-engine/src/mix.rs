@@ -911,6 +911,9 @@ pub struct SpaceMix {
 
 pub struct Mix {
     pub tracks: Vec<MixTrack>,
+    /// A surround file playing through its effects: how it is heard, in
+    /// place of the 3D session's monitor.
+    pub(crate) listen: Option<Box<crate::FileListen>>,
     /// The master chain of a stereo session (empty in a 3D session, whose
     /// master chain is `space.chain`).
     pub master_chain: Chain,
@@ -1994,6 +1997,7 @@ pub fn build(
         .unwrap_or_default();
     let master = fader_gain(session.master_db);
     let mut mix = Mix {
+        listen: None,
         levels: plan.levels,
         kept: plan.kept,
         order,
@@ -2789,8 +2793,10 @@ impl Mix {
         }
         if let Some(sp) = &mut self.space {
             let mut st = [0.0f32; BLOCK * 2];
-            sp.monitor
-                .process(&sp.bed[..n * sp.channels], &mut st[..n * 2]);
+            match &mut self.listen {
+                Some(l) => l.process(&sp.bed[..n * sp.channels], n, &mut st),
+                None => sp.monitor.process(&sp.bed[..n * sp.channels], &mut st[..n * 2]),
+            }
             for i in 0..n {
                 self.ml[i] += st[i * 2];
                 self.mr[i] += st[i * 2 + 1];

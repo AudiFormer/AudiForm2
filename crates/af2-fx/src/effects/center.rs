@@ -260,7 +260,7 @@ impl Stage {
             }
             let (gl, gr) = aim[k];
             let pc = m[0].max(0.0);
-            let lam = 1e-3 * (m[1] + m[2] + pc) + 1e-14;
+            let lam = 2e-4 * (m[1] + m[2] + pc) + 1e-14;
             let (a, d, x01) = (m[1] + lam, m[2] + lam, Complex32::new(m[3], m[4]));
             let det = (a * d - x01.norm_sqr()).max(lam * lam);
             // What hears the target and cancels the rest.

@@ -236,8 +236,7 @@ pub fn effects(ui: &mut egui::Ui, st: &mut State) {
             }
         }
         // (Shaped on the waveform, it is heard as the file plays.)
-        let live = on_wave && st.doc().is_none_or(|d| d.buf.num_channels() <= 2);
-        if !live && ui
+        if !on_wave && ui
             .button(tr("Preview"))
             .on_hover_text(tr("Play the processed selection without changing the file"))
             .clicked()
