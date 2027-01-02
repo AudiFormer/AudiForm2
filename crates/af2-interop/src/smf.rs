@@ -4,10 +4,12 @@
 //! Standard MIDI Files (`.mid`), read and written with `midly`
 //! (Unlicense).
 //!
-//! Reading: every SMF track's notes, split by channel (one Audiform2
-//! track per track and channel that has notes), with velocity and pan
-//! (controller 10, applied to the channel's later notes), and its pedals
-//! (sustain, sostenuto and soft). Tempo and time
+//! Reading (types 0 and 1): every SMF track's notes, split by channel (one
+//! Audiform2 track per track and channel that has notes), so a file's
+//! instruments come apart and its drums are drums. Notes carry velocity and pan
+//! (controller 10, applied to the channel's later notes); controller moves
+//! (the pedals among them), aftertouch and pitch bend come along, and a
+//! part's program picks its sound (see [`set_sound`]). Tempo and time
 //! signature meta events become the session's tempo map. The map's
 //! changes sit on bar lines, so an event partway through a bar moves to
 //! the nearest bar line (counted, so the caller can say so). Notes are in
@@ -22,8 +24,12 @@
 
 use std::collections::HashMap;
 
-use af2_core::midi::{ControlEvent, MidiClip, MidiNote, Tempo, SOSTENUTO, SUSTAIN, TICKS_PER_BEAT};
-use af2_core::{Session, TrackId, TrackKind};
+use af2_core::midi::{
+    ControlEvent, MidiClip, MidiNote, Tempo, TempoKind, AFTERTOUCH, PITCH_BEND, SOSTENUTO, SUSTAIN,
+    TICKS_PER_BEAT,
+};
+use af2_core::synth_model::SynthModel;
+use af2_core::{ClipId, Session, Track, TrackId, TrackKind};
 use midly::num::{u15, u24, u28, u4, u7};
 use midly::{Format, Header, MetaMessage, MidiMessage, Smf, Timing, TrackEvent, TrackEventKind};
 
@@ -31,13 +37,21 @@ use midly::{Format, Header, MetaMessage, MidiMessage, Smf, Timing, TrackEvent, T
 #[derive(Debug, Clone, PartialEq)]
 pub struct SmfTrack {
     pub name: String,
+    /// Its notes' channel.
     pub channel: u8,
     pub notes: Vec<MidiNote>,
-    /// Its pedals' moves, in quarter notes from the start too.
-    pub pedals: Vec<ControlEvent>,
+    /// Controller moves, aftertouch and pitch bend, in time order.
+    pub controls: Vec<ControlEvent>,
+    /// The General MIDI program its channel has at its first note.
+    pub program: Option<u8>,
+    /// Changes to another program after that: a track plays one
+    /// instrument, so they are only counted.
+    pub later_programs: usize,
+    /// The pitch bend range the file asks for, in semitones.
+    pub bend_range: Option<f32>,
 }
 
-/// The controllers read and written: sustain, sostenuto and soft pedal.
+/// The controllers written: sustain, sostenuto and soft pedal.
 const PEDALS: [u8; 3] = [SUSTAIN, SOSTENUTO, 67];
 
 #[derive(Debug, Clone)]
@@ -56,6 +70,13 @@ fn pan_of(v: u8) -> f32 {
 
 fn pan_value(p: f32) -> u8 {
     (64.0 + p.clamp(-1.0, 1.0) * 63.0).round().clamp(0.0, 127.0) as u8
+}
+
+/// Controllers that set a synth up instead of moving a sound: bank select,
+/// data entry, (N)RPN numbers and the channel mode messages. The bank and
+/// the bend range are read here; the rest mean nothing out of sequence.
+fn is_setup(controller: u8) -> bool {
+    matches!(controller, 0 | 32 | 6 | 38 | 96..=101 | 120..=127)
 }
 
 /// A note being held: start tick, velocity, pan.
@@ -146,9 +167,15 @@ fn fold_ramps(events: Vec<(u64, usize, MapEvent)>, ppq: f64) -> Vec<(u64, usize,
     out
 }
 
+/// [`read`]'s words for a type 2 file (separate patterns, not one song).
+pub const TYPE_2: &str = "MIDI files of type 2 are not supported.";
+
 /// Reads a `.mid` file.
 pub fn read(bytes: &[u8]) -> Result<SmfImport, String> {
     let smf = Smf::parse(bytes).map_err(|e| format!("Not a MIDI file: {e}"))?;
+    if smf.header.format == Format::Sequential {
+        return Err(TYPE_2.into());
+    }
     let ppq = match smf.header.timing {
         Timing::Metrical(t) => t.as_int().max(1) as f64,
         Timing::Timecode(..) => {
@@ -165,7 +192,12 @@ pub fn read(bytes: &[u8]) -> Result<SmfImport, String> {
         // Held notes per (channel, key): start tick, velocity, pan; first in, first out.
         let mut held: HashMap<(u8, u8), Vec<Held>> = HashMap::new();
         let mut by_channel: Vec<Vec<MidiNote>> = vec![Vec::new(); 16];
-        let mut pedals: Vec<ControlEvent> = Vec::new();
+        let mut controls: Vec<ControlEvent> = Vec::new();
+        // (channel, tick, program), in time order.
+        let mut programs: Vec<(u8, u64, u8)> = Vec::new();
+        // The registered parameter each channel's data entry sets.
+        let mut rpn = [(127u8, 127u8); 16];
+        let mut bend_range = [None::<f32>; 16];
         let close = |by_channel: &mut Vec<Vec<MidiNote>>,
                      ch: u8,
                      key: u8,
@@ -224,22 +256,43 @@ pub fn read(bytes: &[u8]) -> Result<SmfImport, String> {
                                 }
                             }
                         }
-                        MidiMessage::Controller { controller, value }
-                            if controller.as_int() == 10 =>
-                        {
-                            pan[ch as usize] = pan_of(value.as_int());
+                        MidiMessage::Controller { controller, value } => {
+                            let (n, v) = (controller.as_int(), value.as_int());
+                            let c = ch as usize;
+                            match n {
+                                10 => pan[c] = pan_of(v),
+                                101 => rpn[c].0 = v,
+                                100 => rpn[c].1 = v,
+                                // An NRPN takes data entry over.
+                                98 | 99 => rpn[c] = (127, 127),
+                                6 if rpn[c] == (0, 0) && v > 0 => bend_range[c] = Some(v as f32),
+                                _ => {}
+                            }
+                            if !is_setup(n) {
+                                controls.push(ControlEvent {
+                                    at: tick as f64 / ppq,
+                                    controller: n,
+                                    value: v as f32 / 127.0,
+                                    channel: ch,
+                                });
+                            }
                         }
-                        MidiMessage::Controller { controller, value }
-                            if PEDALS.contains(&controller.as_int()) =>
-                        {
-                            pedals.push(ControlEvent {
-                                at: tick as f64 / ppq,
-                                controller: controller.as_int(),
-                                value: value.as_int() as f32 / 127.0,
-                                channel: ch,
-                            });
+                        MidiMessage::PitchBend { bend } => controls.push(ControlEvent {
+                            at: tick as f64 / ppq,
+                            controller: PITCH_BEND,
+                            value: bend.0.as_int() as f32 / 16383.0,
+                            channel: ch,
+                        }),
+                        MidiMessage::ChannelAftertouch { vel } => controls.push(ControlEvent {
+                            at: tick as f64 / ppq,
+                            controller: AFTERTOUCH,
+                            value: vel.as_int() as f32 / 127.0,
+                            channel: ch,
+                        }),
+                        MidiMessage::ProgramChange { program } => {
+                            programs.push((ch, tick, program.as_int()));
                         }
-                        _ => {}
+                        MidiMessage::Aftertouch { .. } => {}
                     }
                 }
                 _ => {}
@@ -254,24 +307,42 @@ pub fn read(bytes: &[u8]) -> Result<SmfImport, String> {
             }
         }
         let used: Vec<usize> = (0..16).filter(|&c| !by_channel[c].is_empty()).collect();
+        if used.is_empty() {
+            continue;
+        }
+        let base = if name.is_empty() {
+            format!("Track {}", ti + 1)
+        } else {
+            name
+        };
         for &c in &used {
             let mut notes = std::mem::take(&mut by_channel[c]);
             notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
-            let base = if name.is_empty() {
-                format!("Track {}", ti + 1)
-            } else {
-                name.clone()
-            };
-            let name = if used.len() > 1 {
-                format!("{base} (Ch {})", c + 1)
-            } else {
-                base
-            };
+            let ch = c as u8;
+            let first = (notes[0].start * ppq).round() as u64;
+            // The last program by the first note, or else the first one.
+            let mine = || programs.iter().filter(|p| p.0 == ch);
+            let program = mine()
+                .take_while(|p| p.1 <= first)
+                .last()
+                .or_else(|| mine().next())
+                .map(|p| p.2);
+            let mut now = program;
+            let later_programs = mine()
+                .filter(|p| p.1 > first && now.replace(p.2) != Some(p.2))
+                .count();
             tracks.push(SmfTrack {
-                name,
-                channel: c as u8,
+                name: if used.len() > 1 {
+                    format!("{base} (Ch {})", ch + 1)
+                } else {
+                    base.clone()
+                },
+                channel: ch,
                 notes,
-                pedals: pedals.iter().filter(|e| e.channel == c as u8).copied().collect(),
+                controls: controls.iter().filter(|e| e.channel == ch).copied().collect(),
+                program,
+                later_programs,
+                bend_range: bend_range[c],
             });
         }
     }
@@ -335,67 +406,202 @@ fn tempo_from(events: &[(u64, usize, MapEvent)], ppq: f64) -> (Tempo, usize) {
     (t, moved)
 }
 
+impl SmfTrack {
+    /// Its pedals' moves, of its controllers'.
+    pub fn pedals(&self) -> impl Iterator<Item = &ControlEvent> {
+        self.controls
+            .iter()
+            .filter(|e| PEDALS.contains(&e.controller))
+    }
+
+    /// Beats from the file's start to its last note's end.
+    fn end(&self) -> f64 {
+        self.notes
+            .iter()
+            .map(|n| n.start + n.length)
+            .fold(0.0, f64::max)
+    }
+
+    /// Its notes and moves as a clip at session beat `start`, `length`
+    /// beats long, its own start `from` beats into the file. A controller
+    /// moved before that starts the clip at its last value.
+    fn clip(&self, id: ClipId, name: &str, start: f64, from: f64, length: f64) -> MidiClip {
+        let mut c = MidiClip::new(id, name, start, length);
+        c.notes = self
+            .notes
+            .iter()
+            .map(|n| MidiNote {
+                start: n.start - from,
+                ..*n
+            })
+            .collect();
+        let cut = self.controls.partition_point(|e| e.at < from);
+        let (before, after) = self.controls.split_at(cut);
+        c.controls = af2_core::midi::standing(before);
+        c.controls.extend(after.iter().map(|e| ControlEvent {
+            at: e.at - from,
+            ..*e
+        }));
+        c
+    }
+}
+
+/// The bar line at or after `beat`.
+fn bar_ceil(tempo: &Tempo, beat: f64) -> f64 {
+    let (bar, into, _) = tempo.bar_at(beat);
+    tempo.bar_start(if into < 1e-9 { bar } else { bar + 1 })
+}
+
+impl SmfImport {
+    /// How long the file is in beats: to the end of its last note's bar.
+    pub fn beats(&self) -> f64 {
+        let last = self.tracks.iter().map(SmfTrack::end).fold(0.0, f64::max);
+        bar_ceil(&self.tempo, last).max(1.0)
+    }
+
+    /// Program changes partway through its parts (left out).
+    pub fn later_programs(&self) -> usize {
+        self.tracks.iter().map(|t| t.later_programs).sum()
+    }
+
+    /// Whether it plays at another tempo, or in other bars, than `tempo`.
+    pub fn tempo_differs(&self, tempo: &Tempo) -> bool {
+        self.has_tempo && self.tempo.segments().ne(tempo.segments())
+    }
+}
+
+/// Gives a new track the sound a part asks for: a drum kit on channel 10
+/// (General MIDI's drums, where export puts a drum track's notes, so it
+/// opens in the Drums view too), else the built-in synth model nearest its
+/// program. No program, or none near: the synth as it is.
+pub fn set_sound(t: &mut Track, part: &SmfTrack) {
+    if part.channel == 9 {
+        t.instrument.kit = Some(af2_core::drums::DrumKit::default());
+        return;
+    }
+    if let Some(m) = part.program.and_then(model_for) {
+        t.instrument = m.preset();
+    }
+    if let Some(r) = part.bend_range {
+        t.instrument.ext.bend_range = r.clamp(0.0, 24.0);
+    }
+}
+
+/// The built-in synth model nearest a General MIDI program, by family.
+/// Only models that play chords, so no note of a file goes missing.
+fn model_for(program: u8) -> Option<SynthModel> {
+    Some(match program {
+        0..=7 => SynthModel::FmKeys,
+        8..=15 => SynthModel::FrostBell,
+        24..=31 => SynthModel::PulsePluck,
+        40..=55 => SynthModel::StringMachine,
+        56..=63 => SynthModel::BrassPoly,
+        88..=95 => SynthModel::WidePad,
+        _ => return None,
+    })
+}
+
+/// The file's tempo map as a session's, from `at` seconds on, and the
+/// session beat there. The file's first tempo also covers the
+/// time before it. With tempo or meter changes in the file, the place
+/// moves to the nearest bar line, since that is where changes sit.
+pub fn tempo_from_file(file: &Tempo, metronome: bool, at: f64) -> (Tempo, f64) {
+    let start = Tempo {
+        changes: Vec::new(),
+        ..file.clone()
+    };
+    let beat = start.beats(at.max(0.0));
+    let mut tempo = file.clone();
+    tempo.metronome = metronome;
+    let beat = if file.changes.is_empty() {
+        beat.round()
+    } else {
+        let bar = start.nearest_bar(beat);
+        for c in &mut tempo.changes {
+            c.bar += bar;
+            if let TempoKind::Ramp { from_bar } = &mut c.kind {
+                *from_bar += bar;
+            }
+        }
+        start.bar_start(bar)
+    };
+    (tempo, beat)
+}
+
+/// Makes the file's tempo map the session's ([`tempo_from_file`]), and
+/// returns the session beat at `at` seconds.
+pub fn adopt_tempo(session: &mut Session, file: &Tempo, at: f64) -> f64 {
+    let (tempo, beat) = tempo_from_file(file, session.tempo.metronome, at);
+    session.tempo = tempo;
+    beat
+}
+
+/// Puts one part on `track` as a clip at session beat `at`, the file's own
+/// start there, so the parts of a file stay together.
+pub fn add_part(
+    session: &mut Session,
+    track: TrackId,
+    part: &SmfTrack,
+    name: &str,
+    at: f64,
+    length: f64,
+) -> Option<ClipId> {
+    session.track_index(track)?;
+    let id = session.alloc_id();
+    let clip = part.clip(id, name, at, 0.0, length);
+    let t = session.track_mut(track)?;
+    t.midi.push(clip);
+    if let Some(r) = part.bend_range {
+        fit_bends(t, id, r);
+    }
+    Some(id)
+}
+
+/// Makes the clip just added to `t` bend as far as its file asks, `range`
+/// semitones each way: the track takes that range, or, when other clips on
+/// it bend already (they must sound as they did) or it can't go so far, the
+/// clip's moves are made larger or smaller to match.
+fn fit_bends(t: &mut Track, clip: ClipId, range: f32) {
+    let bends = |c: &MidiClip| c.controls.iter().any(|e| e.controller == PITCH_BEND);
+    if !t.midi.iter().any(|c| c.id == clip && bends(c)) {
+        return;
+    }
+    let have = &mut t.instrument.ext.bend_range;
+    if !t.midi.iter().any(|c| c.id != clip && bends(c)) {
+        *have = range.clamp(0.0, 24.0);
+    }
+    let by = range / have.max(0.01);
+    if (by - 1.0).abs() < 1e-4 {
+        return;
+    }
+    for e in t.midi.iter_mut().filter(|c| c.id == clip).flat_map(|c| &mut c.controls) {
+        if e.controller == PITCH_BEND {
+            e.value = (0.5 + (e.value - 0.5) * by).clamp(0.0, 1.0);
+        }
+    }
+}
+
 /// Puts imported tracks into `session` as new MIDI tracks, each with one
 /// clip from the bar its first note is in to the bar after its last note
 /// ends. With `replace_tempo`, the file's tempo map replaces the
-/// session's (before the clips are placed, so bars come out right). A
-/// track on channel 10 (General MIDI's drums, where export puts a drum
-/// track's notes) plays the built-in drum kit, so it opens in the Drums
-/// view and sounds as drums.
+/// session's (before the clips are placed, so bars come out right).
 pub fn add_to_session(session: &mut Session, imp: &SmfImport, replace_tempo: bool) -> Vec<TrackId> {
     if replace_tempo {
-        let metronome = session.tempo.metronome;
-        session.tempo = imp.tempo.clone();
-        session.tempo.metronome = metronome;
+        adopt_tempo(session, &imp.tempo, 0.0);
     }
     let mut ids = Vec::new();
     for tr in &imp.tracks {
         let id = session.add_track_of(TrackKind::Midi);
         let first = tr.notes.iter().map(|n| n.start).fold(f64::MAX, f64::min);
-        let last = tr
-            .notes
-            .iter()
-            .map(|n| n.start + n.length)
-            .fold(0.0, f64::max);
         let tempo = &session.tempo;
         let start = tempo.bar_floor(first.max(0.0));
-        let (end_bar, into, _) = tempo.bar_at(last);
-        let end = if into < 1e-9 && last > start {
-            tempo.bar_start(end_bar)
-        } else {
-            tempo.bar_start(end_bar + 1)
-        };
+        let end = bar_ceil(tempo, tr.end());
         let clip_id = session.alloc_id();
         let t = session.track_mut(id).expect("just added");
         t.name = tr.name.clone();
-        if tr.channel == 9 {
-            t.instrument.kit = Some(af2_core::drums::DrumKit::default());
-        }
-        t.midi.push(MidiClip {
-            id: clip_id,
-            name: tr.name.clone(),
-            start,
-            length: (end - start).max(1.0),
-            notes: tr
-                .notes
-                .iter()
-                .map(|n| MidiNote {
-                    start: n.start - start,
-                    ..*n
-                })
-                .collect(),
-            timing: Default::default(),
-            stretch: 1.0,
-            pitch: 0.0,
-            muted: false,
-            gain_db: 0.0,
-            controls: tr
-                .pedals
-                .iter()
-                .map(|e| ControlEvent { at: (e.at - start).max(0.0), ..*e })
-                .collect(),
-            ext_id: None,
-        });
+        set_sound(t, tr);
+        t.midi
+            .push(tr.clip(clip_id, &tr.name, start, start, (end - start).max(1.0)));
         ids.push(id);
     }
     ids
@@ -614,7 +820,7 @@ mod tests {
         c.controls = vec![e(0.25, 64, 1.0), e(2.5, 64, 0.0), e(3.0, 1, 0.7), e(4.0, 67, 1.0)];
         s.track_mut(t).unwrap().midi.push(c);
         let imp = read(&write(&s).unwrap()).unwrap();
-        assert_eq!(imp.tracks[0].pedals, [e(0.25, 64, 1.0), e(2.5, 64, 0.0), e(4.0, 67, 1.0), e(8.0, 67, 0.0)]);
+        assert_eq!(imp.tracks[0].controls, [e(0.25, 64, 1.0), e(2.5, 64, 0.0), e(4.0, 67, 1.0), e(8.0, 67, 0.0)]);
         let mut back = Session::default();
         add_to_session(&mut back, &imp, true);
         let c = &back.tracks.iter().find(|t| !t.midi.is_empty()).unwrap().midi[0];
@@ -868,5 +1074,251 @@ mod tests {
         assert_eq!(t.changes.len(), 2);
         assert_eq!((t.changes[0].bar, t.changes[0].bpm), (1, 150.0));
         assert_eq!((t.changes[1].bar, t.changes[1].beats_per_bar), (2, 3));
+    }
+
+    /// One track's events as (delta ticks, event).
+    type Evs<'a> = Vec<(u32, TrackEventKind<'a>)>;
+
+    fn midi<'a>(ch: u8, message: MidiMessage) -> TrackEventKind<'a> {
+        TrackEventKind::Midi {
+            channel: u4::new(ch),
+            message,
+        }
+    }
+    fn on<'a>(ch: u8, key: u8) -> TrackEventKind<'a> {
+        let (key, vel) = (u7::new(key), u7::new(100));
+        midi(ch, MidiMessage::NoteOn { key, vel })
+    }
+    fn off<'a>(ch: u8, key: u8) -> TrackEventKind<'a> {
+        let (key, vel) = (u7::new(key), u7::new(0));
+        midi(ch, MidiMessage::NoteOff { key, vel })
+    }
+    fn cc<'a>(ch: u8, n: u8, v: u8) -> TrackEventKind<'a> {
+        let (controller, value) = (u7::new(n), u7::new(v));
+        midi(ch, MidiMessage::Controller { controller, value })
+    }
+    fn prog<'a>(ch: u8, p: u8) -> TrackEventKind<'a> {
+        let program = u7::new(p);
+        midi(ch, MidiMessage::ProgramChange { program })
+    }
+    fn name(n: &str) -> TrackEventKind<'_> {
+        TrackEventKind::Meta(MetaMessage::TrackName(n.as_bytes()))
+    }
+
+    /// A file of 480 ticks a beat.
+    fn file(format: Format, tracks: Vec<Evs>) -> Vec<u8> {
+        let mut smf = Smf::new(Header::new(format, Timing::Metrical(u15::new(480))));
+        for t in tracks {
+            let mut v: Vec<TrackEvent> = t
+                .into_iter()
+                .map(|(d, kind)| TrackEvent {
+                    delta: u28::new(d),
+                    kind,
+                })
+                .collect();
+            v.push(TrackEvent {
+                delta: u28::new(0),
+                kind: TrackEventKind::Meta(MetaMessage::EndOfTrack),
+            });
+            smf.tracks.push(v);
+        }
+        let mut out = Vec::new();
+        smf.write_std(&mut out).unwrap();
+        out
+    }
+
+    #[test]
+    fn a_type_0_file_comes_apart_by_channel_with_its_moves_and_sounds() {
+        let bend = midly::PitchBend(midly::num::u14::new(16383));
+        let bytes = file(
+            Format::SingleTrack,
+            vec![vec![
+                (0, name("Song")),
+                (0, prog(0, 48)),
+                (0, cc(0, 7, 127)),
+                // Bend range 12, then a plain data entry that is no RPN's.
+                (0, cc(0, 101, 0)),
+                (0, cc(0, 100, 0)),
+                (0, cc(0, 6, 12)),
+                (0, cc(0, 101, 127)),
+                (0, cc(0, 100, 127)),
+                (0, cc(0, 6, 5)),
+                (0, on(0, 60)),
+                (0, on(9, 36)),
+                (240, midi(0, MidiMessage::PitchBend { bend })),
+                (0, midi(0, MidiMessage::ChannelAftertouch { vel: u7::new(127) })),
+                (240, off(0, 60)),
+                (0, off(9, 36)),
+                // The same program again is no change; another is.
+                (0, prog(0, 48)),
+                (0, prog(0, 5)),
+            ]],
+        );
+        let imp = read(&bytes).unwrap();
+        assert_eq!(imp.tracks.len(), 2);
+        let (a, d) = (&imp.tracks[0], &imp.tracks[1]);
+        assert_eq!((a.name.as_str(), d.name.as_str()), ("Song (Ch 1)", "Song (Ch 10)"));
+        assert_eq!((a.program, a.later_programs, a.bend_range), (Some(48), 1, Some(12.0)));
+        assert_eq!((d.program, d.later_programs), (None, 0));
+        let moves: Vec<_> = a.controls.iter().map(|e| (e.at, e.controller, e.value)).collect();
+        assert_eq!(
+            moves,
+            [(0.0, 7, 1.0), (0.5, PITCH_BEND, 1.0), (0.5, AFTERTOUCH, 1.0)]
+        );
+        assert!(d.controls.is_empty());
+        assert!(!imp.has_tempo && imp.beats() == 4.0);
+
+        let mut s = Session::new("t", 48_000, 0);
+        add_to_session(&mut s, &imp, false);
+        assert_eq!(s.tracks[0].instrument.ext.model, SynthModel::StringMachine);
+        assert_eq!(s.tracks[0].instrument.ext.bend_range, 12.0);
+        assert!(s.tracks[1].is_drums());
+        assert_eq!(s.tracks[0].midi[0].controls.len(), 3);
+    }
+
+    #[test]
+    fn a_type_1_file_gives_a_part_per_track_and_channel_with_notes() {
+        let tempo = TrackEventKind::Meta(MetaMessage::Tempo(u24::new(600_000)));
+        let bytes = file(
+            Format::Parallel,
+            vec![
+                vec![(0, name("Conductor")), (0, tempo)],
+                vec![(0, name("Keys")), (0, on(0, 60)), (0, on(1, 64)), (480, off(0, 60)), (0, off(1, 64))],
+                vec![(0, name("Empty")), (0, cc(2, 7, 90))],
+                vec![(0, on(3, 50)), (480, off(3, 50))],
+            ],
+        );
+        let imp = read(&bytes).unwrap();
+        let got: Vec<_> = imp.tracks.iter().map(|t| (t.name.as_str(), t.notes.len())).collect();
+        assert_eq!(got, [("Keys (Ch 1)", 1), ("Keys (Ch 2)", 1), ("Track 4", 1)]);
+        assert_eq!(imp.tempo.bpm, 100.0);
+    }
+
+    #[test]
+    fn drums_in_a_track_with_other_channels_play_as_drums() {
+        let bytes = file(
+            Format::Parallel,
+            vec![
+                vec![
+                    (0, name("All")),
+                    (0, prog(1, 48)),
+                    (0, on(1, 60)),
+                    (0, on(9, 36)),
+                    (480, off(1, 60)),
+                    (0, off(9, 36)),
+                ],
+                vec![(0, name("Lead")), (0, on(2, 72)), (480, off(2, 72))],
+            ],
+        );
+        let imp = read(&bytes).unwrap();
+        let mut s = Session::new("t", 48_000, 0);
+        add_to_session(&mut s, &imp, false);
+        let got: Vec<_> = s
+            .tracks
+            .iter()
+            .map(|t| (t.name.as_str(), t.is_drums(), t.midi[0].notes[0].pitch))
+            .collect();
+        assert_eq!(
+            got,
+            [("All (Ch 2)", false, 60), ("All (Ch 10)", true, 36), ("Lead", false, 72)]
+        );
+        assert_eq!(s.tracks[0].instrument.ext.model, SynthModel::StringMachine);
+    }
+
+    #[test]
+    fn a_file_on_a_track_that_bends_already_bends_as_far_as_it_asks() {
+        let bend = |v| MidiMessage::PitchBend {
+            bend: midly::PitchBend(midly::num::u14::new(v)),
+        };
+        // Bends of up to 12 semitones: half way up, then right up.
+        let bytes = file(
+            Format::SingleTrack,
+            vec![vec![
+                (0, cc(0, 101, 0)),
+                (0, cc(0, 100, 0)),
+                (0, cc(0, 6, 12)),
+                (0, on(0, 60)),
+                (240, midi(0, bend(12288))),
+                (240, off(0, 60)),
+            ]],
+        );
+        let part = &read(&bytes).unwrap().tracks[0];
+        let mut s = Session::new("t", 48_000, 0);
+        let t = s.add_track_of(TrackKind::Midi);
+        let semis = |s: &Session, k: usize| {
+            let t = &s.tracks[0];
+            let e = t.midi[k].controls.iter().find(|e| e.controller == PITCH_BEND).unwrap();
+            (e.value - 0.5) * 2.0 * t.instrument.ext.bend_range
+        };
+        // Nothing bends there yet: the track takes the file's range.
+        add_part(&mut s, t, part, "a", 0.0, 4.0).unwrap();
+        assert_eq!(s.tracks[0].instrument.ext.bend_range, 12.0);
+        assert!((semis(&s, 0) - 6.0).abs() < 0.01);
+        // Its clips bend at 24: they keep that, and the new one fits in.
+        s.track_mut(t).unwrap().instrument.ext.bend_range = 24.0;
+        let before = s.tracks[0].midi[0].clone();
+        add_part(&mut s, t, part, "b", 4.0, 4.0).unwrap();
+        assert_eq!(s.tracks[0].instrument.ext.bend_range, 24.0);
+        assert_eq!(s.tracks[0].midi[0], before);
+        assert!((semis(&s, 1) - 6.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_clip_starting_late_starts_from_where_its_controllers_stand() {
+        // Notes from bar 3; the level is set twice before them.
+        let bytes = file(
+            Format::Parallel,
+            vec![vec![(0, cc(0, 7, 10)), (480, cc(0, 7, 127)), (3360, on(0, 60)), (480, off(0, 60))]],
+        );
+        let imp = read(&bytes).unwrap();
+        let mut s = Session::new("t", 48_000, 0);
+        let id = add_to_session(&mut s, &imp, false)[0];
+        let c = &s.track_mut(id).unwrap().midi[0];
+        assert_eq!((c.start, c.notes[0].start), (8.0, 0.0));
+        assert_eq!(c.controls.len(), 1);
+        assert_eq!((c.controls[0].at, c.controls[0].value), (0.0, 1.0));
+    }
+
+    #[test]
+    fn a_files_tempo_map_moves_to_the_bar_it_is_dropped_at() {
+        let mut map = Tempo::constant(60.0, 3, 4);
+        map.add_ramp(2, 4, Some(90.0));
+        let mut s = Session::new("t", 48_000, 0);
+        s.tempo.metronome = true;
+        // 7 s is beat 7 at 60: bar 3 of 3/4 (beat 6) is nearest.
+        assert_eq!(adopt_tempo(&mut s, &map, 7.0), 6.0);
+        assert!(s.tempo.metronome, "the metronome switch is the session's");
+        let c = &s.tempo.changes[0];
+        assert_eq!((c.bar, c.kind), (6, TempoKind::Ramp { from_bar: 4 }));
+        // Without changes any beat will do.
+        assert_eq!(adopt_tempo(&mut s, &Tempo::constant(60.0, 3, 4), 7.2), 7.0);
+    }
+
+    #[test]
+    fn bad_files_are_errors_and_damaged_ones_never_panic() {
+        assert!(read(b"").is_err());
+        assert!(read(b"RIFF....WAVEfmt ").is_err());
+        let one = |f| file(f, vec![vec![(0, on(0, 60)), (480, off(0, 60))]]);
+        assert_eq!(read(&one(Format::Sequential)).unwrap_err(), TYPE_2);
+        assert!(read(&file(Format::Parallel, vec![vec![]])).unwrap().tracks.is_empty());
+        let good = write(&session()).unwrap();
+        let place = |bytes: &[u8]| {
+            if let Ok(imp) = read(bytes) {
+                let mut s = Session::new("t", 48_000, 0);
+                add_to_session(&mut s, &imp, true);
+                assert!(imp.beats().is_finite() && s.duration().is_finite());
+            }
+        };
+        for n in 0..good.len() {
+            place(&good[..n]);
+        }
+        // Every byte changed a few ways.
+        for i in 0..good.len() {
+            for x in [0x01u8, 0x40, 0x80, 0xFF] {
+                let mut b = good.clone();
+                b[i] ^= x;
+                place(&b);
+            }
+        }
     }
 }

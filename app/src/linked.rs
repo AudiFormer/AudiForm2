@@ -32,6 +32,7 @@ use af2_core::session::LinkedSession;
 use af2_core::{AudioBuffer, MediaId, Session, TrackId, TrackKind};
 
 use crate::i18n::tr;
+use crate::sessions::NewTrack;
 use crate::state::State;
 
 const FOLDER: &str = "Linked Sessions";
@@ -44,7 +45,12 @@ pub fn stamp(path: &Path) -> Option<String> {
 }
 
 enum Then {
-    Place { track: Option<TrackId>, at: f64 },
+    Place {
+        track: Option<TrackId>,
+        at: f64,
+        /// Its new track's place among those of the drop it came in.
+        order: Option<NewTrack>,
+    },
     Update(MediaId),
 }
 
@@ -230,6 +236,16 @@ fn spawn(
 /// Multitrack > Insert Session as Clip, or a session dropped on a track:
 /// `path`'s mix goes on `track` (a new track when None) at `at`.
 pub fn insert(st: &mut State, path: &Path, track: Option<TrackId>, at: f64) {
+    insert_at(st, path, track, at, None);
+}
+
+fn insert_at(
+    st: &mut State,
+    path: &Path,
+    track: Option<TrackId>,
+    at: f64,
+    order: Option<NewTrack>,
+) {
     if !path.is_file() {
         st.error(format!("{} could not be found.", path.display()));
         return;
@@ -244,7 +260,7 @@ pub fn insert(st: &mut State, path: &Path, track: Option<TrackId>, at: f64) {
             .iter()
             .any(|x| x.id == *t && x.kind == TrackKind::Audio)
     });
-    spawn(st, path.to_path_buf(), Then::Place { track, at }, None);
+    spawn(st, path.to_path_buf(), Then::Place { track, at, order }, None);
 }
 
 /// A session set aside in the Files panel (`parked[i]`), dragged onto a
@@ -272,7 +288,12 @@ pub fn insert_parked(st: &mut State, i: usize, track: Option<TrackId>, at: f64) 
             .iter()
             .any(|x| x.id == *t && x.kind == TrackKind::Audio)
     });
-    spawn(st, path, Then::Place { track, at }, Some((s, bufs)));
+    let place = Then::Place {
+        track,
+        at,
+        order: None,
+    };
+    spawn(st, path, place, Some((s, bufs)));
 }
 
 /// Multitrack > Insert Session as Clip...
@@ -412,7 +433,7 @@ fn finish(st: &mut State, job: Job, r: Rendered) {
         stamp: r.stamp.clone(),
     };
     match job.then {
-        Then::Place { track, at } => {
+        Then::Place { track, at, order } => {
             let before = st.session.clone();
             let doc = st.add_doc(r.name.clone(), Some(r.file.clone()), r.buf);
             let track = match track {
@@ -421,6 +442,9 @@ fn finish(st: &mut State, job: Job, r: Rendered) {
                     let t = st.session.add_track_of(TrackKind::Audio);
                     if let Some(tr) = st.session.track_mut(t) {
                         tr.name = r.name.clone();
+                    }
+                    if let Some(o) = order {
+                        st.settle_new_track(o, t);
                     }
                     t
                 }
@@ -485,22 +509,44 @@ pub fn follow(s: &mut Session, m: MediaId, old: f64, new: f64) {
     }
 }
 
-/// Session files among dropped paths go in as session clips at `(track,
-/// at)`; what's left is returned.
+/// Session files among dropped paths go in as session clips from `(track,
+/// at)`, one per track as [`crate::sessions::split_drop`] lays them out.
+/// What's left is returned, with the track the rest should land from
+/// (None: new tracks) and where its new tracks come among the drop's, so
+/// the whole drop lands where its preview showed.
 pub fn take_dropped(
     st: &mut State,
     paths: Vec<PathBuf>,
     track: Option<TrackId>,
     at: f64,
-) -> Vec<PathBuf> {
+) -> (Vec<PathBuf>, Option<TrackId>, NewTrack) {
     let (sessions, rest): (Vec<PathBuf>, Vec<PathBuf>) = paths
         .into_iter()
         .partition(|p| p.is_file() && is_session_file(p));
-    for (k, p) in sessions.iter().enumerate() {
-        // Several at once: each on its own new track after the first.
-        insert(st, p, if k == 0 { track } else { None }, at);
+    let audio: Vec<bool> = st
+        .session
+        .tracks
+        .iter()
+        .map(|t| t.kind == TrackKind::Audio)
+        .collect();
+    let target = track.and_then(|id| st.session.track_index(id));
+    let (lanes, next) = crate::sessions::split_drop(sessions.len(), &audio, target);
+    let ids: Vec<TrackId> = st.session.tracks.iter().map(|t| t.id).collect();
+    let first = st.new_drop();
+    let mut made = 0;
+    for (p, lane) in sessions.iter().zip(lanes) {
+        let (on, order) = match lane {
+            crate::sessions::Lane::Track(i) => (Some(ids[i]), None),
+            crate::sessions::Lane::New(k) => {
+                made = k + 1;
+                (None, Some(first.plus(k)))
+            }
+        };
+        insert_at(st, p, on, at, order);
     }
-    rest
+    // (Audio has no use for a MIDI track; MIDI files among the rest do.)
+    let midi = target.filter(|&i| st.session.tracks[i].kind == TrackKind::Midi);
+    (rest, next.or(midi).map(|i| ids[i]), first.plus(made))
 }
 
 #[cfg(test)]
@@ -547,6 +593,41 @@ mod tests {
         assert_eq!(len(&shorter, whole), Some(45.0));
         assert_eq!(len(&shorter, early), Some(20.0));
         assert_eq!(len(&shorter, late), None, "past the new end: gone");
+    }
+
+    /// A session dropped with two others and a file: whichever is ready
+    /// first, the new tracks end up in the order of the boxes.
+    #[test]
+    fn a_drops_new_tracks_keep_its_order_however_they_come_in() {
+        let mut st = State::new();
+        st.session.tracks.clear();
+        st.session.add_track_of(TrackKind::Bus);
+        let first = st.new_drop();
+        let add = |st: &mut State, name: &str, k: usize| {
+            let t = st.session.add_track_of(TrackKind::Audio);
+            st.session.track_mut(t).unwrap().name = name.into();
+            st.settle_new_track(first.plus(k), t);
+            t
+        };
+        let b = add(&mut st, "b", 1);
+        add(&mut st, "d", 3);
+        add(&mut st, "a", 0);
+        let names = |st: &State| -> Vec<String> {
+            st.session.tracks[1..].iter().map(|t| t.name.clone()).collect()
+        };
+        assert_eq!(names(&st), ["a", "b", "d"]);
+        // One deleted meanwhile, and a track of another drop under them.
+        st.session.delete_track(b);
+        let other = st.new_drop();
+        let t = st.session.add_track_of(TrackKind::Audio);
+        st.session.track_mut(t).unwrap().name = "other".into();
+        st.settle_new_track(other, t);
+        add(&mut st, "c", 2);
+        assert_eq!(names(&st), ["a", "c", "d", "other"]);
+        // In another session, numbers of this one mean nothing.
+        st.sessions.key = crate::sessions::new_key();
+        add(&mut st, "e", 0);
+        assert_eq!(names(&st).last().unwrap(), "e");
     }
 
     #[test]

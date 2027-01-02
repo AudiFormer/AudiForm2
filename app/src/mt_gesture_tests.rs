@@ -52,6 +52,8 @@ struct Win {
     mods: egui::Modifiers,
     /// The shapes drawn last frame, flattened, each with its clip rect.
     shapes: Vec<(Rect, egui::Shape)>,
+    /// Files being dragged in from the file manager.
+    hovered: Vec<std::path::PathBuf>,
 }
 
 impl Win {
@@ -66,6 +68,7 @@ impl Win {
             t: 0.0,
             mods: Default::default(),
             shapes: Vec::new(),
+            hovered: Vec::new(),
         }
     }
 
@@ -77,6 +80,14 @@ impl Win {
             events,
             time: Some(self.t),
             modifiers: self.mods,
+            hovered_files: self
+                .hovered
+                .iter()
+                .map(|p| egui::HoveredFile {
+                    path: Some(p.clone()),
+                    ..Default::default()
+                })
+                .collect(),
             ..Default::default()
         };
         let files = self.files;
@@ -1668,4 +1679,847 @@ fn the_razor_cuts_through_every_selected_clip() {
     w.frame(&mut st, vec![]);
     assert_eq!(st.session.tracks[0].clips.len(), 2);
     assert_eq!(st.session.tracks[k2].clips.len(), 2, "the other selected clip is cut too");
+}
+
+// ------------------------------------------------------------ adding tracks by right-click
+
+/// A right-click at `at`, then a click on the menu's item `item` (through
+/// its submenu `sub` when given).
+fn pick_from_menu(w: &mut Win, st: &mut State, at: Pos2, sub: Option<&str>, item: &str) {
+    w.frame(st, vec![Event::PointerMoved(at)]);
+    w.frame(st, vec![press2(at, true)]);
+    w.frame(st, vec![press2(at, false)]);
+    for _ in 0..3 {
+        w.frame(st, vec![]);
+    }
+    for name in sub.into_iter().chain([item]) {
+        // (A submenu's text ends in its arrow.)
+        let p = w
+            .texts
+            .iter()
+            .rfind(|t| t.0 == name)
+            .unwrap_or_else(|| panic!("no {name:?} from {at:?}: {:?}", w.texts))
+            .1
+            .center();
+        w.frame(st, vec![Event::PointerMoved(p)]);
+        w.frame(st, vec![press(p, true)]);
+        w.frame(st, vec![press(p, false)]);
+        for _ in 0..3 {
+            w.frame(st, vec![]);
+        }
+    }
+}
+
+#[test]
+fn a_right_click_adds_a_track_on_the_side_of_the_nearest_edge() {
+    use af2_core::TrackKind;
+    let count = 12;
+    for h in [super::MIN_TRACK_H, 48.0, 80.0, 200.0] {
+        for scroll in [0.0f32, 37.0] {
+            for (x, lower) in [
+                // The colour tab, the lane, and the header's bottom edge.
+                (4.0, false),
+                (4.0, true),
+                (900.0, false),
+                (900.0, true),
+                (100.0, true),
+            ] {
+                let mut st = mt_state();
+                st.session.tracks.clear();
+                for _ in 0..count {
+                    st.add_track_kind(TrackKind::Audio);
+                }
+                for t in &mut st.session.tracks {
+                    t.height = h;
+                }
+                let before: Vec<_> = st.session.tracks.iter().map(|t| t.id).collect();
+                let mut w = ready(&mut st);
+                // Scrolled only when there is more than fits.
+                w.caches.drag.scroll_y = scroll;
+                w.frame(&mut st, vec![]);
+                let scroll = w.caches.drag.scroll_y;
+                let (_, _, top) = w.lanes(&st);
+                let k = 1;
+                let y = top - scroll + h * k as f32;
+                let y = match (x == 100.0, lower) {
+                    (true, _) => y + h - 2.0,
+                    (_, true) => y + h * 0.5 + 2.0,
+                    (_, false) => y + h * 0.5 - 2.0,
+                };
+                let side = if lower { "Below" } else { "Above" };
+                let item = format!("Add MIDI Track {side}");
+                pick_from_menu(&mut w, &mut st, pos2(x, y), None, &item);
+                let now: Vec<_> = st.session.tracks.iter().map(|t| t.id).collect();
+                assert_eq!(now.len(), count + 1, "{h} {scroll} {x} {lower}");
+                let at = k + lower as usize;
+                assert_eq!(st.session.tracks[at].kind, TrackKind::Midi, "{h} {scroll} {x} {lower}");
+                assert_eq!(st.selected_track, Some(now[at]));
+                st.undo();
+                let back: Vec<_> = st.session.tracks.iter().map(|t| t.id).collect();
+                assert_eq!(back, before, "one step");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_right_click_under_the_last_track_adds_at_the_end() {
+    use af2_core::TrackKind;
+    for x in [60.0, 900.0] {
+        let mut st = mt_state();
+        st.session.tracks.clear();
+        for _ in 0..3 {
+            st.add_track_kind(TrackKind::Audio);
+        }
+        for t in &mut st.session.tracks {
+            t.height = 60.0;
+        }
+        // (The first is selected: it does not matter here.)
+        st.selected_track = Some(st.session.tracks[0].id);
+        let mut w = ready(&mut st);
+        let (_, _, top) = w.lanes(&st);
+        let at = pos2(x, top + 3.0 * 60.0 + 200.0);
+        pick_from_menu(&mut w, &mut st, at, Some("Track"), "Add Bus Track");
+        let kinds: Vec<_> = st.session.tracks.iter().map(|t| t.kind).collect();
+        assert_eq!(kinds.len(), 4);
+        assert_eq!(kinds[3], TrackKind::Bus);
+    }
+}
+
+// ------------------------------------------------------------ dragging files in
+
+/// What dragging files over the session costs: each frame's time (drawn
+/// and turned into triangles) with no drag, and with 1, 10 and 64 files,
+/// the first one long; and the time a playing mix takes for a block
+/// meanwhile. `AF2_DRAG=<folder of audio> cargo test --release -p audiform2
+/// -- --ignored dragging_files_costs --nocapture`
+#[test]
+#[ignore]
+fn dragging_files_costs() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+    let dir = std::env::var("AF2_DRAG").expect("AF2_DRAG");
+    let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(|e| Some(e.ok()?.path()))
+        .filter(|p| !p.extension().is_some_and(|e| e == "mp4" || e == "mkv"))
+        .collect();
+    files.sort();
+    use crate::memstat::private_mb as memory;
+    let pick = |v: &mut Vec<f64>| -> String {
+        v.sort_by(f64::total_cmp);
+        let at = |q: f64| v[((v.len() - 1) as f64 * q) as usize];
+        format!("median {:.2} ms, 99% {:.2} ms, worst {:.2} ms", at(0.5), at(0.99), at(1.0))
+    };
+    for row_h in [80.0, 24.0] {
+        for n in [0usize, 1, 10, 64] {
+            let mut st = mt_state();
+            let doc = add_file(&mut st, "take.wav", 30);
+            st.session.tracks.clear();
+            for _ in 0..12 {
+                let t = st.add_track_kind(af2_core::TrackKind::Audio);
+                st.place_doc(doc, t, 1.0);
+            }
+            for t in &mut st.session.tracks {
+                t.height = row_h;
+            }
+            // An hour in view, as after a long file came in.
+            st.session_view = View {
+                start: 0.0,
+                len: 600.0,
+            };
+            // A mix playing at its own pace beside it: a
+            // block every 5 ms.
+            let program = af2_engine::mix_program(&st.session, &|m| st.heard_media(m), 48_000);
+            let stop = std::sync::Arc::new(AtomicBool::new(false));
+            let halt = stop.clone();
+            let player = std::thread::spawn(move || {
+                let mut blocks = Vec::new();
+                let (mut due, mut from) = (Instant::now(), Instant::now());
+                af2_engine::render_each(program, 48_000, 0.0, 30.0, false, |_| {
+                    blocks.push(from.elapsed().as_secs_f64() * 1e3);
+                    due += Duration::from_millis(5);
+                    std::thread::sleep(due.saturating_duration_since(Instant::now()));
+                    from = Instant::now();
+                    !halt.load(Ordering::Relaxed)
+                });
+                blocks
+            });
+            let ctx = egui::Context::default();
+            let mut caches = Caches::default();
+            let mut times = Vec::new();
+            let (mut first, mut drawn) = (0.0, 0);
+            let mut before = 0.0;
+            let began = Instant::now();
+            // (A moment without the drag first, then about 6 s of it.)
+            for k in 0..430 {
+                let here = k >= 60 && n > 0;
+                if k == 60 {
+                    before = memory();
+                }
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(W, H))),
+                    events: vec![Event::PointerMoved(pos2(
+                        400.0 + (k as f32 * 0.05).sin() * 60.0,
+                        90.0 + (k % 200) as f32,
+                    ))],
+                    time: Some(k as f64 / 60.0),
+                    hovered_files: files
+                        .iter()
+                        .take(if here { n } else { 0 })
+                        .map(|p| egui::HoveredFile {
+                            path: Some(p.clone()),
+                            ..Default::default()
+                        })
+                        .collect(),
+                    ..Default::default()
+                };
+                let t = Instant::now();
+                let out = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::none())
+                        .show(ctx, |ui| editor(ui, &mut st, &mut caches));
+                });
+                let tris = ctx.tessellate(out.shapes, 1.0);
+                let ms = t.elapsed().as_secs_f64() * 1e3;
+                drawn = tris
+                    .iter()
+                    .map(|p| match &p.primitive {
+                        egui::epaint::Primitive::Mesh(m) => m.vertices.len(),
+                        _ => 0,
+                    })
+                    .sum::<usize>();
+                if k == 60 {
+                    first = ms;
+                }
+                if k >= 60 {
+                    times.push(ms);
+                }
+                let due = Duration::from_secs_f64((k + 1) as f64 / 60.0);
+                std::thread::sleep(due.saturating_sub(began.elapsed()));
+            }
+            let more = memory() - before;
+            stop.store(true, Ordering::Relaxed);
+            let mut blocks = player.join().unwrap();
+            blocks.drain(..blocks.len().min(200));
+            eprintln!(
+                "{n:2} files, rows {row_h}: first frame {first:.2} ms; frames {}; playback blocks {}; {more:+.1} MB; {drawn} vertices",
+                pick(&mut times),
+                pick(&mut blocks),
+            );
+        }
+    }
+}
+
+// ------------------------------------------------------------ MIDI file drops
+
+mod midi_drops {
+    use super::*;
+    use crate::sessions::{OsDrop, TempoPick};
+    use af2_core::midi::{MidiNote, Tempo};
+    use af2_core::{Session, TrackKind};
+    use std::path::{Path, PathBuf};
+
+    /// A folder of its own for a test, gone with it.
+    struct Dir(PathBuf);
+    impl Dir {
+        fn new(name: &str) -> Dir {
+            let d = std::env::temp_dir().join(format!("af2-midi-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&d);
+            std::fs::create_dir_all(&d).unwrap();
+            Dir(d)
+        }
+        fn put(&self, name: &str, bytes: &[u8]) -> PathBuf {
+            let p = self.0.join(name);
+            std::fs::write(&p, bytes).unwrap();
+            p
+        }
+        /// A `.mid` with a track for each of `parts`: a note a beat long on
+        /// its first beat and another on its third, at 120 BPM in 4/4.
+        fn mid(&self, name: &str, parts: &[&str]) -> PathBuf {
+            self.mid_at(name, parts, Tempo::default())
+        }
+        fn mid_at(&self, name: &str, parts: &[&str], tempo: Tempo) -> PathBuf {
+            let mut s = Session::new("x", 48_000, 0);
+            s.tempo = tempo;
+            for (k, part) in parts.iter().enumerate() {
+                let t = s.add_track_of(TrackKind::Midi);
+                let id = s.alloc_id();
+                let mut c = af2_core::midi::MidiClip::new(id, "c", 0.0, 4.0);
+                for start in [0.0, 2.0] {
+                    c.notes.push(MidiNote {
+                        pitch: 60 + k as u8,
+                        start,
+                        length: 1.0,
+                        velocity: 100,
+                        channel: 0,
+                        pan: 0.0,
+                        cents: 0.0,
+                    });
+                }
+                let t = s.track_mut(t).unwrap();
+                t.name = part.to_string();
+                t.midi.push(c);
+            }
+            self.put(name, &af2_interop::smf::write(&s).unwrap())
+        }
+    }
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// An audio track and a MIDI track under it, 10 s in view.
+    fn state() -> State {
+        let mut st = mt_state();
+        st.add_track_kind(TrackKind::Audio);
+        st.add_track_kind(TrackKind::Midi);
+        let n = st.session.tracks.len();
+        st.session.tracks.drain(..n - 2);
+        for t in &mut st.session.tracks {
+            t.height = 80.0;
+        }
+        st.session_history = Default::default();
+        st
+    }
+
+    const AUDIO: usize = 0;
+    const MIDI: usize = 1;
+    const BELOW: usize = 3;
+
+    /// Where `t` seconds on row `row` is (rows 80 high).
+    fn at(w: &Win, st: &State, row: usize, t: f64) -> Pos2 {
+        let (left, width, top) = w.lanes(st);
+        pos2(left + width * (t / 10.0) as f32, top + row as f32 * 80.0 + 40.0)
+    }
+
+    /// Lets go of `paths` from the file manager over `row` at `t`, and
+    /// waits for any audio among them.
+    fn let_go(w: &mut Win, st: &mut State, paths: &[PathBuf], row: usize, t: f64) {
+        st.sessions.os_drop = Some(OsDrop {
+            paths: paths.to_vec(),
+            pos: Some(at(w, st, row, t)),
+            alt: w.mods.alt,
+        });
+        w.frame(st, vec![]);
+        for _ in 0..2000 {
+            st.poll_jobs();
+            st.finish_batches();
+            if st.jobs.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        w.frame(st, vec![]);
+    }
+
+    fn errors(st: &State) -> Vec<&str> {
+        st.toasts
+            .iter()
+            .filter(|t| t.error)
+            .map(|t| t.text.as_str())
+            .collect()
+    }
+
+    /// (name, kind, [(clip name, start, notes)]) of each track.
+    type Row = (String, TrackKind, Vec<(String, f64, usize)>);
+    fn rows(st: &State) -> Vec<Row> {
+        st.session
+            .tracks
+            .iter()
+            .map(|t| {
+                let clips = t.midi.iter().map(|c| (c.name.clone(), c.start, c.notes.len()));
+                (t.name.clone(), t.kind, clips.collect())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_file_on_an_audio_track_or_below_makes_a_midi_track_named_after_it() {
+        let d = Dir::new("new");
+        let p = d.mid("My Tune.mid", &["Lead"]);
+        for row in [AUDIO, BELOW] {
+            let mut st = state();
+            let before = st.session.clone();
+            let mut w = ready(&mut st);
+            // 3.1 s is beat 6.2: the clip starts on beat 6.
+            let_go(&mut w, &mut st, &[p.clone()], row, 3.1);
+            assert_eq!(errors(&st), [""; 0]);
+            let r = rows(&st);
+            assert_eq!(r.len(), 3);
+            let clip = ("My Tune".to_string(), 6.0, 2);
+            assert_eq!(r[2], ("My Tune".into(), TrackKind::Midi, vec![clip]));
+            assert_eq!(st.session.tracks[..2], before.tracks[..], "the others are as they were");
+            assert_eq!(st.selected_clip, Some(st.session.tracks[2].midi[0].id));
+            // One undo step, and back.
+            let after = st.session.clone();
+            st.undo();
+            assert_eq!(st.session.tracks, before.tracks);
+            assert!(st.session_history.undo_label().is_none(), "a single step");
+            st.redo();
+            assert_eq!(st.session.tracks, after.tracks);
+        }
+    }
+
+    #[test]
+    fn a_file_on_a_midi_track_adds_its_clip_there() {
+        let d = Dir::new("on");
+        let p = d.mid("a.midi", &["Lead"]);
+        let mut st = state();
+        let name = st.session.tracks[MIDI].name.clone();
+        let sound = st.session.tracks[MIDI].instrument;
+        let mut w = ready(&mut st);
+        let_go(&mut w, &mut st, &[p.clone()], MIDI, 2.0);
+        // (The first clip of an empty session fits the view to it.)
+        st.session_view = View { start: 0.0, len: 10.0 };
+        let_go(&mut w, &mut st, &[p], MIDI, 6.0);
+        let r = rows(&st);
+        assert_eq!(r.len(), 2, "no new track");
+        assert_eq!(r[MIDI].2, [("a".to_string(), 4.0, 2), ("a".to_string(), 12.0, 2)]);
+        assert_eq!(r[MIDI].0, name);
+        assert_eq!(st.session.tracks[MIDI].instrument, sound);
+    }
+
+    #[test]
+    fn each_part_of_a_file_gets_a_track_in_one_step() {
+        let d = Dir::new("parts");
+        let p = d.mid("Band.mid", &["Bass", "Keys", "Lead"]);
+        let mut st = state();
+        let before = st.session.clone();
+        let mut w = ready(&mut st);
+        let_go(&mut w, &mut st, &[p], MIDI, 1.0);
+        let r = rows(&st);
+        assert_eq!(st.session.tracks[..2], before.tracks[..], "not on the MIDI track itself");
+        let names: Vec<&str> = r[2..].iter().map(|r| r.0.as_str()).collect();
+        assert_eq!(names, ["Band - Bass", "Band - Keys", "Band - Lead"]);
+        assert!(r[2..].iter().all(|r| r.2.len() == 1 && r.2[0].1 == 2.0));
+        st.undo();
+        assert_eq!(st.session.tracks, before.tracks);
+    }
+
+    #[test]
+    fn midi_mixed_with_audio_lands_by_kind_in_one_step() {
+        let d = Dir::new("mixed");
+        let wav = d.0.join("take.wav");
+        let b = af2_core::AudioBuffer::new(8_000, 1, 16_000);
+        af2_io::write_wav(&wav, &b, af2_io::WavFormat::Float32).unwrap();
+        let files = [d.mid("one.mid", &["A"]), wav, d.mid("two.mid", &["A"]), d.put("x.mid", b"junk")];
+        let mut st = state();
+        let before = st.session.clone();
+        let mut w = ready(&mut st);
+        let_go(&mut w, &mut st, &files, AUDIO, 2.0);
+        let s = &st.session;
+        assert_eq!(s.tracks[AUDIO].clips.len(), 1);
+        assert!((s.tracks[AUDIO].clips[0].start - 2.0).abs() < 1e-6);
+        assert!(s.tracks[AUDIO].midi.is_empty() && s.tracks[MIDI].midi.is_empty());
+        let names: Vec<&str> = s.tracks[2..].iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["one", "two"]);
+        // The bad one is said and holds nothing up.
+        assert_eq!(errors(&st).len(), 1);
+        assert!(errors(&st)[0].contains("x.mid"));
+        st.undo();
+        assert_eq!(st.session.tracks, before.tracks, "all of it");
+        assert!(st.session_history.undo_label().is_none());
+    }
+
+    #[test]
+    fn bad_and_empty_files_say_so_and_change_nothing() {
+        let d = Dir::new("bad");
+        let files = [
+            d.put("junk.mid", b"not a midi file at all"),
+            d.put("nothing.mid", b""),
+            d.mid("silent.mid", &[]),
+            d.0.join("gone.mid"),
+        ];
+        let mut st = state();
+        let before = st.session.clone();
+        let mut w = ready(&mut st);
+        for (k, p) in files.iter().enumerate() {
+            let_go(&mut w, &mut st, std::slice::from_ref(p), BELOW, 1.0);
+            let name = p.file_name().unwrap().to_string_lossy().to_string();
+            assert_eq!(errors(&st).len(), k + 1, "{name}");
+            assert!(errors(&st)[k].contains(&name), "{:?}", errors(&st));
+        }
+        assert!(errors(&st)[2].contains("no notes"));
+        assert_eq!(st.session, before);
+        assert!(st.session_history.undo_label().is_none());
+    }
+
+    #[test]
+    fn the_preview_shows_the_boxes_where_the_clips_land() {
+        let d = Dir::new("preview");
+        let p = d.mid("Band.mid", &["Bass", "Keys"]);
+        let one = d.mid("Solo.mid", &["A"]);
+        let mut st = state();
+        let mut w = ready(&mut st);
+        w.hovered = vec![p.clone(), one.clone(), d.put("bad.mid", b"junk")];
+        let over = at(&w, &st, MIDI, 3.1);
+        w.frame(&mut st, vec![Event::PointerMoved(over)]);
+        w.frame(&mut st, vec![]);
+        let accent = crate::theme::c(st.theme.accent);
+        let boxes: Vec<Rect> = w
+            .shapes
+            .iter()
+            .filter_map(|(_, s)| match s {
+                egui::Shape::Rect(r) if r.stroke.color == accent && r.stroke.width == 1.5 => {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .collect();
+        let labels: Vec<&str> = w.texts.iter().map(|t| t.0.as_str()).collect();
+        for l in ["Band.mid - Bass  ", "Band.mid - Keys  ", "Solo.mid  "] {
+            assert!(labels.iter().any(|t| t.starts_with(l)), "{l}: {labels:?}");
+        }
+        assert!(!labels.iter().any(|t| t.contains("bad.mid")));
+        assert_eq!(boxes.len(), 3);
+        assert!(rows(&st).iter().all(|r| r.2.is_empty()), "only shown");
+        // Let go there: a clip under each box.
+        w.hovered.clear();
+        let_go(&mut w, &mut st, &[p, one], MIDI, 3.1);
+        let (left, width, top) = w.lanes(&st);
+        let mut landed: Vec<(f32, f32, f32)> = Vec::new();
+        let mut y = top;
+        for t in &st.session.tracks {
+            for c in &t.midi {
+                let x = |s: f64| left + width * (s / 10.0) as f32;
+                let tempo = &st.session.tempo;
+                landed.push((x(tempo.secs(c.start)), x(c.end_secs(tempo)), y + 3.0));
+            }
+            y += t.height;
+        }
+        assert_eq!(landed.len(), 3);
+        for (x0, x1, y) in landed {
+            // New tracks preview as tall as the last one, so lower rows
+            // may be a few pixels off.
+            let hit = |r: &Rect| {
+                (r.left() - x0).abs() < 0.5 && (r.right() - x1).abs() < 0.5 && (r.top() - y).abs() < 12.0
+            };
+            assert!(boxes.iter().any(hit), "{x0} {x1} {y}: {boxes:?}");
+        }
+    }
+
+    /// [`state`] with a MIDI clip on its MIDI track, so a file at another
+    /// tempo is asked about.
+    fn state_with_a_clip() -> State {
+        let mut st = state();
+        let id = st.session.alloc_id();
+        let c = af2_core::midi::MidiClip::new(id, "here", 0.0, 2.0);
+        st.session.tracks[MIDI].midi.push(c);
+        st
+    }
+
+    /// Clicks `button` in the real tempo question. False when nothing is
+    /// asked.
+    fn answer(st: &mut State, button: &str) -> bool {
+        let ctx = egui::Context::default();
+        let mut t = 0.0;
+        let mut draw = |st: &mut State, events: Vec<Event>| {
+            t += 1.0 / 60.0;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(W, H))),
+                events,
+                time: Some(t),
+                ..Default::default()
+            };
+            let out = ctx.run(input, |ctx| crate::tempo::midi_tempo_prompt(ctx, st));
+            fn walk(s: &egui::Shape, want: &str, spot: &mut Option<Pos2>) {
+                match s {
+                    egui::Shape::Text(t) if t.galley.text() == want => {
+                        *spot = Some(t.galley.rect.translate(t.pos.to_vec2()).center());
+                    }
+                    egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, want, spot)),
+                    _ => {}
+                }
+            }
+            let mut spot = None;
+            for c in &out.shapes {
+                walk(&c.shape, button, &mut spot);
+            }
+            spot
+        };
+        for _ in 0..3 {
+            draw(st, vec![]);
+        }
+        let Some(b) = draw(st, vec![]) else {
+            return false;
+        };
+        draw(st, vec![Event::PointerMoved(b)]);
+        draw(st, vec![press(b, true)]);
+        draw(st, vec![press(b, false)]);
+        true
+    }
+
+    fn tone(d: &Dir, name: &str) -> PathBuf {
+        let wav = d.0.join(name);
+        let b = af2_core::AudioBuffer::new(8_000, 1, 16_000);
+        af2_io::write_wav(&wav, &b, af2_io::WavFormat::Float32).unwrap();
+        wav
+    }
+
+    #[test]
+    fn an_empty_session_takes_the_files_tempo_without_asking() {
+        let d = Dir::new("empty");
+        let p = d.mid_at("slow.mid", &["A"], Tempo::constant(60.0, 3, 4));
+        let mut st = state();
+        let before = st.session.clone();
+        let mut w = ready(&mut st);
+        // The box shows the clip at that tempo too: 4 beats are 4 s.
+        w.hovered = vec![p.clone()];
+        let over = at(&w, &st, BELOW, 4.0);
+        w.frame(&mut st, vec![Event::PointerMoved(over)]);
+        w.frame(&mut st, vec![]);
+        let accent = crate::theme::c(st.theme.accent);
+        let (left, width, _) = w.lanes(&st);
+        let shown = w.shapes.iter().find_map(|(_, s)| match s {
+            egui::Shape::Rect(r) if r.stroke.color == accent && r.stroke.width == 1.5 => Some(r.rect),
+            _ => None,
+        });
+        let shown = shown.expect("a box");
+        w.hovered.clear();
+        let_go(&mut w, &mut st, &[p], BELOW, 4.0);
+        assert!(!answer(&mut st, "Cancel"), "nothing asked");
+        assert_eq!((st.session.tempo.bpm, st.session.tempo.beats_per_bar), (60.0, 3));
+        let c = &st.session.tracks[2].midi[0];
+        let tempo = &st.session.tempo;
+        assert_eq!(tempo.secs(c.start), 4.0);
+        let x = |s: f64| left + width * (s / 10.0) as f32;
+        assert!((shown.left() - x(4.0)).abs() < 0.5, "{shown:?}");
+        assert!((shown.right() - x(c.end_secs(tempo))).abs() < 0.5, "{shown:?}");
+        st.undo();
+        assert_eq!((&st.session.tempo, &st.session.tracks), (&before.tempo, &before.tracks));
+    }
+
+    #[test]
+    fn the_tempo_question_stays_with_its_session() {
+        let d = Dir::new("session");
+        let p = d.mid_at("slow.mid", &["A"], Tempo::constant(60.0, 3, 4));
+        let mut st = state_with_a_clip();
+        let first = st.sessions.key;
+        let mut w = ready(&mut st);
+        let_go(&mut w, &mut st, &[p], BELOW, 4.0);
+        // Another session in front: not asked, and nothing comes into it.
+        st.new_session(None);
+        let other = st.session.clone();
+        assert!(!answer(&mut st, "Keep Session Tempo"));
+        st.finish_batches();
+        assert_eq!(st.session, other);
+        // Back: asked, and placed there.
+        let i = st.sessions.parked.iter().position(|s| s.key == first).unwrap();
+        st.switch_session(i);
+        assert_eq!(st.session.tracks.len(), 2);
+        assert!(answer(&mut st, "Keep Session Tempo"));
+        assert_eq!(st.session.tracks[2].midi[0].start, 8.0);
+        // Closed while it waits: the question goes with it.
+        let_go(&mut w, &mut st, &[d.mid_at("b.mid", &["A"], Tempo::constant(70.0, 4, 4))], BELOW, 4.0);
+        assert_eq!(st.sessions.batches.len(), 1);
+        st.session_dirty = false;
+        assert!(st.close_front());
+        assert!(st.sessions.batches.is_empty());
+    }
+
+    #[test]
+    fn cancelling_the_tempo_question_still_brings_the_audio() {
+        let d = Dir::new("cancel");
+        let p = d.mid_at("slow.mid", &["A"], Tempo::constant(60.0, 3, 4));
+        let wav = tone(&d, "take.wav");
+        let mut st = state_with_a_clip();
+        let mut w = ready(&mut st);
+        let_go(&mut w, &mut st, &[p, wav], AUDIO, 2.0);
+        assert!(st.session.tracks[AUDIO].clips.is_empty());
+        assert!(answer(&mut st, "Cancel"));
+        assert_eq!(st.session.tracks[AUDIO].clips.len(), 1);
+        assert_eq!(st.session.tracks.len(), 2, "no MIDI");
+        assert_eq!(st.session.tempo.bpm, 120.0);
+    }
+
+    #[test]
+    fn midis_new_tracks_come_under_the_drops_sessions_and_audio() {
+        let d = Dir::new("under");
+        // A session with a second of sound in it.
+        let inner = d.0.join("Inner.audfrm");
+        {
+            let mut s = state();
+            let wav = tone(&d, "inside.wav");
+            s.session.tracks.truncate(1);
+            let doc = s.add_doc("inside".into(), Some(wav), af2_core::AudioBuffer::new(8_000, 1, 8_000));
+            let t = s.session.tracks[0].id;
+            s.place_doc(doc, t, 0.0);
+            s.save_session_to(inner.clone());
+        }
+        let files = [d.mid("one.mid", &["A"]), tone(&d, "take.wav"), inner];
+        let mut st = state();
+        let mut w = ready(&mut st);
+        let_go(&mut w, &mut st, &files, BELOW, 1.0);
+        let ctx = egui::Context::default();
+        for _ in 0..2000 {
+            let _ = ctx.run(Default::default(), |ctx| crate::linked::frame(ctx, &mut st));
+            if st.session.tracks.len() == 5 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let names: Vec<&str> = st.session.tracks[2..].iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["Inner", "take", "one"]);
+    }
+
+    #[test]
+    fn another_tempo_is_offered_and_the_answer_is_part_of_the_one_step() {
+        let d = Dir::new("tempo");
+        let p = d.mid_at("slow.mid", &["A"], Tempo::constant(60.0, 3, 4));
+        let waiting = |st: &State| st.sessions.batches.iter().any(|b| b.tempo == TempoPick::Ask);
+        for (button, bpm, start) in [
+            ("Keep Session Tempo", 120.0, Some(8.0)),
+            ("Use the File's Tempo", 60.0, Some(4.0)),
+            ("Cancel", 120.0, None),
+        ] {
+            let mut st = state_with_a_clip();
+            let before = st.session.clone();
+            let mut w = ready(&mut st);
+            let_go(&mut w, &mut st, &[p.clone()], BELOW, 4.0);
+            assert!(waiting(&st));
+            assert_eq!(st.session, before, "nothing placed before the answer");
+            assert!(answer(&mut st, button));
+            assert!(!waiting(&st), "{button}");
+            assert_eq!(st.session.tempo.bpm, bpm, "{button}");
+            let got = st.session.tracks.get(2).map(|t| t.midi[0].start);
+            assert_eq!(got, start, "{button}");
+            if start.is_some() {
+                // At the 4 s it was dropped at, either way.
+                assert_eq!(st.session.tempo.secs(start.unwrap()), 4.0);
+                st.undo();
+            }
+            assert_eq!(st.session.tracks, before.tracks, "{button}");
+            assert_eq!(st.session.tempo, before.tempo, "{button}");
+            assert!(st.session_history.undo_label().is_none(), "{button}");
+        }
+    }
+
+    #[test]
+    fn a_dropped_file_saves_reloads_and_sounds_in_the_mix_where_it_was_dropped() {
+        crate::fx::register();
+        let d = Dir::new("save");
+        // Type 0, one track: strings with a bend and a level, and drums.
+        let track: &[u8] = &[
+            0x00, 0xC0, 48, // program: strings
+            0x00, 0xB0, 7, 100, 0x00, 0x90, 60, 100, 0x00, 0x99, 36, 110, //
+            0x60, 0xE0, 0x00, 0x60, // bend up at beat 1
+            0x60, 0x80, 60, 0, 0x00, 0x89, 36, 0, //
+            0x00, 0xFF, 0x2F, 0x00,
+        ];
+        let mut bytes = b"MThd\0\0\0\x06\0\0\0\x01\0\x60MTrk".to_vec();
+        bytes.extend((track.len() as u32).to_be_bytes());
+        bytes.extend(track);
+        let p = d.put("Type0.mid", &bytes);
+        for ext in ["audfrm", "af2"] {
+            let mut st = state();
+            let mut w = ready(&mut st);
+            let_go(&mut w, &mut st, &[p.clone()], BELOW, 2.0);
+            assert_eq!(errors(&st), [""; 0]);
+            let model = af2_core::synth_model::SynthModel::StringMachine;
+            let check = |s: &Session| {
+                assert_eq!(s.tracks.len(), 4);
+                let (a, b) = (&s.tracks[2], &s.tracks[3]);
+                assert_eq!((a.name.as_str(), b.name.as_str()), ("Type0 - Track 1 (Ch 1)", "Type0 - Track 1 (Ch 10)"));
+                assert_eq!(a.instrument.ext.model, model);
+                assert!(b.is_drums() && !a.is_drums());
+                assert_eq!(a.midi[0].controls.len(), 2);
+                assert_eq!((a.midi[0].start, a.midi[0].notes[0].length), (4.0, 2.0));
+            };
+            check(&st.session);
+            let file = d.0.join(format!("Song.{ext}"));
+            st.save_session_to(file.clone());
+            assert!(!st.session_dirty, "{:?}", errors(&st));
+            let saved = st.session.clone();
+            let mut back = State::new();
+            back.open_session(&file);
+            check(&back.session);
+            let midi = |s: &Session| -> Vec<(Vec<MidiNote>, Vec<af2_core::midi::ControlEvent>)> {
+                s.tracks.iter().flat_map(|t| &t.midi).map(|c| (c.notes.clone(), c.controls.clone())).collect()
+            };
+            assert_eq!(midi(&back.session), midi(&saved), "{ext}");
+
+            // The mix, as export renders it: silent, then the notes.
+            let peak = |s: &Session, a: f64, b: f64| {
+                let p = af2_engine::mix_program(s, &|_| None, 48_000);
+                let out = af2_engine::render(p, 48_000, a, b);
+                out.channels.iter().flatten().fold(0f32, |m, x| m.max(x.abs()))
+            };
+            let s = &mut back.session;
+            assert_eq!(peak(s, 0.0, 1.9), 0.0);
+            let full = peak(s, 2.0, 3.0);
+            assert!(full > 0.01, "{full}");
+            // Mute, solo and the fader act on it.
+            s.tracks[3].mute = true;
+            let strings = peak(s, 2.0, 3.0);
+            assert!(strings > 0.001);
+            s.tracks[2].volume_db = -20.0;
+            let quiet = peak(s, 2.0, 3.0);
+            assert!((quiet / strings - 0.1).abs() < 0.03, "{quiet} {strings}");
+            s.tracks[2].mute = true;
+            assert_eq!(peak(s, 2.0, 3.0), 0.0);
+            s.tracks[2].mute = false;
+            s.tracks[0].solo = true;
+            assert_eq!(peak(s, 2.0, 3.0), 0.0);
+        }
+    }
+
+    #[test]
+    fn exporting_the_mixdown_writes_the_dropped_midi_to_the_file() {
+        crate::fx::register();
+        let d = Dir::new("export");
+        let p = d.mid("a.mid", &["Lead"]);
+        let mut st = state();
+        let mut w = ready(&mut st);
+        let_go(&mut w, &mut st, &[p], BELOW, 1.0);
+        let out = d.0.join("Mix.wav");
+        crate::export::mixdown_to(&mut st, out.clone());
+        let ctx = egui::Context::default();
+        for _ in 0..4000 {
+            crate::export::poll(&mut st, &ctx);
+            st.poll_jobs();
+            if st.export.job.is_none() && st.jobs.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let b = af2_io::open_file(Path::new(&out)).expect("the mixdown opens").buf;
+        let rate = b.rate as usize;
+        let peak = |a: usize, z: usize| b.channels[0][a..z].iter().fold(0f32, |m, x| m.max(x.abs()));
+        assert!(peak(0, rate * 9 / 10) < 1e-3, "quiet before the clip");
+        assert!(peak(rate, rate * 3 / 2) > 0.01, "the first note");
+    }
+
+    #[test]
+    fn the_razor_and_split_at_playhead_cut_midi_clips() {
+        let d = Dir::new("split");
+        let p = d.mid("a.mid", &["Lead"]);
+        let mut st = state();
+        let mut w = ready(&mut st);
+        // Beats 4..8, 2 to 4 s.
+        let_go(&mut w, &mut st, &[p], MIDI, 2.0);
+        st.selected_clip = None;
+        st.session_view = View { start: 0.0, len: 10.0 };
+        st.tool = crate::state::Tool::Razor;
+        let body = at(&w, &st, MIDI, 2.5) + vec2(0.0, 20.0);
+        // On the title bar it picks, as for audio; in the body it cuts.
+        let title = pos2(body.x, body.y - 51.0);
+        for (pos, clips) in [(title, 1), (body, 2)] {
+            w.frame(&mut st, vec![Event::PointerMoved(pos)]);
+            w.frame(&mut st, vec![press(pos, true)]);
+            w.frame(&mut st, vec![press(pos, false)]);
+            w.frame(&mut st, vec![]);
+            assert_eq!(st.session.tracks[MIDI].midi.len(), clips);
+        }
+        let ends: Vec<f64> = st.session.tracks[MIDI].midi.iter().map(|c| c.end()).collect();
+        assert!((ends[0] - 5.0).abs() < 0.02 && (ends[1] - 8.0).abs() < 1e-9, "{ends:?}");
+        st.undo();
+        assert_eq!(st.session.tracks[MIDI].midi.len(), 1);
+        st.selected_clip = None;
+        st.session_cursor = 3.0;
+        st.split_at_playhead();
+        let m = &st.session.tracks[MIDI].midi;
+        assert_eq!((m.len(), m[0].length, m[1].start), (2, 2.0, 6.0));
+    }
 }

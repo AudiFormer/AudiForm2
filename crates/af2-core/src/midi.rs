@@ -1052,6 +1052,23 @@ pub fn plan_events(clips: &[MidiClip], tempo: &Tempo) -> (Vec<PlannedNote>, Vec<
     (notes, controls)
 }
 
+/// Where the controller moves `before` (in time order) leave each
+/// controller: one move each, at beat 0, for a clip that starts there.
+pub fn standing(before: &[ControlEvent]) -> Vec<ControlEvent> {
+    let mut out: Vec<ControlEvent> = Vec::new();
+    for e in before {
+        let now = ControlEvent { at: 0.0, ..*e };
+        match out
+            .iter_mut()
+            .find(|o| (o.controller, o.channel) == (e.controller, e.channel))
+        {
+            Some(o) => *o = now,
+            None => out.push(now),
+        }
+    }
+    out
+}
+
 /// The controllers controller lanes offer first.
 pub const LANE_CONTROLLERS: [u8; 10] = [64, 1, 11, 7, 10, 2, 66, 67, PITCH_BEND, AFTERTOUCH];
 
@@ -1236,6 +1253,51 @@ impl MidiClip {
             }
             .max(0.0);
         }
+    }
+
+    /// Cuts it at session beat `at`: it keeps what is before, and the rest
+    /// comes back as a clip with id `id`. A note across the cut becomes
+    /// two, and controllers carry on from where they stand. None when the
+    /// cut is not inside it.
+    pub fn split_off(&mut self, id: ClipId, at: f64, tempo: &Tempo) -> Option<MidiClip> {
+        let cut = self.local_at(at, tempo);
+        if !(cut > 1e-6 && cut < self.length - 1e-6) {
+            return None;
+        }
+        let mut right = MidiClip {
+            id,
+            start: at,
+            length: self.length - cut,
+            notes: Vec::new(),
+            controls: Vec::new(),
+            ext_id: None,
+            ..self.clone()
+        };
+        for n in &mut self.notes {
+            let end = n.start + n.length;
+            // Notes trimmed off the clip's start do not play, and stay so.
+            if n.start >= 0.0 && end > cut + 1e-9 {
+                let from = n.start.max(cut);
+                right.notes.push(MidiNote {
+                    start: from - cut,
+                    length: end - from,
+                    ..*n
+                });
+                n.length = from - n.start;
+            }
+        }
+        self.notes.retain(|n| n.length > 0.0);
+        let (mut before, after): (Vec<_>, Vec<_>) =
+            self.controls.drain(..).partition(|e| e.at < cut);
+        before.sort_by(|a, b| a.at.total_cmp(&b.at));
+        right.controls = standing(&before);
+        right.controls.extend(after.iter().map(|e| ControlEvent {
+            at: e.at - cut,
+            ..*e
+        }));
+        self.controls = before;
+        self.length = cut;
+        Some(right)
     }
 
     /// The badge on its title: "Keep 120 BPM 150% +2.0st", or empty.

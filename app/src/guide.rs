@@ -234,6 +234,7 @@ pub const SECTIONS: &[Section] = &[
                     mark("Right-click a track header and choose Add MIDI Track."),
                     mark("The instrument's name is on the track's header. Click it to open the instrument's settings, or the arrow beside it to pick another instrument."),
                     mark("Double-click an empty spot on a MIDI track to make a clip there."),
+                    mark("Or drag a MIDI file (.mid) onto the tracks: it lands where you let go, on a new track for each of its parts."),
                 ],
             },
             Topic {

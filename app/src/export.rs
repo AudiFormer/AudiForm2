@@ -1440,6 +1440,14 @@ fn prefs_name(p: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// Export Mixdown to `path` with the usual settings, as its dialog starts it.
+#[cfg(test)]
+pub fn mixdown_to(st: &mut State, path: PathBuf) {
+    st.export.purpose = Some(Purpose::Mixdown);
+    st.export.prefs = Some(ExportPrefs::default());
+    start(st, vec![path]);
+}
+
 /// Picks up a finished job.
 pub fn poll(st: &mut State, ctx: &egui::Context) {
     let Some(job) = &st.export.job else { return };

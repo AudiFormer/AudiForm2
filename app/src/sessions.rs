@@ -408,6 +408,50 @@ pub fn layout_drop(
         .collect()
 }
 
+/// A drop with session files in it: they go first, one per track as
+/// [`layout_drop`] lays files without Alt (a session's length is known
+/// only once its mix is rendered), and the audio files follow from the
+/// lane after them. Returns the sessions' lanes and the target for the
+/// audio (None: new tracks after the sessions' own).
+pub fn split_drop(
+    sessions: usize,
+    audio: &[bool],
+    target: Option<usize>,
+) -> (Vec<Lane>, Option<usize>) {
+    let mut lanes: Vec<Lane> = layout_drop(&vec![0.0; sessions + 1], audio, target, 0.0, false)
+        .into_iter()
+        .map(|p| p.lane)
+        .collect();
+    let next = match lanes.pop() {
+        Some(Lane::Track(i)) => Some(i),
+        _ => None,
+    };
+    (lanes, next)
+}
+
+/// A new track's place among those of one drop. The drop's files come in
+/// as they are read (a session once its mix is rendered), so the tracks
+/// are not made in the order the boxes showed; [`State::settle_new_track`]
+/// puts them in it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NewTrack {
+    /// The session dropped on ([`Sessions::key`]).
+    session: u64,
+    drop: u64,
+    /// Counted from the first box below the last track.
+    pub n: usize,
+}
+
+impl NewTrack {
+    /// The place `k` further down.
+    pub fn plus(self, k: usize) -> NewTrack {
+        NewTrack {
+            n: self.n + k,
+            ..self
+        }
+    }
+}
+
 /// Insert Files as Tracks: each on its own new track at the start.
 pub fn layout_as_tracks(n: usize) -> Vec<Placement> {
     (0..n)
@@ -416,6 +460,56 @@ pub fn layout_as_tracks(n: usize) -> Vec<Placement> {
             start: 0.0,
         })
         .collect()
+}
+
+/// Where MIDI files dropped on the Multitrack land, in beats: a place for
+/// each part (track) of each file. `files` are their parts and lengths;
+/// `midi` says for each track whether it takes MIDI clips.
+///
+/// Files of one part go as audio files do ([`layout_drop`]): the first on
+/// the target when it is a MIDI track. A file of several parts always
+/// gets a new track for each, all from the drop.
+pub fn layout_midi(
+    files: &[(usize, f64)],
+    midi: &[bool],
+    target: Option<usize>,
+    at: f64,
+    alt: bool,
+) -> Vec<Vec<Placement>> {
+    let ones: Vec<f64> = files.iter().filter(|f| f.0 == 1).map(|f| f.1).collect();
+    let mut ones = layout_drop(&ones, midi, target, at, alt).into_iter();
+    // New tracks are numbered in the files' order.
+    let mut made = 0;
+    let mut new = || {
+        made += 1;
+        made - 1
+    };
+    let mut seen: HashMap<usize, usize> = HashMap::new();
+    files
+        .iter()
+        .map(|&(parts, _)| {
+            if parts != 1 {
+                return (0..parts)
+                    .map(|_| Placement {
+                        lane: Lane::New(new()),
+                        start: at,
+                    })
+                    .collect();
+            }
+            let p = ones.next().expect("one for each file of one part");
+            let lane = match p.lane {
+                Lane::New(k) => Lane::New(*seen.entry(k).or_insert_with(&mut new)),
+                lane => lane,
+            };
+            vec![Placement { lane, ..p }]
+        })
+        .collect()
+}
+
+/// The beat a MIDI clip dropped at `t` seconds starts on: they sit on
+/// whole beats.
+pub fn midi_beat(tempo: &af2_core::midi::Tempo, t: f64) -> f64 {
+    tempo.beats(t.max(0.0)).round().max(0.0)
 }
 
 /// A drop close to the session start lands on it: within three times the
@@ -428,14 +522,21 @@ pub fn snap_drop_start(t: f64, px_per_sec: f64, edge_px: f64) -> f64 {
     }
 }
 
-/// The audio files among dropped or picked paths, folders searched (up to
-/// [`MAX_DEPTH`] deep, at most [`MAX_FILES`]), each folder's files in
-/// natural name order, duplicates left out. Sessions are returned apart.
-pub fn expand_paths(paths: &[PathBuf]) -> (Vec<PathBuf>, Vec<PathBuf>) {
-    let mut audio: Vec<PathBuf> = Vec::new();
-    let mut sessions = Vec::new();
-    fn walk(p: &Path, depth: usize, audio: &mut Vec<PathBuf>, sessions: &mut Vec<PathBuf>) {
-        if audio.len() >= MAX_FILES {
+/// Dropped or picked files by what they are.
+#[derive(Debug, Default)]
+pub struct Found {
+    pub audio: Vec<PathBuf>,
+    pub midi: Vec<PathBuf>,
+    pub sessions: Vec<PathBuf>,
+}
+
+/// The audio, MIDI and session files among dropped or picked paths,
+/// folders searched (up to [`MAX_DEPTH`] deep, at most [`MAX_FILES`] of a
+/// kind), each folder's files in natural name order, duplicates left out.
+pub fn expand_paths(paths: &[PathBuf]) -> Found {
+    let mut found = Found::default();
+    fn walk(p: &Path, depth: usize, found: &mut Found) {
+        if found.audio.len() >= MAX_FILES || found.midi.len() >= MAX_FILES {
             return;
         }
         if p.is_dir() {
@@ -450,7 +551,7 @@ pub fn expand_paths(paths: &[PathBuf]) -> (Vec<PathBuf>, Vec<PathBuf>) {
                 .collect();
             kids.sort_by(|a, b| natural_cmp(&file_name(a), &file_name(b)));
             for k in kids {
-                walk(&k, depth + 1, audio, sessions);
+                walk(&k, depth + 1, found);
             }
             return;
         }
@@ -459,12 +560,18 @@ pub fn expand_paths(paths: &[PathBuf]) -> (Vec<PathBuf>, Vec<PathBuf>) {
             .and_then(|e| e.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
-        if is_session_ext(&ext) {
-            sessions.push(p.to_path_buf());
-        } else if af2_io::EXTENSIONS.contains(&ext.as_str())
-            && !audio.iter().any(|a| same_path(a, p))
-        {
-            audio.push(p.to_path_buf());
+        let list = if is_session_ext(&ext) {
+            found.sessions.push(p.to_path_buf());
+            return;
+        } else if is_midi_ext(&ext) {
+            &mut found.midi
+        } else if af2_io::EXTENSIONS.contains(&ext.as_str()) {
+            &mut found.audio
+        } else {
+            return;
+        };
+        if !list.iter().any(|a| same_path(a, p)) {
+            list.push(p.to_path_buf());
         }
     }
     // Loose files in natural order (a file manager hands them over in the
@@ -472,13 +579,19 @@ pub fn expand_paths(paths: &[PathBuf]) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let mut loose: Vec<&PathBuf> = paths.iter().filter(|p| !p.is_dir()).collect();
     loose.sort_by(|a, b| natural_cmp(&file_name(a), &file_name(b)));
     for p in loose {
-        walk(p, 0, &mut audio, &mut sessions);
+        walk(p, 0, &mut found);
     }
     for p in paths.iter().filter(|p| p.is_dir()) {
-        walk(p, 0, &mut audio, &mut sessions);
+        walk(p, 0, &mut found);
     }
-    audio.truncate(MAX_FILES);
-    (audio, sessions)
+    found
+}
+
+/// Standard MIDI Files.
+pub const MIDI_EXTENSIONS: &[&str] = &["mid", "midi", "smf"];
+
+pub fn is_midi_ext(ext: &str) -> bool {
+    MIDI_EXTENSIONS.iter().any(|e| ext.eq_ignore_ascii_case(e))
 }
 
 pub fn is_session_ext(ext: &str) -> bool {
@@ -1268,7 +1381,7 @@ pub struct OsDrop {
 }
 
 /// How a batch of imported files is laid out once they have all loaded.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Layout {
     Drop {
         track: Option<TrackId>,
@@ -1285,12 +1398,36 @@ pub enum Slot {
     Failed,
 }
 
+/// A MIDI file read for an import.
+pub struct MidiFile {
+    /// Its file name without the extension.
+    pub name: String,
+    pub smf: af2_interop::smf::SmfImport,
+}
+
+/// Whose tempo an import's MIDI plays at.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TempoPick {
+    /// A file's differs from the session's: the user is being asked.
+    Ask,
+    Session,
+    /// The first file's that differs.
+    File,
+}
+
 /// Files coming into the session together, placed in one step when the
-/// last of them has loaded.
+/// last of them has loaded (and the tempo is settled).
 pub struct ImportBatch {
     pub id: u64,
+    /// The session they come into ([`Sessions::key`]), in front or not.
+    pub session: u64,
     pub layout: Layout,
     pub slots: Vec<Slot>,
+    /// Where its new tracks come among its drop's, when the drop brings
+    /// more than this batch.
+    pub order: Option<NewTrack>,
+    pub midi: Vec<MidiFile>,
+    pub tempo: TempoPick,
 }
 
 /// A recovery copy left by a run that did not end cleanly.
@@ -1329,7 +1466,12 @@ pub struct Sessions {
     pub recent: Vec<PathBuf>,
     pub batches: Vec<ImportBatch>,
     pub next_batch: u64,
+    /// New tracks made by the latest drops, to keep each drop's in order.
+    pub dropped_tracks: Vec<(NewTrack, TrackId)>,
     pub os_drop: Option<OsDrop>,
+    /// Lengths and waveforms of files being dragged in, for the boxes
+    /// showing where they will land.
+    pub drag_peek: crate::drag_peek::DragPeek,
     /// Where the Multitrack was drawn last frame (for files dropped on it
     /// outside its lanes).
     pub mt_area: Option<egui::Rect>,
@@ -1360,7 +1502,9 @@ impl Default for Sessions {
             recent: Vec::new(),
             batches: Vec::new(),
             next_batch: 1,
+            dropped_tracks: Vec::new(),
             os_drop: None,
+            drag_peek: Default::default(),
             mt_area: None,
             props: None,
             recovery: Vec::new(),
@@ -1627,9 +1771,15 @@ impl State {
         self.front_is_blank() && self.sessions.parked.is_empty()
     }
 
-    /// The session in front was never saved and nobody has touched it.
+    /// The session in front was never saved and nobody has touched it
+    /// (nor are files on their way into it).
     pub fn front_is_blank(&self) -> bool {
         self.session_path.is_none()
+            && !self
+                .sessions
+                .batches
+                .iter()
+                .any(|b| b.session == self.sessions.key)
             && !self.sessions.made
             && self.sessions.source.is_none()
             && !self.session_dirty
@@ -1727,6 +1877,8 @@ impl State {
         self.park_front();
         self.put_front(p);
         self.mode = Mode::Multitrack;
+        // Files that finished loading for it meanwhile.
+        self.finish_batches();
     }
 
     /// Runs `f` with set-aside session `i` in front, then puts everything
@@ -1843,11 +1995,13 @@ impl State {
         }
         delete_autosave(self.sessions.key);
         let gone = self.take_front();
+        self.sessions.batches.retain(|b| b.session != gone.key);
         if let Some(cache) = gone.cache {
             self.forget_cache(&cache);
         }
         if let Some(p) = self.sessions.parked.pop() {
             self.put_front(p);
+            self.finish_batches();
         }
         true
     }
@@ -2091,21 +2245,84 @@ impl State {
     /// Brings files (and folders) into the session, laid out by `layout`
     /// once they have all loaded. Sessions among them are opened.
     pub fn import_paths(&mut self, paths: Vec<PathBuf>, layout: Layout) {
-        let (audio, sessions) = expand_paths(&paths);
+        self.import_paths_from(paths, layout, None);
+    }
+
+    /// The first new track's place in a drop starting now.
+    pub fn new_drop(&mut self) -> NewTrack {
+        let drop = self.sessions.next_batch;
+        self.sessions.next_batch += 1;
+        NewTrack {
+            session: self.sessions.key,
+            drop,
+            n: 0,
+        }
+    }
+
+    /// Moves `id`, a track just added at the end for a drop, above the
+    /// drop's tracks that come after it and are there already.
+    pub fn settle_new_track(&mut self, place: NewTrack, id: TrackId) {
+        if place.session != self.sessions.key {
+            return;
+        }
+        let made = &mut self.sessions.dropped_tracks;
+        made.retain(|(p, _)| p.drop + 16 > place.drop);
+        let next = made
+            .iter()
+            .filter(|(p, _)| (p.session, p.drop) == (place.session, place.drop) && p.n > place.n)
+            .filter_map(|(_, t)| self.session.track_index(*t))
+            .min();
+        made.push((place, id));
+        if let Some(i) = next {
+            self.session.move_track(id, i);
+        }
+    }
+
+    /// [`State::import_paths`] for the rest of a drop whose new tracks
+    /// start at `order`.
+    pub fn import_paths_from(
+        &mut self,
+        paths: Vec<PathBuf>,
+        layout: Layout,
+        order: Option<NewTrack>,
+    ) {
+        let Found {
+            audio,
+            midi,
+            sessions,
+        } = expand_paths(&paths);
         self.say_unreadable(&paths);
         for s in sessions {
             self.open_session(&s);
         }
-        if audio.is_empty() {
+        // Read before anything changes: a bad file leaves nothing behind.
+        let midi = self.read_midi(&midi);
+        if audio.is_empty() && midi.is_empty() {
             return;
         }
         // Big files (a video) take a while to read: say they're coming.
         let names: Vec<String> = audio.iter().map(|p| file_name(p)).collect();
-        self.toast(match names.as_slice() {
-            [one] => format!("Adding {one}..."),
-            many => format!("Adding {} files...", many.len()),
-        });
-        let copy = self.import_copy_target(audio.len());
+        match names.as_slice() {
+            [] => {}
+            [one] => self.toast(format!("Adding {one}...")),
+            many => self.toast(format!("Adding {} files...", many.len())),
+        }
+        // (MIDI is kept in the session itself: nothing to copy.)
+        let copy = (!audio.is_empty())
+            .then(|| self.import_copy_target(audio.len()))
+            .flatten();
+        // A session with nothing in it takes the file's tempo; one with
+        // clips or a tempo map of its own is asked about.
+        let tempo = if !midi
+            .iter()
+            .any(|m| m.smf.tempo_differs(&self.session.tempo))
+        {
+            TempoPick::Session
+        } else if self.takes_file_tempo() {
+            TempoPick::File
+        } else {
+            TempoPick::Ask
+        };
         let id = self.sessions.next_batch;
         self.sessions.next_batch += 1;
         let mut slots = Vec::with_capacity(audio.len());
@@ -2120,8 +2337,58 @@ impl State {
         }
         self.sessions
             .batches
-            .push(ImportBatch { id, layout, slots });
+            .push(ImportBatch {
+                id,
+                session: self.sessions.key,
+                layout,
+                slots,
+                order,
+                midi,
+                tempo,
+            });
         self.finish_batches();
+    }
+
+    /// The session in front has no clips and no tempo changes: a MIDI file
+    /// brings its tempo without asking.
+    pub fn takes_file_tempo(&self) -> bool {
+        !self.session.tempo.has_changes()
+            && self
+                .session
+                .tracks
+                .iter()
+                .all(|t| t.clips.is_empty() && t.midi.is_empty())
+    }
+
+    /// Reads MIDI files for an import. One that can't be read, or has no
+    /// notes, is said and left out.
+    fn read_midi(&mut self, paths: &[PathBuf]) -> Vec<MidiFile> {
+        let mut out = Vec::new();
+        for p in paths {
+            let read = std::fs::read(p)
+                .map_err(|e| e.to_string())
+                .and_then(|b| {
+                    af2_interop::smf::read(&b).map_err(|e| crate::tempo::smf_error(&e))
+                })
+                .and_then(|smf| {
+                    if smf.tracks.is_empty() {
+                        return Err(tr("The MIDI file has no notes.").to_string());
+                    }
+                    Ok(smf)
+                });
+            match read {
+                Ok(smf) => out.push(MidiFile {
+                    name: p
+                        .file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_string(),
+                    smf,
+                }),
+                Err(why) => self.error(tr!("{0} was not imported. {1}", file_name(p), why)),
+            }
+        }
+        out
     }
 
     /// Dropped or chosen files that are neither audio nor a session (and
@@ -2137,13 +2404,15 @@ impl State {
                     .and_then(|e| e.to_str())
                     .unwrap_or("")
                     .to_ascii_lowercase();
-                !is_session_ext(&ext) && !af2_io::EXTENSIONS.contains(&ext.as_str())
+                !is_session_ext(&ext)
+                    && !is_midi_ext(&ext)
+                    && !af2_io::EXTENSIONS.contains(&ext.as_str())
             })
             .map(|p| file_name(p))
             .collect();
         if !skipped.is_empty() {
             self.error(format!(
-                "AudiForm 2 can't open {}: not an audio, video or session format it reads.",
+                "AudiForm 2 can't open {}: not an audio, video, MIDI or session format it reads.",
                 skipped.join(", ")
             ));
         }
@@ -2154,7 +2423,7 @@ impl State {
         if docs.is_empty() {
             return;
         }
-        self.place_batch(&docs, layout);
+        self.place_batch(&docs, &[], layout, None, false);
     }
 
     /// A finished load for a batch slot.
@@ -2166,11 +2435,17 @@ impl State {
         }
     }
 
-    /// Places every batch whose files have all loaded.
+    /// Places every batch for the session in front whose files have all
+    /// loaded and whose tempo is settled. Those for a session set aside
+    /// wait until it is in front again.
     pub fn finish_batches(&mut self) {
         let mut i = 0;
         while i < self.sessions.batches.len() {
-            if self.sessions.batches[i].slots.contains(&Slot::Pending) {
+            let b = &self.sessions.batches[i];
+            if b.session != self.sessions.key
+                || b.slots.contains(&Slot::Pending)
+                || b.tempo == TempoPick::Ask
+            {
                 i += 1;
                 continue;
             }
@@ -2189,14 +2464,23 @@ impl State {
                     "{failed} file(s) could not be read and were left out."
                 ));
             }
-            if !docs.is_empty() {
-                self.place_batch(&docs, b.layout);
+            if !docs.is_empty() || !b.midi.is_empty() {
+                let file_tempo = b.tempo == TempoPick::File;
+                self.place_batch(&docs, &b.midi, b.layout, b.order, file_tempo);
             }
         }
     }
 
-    /// Lays `docs` out in the session as one undoable step.
-    fn place_batch(&mut self, docs: &[DocId], layout: Layout) {
+    /// Lays `docs` and then the `midi` files out in the session as one
+    /// undoable step, the session taking the MIDI's tempo with `file_tempo`.
+    fn place_batch(
+        &mut self,
+        docs: &[DocId],
+        midi: &[MidiFile],
+        layout: Layout,
+        order: Option<NewTrack>,
+        file_tempo: bool,
+    ) {
         let before = self.session.clone();
         let was_empty = self
             .session
@@ -2257,20 +2541,156 @@ impl State {
                 last = self.session.add_clip(track, m, pl.start).or(last);
             }
         }
-        if last.is_none() && new_tracks.is_empty() {
+        let had = self.session.tracks.len();
+        let notes = self.place_midi(midi, layout, file_tempo);
+        if last.is_none() && new_tracks.is_empty() && notes.is_empty() {
             return;
         }
-        self.selected_clip = last;
-        let label = if docs.len() == 1 {
+        if let Some(first) = order {
+            let midi_tracks = self.session.tracks[had..].iter().map(|t| t.id);
+            let new: Vec<TrackId> = new_tracks.iter().copied().chain(midi_tracks).collect();
+            for (k, id) in new.into_iter().enumerate() {
+                self.settle_new_track(first.plus(k), id);
+            }
+        }
+        self.selected_clip = last.or(notes.first().copied());
+        if let (None, Some(&c)) = (last, notes.first()) {
+            self.selected_track = self
+                .session
+                .find_midi(c)
+                .map(|(ti, _)| self.session.tracks[ti].id);
+        }
+        let label = if docs.is_empty() {
+            tr("Import MIDI File").to_string()
+        } else if !notes.is_empty() {
+            tr!("Add {0} Clips", docs.len() + notes.len())
+        } else if docs.len() == 1 {
             tr("Add Clip").to_string()
         } else {
             tr!("Add {0} Clips", docs.len())
         };
         self.commit_session(&label, before);
+        if file_tempo {
+            self.live_metronome();
+        }
         self.mode = Mode::Multitrack;
         if was_empty {
             self.session_view = View::fit(self.session.duration().max(10.0) * 1.05);
         }
+    }
+
+    /// Puts MIDI files into the session (no undo step of its own): where
+    /// they were dropped ([`layout_midi`]), or on new tracks at their own
+    /// places. New tracks are named after the file and get the sound it
+    /// asks for. The new clips.
+    fn place_midi(
+        &mut self,
+        files: &[MidiFile],
+        layout: Layout,
+        file_tempo: bool,
+    ) -> Vec<ClipId> {
+        use af2_interop::smf;
+        if files.is_empty() {
+            return Vec::new();
+        }
+        let secs = match layout {
+            Layout::Drop { at, .. } => at,
+            Layout::AsTracks => 0.0,
+        };
+        let taken = files
+            .iter()
+            .find(|f| file_tempo && f.smf.tempo_differs(&self.session.tempo));
+        let at = match taken {
+            Some(f) => smf::adopt_tempo(&mut self.session, &f.smf.tempo, secs),
+            None => midi_beat(&self.session.tempo, secs),
+        };
+        let old = self.session.tracks.len();
+        let mut clips = Vec::new();
+        match layout {
+            Layout::AsTracks => {
+                for f in files {
+                    for id in smf::add_to_session(&mut self.session, &f.smf, false) {
+                        let t = self.session.track_mut(id).expect("just added");
+                        clips.extend(t.midi.iter().map(|c| c.id));
+                    }
+                }
+            }
+            Layout::Drop { track, alt, .. } => {
+                let tracks: Vec<TrackId> = self.session.tracks.iter().map(|t| t.id).collect();
+                let takes: Vec<bool> = self
+                    .session
+                    .tracks
+                    .iter()
+                    .map(|t| t.kind == TrackKind::Midi)
+                    .collect();
+                let target = track.and_then(|id| self.session.track_index(id));
+                let sizes: Vec<(usize, f64)> = files
+                    .iter()
+                    .map(|f| (f.smf.tracks.len(), f.smf.beats()))
+                    .collect();
+                let places = layout_midi(&sizes, &takes, target, at, alt);
+                let mut made: Vec<TrackId> = Vec::new();
+                for ((f, &(parts, len)), places) in files.iter().zip(&sizes).zip(places) {
+                    for (part, pl) in f.smf.tracks.iter().zip(places) {
+                        let id = match pl.lane {
+                            Lane::Track(i) => tracks[i],
+                            Lane::New(k) => {
+                                if k == made.len() {
+                                    let id = self.session.add_track_of(TrackKind::Midi);
+                                    let t = self.session.track_mut(id).expect("just added");
+                                    t.name = if parts == 1 {
+                                        f.name.clone()
+                                    } else {
+                                        format!("{} - {}", f.name, part.name)
+                                    };
+                                    smf::set_sound(t, part);
+                                    made.push(id);
+                                }
+                                made[k]
+                            }
+                        };
+                        let name = if parts == 1 { &f.name } else { &part.name };
+                        clips.extend(smf::add_part(
+                            &mut self.session,
+                            id,
+                            part,
+                            name,
+                            pl.start,
+                            len,
+                        ));
+                    }
+                }
+            }
+        }
+        let colors = &self.theme.track_colors;
+        for (n, t) in self.session.tracks.iter_mut().enumerate().skip(old) {
+            if let Some(c) = colors.get(n % colors.len().max(1)) {
+                t.color = *c;
+            }
+        }
+        if layout == Layout::AsTracks {
+            let names: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();
+            self.toast(tr!(
+                "Imported {0} track(s) from {1}",
+                self.session.tracks.len() - old,
+                names.join(", ")
+            ));
+        }
+        let moved = taken.map_or(0, |f| f.smf.moved);
+        if moved > 0 {
+            self.toast(tr!(
+                "{0} tempo or time signature event(s) were inside a bar and moved to the nearest bar line",
+                moved
+            ));
+        }
+        let programs: usize = files.iter().map(|f| f.smf.later_programs()).sum();
+        if programs > 0 {
+            self.toast(tr!(
+                "{0} program change(s) partway through were left out: a MIDI track plays one instrument",
+                programs
+            ));
+        }
+        clips
     }
 
     /// Media items no clip uses that were never saved with the session
@@ -3516,6 +3936,52 @@ mod tests {
     }
 
     #[test]
+    fn session_files_take_the_first_lanes_and_audio_follows() {
+        // Tracks: audio, bus, audio, audio. Two sessions dropped on track 0.
+        let audio = [true, false, true, true];
+        let (s, next) = split_drop(2, &audio, Some(0));
+        assert_eq!(s, [Lane::Track(0), Lane::Track(2)]);
+        assert_eq!(next, Some(3), "audio starts on the next audio track");
+        // Sessions use up the tracks: the audio goes on new tracks.
+        let (s, next) = split_drop(3, &audio, Some(2));
+        assert_eq!(s, [Lane::Track(2), Lane::Track(3), Lane::New(0)]);
+        assert_eq!(next, None);
+        // No sessions: the audio lands where it always did.
+        assert_eq!(split_drop(0, &audio, Some(2)), (vec![], Some(2)));
+        assert_eq!(split_drop(0, &audio, Some(1)), (vec![], None));
+        // Together the lanes are the ones the whole drop would get.
+        let all = layout_drop(&[1.0; 4], &audio, Some(0), 0.0, false);
+        let (s, next) = split_drop(1, &audio, Some(0));
+        let rest = layout_drop(&[1.0; 3], &audio, next, 0.0, false);
+        assert_eq!(lanes(&all)[..1], s[..]);
+        assert_eq!(lanes(&all)[1..], lanes(&rest)[..]);
+    }
+
+    #[test]
+    fn midi_files_go_on_midi_tracks_and_several_parts_on_new_ones() {
+        let flat = |v: Vec<Vec<Placement>>| -> Vec<Lane> {
+            v.iter().flatten().map(|p| p.lane).collect()
+        };
+        // Tracks: MIDI, audio, MIDI.
+        let midi = [true, false, true];
+        let (one, three) = ((1, 8.0), (3, 8.0));
+        let at = |files: &[(usize, f64)], target, alt| layout_midi(files, &midi, target, 4.0, alt);
+        assert_eq!(flat(at(&[one], Some(0), false)), [Lane::Track(0)]);
+        // On an audio track or below them all: a new one.
+        assert_eq!(flat(at(&[one], Some(1), false)), [Lane::New(0)]);
+        assert_eq!(flat(at(&[one], None, false)), [Lane::New(0)]);
+        // Several parts: new tracks, even on a MIDI track.
+        let new = [Lane::New(0), Lane::New(1), Lane::New(2)];
+        assert_eq!(flat(at(&[three], Some(0), false)), new);
+        // New tracks are numbered in the files' order.
+        let v = at(&[one, three, one, one], Some(2), false);
+        assert_eq!(flat(v)[1..], [new[0], new[1], new[2], Lane::New(3), Lane::New(4)]);
+        // Alt: one after another on one track.
+        let v = at(&[one, one], None, true);
+        assert_eq!((v[1][0].lane, v[1][0].start), (Lane::New(0), 12.0));
+    }
+
+    #[test]
     fn insert_as_tracks_puts_each_on_a_new_track_at_the_start() {
         let p = layout_as_tracks(3);
         assert_eq!(lanes(&p), [Lane::New(0), Lane::New(1), Lane::New(2)]);
@@ -3718,15 +4184,18 @@ mod tests {
             "2-b.flac",
             "1-a.mp3",
             "notes.txt",
+            "song.MID",
+            "sub/tune.midi",
             "sub/x.wav",
             "show.audfrm",
         ] {
             std::fs::write(dir.join(n), b"").unwrap();
         }
-        let (audio, sessions) = expand_paths(std::slice::from_ref(&dir));
-        let names: Vec<String> = audio.iter().map(|p| file_name(p)).collect();
-        assert_eq!(names, ["1-a.mp3", "2-b.flac", "10-c.wav", "x.wav"]);
-        assert_eq!(sessions.len(), 1);
+        let found = expand_paths(std::slice::from_ref(&dir));
+        let names = |v: &[PathBuf]| -> Vec<String> { v.iter().map(|p| file_name(p)).collect() };
+        assert_eq!(names(&found.audio), ["1-a.mp3", "2-b.flac", "10-c.wav", "x.wav"]);
+        assert_eq!(names(&found.midi), ["song.MID", "tune.midi"]);
+        assert_eq!(found.sessions.len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

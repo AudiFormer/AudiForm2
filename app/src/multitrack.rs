@@ -1447,21 +1447,6 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
         }
         None
     };
-    // The tool a press at `pp` works as. The razor cuts only in a clip's
-    // body: on its title bar, an edge, or a fade, gain or stretch handle
-    // it picks, trims and drags as the Move tool does.
-    let tool_at = |st: &State, pp: egui::Pos2| -> Tool {
-        if st.tool != Tool::Razor {
-            return st.tool;
-        }
-        let on_edge = matches!(hit(st, pp), Some((_, _, true, _)) | Some((_, _, _, true)));
-        if on_title(st, pp) || on_edge || handle_at(st, pp).is_some() {
-            Tool::Move
-        } else {
-            Tool::Razor
-        }
-    };
-
     // A hidden edge (a lower clip's end or start under a clip on top)
     // under a point in the lower part of a lane, below the fade handles:
     // (track index, the edge). The top clip's own edges come first.
@@ -1543,9 +1528,11 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
             .find(|c| t >= c.start && t <= c.end_beats(&tempo))
             .map(|c| (ti, c.id))
     };
+    // The Move tool's grips also work under the Razor.
+    let grips = |st: &State| matches!(st.tool, Tool::Move | Tool::Razor);
     // A MIDI clip's stretch handle under a point (Stretch Handles on).
     let midi_stretch_at = |st: &State, pp: egui::Pos2| -> Option<(usize, ClipId, bool)> {
-        if !stretch_on || st.tool != Tool::Move {
+        if !stretch_on || !grips(st) {
             return None;
         }
         let ti = track_at(st, lanes.top(), scroll, pp.y)?;
@@ -1570,13 +1557,58 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
         }
         None
     };
+    // A MIDI clip's edge under a point: within 6 px inside it, not on a
+    // stretch handle.
+    let midi_edge_at = |st: &State, pp: egui::Pos2| -> Option<(usize, ClipId, bool)> {
+        if !grips(st) || midi_stretch_at(st, pp).is_some() {
+            return None;
+        }
+        let ti = track_at(st, lanes.top(), scroll, pp.y)?;
+        let tr = &st.session.tracks[ti];
+        for c in tr.midi.iter().rev() {
+            let x0 = time_to_x(&v, lanes, tempo.secs(c.start));
+            let x1 = time_to_x(&v, lanes, c.end_secs(&tempo));
+            if pp.x < x0 - 1.0 || pp.x > x1 + 1.0 || x1 - x0 < 14.0 {
+                continue;
+            }
+            if pp.x - x0 < 6.0 {
+                return Some((ti, c.id, true));
+            }
+            if x1 - pp.x < 6.0 {
+                return Some((ti, c.id, false));
+            }
+            return None;
+        }
+        None
+    };
+
+    // The tool a press at `pp` works as. The razor cuts only in a clip's
+    // body: on its title bar, an edge, or a fade, gain or stretch handle
+    // it picks, trims and drags as the Move tool does.
+    let tool_at = |st: &State, pp: egui::Pos2| -> Tool {
+        if st.tool != Tool::Razor {
+            return st.tool;
+        }
+        let on_edge = matches!(hit(st, pp), Some((_, _, true, _)) | Some((_, _, _, true)));
+        let on_midi = midi_stretch_at(st, pp).is_some()
+            || midi_edge_at(st, pp).is_some()
+            || hit_midi(st, pp).is_some_and(|(ti, _)| pp.y < row_of(st, ti).top() + 17.0);
+        if on_title(st, pp) || on_edge || on_midi || handle_at(st, pp).is_some() {
+            Tool::Move
+        } else {
+            Tool::Razor
+        }
+    };
     if resp.double_clicked() {
         if let Some(pp) = resp.interact_pointer_pos() {
             if let Some((_, id, h @ (Handle::Fade(_) | Handle::Gain))) = handle_at(st, pp) {
                 reset_handle(st, id, h);
             } else if let Some((_, id)) = hit_midi(st, pp) {
-                st.piano_clip = Some(id);
-                st.want_piano = true;
+                // Two quick cuts with the Razor are not a double-click.
+                if tool_at(st, pp) != Tool::Razor {
+                    st.piano_clip = Some(id);
+                    st.want_piano = true;
+                }
             } else if let Some((_, id, false, false)) = (st.tool != Tool::Razor
                 && lanes.contains(pp)
                 && handle_at(st, pp).is_none()
@@ -1602,31 +1634,6 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
         }
     }
 
-    // A MIDI clip's edge under a point: within 6 px inside it, not on a
-    // stretch handle.
-    let midi_edge_at = |st: &State, pp: egui::Pos2| -> Option<(usize, ClipId, bool)> {
-        if st.tool != Tool::Move || midi_stretch_at(st, pp).is_some() {
-            return None;
-        }
-        let ti = track_at(st, lanes.top(), scroll, pp.y)?;
-        let tr = &st.session.tracks[ti];
-        for c in tr.midi.iter().rev() {
-            let x0 = time_to_x(&v, lanes, tempo.secs(c.start));
-            let x1 = time_to_x(&v, lanes, c.end_secs(&tempo));
-            if pp.x < x0 - 1.0 || pp.x > x1 + 1.0 || x1 - x0 < 14.0 {
-                continue;
-            }
-            if pp.x - x0 < 6.0 {
-                return Some((ti, c.id, true));
-            }
-            if x1 - pp.x < 6.0 {
-                return Some((ti, c.id, false));
-            }
-            return None;
-        }
-        None
-    };
-
     // Pointer. A drag only begins once the pointer has moved a few
     // pixels, so what was grabbed is found where the button went down.
     if let Some(pp_now) = resp.interact_pointer_pos() {
@@ -1637,7 +1644,7 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
         };
         if resp.drag_started_by(egui::PointerButton::Primary)
             && lanes.contains(pp)
-            && st.tool == Tool::Move
+            && tool_at(st, pp) == Tool::Move
             && on_edge.is_none()
         {
             if let Some((ti, id, left)) = midi_stretch_at(st, pp) {
@@ -1773,7 +1780,12 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                     razor_cut(st, id, t);
                     None
                 }
-                (Tool::Razor, _) => None,
+                (Tool::Razor, _) => {
+                    if let Some((_, id)) = hit_midi(st, pp) {
+                        razor_cut(st, id, t);
+                    }
+                    None
+                }
                 // The Move tool selects clips with a box; time is the
                 // Time Selection tool's.
                 (Tool::Move, None) => {
@@ -2213,6 +2225,10 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                     (Tool::Razor, Some((_, id, _, _))) => {
                         razor_cut(st, id, t);
                     }
+                    (Tool::Razor, None) if hit_midi(st, pp).is_some() => {
+                        let (_, id) = hit_midi(st, pp).unwrap();
+                        razor_cut(st, id, t);
+                    }
                     (_, Some((ti, id, _, _))) if lanes.contains(pp) && ctrl_click => {
                         // Ctrl+click adds the clip to the selection or
                         // takes it away.
@@ -2281,7 +2297,18 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
         if lanes.contains(hp) {
             ui.ctx().set_cursor_icon(icon);
             if icon == egui::CursorIcon::None {
-                draw_razor(ui, st, hp, hit(st, hp).and_then(|(ti, id, _, _)| {
+                let midi = hit_midi(st, hp).and_then(|(ti, id)| {
+                    let (_, ci) = st.session.find_midi(id)?;
+                    let c = &st.session.tracks[ti].midi[ci];
+                    let b = row_of(st, ti);
+                    Some(clip_rect(
+                        b.top(),
+                        b.height(),
+                        time_to_x(&v, lanes, tempo.secs(c.start)),
+                        time_to_x(&v, lanes, c.end_secs(&tempo)),
+                    ))
+                });
+                draw_razor(ui, st, hp, midi.or_else(|| hit(st, hp).and_then(|(ti, id, _, _)| {
                     let (_, ci) = st.session.find_clip(id)?;
                     let c = &st.session.tracks[ti].clips[ci];
                     let b = bands.row(row_of(st, ti), id);
@@ -2291,7 +2318,7 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                         time_to_x(&v, lanes, c.start),
                         time_to_x(&v, lanes, c.end()),
                     ))
-                }));
+                })));
             }
         }
     }
@@ -3296,7 +3323,7 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
         // The header's bottom edge: drag it up or down to make this track
         // shorter or taller; double-click it for the usual height. One
         // drag is one undo step.
-        {
+        let grip_r = {
             let grip = Rect::from_min_max(
                 pos2(tab.right(), head.bottom() - 5.0),
                 pos2(head.right(), head.bottom() + 1.0),
@@ -3331,10 +3358,12 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
             if g.drag_stopped() || g.double_clicked() {
                 st.settle_track_heights(true);
             }
-        }
+            g
+        };
         ui.set_clip_rect(clip);
-        head_r.context_menu(|ui| crate::lane_menu::header_menu(ui, st, ti));
-        tab_r.context_menu(|ui| crate::lane_menu::header_menu(ui, st, ti));
+        for r in [&head_r, &tab_r, &grip_r] {
+            crate::lane_menu::header_menu(r, st, ti, head);
+        }
         crate::track_views::colour_menu(ui, st, ti);
         // A click anywhere on the header (its controls included) selects
         // the track.
@@ -3803,26 +3832,11 @@ fn released_on<P: std::any::Any + Send + Sync>(
 /// Files dragged onto the lanes, from the Files panel or the file manager.
 /// Several go one per track from the drop time (the track under the
 /// pointer, then the audio tracks below it, then new tracks); with Alt
-/// held they go one after another on one track. While they hover, a box
-/// shows where each would land, following Alt as it goes down and up.
+/// held they go one after another on one track. MIDI files do the same on
+/// the MIDI tracks. While they hover, a box shows where each would land, at
+/// its length and with its waveform (a file not open yet is read meanwhile:
+/// [`crate::drag_peek`]), following Alt as it goes down and up.
 #[allow(clippy::too_many_arguments)]
-/// A file's length from its header, read once and kept (the drop preview
-/// asks every frame while a file from the file manager hovers).
-fn probed_length(p: &std::path::Path) -> Option<f64> {
-    thread_local! {
-        static SEEN: std::cell::RefCell<std::collections::HashMap<std::path::PathBuf, Option<f64>>> =
-            Default::default();
-    }
-    SEEN.with(|m| {
-        let mut m = m.borrow_mut();
-        if m.len() > 512 {
-            m.clear();
-        }
-        *m.entry(p.to_path_buf())
-            .or_insert_with(|| af2_io::probe_duration(p))
-    })
-}
-
 fn file_drop(
     ui: &egui::Ui,
     st: &mut State,
@@ -3833,7 +3847,7 @@ fn file_drop(
     snap_marks: &[f64],
 ) {
     use crate::files_panel::DragFiles;
-    use crate::sessions::{layout_drop, Lane, Layout};
+    use crate::sessions::{layout_drop, split_drop, Lane, Layout, Placement};
     let land = |st: &State, pos: egui::Pos2| {
         let track = track_at(st, lanes.top(), scroll, pos.y).map(|i| st.session.tracks[i].id);
         let t = x_to_time(v, lanes, pos.x).max(0.0);
@@ -3872,17 +3886,19 @@ fn file_drop(
     if on_lanes {
         if let Some(d) = st.sessions.os_drop.take() {
             let (track, at) = land(st, d.pos.unwrap_or_default());
-            let paths = crate::linked::take_dropped(st, d.paths, track, at);
+            // Session files first, then the audio from the lane after them.
+            let (paths, track, order) = crate::linked::take_dropped(st, d.paths, track, at);
             if paths.is_empty() {
                 return;
             }
-            st.import_paths(
+            st.import_paths_from(
                 paths,
                 Layout::Drop {
                     track,
                     at,
                     alt: d.alt,
                 },
+                Some(order),
             );
         }
         return;
@@ -3892,18 +3908,21 @@ fn file_drop(
     let th = st.theme.clone();
     let ppp = ui.ctx().pixels_per_point();
     let modifiers_alt = ui.input(|i| i.modifiers.alt);
-    // (name, length when known) for each file coming in.
-    type Items = Vec<(String, Option<f64>)>;
-    let (items, pos, alt): (Items, Option<egui::Pos2>, bool) = if let Some(d) =
+    // (name, length when known, its sound) for each file coming in, and
+    // how many of them (the first) are session files. MIDI files come
+    // apart from them.
+    let mut coming_midi: Option<std::sync::Arc<crate::drag_peek::Coming>> = None;
+    type Items = Vec<(String, Option<f64>, GhostWave)>;
+    let (items, n_sessions, pos, alt): (Items, usize, Option<egui::Pos2>, bool) = if let Some(d) =
         egui::DragAndDrop::payload::<crate::files_panel::DragSession>(ui.ctx())
     {
-        let item = st
-            .sessions
-            .parked
-            .get(d.0)
-            .map(|p| (p.session.name.clone(), Some(p.session.duration().max(0.1))));
+        let item = st.sessions.parked.get(d.0).map(|p| {
+            let len = Some(p.session.duration().max(0.1));
+            (p.session.name.clone(), len, GhostWave::None)
+        });
         (
             item.into_iter().collect(),
+            0,
             ui.input(|i| i.pointer.hover_pos()),
             false,
         )
@@ -3911,9 +3930,9 @@ fn file_drop(
         let items =
             f.0.iter()
                 .filter_map(|d| st.doc_by_id(*d))
-                .map(|d| (d.name.clone(), Some(d.duration())))
+                .map(|d| (d.name.clone(), Some(d.duration()), GhostWave::Doc(d.id)))
                 .collect();
-        (items, ui.input(|i| i.pointer.hover_pos()), modifiers_alt)
+        (items, 0, ui.input(|i| i.pointer.hover_pos()), modifiers_alt)
     } else {
         let hovered: Vec<std::path::PathBuf> = ui.input(|i| {
             i.raw
@@ -3925,46 +3944,65 @@ fn file_drop(
         if hovered.is_empty() {
             return;
         }
-        // Loose files only: folders are searched once they land.
-        let loose: Vec<std::path::PathBuf> = hovered.into_iter().filter(|p| !p.is_dir()).collect();
-        let (audio, _) = crate::sessions::expand_paths(&loose);
+        // Sorted out once for the drag, not each frame.
+        let coming = match st.sessions.drag_peek.coming(&hovered) {
+            Some(c) => c,
+            None => {
+                let c = crate::drag_peek::Coming::of(st, hovered);
+                // Files not open yet: their length and sound are read
+                // meanwhile.
+                let unread: Vec<std::path::PathBuf> = c
+                    .files
+                    .iter()
+                    .filter(|f| f.doc.is_none() && !f.session)
+                    .map(|f| f.path.clone())
+                    .collect();
+                let peek = &mut st.sessions.drag_peek;
+                peek.want(ui.ctx(), &unread);
+                peek.set_coming(c)
+            }
+        };
+        coming_midi = Some(coming.clone());
         // Session files go in as session clips: shown landing too.
-        let sessions = loose
+        let n_sessions = coming.files.iter().filter(|f| f.session).count();
+        let items = coming
+            .files
             .iter()
-            .filter(|p| crate::linked::is_session_file(p))
-            .cloned();
-        let items = sessions
-            .chain(audio)
-            .collect::<Vec<_>>()
-            .iter()
-            .map(|p| {
-                let name = p
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                let len = st
-                    .doc_for_path(p)
-                    .and_then(|d| st.doc_by_id(d))
-                    .map(|d| d.duration())
-                    .or_else(|| probed_length(p));
-                (name, len)
+            .map(|f| {
+                let name = f.name.clone();
+                if let Some(d) = f.doc.and_then(|d| st.doc_by_id(d)) {
+                    return (name, Some(d.duration()), GhostWave::Doc(d.id));
+                }
+                match st.sessions.drag_peek.get(&f.path) {
+                    Some(pk) if !pk.peaks.is_empty() => {
+                        (name, pk.seconds, GhostWave::Peaks(pk.peaks))
+                    }
+                    Some(pk) => (name, pk.seconds, GhostWave::None),
+                    None => (name, None, GhostWave::None),
+                }
             })
             .collect();
         let pos = crate::hwcursor::system_pointer()
             .map(|(x, y)| egui::pos2(x / ppp, y / ppp))
             .or(ui.input(|i| i.pointer.hover_pos()));
-        (items, pos, modifiers_alt || crate::hwcursor::alt_down())
+        (
+            items,
+            n_sessions,
+            pos,
+            modifiers_alt || crate::hwcursor::alt_down(),
+        )
     };
     let Some(pos) = pos.filter(|pp| lanes.contains(*pp)) else {
         return;
     };
-    if items.is_empty() {
+    let midi = coming_midi.as_ref().map_or(&[][..], |c| &c.midi);
+    if items.is_empty() && midi.is_empty() {
         return;
     }
     let (track, at) = land(st, pos);
     // Files not read yet show at a nominal width.
     let unknown = v.len * 120.0 / lanes.width().max(1.0) as f64;
-    let lengths: Vec<f64> = items.iter().map(|(_, l)| l.unwrap_or(unknown)).collect();
+    let lengths: Vec<f64> = items.iter().map(|(_, l, _)| l.unwrap_or(unknown)).collect();
     let audio: Vec<bool> = st
         .session
         .tracks
@@ -3972,7 +4010,31 @@ fn file_drop(
         .map(|t| t.kind == af2_core::TrackKind::Audio)
         .collect();
     let target = track.and_then(|id| st.session.track_index(id));
-    let placements = layout_drop(&lengths, &audio, target, at, alt);
+    // Laid out as the drop places them: session files first, one per
+    // track, then the audio from the lane after them.
+    let (session_lanes, next) = split_drop(n_sessions, &audio, target);
+    let taken = session_lanes
+        .iter()
+        .filter(|l| matches!(l, Lane::New(_)))
+        .count();
+    let placements: Vec<Placement> = session_lanes
+        .into_iter()
+        .map(|lane| Placement {
+            lane,
+            start: at.max(0.0),
+        })
+        .chain(
+            layout_drop(&lengths[n_sessions..], &audio, next, at, alt)
+                .into_iter()
+                .map(|p| match p.lane {
+                    Lane::New(k) => Placement {
+                        lane: Lane::New(k + taken),
+                        ..p
+                    },
+                    _ => p,
+                }),
+        )
+        .collect();
     let mut tops = Vec::with_capacity(st.session.tracks.len());
     let mut y = lanes.top() - scroll;
     for t in &st.session.tracks {
@@ -3981,15 +4043,85 @@ fn file_drop(
     }
     let new_h = st.session.tracks.last().map_or(80.0, |t| t.height);
     let lp = p.with_clip_rect(lanes);
-    for (((name, known), len), pl) in items.iter().zip(&lengths).zip(&placements) {
-        let (y0, h) = match pl.lane {
+    // The sound inside: the accent where it reads on the box, softened so
+    // the name stays on top.
+    let ground = crate::theme::over(th.wave_background, ca(th.accent, 46));
+    let ink = ca(
+        crate::theme::readable(&[ground], &[th.accent, th.wave_centre, th.text], 3.0),
+        190,
+    );
+    let many = items.len() + midi.len() > 1;
+    // A box for each clip to come: (label, length when known, its sound,
+    // lane, from, to), in seconds.
+    let mut boxes: Vec<(String, Option<f64>, GhostWave, Lane, f64, f64)> = items
+        .into_iter()
+        .zip(&lengths)
+        .zip(&placements)
+        .map(|(((name, known, wave), len), pl)| {
+            (name, known, wave, pl.lane, pl.start, pl.start + len)
+        })
+        .collect();
+    // MIDI's new tracks come under the audio's.
+    let below = placements
+        .iter()
+        .map(|pl| match pl.lane {
+            Lane::New(k) => k + 1,
+            Lane::Track(_) => 0,
+        })
+        .max()
+        .unwrap_or(0);
+    let takes: Vec<bool> = st
+        .session
+        .tracks
+        .iter()
+        .map(|t| t.kind == af2_core::TrackKind::Midi)
+        .collect();
+    let sizes: Vec<(usize, f64)> = midi.iter().map(|m| (m.smf.tracks.len(), m.beats)).collect();
+    // An empty session takes the first tempo that differs from its own.
+    let theirs = midi
+        .iter()
+        .find(|m| st.takes_file_tempo() && m.smf.tempo_differs(&st.session.tempo))
+        .map(|m| af2_interop::smf::tempo_from_file(&m.smf.tempo, false, at));
+    let (tempo, beat) = match &theirs {
+        Some((t, beat)) => (t, *beat),
+        None => (
+            &st.session.tempo,
+            crate::sessions::midi_beat(&st.session.tempo, at),
+        ),
+    };
+    let places = crate::sessions::layout_midi(&sizes, &takes, target, beat, alt);
+    for (m, places) in midi.iter().zip(places) {
+        for (part, pl) in m.smf.tracks.iter().zip(&places) {
+            let (a, b) = (tempo.secs(pl.start), tempo.secs(pl.start + m.beats));
+            let label = if places.len() == 1 {
+                m.name.clone()
+            } else {
+                format!("{} - {}", m.name, part.name)
+            };
+            let lane = match pl.lane {
+                Lane::New(k) => Lane::New(below + k),
+                lane => lane,
+            };
+            boxes.push((label, Some(b - a), GhostWave::None, lane, a, b));
+        }
+    }
+    for (name, known, wave, lane, from, to) in &boxes {
+        let (y0, h) = match *lane {
             Lane::Track(i) => (tops[i], st.session.tracks[i].height),
             Lane::New(k) => (y + k as f32 * new_h, new_h),
         };
-        let x0 = time_to_x(v, lanes, pl.start);
-        let x1 = time_to_x(v, lanes, pl.start + len).max(x0 + 24.0);
+        let x0 = time_to_x(v, lanes, *from);
+        let x1 = time_to_x(v, lanes, *to).max(x0 + 24.0);
         let r = Rect::from_min_max(pos2(x0, y0 + 3.0), pos2(x1, y0 + h - 3.0));
+        // Scrolled out, or past the bottom: nothing to draw.
+        if !lanes.intersects(r) {
+            continue;
+        }
         lp.rect_filled(r, Rounding::same(4.0), ca(th.accent, 46));
+        // Under the name when there is room for both.
+        let top = if r.height() >= 34.0 { 18.0 } else { 2.0 };
+        let body = Rect::from_min_max(r.min + vec2(2.0, top), r.max - vec2(2.0, 3.0));
+        ghost_wave(st, &lp, r, body, wave, ink);
         lp.rect_stroke(r, Rounding::same(4.0), Stroke::new(1.5_f32, c(th.accent)));
         let label = match known {
             Some(l) => format!("{name}  {}", af2_core::time::format_time(*l)),
@@ -4003,7 +4135,7 @@ fn file_drop(
             c(th.text),
         );
     }
-    if items.len() > 1 {
+    if many {
         let hint = if alt {
             "One after another on one track (Alt)"
         } else {
@@ -4018,6 +4150,78 @@ fn file_drop(
         );
     }
     ui.ctx().request_repaint();
+}
+
+/// What a dragged file's box draws its sound from.
+enum GhostWave {
+    None,
+    /// An open file: its own buffer.
+    Doc(crate::state::DocId),
+    /// A file not open: what [`crate::drag_peek`] read of it so far.
+    Peaks(std::sync::Arc<Vec<f32>>),
+}
+
+/// A dragged file's sound in `body`, inside its box `r` (which spans the
+/// whole file): its channels together, a (min, max) bar per pixel column.
+fn ghost_wave(st: &State, p: &egui::Painter, r: Rect, body: Rect, wave: &GhostWave, ink: Color32) {
+    if body.height() <= 4.0 || body.width() <= 1.0 || r.width() <= 0.0 {
+        return;
+    }
+    let doc = match wave {
+        GhostWave::None => return,
+        GhostWave::Doc(d) => match st.doc_by_id(*d) {
+            Some(d) if d.buf.frames() > 0 => Some(d),
+            _ => return,
+        },
+        GhostWave::Peaks(_) => None,
+    };
+    // (min, max) over a share of the file (0 to 1); None where unread.
+    let range = |a: f64, b: f64| -> Option<(f32, f32)> {
+        let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+        match (doc, wave) {
+            (Some(d), _) => {
+                let n = d.buf.frames();
+                let s0 = ((a * n as f64) as usize).min(n - 1);
+                let s1 = ((b * n as f64) as usize).clamp(s0 + 1, n);
+                for (ch, data) in d.buf.channels.iter().enumerate() {
+                    let (l, h) = d.peaks.range(data, ch, s0, s1);
+                    lo = lo.min(l);
+                    hi = hi.max(h);
+                }
+            }
+            (None, GhostWave::Peaks(pk)) => {
+                let n = pk.len() / 2;
+                let b0 = ((a * n as f64) as usize).min(n.saturating_sub(1));
+                let b1 = ((b * n as f64) as usize).clamp(b0 + 1, n.max(b0 + 1));
+                for &[l, h] in pk[2 * b0..2 * b1.min(n)].as_chunks::<2>().0 {
+                    if !l.is_nan() {
+                        lo = lo.min(l);
+                        hi = hi.max(h);
+                    }
+                }
+            }
+            _ => {}
+        }
+        (lo <= hi).then_some((lo, hi))
+    };
+    let clip = p.clip_rect();
+    let left = body.left().max(clip.left()).floor();
+    let right = body.right().min(clip.right()).ceil();
+    let mid = body.center().y;
+    let half = body.height() / 2.0;
+    let mut mesh = egui::Mesh::default();
+    let mut x = left;
+    while x < right {
+        let a = ((x - r.left()) / r.width()) as f64;
+        let b = ((x + 1.0 - r.left()) / r.width()) as f64;
+        if let Some((lo, hi)) = range(a.max(0.0), b.min(1.0)) {
+            let y0 = mid - hi.clamp(-1.0, 1.0) * half;
+            let y1 = (mid - lo.clamp(-1.0, 1.0) * half).max(y0 + 1.0);
+            mesh.add_colored_rect(Rect::from_min_max(pos2(x, y0), pos2(x + 1.0, y1)), ink);
+        }
+        x += 1.0;
+    }
+    p.add(egui::Shape::mesh(mesh));
 }
 
 fn drag_scroll(caches: &Caches) -> f32 {
