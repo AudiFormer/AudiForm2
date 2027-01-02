@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) The Audiform2 contributors.
 
-//! Stereo to 5.1 on the center a model takes out of a stereo mix (see the
-//! `centerwide` models).
+//! Stereo to 5.1, from a model that gives the speakers ([`from_speakers`]),
+//! or on the center one takes out of a stereo mix ([`to_surround`], see
+//! the `centerwide` models):
 //!
 //! - C: most of the center, the rest staying in left and right, so the
 //!   middle keeps some width and is still there off the sweet spot.
@@ -18,6 +19,9 @@
 
 use af2_core::AudioBuffer;
 use af2_dsp::biquad::{Biquad, Kind};
+
+/// The stems of a model that gives a 5.1 mix's speakers, in its order.
+pub const SPEAKERS: [&str; 4] = ["Front", "LFE", "Surround", "Center"];
 
 /// What a fold-down to stereo takes of C, Ls and Rs (ITU-R BS.775).
 pub const FOLD: f32 = std::f32::consts::FRAC_1_SQRT_2;
@@ -66,6 +70,24 @@ pub fn to_surround(mix: [&[f32]; 2], center: [&[f32]; 2], rate: u32) -> AudioBuf
     };
     let (l, r) = (front(mix[0], &ls), front(mix[1], &rs));
     let lfe = bass(mix, rate);
+    AudioBuffer { rate, channels: af2_core::chans(vec![l, r, c, lfe, ls, rs]) }
+}
+
+/// The 5.1 file (L R C LFE Ls Rs) of a stereo mix whose [`SPEAKERS`] a
+/// model gave, each a left and a right as long as the mix.
+///
+/// The model decides what goes to the center, the surrounds and the LFE.
+/// L and R are the recording less what C and the surrounds add back, not
+/// the model's own Front: that one lacks the bass it gave the LFE, and
+/// whatever it lost. So the fold-down is the recording here too.
+pub fn from_speakers(mix: &[Vec<f32>; 2], stems: &[[Vec<f32>; 2]], rate: u32) -> AudioBuffer {
+    let mono = |s: &[Vec<f32>; 2], gain: f32| -> Vec<f32> { s[0].iter().zip(&s[1]).map(|(a, b)| 0.5 * (a + b) * gain).collect() };
+    let [_, lfe, back, center] = [0, 1, 2, 3].map(|k| &stems[k]);
+    let c = mono(center, 1.0 / FOLD);
+    let [ls, rs] = [0, 1].map(|k| back[k].iter().map(|x| x / FOLD).collect::<Vec<f32>>());
+    let front = |k: usize, s: &[f32]| -> Vec<f32> { mix[k].iter().zip(&c).zip(s).map(|((m, c), s)| m - FOLD * (c + s)).collect() };
+    let (l, r) = (front(0, &ls), front(1, &rs));
+    let lfe = mono(lfe, LFE);
     AudioBuffer { rate, channels: af2_core::chans(vec![l, r, c, lfe, ls, rs]) }
 }
 
@@ -135,6 +157,24 @@ mod tests {
                 (s >> 8) as f32 / 16_777_216.0 * 0.4 - 0.2
             })
             .collect()
+    }
+
+    /// Whatever the model gives, the fold-down is the recording; what it
+    /// puts in each speaker is there, and nowhere else but the front.
+    #[test]
+    fn speakers_fold_down_to_the_recording() {
+        let n = 20_000;
+        let pair = |s: u32| [noise(s, n), noise(s + 1, n)];
+        let voice = noise(9, n);
+        let stems = [pair(1), pair(3), pair(5), [voice.clone(), voice.clone()]];
+        let mix = pair(7);
+        let b = from_speakers(&mix, &stems, RATE);
+        assert_eq!((b.num_channels(), b.frames()), (6, n));
+        for (f, m) in fold(&b).iter().zip(&mix) {
+            assert!(f.iter().zip(m).all(|(a, b)| (a - b).abs() < 1e-5));
+        }
+        assert!(b.channels[2].iter().zip(&voice).all(|(a, v)| (a * FOLD - v).abs() < 1e-5));
+        assert!(b.channels[5].iter().zip(&stems[2][1]).all(|(a, v)| (a * FOLD - v).abs() < 1e-5));
     }
 
     fn add(a: &[f32], b: &[f32]) -> Vec<f32> {

@@ -8,7 +8,9 @@
 //! and high bands at different strides, six dual-path LSTM layers that
 //! alternate with a real Fourier transform over time, and three up-sampling
 //! blocks back, then a small convolutional head gives each source a complex
-//! mask over the mix's spectrum.
+//! mask over the mix's spectrum. Plain SCNet ("scnet") has neither the
+//! embedding nor the head: the last up-sampling block gives each source's
+//! spectrum itself.
 //!
 //! On the processor through candle, the LSTMs in plain loops, chunks side
 //! by side; on the graphics card (`scnet_gpu.rs`) through Burn, sixteen
@@ -54,10 +56,14 @@ impl Gn {
     fn run(&self, x: &Tensor) -> candle_core::Result<Tensor> {
         let dims = x.dims().to_vec();
         let n = dims[0];
+        // Means of means: one running sum over a long chunk's millions of
+        // values loses too much to rounding.
+        let last = dims[dims.len() - 1];
+        let mean = |t: &Tensor| t.reshape((n, (), last))?.mean(2)?.mean_keepdim(1);
         let flat = x.reshape((n, ()))?;
-        let m = flat.mean_keepdim(1)?;
+        let m = mean(&flat)?;
         let xc = flat.broadcast_sub(&m)?;
-        let v = xc.sqr()?.mean_keepdim(1)?;
+        let v = mean(&xc.sqr()?)?;
         let y = xc.broadcast_div(&(v + 1e-5)?.sqrt()?)?.reshape(dims.as_slice())?;
         let mut shape = vec![1usize; dims.len()];
         shape[1] = dims[1];
@@ -232,12 +238,14 @@ pub struct ScNet {
     pub sources: Vec<String>,
     n_fft: usize,
     hop: usize,
-    pos: Tensor, // (C, F, 1)
+    pos: Option<Tensor>, // (C, F, 1)
     enc: Vec<Sd>,
     dp: Vec<DualPath>,
     dec: Vec<(Conv, Vec<Conv>)>,
-    mask0: Conv,
-    mask1: Conv,
+    /// The mask head; without one the network gives the spectra.
+    mask: Option<(Conv, Conv)>,
+    /// The song is brought to unit loudness for the network, and back.
+    normalize: bool,
     /// The same network on the graphics card, if it is to run there.
     gpu: Option<crate::scnet_gpu::GpuScNet>,
 }
@@ -382,7 +390,8 @@ impl ScNet {
                 Ok((fuse, ups))
             })
             .collect::<R<Vec<_>>>()?;
-        let pos = w.t("pos_embed_f")?.squeeze(0).map_err(e)?;
+        let masked = w.0.contains_key("mask_layer.0.weight");
+        let pos = if masked { Some(w.t("pos_embed_f")?.squeeze(0).map_err(e)?) } else { None };
         let gpu = if gpu && crate::gpu::available() {
             Some(crate::scnet_gpu::GpuScNet::load(
                 &w.0,
@@ -409,8 +418,8 @@ impl ScNet {
             enc,
             dp,
             dec,
-            mask0: Conv::load(&w, "mask_layer.0")?,
-            mask1: Conv::load(&w, "mask_layer.2")?,
+            mask: if masked { Some((Conv::load(&w, "mask_layer.0")?, Conv::load(&w, "mask_layer.2")?)) } else { None },
+            normalize: spec["normalize"].as_bool().unwrap_or(false),
         })
     }
 
@@ -484,7 +493,8 @@ impl ScNet {
         if (len + pad) / hop % 2 == 0 {
             pad += hop;
         }
-        let stft = Stft::new(self.n_fft, hop, self.n_fft);
+        // (Plain SCNet was trained on frames with no window.)
+        let stft = if self.mask.is_some() { Stft::new(self.n_fft, hop, self.n_fft) } else { Stft::flat(self.n_fft, hop) };
         let padded = |x: &[f32]| {
             let mut v = x.to_vec();
             v.resize(len + pad, 0.0);
@@ -505,7 +515,10 @@ impl ScNet {
             }
         }
         let x = Tensor::from_vec(v, (4, f, t), &Device::Cpu)?;
-        let mut x = x.broadcast_add(&self.pos.narrow(1, 0, f)?)?;
+        let mut x = match &self.pos {
+            Some(p) => x.broadcast_add(&p.narrow(1, 0, f)?)?,
+            None => x,
+        };
         rec("input", &x);
         let mut skips = Vec::new();
         for (i, s) in self.enc.iter().enumerate() {
@@ -548,8 +561,11 @@ impl ScNet {
             x = Tensor::cat(&outs, 1)?.contiguous()?;
             rec(&format!("up{di}"), &x);
         }
-        let m = self.mask0.c2(&x.unsqueeze(0)?, 1)?.gelu_erf()?;
-        let m = self.mask1.c2(&m, 0)?.tanh()?.squeeze(0)?; // 4S, F, T
+        // 4S, F, T.
+        let m = match &self.mask {
+            Some((a, b)) => b.c2(&a.c2(&x.unsqueeze(0)?, 1)?.gelu_erf()?, 0)?.tanh()?.squeeze(0)?,
+            None => x,
+        };
         rec("mask", &m);
         let m: Vec<f32> = m.flatten_all()?.to_vec1()?;
         let specs = [&sl, &sr];
@@ -565,7 +581,7 @@ impl ScNet {
                         for fr in 0..t {
                             for k in 0..f {
                                 let mk = Complex32::new(m[cr + k * t + fr], m[ci + k * t + fr]);
-                                data[fr * f + k] = specs[side].data[fr * f + k] * mk;
+                                data[fr * f + k] = if self.mask.is_some() { specs[side].data[fr * f + k] * mk } else { mk / norm };
                             }
                         }
                         let mut y = stft.inverse(&Spec { frames: t, bins: f, data });
@@ -593,6 +609,24 @@ impl ScNet {
     }
 
     pub fn run(&self, l: &[f32], r: &[f32], progress: &dyn Fn(f32) -> bool) -> R<Vec<[Vec<f32>; 2]>> {
+        if !self.normalize {
+            return self.split(l, r, progress);
+        }
+        // By the mean and the spread of its mono sum, as it was trained.
+        let n = l.len().max(2) as f64;
+        let mono = || l.iter().zip(r).map(|(a, b)| (*a as f64 + *b as f64) * 0.5);
+        let mean = mono().sum::<f64>() / n;
+        let std = (mono().map(|v| (v - mean) * (v - mean)).sum::<f64>() / n).sqrt().max(1e-8);
+        let (mean, std) = (mean as f32, std as f32);
+        let to = |x: &[f32]| x.iter().map(|v| (v - mean) / std).collect::<Vec<f32>>();
+        let mut out = self.split(&to(l), &to(r), progress)?;
+        for side in out.iter_mut().flatten() {
+            side.iter_mut().for_each(|v| *v *= std);
+        }
+        Ok(out)
+    }
+
+    fn split(&self, l: &[f32], r: &[f32], progress: &dyn Fn(f32) -> bool) -> R<Vec<[Vec<f32>; 2]>> {
         if let Some(g) = &self.gpu {
             // Sixteen chunks a batch: the LSTM steps cost the card about
             // the same for sixteen as for one. A card that runs out of

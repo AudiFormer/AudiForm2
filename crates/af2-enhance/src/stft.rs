@@ -35,6 +35,11 @@ impl Stft {
         Stft { n_fft, hop, window }
     }
 
+    /// With no window (all ones), as PyTorch does when it is given none.
+    pub fn flat(n_fft: usize, hop: usize) -> Stft {
+        Stft { n_fft, hop, window: vec![1.0; n_fft] }
+    }
+
     /// The spectrogram of `x` (as `torch.stft(center=True, pad_mode="reflect")`).
     pub fn forward(&self, x: &[f32]) -> Spec {
         let (n, hop) = (self.n_fft, self.hop);
@@ -120,6 +125,15 @@ impl Stft {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn there_and_back_without_a_window_gives_the_signal() {
+        let x: Vec<f32> = (0..8192).map(|i| ((i * 37) % 101) as f32 / 100.0 - 0.5).collect();
+        let s = Stft::flat(1024, 256);
+        let y = s.inverse(&s.forward(&x));
+        assert_eq!(y.len(), 8192);
+        assert!(x.iter().zip(&y).all(|(a, b)| (a - b).abs() < 1e-4));
+    }
 
     #[test]
     fn there_and_back_gives_the_signal() {

@@ -286,12 +286,12 @@ pub(crate) struct GpuScNet {
     n_fft: usize,
     hop: usize,
     sources: usize,
-    pos: Tensor<4>, // (1, 4, F, 1)
+    pos: Option<Tensor<4>>, // (1, 4, F, 1)
     enc: Vec<Sd>,
     dp: Vec<DualPath>,
     dec: Vec<(Conv2, Vec<Up>)>,
-    mask0: Conv2,
-    mask1: Conv2,
+    /// The mask head; without one the network gives the spectra.
+    mask: Option<(Conv2, Conv2)>,
 }
 
 impl GpuScNet {
@@ -346,8 +346,13 @@ impl GpuScNet {
                 Ok((fuse, ups))
             })
             .collect::<R<Vec<_>>>()?;
-        let ps = shape(w, "pos_embed_f")?; // (1, C, F, 1)
-        let pos = t(w, "pos_embed_f", [1, ps[1], ps[2], 1], d)?;
+        let masked = w.contains_key("mask_layer.0.weight");
+        let pos = if masked {
+            let ps = shape(w, "pos_embed_f")?; // (1, C, F, 1)
+            Some(t(w, "pos_embed_f", [1, ps[1], ps[2], 1], d)?)
+        } else {
+            None
+        };
         Ok(GpuScNet {
             d: d.clone(),
             n_fft,
@@ -357,8 +362,7 @@ impl GpuScNet {
             enc,
             dp,
             dec,
-            mask0: Conv2::load(w, "mask_layer.0", d)?,
-            mask1: Conv2::load(w, "mask_layer.2", d)?,
+            mask: if masked { Some((Conv2::load(w, "mask_layer.0", d)?, Conv2::load(w, "mask_layer.2", d)?)) } else { None },
         })
     }
 
@@ -404,8 +408,9 @@ impl GpuScNet {
         y + x
     }
 
-    /// The masks (chunks, 4 · sources, F, T) for spectra already on the
-    /// card as (chunks, 4, F, T).
+    /// The masks, or the sources' spectra where there is no mask head
+    /// (chunks, 4 · sources, F, T), for spectra already on the card as
+    /// (chunks, 4, F, T).
     fn masks(&self, x: Tensor<4>) -> R<Tensor<4>> {
         let prof = std::env::var_os("AF2_PROFILE").is_some();
         let clock = std::time::Instant::now();
@@ -416,7 +421,10 @@ impl GpuScNet {
             }
         };
         let [_, _, f, _] = x.dims();
-        let mut x = x + self.pos.clone().narrow(2, 0, f);
+        let mut x = match &self.pos {
+            Some(p) => x + p.clone().narrow(2, 0, f),
+            None => x,
+        };
         let mut skips = Vec::new();
         for s in &self.enc {
             let (o, skip, lens, orig) = self.sd(s, x);
@@ -461,8 +469,10 @@ impl GpuScNet {
             x = Tensor::cat(outs, 2);
             lap("decoder", &x);
         }
-        let m = gelu(self.mask0.run(x, 1, [1, 1]));
-        let m = self.mask1.run(m, 0, [1, 1]).tanh();
+        let m = match &self.mask {
+            Some((a, b)) => b.run(gelu(a.run(x, 1, [1, 1])), 0, [1, 1]).tanh(),
+            None => x,
+        };
         lap("mask", &m);
         Ok(m)
     }
@@ -479,7 +489,8 @@ impl GpuScNet {
         if (len + pad) / hop % 2 == 0 {
             pad += hop;
         }
-        let stft = Stft::new(self.n_fft, hop, self.n_fft);
+        // (Plain SCNet was trained on frames with no window.)
+        let stft = if self.mask.is_some() { Stft::new(self.n_fft, hop, self.n_fft) } else { Stft::flat(self.n_fft, hop) };
         let specs: Vec<[Spec; 2]> = chunks
             .par_iter()
             .map(|c| {
@@ -533,7 +544,7 @@ impl GpuScNet {
                             for fr in 0..t {
                                 for k in 0..f {
                                     let mk = Complex32::new(m[cr + k * t + fr], m[cim + k * t + fr]);
-                                    data[fr * f + k] = specs[ci][side].data[fr * f + k] * mk;
+                                    data[fr * f + k] = if self.mask.is_some() { specs[ci][side].data[fr * f + k] * mk } else { mk / norm };
                                 }
                             }
                             let mut y = stft.inverse(&Spec { frames: t, bins: f, data });

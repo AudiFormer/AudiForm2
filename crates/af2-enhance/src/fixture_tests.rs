@@ -782,20 +782,32 @@ fn roformer_hyperace_inst_matches_the_original() {
 #[test]
 #[ignore]
 fn scnet_choir_matches_the_original() {
+    scnet_case("scnet", "scnet_masked_choirsep_exp.ckpt");
+}
+
+/// The 5.1 SCNet, which has no mask head, against the same network written
+/// out in PyTorch, on one 11 s chunk of a song at unit loudness.
+#[test]
+#[ignore]
+fn scnet_surround_matches_pytorch() {
+    scnet_case("scnet51", "surround_scnet.ckpt");
+}
+
+fn scnet_case(reference: &str, weights: &str) {
     let (Some(dir), Some(wdir)) = (std::env::var_os("AF2_ROFORMER_REF"), std::env::var_os("AF2_ROFORMER_WEIGHTS")) else {
         return;
     };
     let (dir, wdir) = (PathBuf::from(dir), PathBuf::from(wdir));
     let spec: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(dir.join("scnet.spec.json")).unwrap()).unwrap();
+        serde_json::from_str(&std::fs::read_to_string(dir.join(format!("{reference}.spec.json"))).unwrap()).unwrap();
     let gpu = std::env::var_os("AF2_TEST_GPU").is_some() && crate::gpu::available();
-    let m = crate::scnet::ScNet::load(&wdir.join("scnet_masked_choirsep_exp.ckpt"), &spec, gpu).unwrap();
+    let m = crate::scnet::ScNet::load(&wdir.join(weights), &spec, gpu).unwrap();
     eprintln!("scnet: on the card: {}", m.on_gpu());
-    let f = candle_core::safetensors::load(dir.join("scnet.safetensors"), &Device::Cpu).unwrap();
+    let f = candle_core::safetensors::load(dir.join(format!("{reference}.safetensors")), &Device::Cpu).unwrap();
     let x: Vec<Vec<f32>> = f["input"].to_vec2().unwrap();
     let t = std::time::Instant::now();
     let clock = std::time::Instant::now();
-    let stages = candle_core::safetensors::load(dir.join("scnet_stages.safetensors"), &Device::Cpu).unwrap_or_default();
+    let stages = candle_core::safetensors::load(dir.join(format!("{reference}_stages.safetensors")), &Device::Cpu).unwrap_or_default();
     let y = m
         .chunk_inner(&x[0], &x[1], &mut |name, t| {
             if let Some(r) = f.get(name).or(stages.get(name)) {
@@ -867,13 +879,13 @@ fn scnet_choir_matches_the_original() {
     // side by side.
     let mut long_l = Vec::new();
     let mut long_r = Vec::new();
-    for _ in 0..30 {
+    for _ in 0..(60 * m.rate as usize / x[0].len()).max(1) {
         long_l.extend_from_slice(&x[0]);
         long_r.extend_from_slice(&x[1]);
     }
     let t = std::time::Instant::now();
     let out = m.run(&long_l, &long_r, &|_| true).unwrap();
-    eprintln!("scnet: 60 s of audio in {:?}", t.elapsed());
+    eprintln!("scnet: {:.0} s of audio in {:?}", long_l.len() as f32 / m.rate as f32, t.elapsed());
     assert_eq!(out.len(), 4);
     assert_eq!(out[0][0].len(), long_l.len());
 }

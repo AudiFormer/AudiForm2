@@ -1817,14 +1817,14 @@ pub fn show(ui: &mut egui::Ui, st: &mut State) {
                                     }
                                 });
                             }
-                            if on && m.picks_stems() {
+                            if on && m.picks_stems() && !(m.upmixes() && st.separation.surround) {
                                 match stem {
                                     Some(n) => one_stem_setting(ui, st, n),
                                     None => stems_setting(ui, st, m),
                                 }
                             }
                             if on && m.upmixes() {
-                                surround_setting(ui, st);
+                                surround_setting(ui, st, m.gives_speakers());
                             }
                         });
                 }
@@ -2511,12 +2511,13 @@ fn stems_setting(ui: &mut egui::Ui, st: &mut State, m: &Model) {
     }
 }
 
-/// What a center and wide model makes: the two files, or a 5.1 one.
-fn surround_setting(ui: &mut egui::Ui, st: &mut State) {
+/// What a stereo to 5.1 model makes: its stems as files, or a 5.1 one.
+fn surround_setting(ui: &mut egui::Ui, st: &mut State, speakers: bool) {
     let dim = c(st.theme.text_dim);
     let mut on = st.separation.surround;
     ui.horizontal_wrapped(|ui| {
-        ui.radio_value(&mut on, false, tr("Center and wide, as two files"));
+        let parts = if speakers { tr("Separate files") } else { tr("Center and wide, as two files") };
+        ui.radio_value(&mut on, false, parts);
         ui.radio_value(&mut on, true, tr("5.1 surround, as one file"));
     });
     if on != st.separation.surround {
@@ -2524,7 +2525,12 @@ fn surround_setting(ui: &mut egui::Ui, st: &mut State) {
         st.separation.save();
     }
     if on {
-        ui.label(RichText::new(tr("The middle goes mostly to the center speaker, the sides to the front and softly to the surrounds. Played in stereo, it is the original mix again.")).size(11.0).color(dim));
+        let how = if speakers {
+            tr("The model chooses what goes to the center, the surrounds and the LFE. Played in stereo, it is the original mix again.")
+        } else {
+            tr("The middle goes mostly to the center speaker, the sides to the front and softly to the surrounds. Played in stereo, it is the original mix again.")
+        };
+        ui.label(RichText::new(how).size(11.0).color(dim));
     }
 }
 

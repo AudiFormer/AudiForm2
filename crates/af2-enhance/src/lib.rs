@@ -180,7 +180,7 @@ impl Separator for mdx23c::Mdx23c {
 /// Whether models of the kind `arch` split stems (see [`load_separator`])
 /// rather than enhance.
 pub fn is_separator(arch: &str) -> bool {
-    matches!(arch, "mdx23c" | "bs-roformer" | "mel-roformer" | "scnet-masked")
+    matches!(arch, "mdx23c" | "bs-roformer" | "mel-roformer" | "scnet" | "scnet-masked")
 }
 
 impl Separator for scnet::ScNet {
@@ -283,7 +283,7 @@ pub fn cached_transkun(path: &Path, gpu: bool) -> Result<std::sync::Arc<transkun
 }
 
 /// Loads the stem splitter `arch` names ("mdx23c", "bs-roformer",
-/// "mel-roformer", "scnet-masked") from `path`, as `spec` (the model
+/// "mel-roformer", "scnet", "scnet-masked") from `path`, as `spec` (the model
 /// list's settings) describes it, on the graphics card if `gpu` and one
 /// can be used, else the processor.
 pub fn load_separator(arch: &str, path: &Path, gpu: bool, spec: &serde_json::Value) -> Result<Box<dyn Separator>, String> {
@@ -295,7 +295,7 @@ pub fn load_separator(arch: &str, path: &Path, gpu: bool, spec: &serde_json::Val
             spec["arch"] = serde_json::json!(arch);
             Box::new(RoformerJob { model: roformer::Roformer::load(path, &spec, gpu)?, path: path.to_path_buf(), spec })
         }
-        "scnet-masked" => Box::new(scnet::ScNet::load(path, spec, gpu)?),
+        "scnet" | "scnet-masked" => Box::new(scnet::ScNet::load(path, spec, gpu)?),
         other => return Err(format!("AudiForm 2 can't run models of the kind \"{other}\".")),
     })
 }

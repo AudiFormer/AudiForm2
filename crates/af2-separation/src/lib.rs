@@ -280,17 +280,27 @@ impl Model {
         m
     }
 
-    /// Whether it splits a stereo mix into its center and wide, which a 5.1
-    /// file can be made from.
+    /// Whether a 5.1 file can be made from its stems: a stereo mix's center
+    /// and wide, or its speakers.
     pub fn upmixes(&self) -> bool {
-        self.splits() && self.stems.iter().map(|s| s.name.as_str()).eq(["Center", "Wide"])
+        self.splits() && (self.stems.iter().map(|s| s.name.as_str()).eq(["Center", "Wide"]) || self.gives_speakers())
     }
 
-    /// This model making one 5.1 file of its center and wide (others are
-    /// left as they are).
+    /// Whether its stems are the speakers of a 5.1 mix, each as a stereo
+    /// pair.
+    pub fn gives_speakers(&self) -> bool {
+        self.stems.iter().map(|s| s.name.as_str()).eq(upmix::SPEAKERS)
+    }
+
+    /// This model making one 5.1 file of its stems (others are left as
+    /// they are).
     pub fn with_surround(&self, on: bool) -> Model {
         let mut m = self.clone();
         m.surround = on && self.upmixes();
+        if m.surround && self.gives_speakers() {
+            // The file needs every speaker, picked or not.
+            (m.keep, m.everything_else) = (None, false);
+        }
         m
     }
 
@@ -971,7 +981,7 @@ fn run_native_split(
     }
     // (5.1 needs only the center: the rest is the recording less it.)
     let upmix = m.surround && source.num_channels() <= 2;
-    let center_only = upmix.then(|| {
+    let center_only = (upmix && !m.gives_speakers()).then(|| {
         let mut m = Model { keep: Some(vec![0]), ..m.clone() };
         m.spec["rest"] = json!(false);
         m
@@ -1036,7 +1046,7 @@ fn run_native_split(
     })?;
     let (names, grouped, mut notes) = arrange_parts(m, names, grouped);
     if m.surround && !upmix {
-        notes.push("This recording is surround already, so its center and wide were made.".into());
+        notes.push("This recording is surround already, so its parts were made as files of their own.".into());
     }
     if upmix {
         set(p, |g| g.status = "Making the 5.1 file".into());
@@ -1044,10 +1054,15 @@ fn run_native_split(
             let on = &groups[0].channels;
             [on[0], on[on.len() - 1]].map(|k| b.channels[k].to_vec())
         };
-        let [mix, center] = [source, &grouped.stems[0]].map(pair);
-        let [mix, center] = [&mix, &center].map(|v| [v[0].as_slice(), v[1].as_slice()]);
+        let mix = pair(source);
+        let stems: Vec<_> = grouped.stems.iter().map(pair).collect();
+        let file = if m.gives_speakers() {
+            upmix::from_speakers(&mix, &stems, source.rate)
+        } else {
+            upmix::to_surround([&mix[0], &mix[1]], [&stems[0][0], &stems[0][1]], source.rate)
+        };
         let file = multichannel::Grouped {
-            stems: vec![upmix::to_surround(mix, center, source.rate)],
+            stems: vec![file],
             skipped: Vec::new(),
         };
         // (Finer than a 16-bit source, so the fold-down stays exact.)
@@ -2374,7 +2389,7 @@ mod tests {
         let to = number("AF2_UPMIX_SECS").map_or(b.frames(), |s| b.frames().min(from + (s * b.rate as f32) as usize));
         b.channels = b.channels.iter().map(|c| af2_core::Chan::from(c[from..to].to_vec())).collect();
         let dirs = Dirs::detect();
-        let m = catalog(&dirs).into_iter().find(|m| m.id == "centerwide-bs-v3").unwrap().with_surround(true);
+        let m = catalog(&dirs).into_iter().find(|m| m.id == std::env::var("AF2_UPMIX_MODEL").as_deref().unwrap_or("centerwide-bs-v3")).unwrap().with_surround(true);
         let out = std::env::var_os("AF2_UPMIX_OUT").map(PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join("af2-upmix-test"));
         let name = f.file_stem().unwrap().to_string_lossy().to_string();
         let clock = std::time::Instant::now();
@@ -2399,12 +2414,18 @@ mod tests {
     }
 
     #[test]
-    fn only_a_center_and_wide_model_makes_surround() {
+    fn only_center_and_wide_or_speaker_models_make_surround() {
         let c = test_catalog();
         let m = c.iter().find(|m| m.id == "centerwide-bs-v3").unwrap();
         assert!(m.upmixes() && !m.surround && m.with_surround(true).surround);
         assert!(!m.with_surround(false).surround);
-        assert_eq!(c.iter().filter(|m| m.with_surround(true).surround).count(), 1);
+        assert_eq!(c.iter().filter(|m| m.with_surround(true).surround).count(), 2);
+        // One that gives the speakers makes the file from all of them.
+        let m = c.iter().find(|m| m.id == "scnet-surround-jazzpear").unwrap();
+        let some = m.with_stems(&["LFE".into()], true);
+        assert!(m.gives_speakers() && some.keep.is_some() && some.everything_else);
+        let all = some.with_surround(true);
+        assert!(all.surround && all.keep.is_none() && !all.everything_else);
         assert!(serde_json::to_value(m.with_surround(true)).unwrap().get("surround").is_none());
     }
 
