@@ -1669,3 +1669,253 @@ fn the_razor_cuts_through_every_selected_clip() {
     assert_eq!(st.session.tracks[0].clips.len(), 2);
     assert_eq!(st.session.tracks[k2].clips.len(), 2, "the other selected clip is cut too");
 }
+
+// ------------------------------------------------------------ adding tracks by right-click
+
+/// A right-click at `at`, then a click on the menu's item `item` (through
+/// its submenu `sub` when given).
+fn pick_from_menu(w: &mut Win, st: &mut State, at: Pos2, sub: Option<&str>, item: &str) {
+    w.frame(st, vec![Event::PointerMoved(at)]);
+    w.frame(st, vec![press2(at, true)]);
+    w.frame(st, vec![press2(at, false)]);
+    for _ in 0..3 {
+        w.frame(st, vec![]);
+    }
+    for name in sub.into_iter().chain([item]) {
+        // (A submenu's text ends in its arrow.)
+        let p = w
+            .texts
+            .iter()
+            .rfind(|t| t.0 == name)
+            .unwrap_or_else(|| panic!("no {name:?} from {at:?}: {:?}", w.texts))
+            .1
+            .center();
+        w.frame(st, vec![Event::PointerMoved(p)]);
+        w.frame(st, vec![press(p, true)]);
+        w.frame(st, vec![press(p, false)]);
+        for _ in 0..3 {
+            w.frame(st, vec![]);
+        }
+    }
+}
+
+#[test]
+fn a_right_click_adds_a_track_on_the_side_of_the_nearest_edge() {
+    use af2_core::TrackKind;
+    let count = 12;
+    for h in [super::MIN_TRACK_H, 48.0, 80.0, 200.0] {
+        for scroll in [0.0f32, 37.0] {
+            for (x, lower) in [
+                // The colour tab, the lane, and the header's bottom edge.
+                (4.0, false),
+                (4.0, true),
+                (900.0, false),
+                (900.0, true),
+                (100.0, true),
+            ] {
+                let mut st = mt_state();
+                st.session.tracks.clear();
+                for _ in 0..count {
+                    st.add_track_kind(TrackKind::Audio);
+                }
+                for t in &mut st.session.tracks {
+                    t.height = h;
+                }
+                let before: Vec<_> = st.session.tracks.iter().map(|t| t.id).collect();
+                let mut w = ready(&mut st);
+                // Scrolled only when there is more than fits.
+                w.caches.drag.scroll_y = scroll;
+                w.frame(&mut st, vec![]);
+                let scroll = w.caches.drag.scroll_y;
+                let (_, _, top) = w.lanes(&st);
+                let k = 1;
+                let y = top - scroll + h * k as f32;
+                let y = match (x == 100.0, lower) {
+                    (true, _) => y + h - 2.0,
+                    (_, true) => y + h * 0.5 + 2.0,
+                    (_, false) => y + h * 0.5 - 2.0,
+                };
+                let side = if lower { "Below" } else { "Above" };
+                let item = format!("Add MIDI Track {side}");
+                pick_from_menu(&mut w, &mut st, pos2(x, y), None, &item);
+                let now: Vec<_> = st.session.tracks.iter().map(|t| t.id).collect();
+                assert_eq!(now.len(), count + 1, "{h} {scroll} {x} {lower}");
+                let at = k + lower as usize;
+                assert_eq!(st.session.tracks[at].kind, TrackKind::Midi, "{h} {scroll} {x} {lower}");
+                assert_eq!(st.selected_track, Some(now[at]));
+                st.undo();
+                let back: Vec<_> = st.session.tracks.iter().map(|t| t.id).collect();
+                assert_eq!(back, before, "one step");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_right_click_under_the_last_track_adds_at_the_end() {
+    use af2_core::TrackKind;
+    for x in [60.0, 900.0] {
+        let mut st = mt_state();
+        st.session.tracks.clear();
+        for _ in 0..3 {
+            st.add_track_kind(TrackKind::Audio);
+        }
+        for t in &mut st.session.tracks {
+            t.height = 60.0;
+        }
+        // (The first is selected: it does not matter here.)
+        st.selected_track = Some(st.session.tracks[0].id);
+        let mut w = ready(&mut st);
+        let (_, _, top) = w.lanes(&st);
+        let at = pos2(x, top + 3.0 * 60.0 + 200.0);
+        pick_from_menu(&mut w, &mut st, at, Some("Track"), "Add Bus Track");
+        let kinds: Vec<_> = st.session.tracks.iter().map(|t| t.kind).collect();
+        assert_eq!(kinds.len(), 4);
+        assert_eq!(kinds[3], TrackKind::Bus);
+    }
+}
+
+// ------------------------------------------------------------ dragging files in
+
+/// What dragging files over the session costs: each frame's time (drawn
+/// and turned into triangles) with no drag, and with 1, 10 and 64 files,
+/// the first one long; and the time a playing mix takes for a block
+/// meanwhile. `AF2_DRAG=<folder of audio> cargo test --release -p audiform2
+/// -- --ignored dragging_files_costs --nocapture`
+#[test]
+#[ignore]
+fn dragging_files_costs() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+    let dir = std::env::var("AF2_DRAG").expect("AF2_DRAG");
+    let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(|e| Some(e.ok()?.path()))
+        .filter(|p| !p.extension().is_some_and(|e| e == "mp4" || e == "mkv"))
+        .collect();
+    files.sort();
+    #[cfg(windows)]
+    fn memory() -> f64 {
+        #[repr(C)]
+        #[derive(Default)]
+        struct Counters {
+            cb: u32,
+            faults: u32,
+            sizes: [usize; 8],
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCurrentProcess() -> isize;
+            fn K32GetProcessMemoryInfo(p: isize, c: *mut Counters, cb: u32) -> i32;
+        }
+        let mut c = Counters {
+            cb: std::mem::size_of::<Counters>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: fills in the struct given, of the size given.
+        unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) };
+        // The pagefile use: what the process itself holds.
+        c.sizes[6] as f64 / 1e6
+    }
+    #[cfg(not(windows))]
+    fn memory() -> f64 {
+        0.0
+    }
+    let pick = |v: &mut Vec<f64>| -> String {
+        v.sort_by(f64::total_cmp);
+        let at = |q: f64| v[((v.len() - 1) as f64 * q) as usize];
+        format!("median {:.2} ms, 99% {:.2} ms, worst {:.2} ms", at(0.5), at(0.99), at(1.0))
+    };
+    for row_h in [80.0, 24.0] {
+        for n in [0usize, 1, 10, 64] {
+            let mut st = mt_state();
+            let doc = add_file(&mut st, "take.wav", 30);
+            st.session.tracks.clear();
+            for _ in 0..12 {
+                let t = st.add_track_kind(af2_core::TrackKind::Audio);
+                st.place_doc(doc, t, 1.0);
+            }
+            for t in &mut st.session.tracks {
+                t.height = row_h;
+            }
+            // An hour in view, as after a long file came in.
+            st.session_view = View {
+                start: 0.0,
+                len: 600.0,
+            };
+            // A mix playing at its own pace beside it: a
+            // block every 5 ms.
+            let program = af2_engine::mix_program(&st.session, &|m| st.heard_media(m), 48_000);
+            let stop = std::sync::Arc::new(AtomicBool::new(false));
+            let halt = stop.clone();
+            let player = std::thread::spawn(move || {
+                let mut blocks = Vec::new();
+                let (mut due, mut from) = (Instant::now(), Instant::now());
+                af2_engine::render_each(program, 48_000, 0.0, 30.0, false, |_| {
+                    blocks.push(from.elapsed().as_secs_f64() * 1e3);
+                    due += Duration::from_millis(5);
+                    std::thread::sleep(due.saturating_duration_since(Instant::now()));
+                    from = Instant::now();
+                    !halt.load(Ordering::Relaxed)
+                });
+                blocks
+            });
+            let ctx = egui::Context::default();
+            let mut caches = Caches::default();
+            let mut times = Vec::new();
+            let mut first = 0.0;
+            let mut before = 0.0;
+            let began = Instant::now();
+            // (A moment without the drag first, then about 6 s of it.)
+            for k in 0..430 {
+                let here = k >= 60 && n > 0;
+                if k == 60 {
+                    before = memory();
+                }
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(W, H))),
+                    events: vec![Event::PointerMoved(pos2(
+                        400.0 + (k as f32 * 0.05).sin() * 60.0,
+                        90.0 + (k % 200) as f32,
+                    ))],
+                    time: Some(k as f64 / 60.0),
+                    hovered_files: files
+                        .iter()
+                        .take(if here { n } else { 0 })
+                        .map(|p| egui::HoveredFile {
+                            path: Some(p.clone()),
+                            ..Default::default()
+                        })
+                        .collect(),
+                    ..Default::default()
+                };
+                let t = Instant::now();
+                let out = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::none())
+                        .show(ctx, |ui| editor(ui, &mut st, &mut caches));
+                });
+                let tris = ctx.tessellate(out.shapes, 1.0);
+                let ms = t.elapsed().as_secs_f64() * 1e3;
+                assert!(!tris.is_empty());
+                if k == 60 {
+                    first = ms;
+                }
+                if k >= 60 {
+                    times.push(ms);
+                }
+                let due = Duration::from_secs_f64((k + 1) as f64 / 60.0);
+                std::thread::sleep(due.saturating_sub(began.elapsed()));
+            }
+            let more = memory() - before;
+            stop.store(true, Ordering::Relaxed);
+            let mut blocks = player.join().unwrap();
+            blocks.drain(..blocks.len().min(200));
+            eprintln!(
+                "{n:2} files, rows {row_h}: first frame {first:.2} ms; frames {}; playback blocks {}; {more:+.1} MB",
+                pick(&mut times),
+                pick(&mut blocks),
+            );
+        }
+    }
+}

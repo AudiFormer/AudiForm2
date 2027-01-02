@@ -593,6 +593,41 @@ mod tests {
         assert_eq!(len(&shorter, late), None, "past the new end: gone");
     }
 
+    /// A session dropped with two others and a file: whichever is ready
+    /// first, the new tracks end up in the order of the boxes.
+    #[test]
+    fn a_drops_new_tracks_keep_its_order_however_they_come_in() {
+        let mut st = State::new();
+        st.session.tracks.clear();
+        st.session.add_track_of(TrackKind::Bus);
+        let first = st.new_drop();
+        let add = |st: &mut State, name: &str, k: usize| {
+            let t = st.session.add_track_of(TrackKind::Audio);
+            st.session.track_mut(t).unwrap().name = name.into();
+            st.settle_new_track(first.plus(k), t);
+            t
+        };
+        let b = add(&mut st, "b", 1);
+        add(&mut st, "d", 3);
+        add(&mut st, "a", 0);
+        let names = |st: &State| -> Vec<String> {
+            st.session.tracks[1..].iter().map(|t| t.name.clone()).collect()
+        };
+        assert_eq!(names(&st), ["a", "b", "d"]);
+        // One deleted meanwhile, and a track of another drop under them.
+        st.session.delete_track(b);
+        let other = st.new_drop();
+        let t = st.session.add_track_of(TrackKind::Audio);
+        st.session.track_mut(t).unwrap().name = "other".into();
+        st.settle_new_track(other, t);
+        add(&mut st, "c", 2);
+        assert_eq!(names(&st), ["a", "c", "d", "other"]);
+        // In another session, numbers of this one mean nothing.
+        st.sessions.key = crate::sessions::new_key();
+        add(&mut st, "e", 0);
+        assert_eq!(names(&st).last().unwrap(), "e");
+    }
+
     #[test]
     fn a_session_mix_renders_to_a_file_with_a_stamp() {
         let dir = std::env::temp_dir().join(format!("af2-linked-{}", std::process::id()));
