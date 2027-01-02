@@ -539,13 +539,21 @@ fn finish(ui: &egui::Ui, st: &mut State, target: u16, i: usize, slot: &EffectSlo
 /// Effect `id`'s values: its defaults, with `carry` (by key) in their
 /// place where given, each kept inside its range.
 pub fn values_for(id: &str, carry: &[(String, f64)]) -> Vec<f32> {
+    // (What is made now extracts the Precise way; only what was saved before
+    // there was a choice has none.)
+    let center = id == af2_fx::effects::center::ID;
+    let made = |k: &str| match k {
+        "method" if center => Some(af2_fx::effects::center::PRECISE),
+        "amp_band" if center => Some(0.0),
+        _ => None,
+    };
     ctls(id)
         .iter()
         .map(|c| {
             let v = carry
                 .iter()
                 .find(|(k, _)| *k == c.key)
-                .map_or(c.default, |(_, v)| *v);
+                .map_or_else(|| made(&c.key).unwrap_or(c.default), |(_, v)| *v);
             v.clamp(c.min.min(c.max), c.max.max(c.min)) as f32
         })
         .collect()

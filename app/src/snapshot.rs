@@ -590,6 +590,31 @@ fn looks(scene: Scene) -> Vec<Look> {
 
 /// A test file: a sine for the first half, then noise (from a fixed seed),
 /// the right channel a fifth up.
+/// A mix with sounds all over the picture: most in the middle, some to
+/// each side, a little out of phase.
+fn placed_audio() -> af2_core::AudioBuffer {
+    let rate = 48_000u32;
+    let mut b = af2_core::AudioBuffer::new(rate, 2, rate as usize * 4);
+    let mut add = |hz: f64, level: f64, at: f64, flip: f64| {
+        let turn = (at + 1.0) * std::f64::consts::FRAC_PI_4;
+        for i in 0..rate as usize * 4 {
+            let v = level * (std::f64::consts::TAU * hz * i as f64 / rate as f64).sin();
+            b.channels[0][i] += (v * turn.cos()) as f32;
+            b.channels[1][i] += (v * turn.sin() * flip) as f32;
+        }
+    };
+    for k in 1..20 {
+        let n = f64::from(k);
+        add(220.0 * n, 0.25 / n, 0.03 * (n * 1.7).sin(), 1.0);
+        add(311.0 * n, 0.12 / n, -0.6 + 0.12 * (n * 2.3).sin(), 1.0);
+        add(415.0 * n, 0.1 / n, 0.75 + 0.1 * (n * 1.1).sin(), 1.0);
+        add(277.0 * n, 0.04 / n, 0.2 * (n * 0.9).sin(), 1.0);
+    }
+    add(1_250.0, 0.04, 0.0, -1.0);
+    add(2_900.0, 0.02, 0.1, -1.0);
+    b
+}
+
 fn test_audio() -> af2_core::AudioBuffer {
     let rate = 48_000u32;
     let n = rate as usize * 4;
@@ -1986,11 +2011,12 @@ fn editor_window_shots() {
     let dir = out_dir().join("windows");
     let _ = std::fs::create_dir_all(&dir);
     for th in [Theme::analog(), Theme::zero_point(), Theme::synth_sunset(), Theme::default()] {
-        for scene in ["envelope", "center", "repair", "rack", "in-use"] {
+        for scene in ["envelope", "center", "center-wide", "center-surround", "repair", "rack", "in-use"] {
             let mut st = State::new();
             st.engine = None;
             st.theme = th.clone();
-            let id = st.add_doc("A song with quite a long name, take 2 (remastered).wav".into(), None, test_audio());
+            let audio = if scene.starts_with("center") { placed_audio() } else { test_audio() };
+            let id = st.add_doc("A song with quite a long name, take 2 (remastered).wav".into(), None, audio);
             st.current = Some(id);
             st.mode = crate::state::Mode::Waveform;
             match scene {
@@ -1999,7 +2025,17 @@ fn editor_window_shots() {
                     st.effect_values.insert(st.effect, vec![1.0, 0.0, -30.0, 0.2, 0.0, 0.55, -9.0, 1.0, 4.0]);
                     st.effect_dialog = true;
                 }
-                "center" => crate::rack::open_from_menu(&mut st, af2_fx::effects::center::ID),
+                "center" | "center-wide" | "center-surround" => {
+                    let id = af2_fx::effects::center::ID;
+                    crate::rack::open_from_menu(&mut st, id);
+                    let set: &[(&str, f64)] = match scene {
+                        "center-wide" => &[("amp_disc", 8.0), ("phase_disc", 40.0), ("bleed", 5.0), ("extract", 4.0), ("pan", -45.0)],
+                        "center-surround" => &[("extract", 3.0), ("phase_disc", 30.0)],
+                        _ => &[],
+                    };
+                    let set: Vec<_> = set.iter().map(|(k, v)| (k.to_string(), *v)).collect();
+                    st.menu_fx[0].values = crate::fx_windows::values_for(id, &set);
+                }
                 "repair" => {
                     st.diag.kind = crate::diagnostics::Kind::Dropouts;
                     st.diag.window = true;

@@ -6,9 +6,11 @@
 //! The Center Channel Extractor's window: a little theatre, burgundy
 //! velvet with a warm spotlight. At the top, the stage seen from above
 //! between its curtains: the listener at the bottom, left to right
-//! across, and the place being looked for lit up (its spread follows
-//! Amplitude discrimination; out-of-phase sound sits behind the
-//! listener). Drag the light to pick a pan of your own (the extractor
+//! across, and the place being looked for lit up: the beam is as wide as
+//! Amplitude discrimination takes in, its soft edge as wide as Crossover
+//! bleed fades over, and the small fan round the listener shows the phase
+//! looked for (out-of-phase sound sits behind the listener). The sound at
+//! the playhead stands on it, what is taken lit. Drag the light to pick a pan of your own (the extractor
 //! turns to Custom, keeping the phase it had). Beside it, the Center and
 //! Side level faders on a dB scale: Center all the way down takes the
 //! vocal out, Side all the way down keeps only the vocal.
@@ -59,7 +61,7 @@ const FACE_W: f32 = 540.0;
 /// One fader's column (fader, its scale and its readout).
 const FADER_W: f32 = 78.0;
 /// The stage's height.
-const STAGE_H: f32 = 168.0;
+const STAGE_H: f32 = 200.0;
 /// A value field's box.
 const FIELD_W: f32 = 86.0;
 /// The frequency strip's height.
@@ -68,9 +70,9 @@ const STRIP_H: f32 = 30.0;
 // The stage, in its own units (scaled to fit, centred): an arc from left
 // to right in front of the listener.
 const SW: f32 = 300.0;
-const SH: f32 = 150.0;
+const SH: f32 = 158.0;
 const CX: f32 = SW / 2.0;
-const CY: f32 = SH - 18.0;
+const CY: f32 = SH - 26.0;
 const RAD: f32 = 110.0;
 /// How far round the arc hard left and right are (degrees from ahead).
 const REACH: f32 = 70.0;
@@ -203,7 +205,8 @@ pub fn panel(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
             let stage_w = w - 2.0 * FADER_W - GAP_S;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
-                stage(ui, fx, &th, vec2(stage_w, STAGE_H), extract, pan, phase, env, (lo, hi));
+                let aim = Aim::of(fx, extract, pan, phase, (lo, hi));
+                stage(ui, fx, &th, vec2(stage_w, STAGE_H), extract, pan, phase, env, &aim);
                 ui.add_space(GAP_S);
                 for (key, name) in [
                     ("center", crate::i18n::mark("Center")),
@@ -288,6 +291,18 @@ pub fn panel(ui: &mut egui::Ui, fx: &mut Fx, env: &Env) {
                             });
                         if pick != cur {
                             fx.set("fft", pick as f64);
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(tr("Method")).size(11.0).color(ca(th.text, 190)));
+                    let cur = index(fx, "method", 2);
+                    for (k, name, tip) in [
+                        (1, crate::i18n::mark("Precise"), crate::i18n::mark("Separates sounds that overlap, by what each channel holds of them. Adds more delay.")),
+                        (0, crate::i18n::mark("Classic"), crate::i18n::mark("Each frequency goes one way or the other, as in earlier versions")),
+                    ] {
+                        if ui.selectable_label(cur == k, tr(name)).on_hover_text(tr(tip)).clicked() && cur != k {
+                            fx.set("method", k as f64);
                         }
                     }
                 });
@@ -413,13 +428,74 @@ pub fn listen(st: &State, target: u16) -> Option<[Vec<f32>; 2]> {
     Some(out)
 }
 
-/// How loud each slice of the arc is (every frequency, then only those in
-/// `range`), and how much is out of phase: power, the lows held back as
-/// hearing does.
-fn place(heard: &[Vec<f32>; 2], rate: u32, range: (f64, f64)) -> ([[f32; SLICES]; 2], f32) {
+/// What counts as the sound looked for, from the settings.
+struct Aim {
+    /// Where it is, from hard left (0) to hard right (1).
+    at: f64,
+    /// Taken whole this far to each side, then fading over this much more.
+    whole: f64,
+    edge: f64,
+    /// The phase looked for, how far off is taken, and the fade past it
+    /// (radians). None for hard left and right, where there is no phase.
+    phase: Option<(f64, f64, f64)>,
+    /// The right channel's delay (seconds).
+    delay: f64,
+    range: (f64, f64),
+}
+
+impl Aim {
+    fn of(fx: &Fx, extract: usize, pan: f64, phase: f64, range: (f64, f64)) -> Aim {
+        let bleed = fx.get("bleed");
+        let (whole, edge) = af2_fx::effects::center::beam(fx.get("amp_disc"), bleed);
+        let tol = fx.get("phase_disc").to_radians();
+        Aim {
+            at: (pan / 100.0 + 1.0) / 2.0,
+            whole,
+            edge,
+            phase: (pan.abs() < 99.0).then_some((phase.to_radians(), tol, tol * (0.25 + bleed / 100.0 * 3.75))),
+            delay: if extract == CUSTOM { fx.get("delay") / 1000.0 } else { 0.0 },
+            range,
+        }
+    }
+
+    /// How much of sound at `at` the beam takes, 0 to 1.
+    fn beam(&self, at: f64) -> f64 {
+        fades((at - self.at).abs(), self.whole, self.edge)
+    }
+
+    fn takes(&self, at: f64, turn: f64, hz: f64) -> f64 {
+        if hz < self.range.0 || hz > self.range.1 {
+            return 0.0;
+        }
+        let phase = self.phase.map_or(1.0, |(want, tol, edge)| {
+            let d = turn - want - std::f64::consts::TAU * hz * self.delay;
+            let d = (d + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
+            fades(d.abs(), tol, edge)
+        });
+        self.beam(at) * phase
+    }
+}
+
+/// 1 up to `whole`, gone `edge` further.
+fn fades(x: f64, whole: f64, edge: f64) -> f64 {
+    if x <= whole {
+        1.0
+    } else {
+        (1.0 - (x - whole) / edge.max(1e-9)).max(0.0)
+    }
+}
+
+/// The sound by place: how loud each slice of the arc is and how loud what
+/// `aim` takes there is, then the same for what is out of phase. Power, the
+/// lows held back as hearing does.
+struct Places {
+    bars: [[f32; SLICES]; 2],
+    behind: [f32; 2],
+}
+
+fn place(heard: &[Vec<f32>; 2], rate: u32, aim: &Aim) -> Places {
     let n = heard[0].len();
-    let mut out = [[0.0f32; SLICES]; 2];
-    let mut behind = 0.0;
+    let mut out = Places { bars: [[0.0; SLICES]; 2], behind: [0.0; 2] };
     // Both channels in one transform: left the real part, right the other.
     let hann = |i: usize| 0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / n as f64).cos();
     let mut re: Vec<f64> = (0..n).map(|i| f64::from(heard[0][i]) * hann(i)).collect();
@@ -434,62 +510,134 @@ fn place(heard: &[Vec<f32>; 2], rate: u32, range: (f64, f64)) -> ([[f32; SLICES]
         if power <= 1e-14 {
             continue;
         }
-        let both = (l.0 * r.0 + l.1 * r.1) / (pl * pr).sqrt().max(1e-30);
+        let side = pr.sqrt().atan2(pl.sqrt()) / std::f64::consts::FRAC_PI_2;
+        let (same, turn) = (l.0 * r.0 + l.1 * r.1, l.1 * r.0 - l.0 * r.1);
+        let taken = (power * aim.takes(side, turn.atan2(same), f)) as f32;
+        let both = same / (pl * pr).sqrt().max(1e-30);
         if both < -0.5 && pl.min(pr) > 0.05 * pl.max(pr) {
-            behind += power as f32;
+            out.behind[0] += power as f32;
+            out.behind[1] += taken;
             continue;
         }
-        let side = pr.sqrt().atan2(pl.sqrt()) / std::f64::consts::FRAC_PI_2;
         let slice = ((side * SLICES as f64) as usize).min(SLICES - 1);
-        out[0][slice] += power as f32;
-        if f >= range.0 && f <= range.1 {
-            out[1][slice] += power as f32;
-        }
+        out.bars[0][slice] += power as f32;
+        out.bars[1][slice] += taken;
     }
-    (out, behind)
+    out
 }
 
 /// What the picture held last frame: bars fall back slowly.
 #[derive(Clone)]
 struct Held {
     bars: [[f32; SLICES]; 2],
-    behind: f32,
+    behind: [f32; 2],
+    /// The loudest place lately (dB): the longest ray.
+    top: f32,
 }
 
+/// From the longest ray to none (dB).
+const SPAN: f32 = 36.0;
+/// Sound under this stays small however quiet the rest is (dB).
+const QUIET: f32 = -46.0;
+
 /// The sound at the playhead on the stage: a ray for each direction, as
-/// long as it is loud there, the part inside the frequency range lit.
-fn sound(ui: &egui::Ui, p: &egui::Painter, th: &Theme, env: &Env, range: (f64, f64), s: f32, at: &dyn Fn(Pos2) -> Pos2) {
+/// long as it is loud there next to the loudest; the part that is taken
+/// lit over it.
+fn sound(ui: &egui::Ui, p: &egui::Painter, th: &Theme, env: &Env, aim: &Aim, s: f32, at: &dyn Fn(Pos2) -> Pos2) {
     let Some(heard) = &env.heard else { return };
-    let (now, behind) = place(heard, env.rate, range);
-    // 60 dB from the longest ray to none.
-    let long = |v: f32| ((10.0 * v.max(1e-12).log10() + 62.0) / 60.0).clamp(0.0, 1.0);
+    let now = place(heard, env.rate, aim);
+    // A place is seen a little to each side, so a lone one is not a hair.
+    let wide = |b: &[f32; SLICES], i: usize| {
+        let near = |k: usize| b.get(k).copied().unwrap_or(0.0);
+        b[i] + 0.3 * (near(i + 1) + near(i.wrapping_sub(1))) + 0.08 * (near(i + 2) + near(i.wrapping_sub(2)))
+    };
+    let db = |v: f32| 10.0 * v.max(1e-12).log10();
     let id = env.key.with("cce-sound");
-    let fall = if env.playing { ui.input(|i| i.stable_dt).min(0.1) * 1.6 } else { 1.0 };
-    let mut held: Held = ui.data(|d| d.get_temp(id)).unwrap_or(Held { bars: [[0.0; SLICES]; 2], behind: 0.0 });
-    for (h, n) in held.bars.iter_mut().flatten().zip(now.iter().flatten()) {
-        *h = long(*n).max(*h - fall);
-    }
-    held.behind = long(behind).max(held.behind - fall);
-    let step = 2.0 * REACH / SLICES as f32;
-    let (from, room) = (18.0, RAD - 24.0);
-    for (k, col) in [(0, ca(th.text, 46)), (1, ca(th.accent, 190))] {
-        for (i, v) in held.bars[k].iter().enumerate().filter(|(_, v)| **v > 0.01) {
-            let a = -REACH + (i as f32 + 0.5) * step;
-            let (r0, r1, half) = (from, from + v * room, step * 0.36);
-            let quad = vec![at(pt(a - half, r0)), at(pt(a - half, r1)), at(pt(a + half, r1)), at(pt(a + half, r0))];
-            p.add(Shape::convex_polygon(quad, col, Stroke::NONE));
+    let dt = if env.playing { ui.input(|i| i.stable_dt).min(0.1) } else { 10.0 };
+    let mut held: Held = ui
+        .data(|d| d.get_temp(id))
+        .unwrap_or(Held { bars: [[0.0; SLICES]; 2], behind: [0.0; 2], top: -200.0 });
+    let loudest = now.bars[0].iter().chain(&now.behind[..1]).fold(0.0f32, |m, v| m.max(*v));
+    held.top = db(loudest).max(held.top - 8.0 * dt).max(QUIET);
+    let long = |v: f32| ((db(v) - held.top) / SPAN + 1.0).clamp(0.0, 1.0);
+    let fall = dt * 1.8;
+    for (h, n) in held.bars.iter_mut().zip(&now.bars) {
+        for (i, h) in h.iter_mut().enumerate() {
+            *h = long(wide(n, i)).max(*h - fall);
         }
     }
+    for (h, n) in held.behind.iter_mut().zip(now.behind) {
+        *h = long(n).max(*h - fall);
+    }
+    let (rest, lit) = (rest_color(th), lerp(th.accent, th.text, 0.25));
+    let step = 2.0 * REACH / SLICES as f32;
+    let (from, room) = (16.0, RAD - 18.0);
+    for (k, col) in [(0, rest), (1, lit)] {
+        let mut m = Mesh::default();
+        for (i, v) in held.bars[k].iter().enumerate().filter(|(_, v)| **v > 0.01) {
+            let a = -REACH + (i as f32 + 0.5) * step;
+            let (r1, half) = (from + v * room, step * 0.42);
+            let b = m.vertices.len() as u32;
+            for (a, r, c) in [(a - half, from, 0.55), (a + half, from, 0.55), (a + half, r1, 1.0), (a - half, r1, 1.0)] {
+                m.colored_vertex(at(pt(a, r)), col.gamma_multiply(c));
+            }
+            m.add_triangle(b, b + 1, b + 2);
+            m.add_triangle(b, b + 2, b + 3);
+        }
+        p.add(Shape::mesh(m));
+    }
     // Out of phase: behind the listener, to both sides.
-    if held.behind > 0.01 {
-        let w = held.behind * 70.0;
-        let y = CY + 11.0;
-        let r = Rect::from_min_max(at(pos2(CX - w, y)), at(pos2(CX + w, y + 3.0)));
-        p.rect_filled(r, 1.5 * s, ca(th.accent_alt, 150));
+    for (k, col) in [(0, rest), (1, lit)] {
+        let v = held.behind[k];
+        if v > 0.01 {
+            let y = CY + 14.0;
+            let r = Rect::from_min_max(at(pos2(CX - v * 90.0, y)), at(pos2(CX + v * 90.0, y + 6.0)));
+            p.rect_filled(r, 2.0 * s, col);
+        }
     }
     ui.data_mut(|d| d.insert_temp(id, held));
     if env.playing {
         ui.ctx().request_repaint();
+    }
+}
+
+/// Sound that is not taken: cool next to the light, and plain to see on
+/// the stage's ground.
+fn rest_color(th: &Theme) -> Color32 {
+    lerp([0x6f, 0xa8, 0xd8], th.text, 0.15).gamma_multiply(if th.dark { 0.72 } else { 0.9 })
+}
+
+/// Degrees on the arc for a place from hard left (0) to hard right (1).
+fn deg_of(at: f64) -> f32 {
+    ((at as f32 - 0.5) * 2.0 * REACH).clamp(-REACH, REACH)
+}
+
+/// The beam: whole where sound is taken whole, fading out over its edge.
+fn beam(p: &egui::Painter, th: &Theme, aim: &Aim, s: f32, at: &dyn Fn(Pos2) -> Pos2) {
+    let (a0, a1) = (deg_of(aim.at - aim.whole - aim.edge), deg_of(aim.at + aim.whole + aim.edge));
+    let n = (((a1 - a0) / 1.5).ceil() as usize).max(8);
+    let reach = RAD + 8.0;
+    let mut m = Mesh::default();
+    for i in 0..=n {
+        let a = a0 + (a1 - a0) * i as f32 / n as f32;
+        let v = aim.beam(f64::from(a / REACH / 2.0 + 0.5)) as f32;
+        m.colored_vertex(at(pos2(CX, CY)), ca(th.accent, (26.0 * v) as u8));
+        m.colored_vertex(at(pt(a, reach)), ca(th.accent, (66.0 * v) as u8));
+        if i > 0 {
+            let b = 2 * i as u32;
+            m.add_triangle(b - 2, b - 1, b + 1);
+            m.add_triangle(b - 2, b + 1, b);
+        }
+    }
+    p.add(Shape::mesh(m));
+    // Its bounds: bright where it is whole, faint where it ends.
+    for (w, alpha) in [(aim.whole, 210), (aim.whole + aim.edge, 80)] {
+        for side in [-1.0, 1.0] {
+            let to = aim.at + side * w;
+            if (0.0..=1.0).contains(&to) {
+                p.line_segment([at(pt(deg_of(to), 14.0)), at(pt(deg_of(to), reach))], Stroke::new(1.2 * s, ca(th.accent, alpha)));
+            }
+        }
     }
 }
 
@@ -501,20 +649,34 @@ mod sound_tests {
     fn a_sound_shows_where_it_stands() {
         let tone = |g: f32| (0..LOOK_AT).map(|i| g * (i as f32 * 0.13).sin()).collect::<Vec<f32>>();
         let peak = |b: &[f32; SLICES]| (0..SLICES).max_by(|a, c| b[*a].total_cmp(&b[*c])).unwrap();
+        let aim = |at: f64, phase: f64, range: (f64, f64)| Aim {
+            at,
+            whole: 0.1,
+            edge: 0.1,
+            phase: Some((phase.to_radians(), 0.3, 0.1)),
+            delay: 0.0,
+            range,
+        };
         let all = (20.0, 20_000.0);
-        let (c, behind) = place(&[tone(0.5), tone(0.5)], 44_100, all);
-        assert_eq!(peak(&c[0]), SLICES / 2);
-        assert_eq!(c[0], c[1]);
-        assert!(behind < c[0][SLICES / 2] * 0.01);
-        let (l, _) = place(&[tone(0.5), tone(0.0)], 44_100, all);
-        assert_eq!(peak(&l[0]), 0);
-        let (r, _) = place(&[tone(0.1), tone(0.5)], 44_100, all);
-        assert!(peak(&r[0]) > SLICES * 3 / 4);
-        // Opposite phase is behind, and a tone outside the range unlit.
-        let (o, behind) = place(&[tone(0.5), tone(-0.5)], 44_100, all);
-        assert!(behind > 100.0 * o[0].iter().sum::<f32>());
-        let (b, _) = place(&[tone(0.5), tone(0.5)], 44_100, (5_000.0, 20_000.0));
-        assert!(b[1][SLICES / 2] < b[0][SLICES / 2] * 0.01);
+        let center = aim(0.5, 0.0, all);
+        let c = place(&[tone(0.5), tone(0.5)], 44_100, &center);
+        assert_eq!(peak(&c.bars[0]), SLICES / 2);
+        assert_eq!(c.bars[0], c.bars[1], "all of it is taken");
+        assert!(c.behind[0] < c.bars[0][SLICES / 2] * 0.01);
+        let l = place(&[tone(0.5), tone(0.0)], 44_100, &center);
+        assert_eq!(peak(&l.bars[0]), 0);
+        assert_eq!(l.bars[1][0], 0.0, "outside the beam");
+        let r = place(&[tone(0.1), tone(0.5)], 44_100, &center);
+        assert!(peak(&r.bars[0]) > SLICES * 3 / 4);
+        // Opposite phase is behind, taken when that is looked for, and a
+        // tone outside the range unlit.
+        let opposite = [tone(0.5), tone(-0.5)];
+        let o = place(&opposite, 44_100, &center);
+        assert!(o.behind[0] > 100.0 * o.bars[0].iter().sum::<f32>() && o.behind[1] == 0.0);
+        let o = place(&opposite, 44_100, &aim(0.5, 180.0, all));
+        assert!(o.behind[1] > o.behind[0] * 0.99);
+        let b = place(&[tone(0.5), tone(0.5)], 44_100, &aim(0.5, 0.0, (5_000.0, 20_000.0)));
+        assert!(b.bars[1][SLICES / 2] < b.bars[0][SLICES / 2] * 0.01);
     }
 }
 
@@ -530,7 +692,7 @@ fn stage(
     pan: f64,
     phase: f64,
     env: &Env,
-    range: (f64, f64),
+    aim: &Aim,
 ) {
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let s = (rect.width() / SW).min(rect.height() / SH);
@@ -578,43 +740,12 @@ fn stage(
             Stroke::new(s, ca(th.accent, 28)),
         );
     }
-    // The lit wedge toward the spot (not for sound behind the listener).
-    let behind = phase.abs() > 90.0;
-    if !behind {
-        let spread = 6.0 + (fx.get("amp_disc") as f32 / 20.0) * 40.0;
-        let a = ang_of(pan as f32);
-        let mut pts = vec![at(pos2(CX, CY))];
-        pts.extend(
-            arc_pts(RAD + 16.0, a - spread / 2.0, a + spread / 2.0)
-                .into_iter()
-                .map(at),
-        );
-        let (top, bottom) = pts
-            .iter()
-            .fold((f32::MAX, f32::MIN), |(t, b), q| (t.min(q.y), b.max(q.y)));
-        let shade = |y: f32| {
-            let t = if bottom > top {
-                (bottom - y) / (bottom - top)
-            } else {
-                1.0
-            };
-            ca(th.accent, (5.0 + t * 77.0) as u8)
-        };
-        let mut mesh = Mesh::default();
-        for q in &pts {
-            mesh.vertices.push(Vertex {
-                pos: *q,
-                uv: WHITE_UV,
-                color: shade(q.y),
-            });
-        }
-        for i in 1..pts.len() as u32 - 1 {
-            mesh.add_triangle(0, i, i + 1);
-        }
-        p.add(Shape::mesh(mesh));
+    // The beam toward the spot (not for sound behind the listener), and the
+    // sound itself, where it stands.
+    if phase.abs() <= 90.0 {
+        beam(&p, th, aim, s, &at);
     }
-    // The sound itself, where it stands.
-    sound(ui, &p, th, env, range, s, &at);
+    sound(ui, &p, th, env, aim, s, &at);
     // The arc, its ends' names and the listener.
     p.add(Shape::line(
         arc_pts(RAD, -REACH, REACH).into_iter().map(at).collect(),
@@ -644,6 +775,23 @@ fn stage(
         lab,
     );
     let head = at(pos2(CX, CY));
+    // The phase looked for, as a fan round the listener: ahead in phase,
+    // behind out of phase, as wide as Phase discrimination takes in.
+    if let Some((want, tol, edge)) = aim.phase {
+        for (w, alpha) in [(tol + edge, 60u8), (tol, 170)] {
+            let (a, w) = (want.to_degrees() as f32, (w.to_degrees() as f32).min(180.0));
+            let mut m = Mesh::default();
+            m.colored_vertex(head, ca(th.accent_alt, alpha));
+            let n = ((w / 4.0).ceil() as u32).max(2);
+            for i in 0..=n {
+                m.colored_vertex(at(pt(a - w + 2.0 * w * i as f32 / n as f32, 17.0)), ca(th.accent_alt, alpha));
+                if i > 0 {
+                    m.add_triangle(0, i, i + 1);
+                }
+            }
+            p.add(Shape::mesh(m));
+        }
+    }
     p.circle_filled(head, 7.0 * s, lerp(th.background, th.accent, 0.15));
     p.circle_stroke(head, 7.0 * s, Stroke::new(s, ca(th.text, 153)));
 
@@ -1156,6 +1304,7 @@ mod tests {
             "center",
             "side",
             "fft",
+            "method",
         ] {
             assert!(info.params.iter().any(|p| p.key == k), "{k}");
         }

@@ -971,6 +971,9 @@ pub fn new_slot(id: &str) -> EffectSlot {
             *v = 1.0;
         }
     }
+    if id == af2_fx::effects::center::ID {
+        values = crate::fx_windows::values_for(id, &[]);
+    }
     EffectSlot {
         position: None,
         values,

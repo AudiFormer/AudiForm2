@@ -20,6 +20,14 @@
 //! that was the target fade out slowly rather than flicker. Only the
 //! frequency range chosen takes part. The frames overlap by 75%; their
 //! length is the FFT size, reported as latency.
+//!
+//! That share alone decides everything in the Classic method, so where the
+//! target and another sound meet at one frequency, both go the same way.
+//! The Precise method only starts from it: it learns from the share how the
+//! target and the rest each lie between the channels lately, takes from
+//! both channels the mix that lets the target through and cancels the rest
+//! there, and learns again from what that gives ([`Stage`]). It hears a few
+//! frames ahead, which adds to the latency.
 
 use std::sync::Arc;
 
@@ -46,6 +54,17 @@ const RANGE_HZ: [(f64, f64); 4] = [
     (160.0, 12_000.0),
 ];
 pub const FFT_SIZES: [usize; 5] = [1024, 2048, 4096, 8192, 16384];
+const METHODS: &[&str] = &["Classic", "Precise"];
+/// The Precise method's setting of "method".
+pub const PRECISE: f64 = 1.0;
+/// Precise: how often it learns from its own result, and the frames back,
+/// the frames ahead and the bins to each side it learns over each time.
+const STAGES: usize = 3;
+const BACK: usize = 4;
+const AHEAD: usize = 1;
+const AROUND: usize = 3;
+/// Precise: frames from hearing a frame to giving it out.
+const LOOK: usize = STAGES * AHEAD;
 const FFT_NAMES: &[&str] = &["1024", "2048", "4096", "8192", "16384"];
 /// Center and Side at their lowest are silent.
 pub const LEVEL_FLOOR: f64 = -48.0;
@@ -78,6 +97,9 @@ pub fn center_extractor_info() -> EffectInfo {
             num("center", "Center level", "dB", LEVEL_FLOOR, 12.0, 0.0, 0.1),
             num("side", "Side level", "dB", LEVEL_FLOOR, 12.0, 0.0, 0.1),
             choice("fft", "FFT size", FFT_NAMES, 2).group("Advanced"),
+            // (Classic is the default only for what was saved before there
+            // was a choice: new ones are made Precise.)
+            choice("method", "Method", METHODS, 0).group("Advanced"),
         ],
     }
 }
@@ -93,6 +115,16 @@ struct Target {
     ratio: f32,
     /// Hard left or right: the phase cannot be measured, so it is not used.
     hard: bool,
+    /// The angle between the channels: 0 left, a quarter turn right.
+    theta: f32,
+}
+
+/// How far to each side of its spot the extractor takes sound in whole, and
+/// how much further it fades out: in shares of the way from hard left to
+/// hard right (so the center has 0.5 to each side).
+pub fn beam(amp_disc: f64, bleed: f64) -> (f64, f64) {
+    let whole = 10f64.powf(amp_disc / 20.0).atan() / std::f64::consts::FRAC_PI_2 - 0.5;
+    (whole, whole * (0.25 + bleed / 100.0 * 3.75))
 }
 
 fn target(p: &Params) -> Target {
@@ -111,6 +143,11 @@ fn target(p: &Params) -> Target {
         delay: (delay / 1000.0) as f32,
         ratio: (20.0 * (r / l).log10()) as f32,
         hard: pan.abs() >= 99.0,
+        theta: match pan {
+            p if p <= -99.0 => 0.0,
+            p if p >= 99.0 => std::f32::consts::FRAC_PI_2,
+            _ => theta as f32,
+        },
     }
 }
 
@@ -143,7 +180,178 @@ fn within(x: f32, tol: f32, span: f32) -> f32 {
     }
 }
 
+/// One round of learning in the Precise method: the power of the target and
+/// of the rest (left, right, and what they share) over the last frames.
+struct Stage {
+    /// Per frame (a ring) and bin: target, left, right, shared (two parts),
+    /// evened out over the bins beside.
+    rows: Vec<[Vec<f32>; 5]>,
+    at: usize,
+}
+
+impl Stage {
+    const ROWS: usize = BACK + AHEAD + 1;
+
+    fn new(bins: usize) -> Self {
+        Self {
+            rows: (0..Self::ROWS).map(|_| std::array::from_fn(|_| vec![0.0; bins])).collect(),
+            at: 0,
+        }
+    }
+
+    /// Takes a frame: the target's part `c` with its uncertainty `v`, and
+    /// the two channels without it.
+    fn push(&mut self, c: &[Complex32], v: Option<&[f32]>, rest: [&[Complex32]; 2], aim: &[(f32, Complex32)], tmp: &mut [f32]) {
+        self.at = (self.at + 1) % Self::ROWS;
+        let row = &mut self.rows[self.at];
+        for (part, out) in row.iter_mut().enumerate() {
+            for (k, t) in tmp.iter_mut().enumerate() {
+                let (l, r) = (rest[0][k], rest[1][k]);
+                let u = v.map_or(0.0, |v| v[k]);
+                let (gl, gr) = aim[k];
+                *t = match part {
+                    0 => c[k].norm_sqr() + u,
+                    1 => l.norm_sqr() + u * gl * gl,
+                    2 => r.norm_sqr() + u * gr.norm_sqr(),
+                    3 => l.re * r.re + l.im * r.im + u * gl * gr.re,
+                    _ => l.im * r.re - l.re * r.im - u * gl * gr.im,
+                };
+            }
+            // (In f64: a quiet bin far above a loud one keeps its value.)
+            let bins = tmp.len();
+            let mut sum: f64 = tmp[..AROUND].iter().map(|v| f64::from(*v)).sum();
+            for (k, o) in out.iter_mut().enumerate() {
+                if k + AROUND < bins {
+                    sum += f64::from(tmp[k + AROUND]);
+                }
+                if k > AROUND {
+                    sum -= f64::from(tmp[k - AROUND - 1]);
+                }
+                *o = (sum / (2 * AROUND + 1) as f64) as f32;
+            }
+        }
+    }
+
+    /// The target in the frame [`AHEAD`] back, `x` its two channels: into
+    /// `c`, with how unsure it is into `v`.
+    fn solve(&self, x: [&[Complex32]; 2], aim: &[(f32, Complex32)], reach: &[f32], c: &mut [Complex32], v: &mut [f32]) {
+        // Near frames count more.
+        let mut shares = [0.0f32; Stage::ROWS];
+        for (age, s) in shares.iter_mut().enumerate() {
+            *s = if age < AHEAD {
+                (age + 1) as f32 / (AHEAD + 1) as f32
+            } else {
+                (BACK + 1 - (age - AHEAD)) as f32 / (BACK + 1) as f32
+            };
+        }
+        let all: f32 = shares.iter().sum();
+        let rows: [&[Vec<f32>; 5]; Stage::ROWS] = std::array::from_fn(|age| &self.rows[(self.at + Self::ROWS - age) % Self::ROWS]);
+        for k in 0..c.len() {
+            if reach[k] <= 0.0 {
+                c[k] = Complex32::default();
+                v[k] = 0.0;
+                continue;
+            }
+            let mut m = [0.0f32; 5];
+            for (row, s) in rows.iter().zip(&shares) {
+                for (m, part) in m.iter_mut().zip(row.iter()) {
+                    *m += part[k] * s / all;
+                }
+            }
+            let (gl, gr) = aim[k];
+            let pc = m[0].max(0.0);
+            let lam = 1e-3 * (m[1] + m[2] + pc) + 1e-14;
+            let (a, d, x01) = (m[1] + lam, m[2] + lam, Complex32::new(m[3], m[4]));
+            let det = (a * d - x01.norm_sqr()).max(lam * lam);
+            // What hears the target and cancels the rest.
+            let wl = (Complex32::new(d * gl, 0.0) - x01 * gr) / det;
+            let wr = (gr * a - x01.conj() * gl) / det;
+            let q = gl * wl.re + (gr.conj() * wr).re;
+            let u = pc / (1.0 + pc * q.max(0.0));
+            c[k] = (wl.conj() * x[0][k] + wr.conj() * x[1][k]) * u;
+            v[k] = u;
+        }
+    }
+
+    fn clear(&mut self) {
+        self.rows.iter_mut().flatten().for_each(|r| r.fill(0.0));
+    }
+}
+
+/// What the Precise method keeps.
+struct Precise {
+    stages: Vec<Stage>,
+    /// The last frames' channels (a ring).
+    past: Vec<[Vec<Complex32>; 2]>,
+    at: usize,
+    c: Vec<Complex32>,
+    v: Vec<f32>,
+    rest: [Vec<Complex32>; 2],
+    tmp: Vec<f32>,
+    /// Per bin: how the target lies in left and right.
+    aim: Vec<(f32, Complex32)>,
+}
+
+impl Precise {
+    fn new(bins: usize) -> Self {
+        let row = || vec![Complex32::default(); bins];
+        Self {
+            stages: (0..STAGES).map(|_| Stage::new(bins)).collect(),
+            past: (0..=LOOK).map(|_| [row(), row()]).collect(),
+            at: 0,
+            c: row(),
+            v: vec![0.0; bins],
+            rest: [row(), row()],
+            tmp: vec![0.0; bins],
+            aim: vec![(0.0, Complex32::default()); bins],
+        }
+    }
+
+    /// Takes a frame and the share of target in it, and turns it into the
+    /// frame [`LOOK`] back with the target at `gc` and the rest at `gs`.
+    fn frame(&mut self, spec: &mut [Vec<Complex32>; 2], mask: &[f32], reach: &[f32], gc: f32, gs: f32) {
+        self.at = (self.at + 1) % self.past.len();
+        for (p, s) in self.past[self.at].iter_mut().zip(spec.iter()) {
+            p.copy_from_slice(s);
+        }
+        for (k, m) in mask.iter().enumerate() {
+            let (l, r) = (spec[0][k], spec[1][k]);
+            let (gl, gr) = self.aim[k];
+            self.c[k] = (l * gl + gr.conj() * r) * *m;
+            self.rest[0][k] = l * (1.0 - m);
+            self.rest[1][k] = r * (1.0 - m);
+        }
+        let n = self.past.len();
+        for s in 0..STAGES {
+            let v = (s > 0).then_some(&self.v[..]);
+            self.stages[s].push(&self.c, v, [&self.rest[0], &self.rest[1]], &self.aim, &mut self.tmp);
+            let [l, r] = &self.past[(self.at + n - (s + 1) * AHEAD) % n];
+            self.stages[s].solve([l, r], &self.aim, reach, &mut self.c, &mut self.v);
+            if s + 1 == STAGES {
+                for k in 0..mask.len() {
+                    let (gl, gr) = self.aim[k];
+                    let c = self.c[k] * (reach[k] * (gc - gs));
+                    spec[0][k] = l[k] * gs + c * gl;
+                    spec[1][k] = r[k] * gs + c * gr;
+                }
+            } else {
+                for k in 0..mask.len() {
+                    let (gl, gr) = self.aim[k];
+                    self.rest[0][k] = l[k] - self.c[k] * gl;
+                    self.rest[1][k] = r[k] - self.c[k] * gr;
+                }
+            }
+        }
+    }
+
+    fn clear(&mut self) {
+        self.stages.iter_mut().for_each(Stage::clear);
+        self.past.iter_mut().flatten().for_each(|p| p.fill(Complex32::default()));
+    }
+}
+
 pub struct CenterExtractor {
+    precise: Option<Box<Precise>>,
     n: usize,
     hop: usize,
     win: Vec<f32>,
@@ -167,6 +375,9 @@ pub struct CenterExtractor {
     target: Target,
     phase_tol: f32,
     amp_tol: f32,
+    /// Precise: the same as an angle, and its fade.
+    beam: f32,
+    edge: f32,
     /// The fade past the limits, as a multiple of each limit.
     bleed: f32,
     amp_band: usize,
@@ -190,6 +401,7 @@ impl CenterExtractor {
             .map(|i| (0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / n as f32).cos()).sqrt())
             .collect();
         let mut s = Self {
+            precise: (p.index("method") == 1).then(|| Box::new(Precise::new(bins))),
             n,
             hop,
             win,
@@ -213,6 +425,8 @@ impl CenterExtractor {
             target: target(p),
             phase_tol: 0.0,
             amp_tol: 0.0,
+            beam: 0.0,
+            edge: 0.0,
             bleed: 0.0,
             amp_band: 0,
             decay: 0.0,
@@ -241,6 +455,18 @@ impl CenterExtractor {
             let a = ((f / (lo / edge)).log2() / edge.log2()).clamp(0.0, 1.0);
             let b = (((hi * edge) / f).log2() / edge.log2()).clamp(0.0, 1.0);
             *r = (a.min(b)) as f32;
+        }
+        if let Some(pr) = &mut self.precise {
+            let t = self.target;
+            let gr = t.theta.sin();
+            for (k, a) in pr.aim.iter_mut().enumerate() {
+                let turn = t.phase + std::f32::consts::TAU * (k as f64 * bin_hz) as f32 * t.delay;
+                *a = (t.theta.cos(), Complex32::from_polar(gr, if t.hard { 0.0 } else { -turn }));
+            }
+            (self.beam, self.edge) = {
+                let (whole, edge) = beam(p.get("amp_disc"), p.get("bleed"));
+                ((whole * std::f64::consts::FRAC_PI_2) as f32, (edge * std::f64::consts::FRAC_PI_2) as f32)
+            };
         }
     }
 
@@ -286,13 +512,18 @@ impl CenterExtractor {
             let mut m = 0.0;
             if self.reach[k] > 0.0 {
                 let (l, r) = (self.spec[0][k], self.spec[1][k]);
-                let ratio =
-                    20.0 * ((self.smooth[1][k] + floor) / (self.smooth[0][k] + floor)).log10();
-                let amp = within(
-                    (ratio.clamp(-60.0, 60.0) - t.ratio).abs(),
-                    self.amp_tol,
-                    self.amp_tol * self.bleed,
-                );
+                let amp = if self.precise.is_some() {
+                    let at = self.smooth[1][k].atan2(self.smooth[0][k] + floor);
+                    within((at - t.theta).abs(), self.beam, self.edge)
+                } else {
+                    let ratio =
+                        20.0 * ((self.smooth[1][k] + floor) / (self.smooth[0][k] + floor)).log10();
+                    within(
+                        (ratio.clamp(-60.0, 60.0) - t.ratio).abs(),
+                        self.amp_tol,
+                        self.amp_tol * self.bleed,
+                    )
+                };
                 let ph = if t.hard {
                     1.0
                 } else {
@@ -315,9 +546,14 @@ impl CenterExtractor {
 
         let scale = 1.0 / (n as f32 * 2.0);
         let (gc, gs) = (self.center, self.side);
+        if let Some(p) = &mut self.precise {
+            p.frame(&mut self.spec, &self.mask, &self.reach, gc, gs);
+        }
         for c in 0..2 {
-            for (s, m) in self.spec[c].iter_mut().zip(&self.mask) {
-                *s *= gs + m * (gc - gs);
+            if self.precise.is_none() {
+                for (s, m) in self.spec[c].iter_mut().zip(&self.mask) {
+                    *s *= gs + m * (gc - gs);
+                }
             }
             let last = self.spec[c].len() - 1;
             self.spec[c][0].im = 0.0;
@@ -355,7 +591,7 @@ impl Processor for CenterExtractor {
     }
 
     fn latency(&self) -> usize {
-        self.n
+        self.n + if self.precise.is_some() { LOOK * self.hop } else { 0 }
     }
 
     fn reset(&mut self) {
@@ -365,11 +601,17 @@ impl Processor for CenterExtractor {
             self.out[c].fill(0.0);
         }
         self.mask.fill(0.0);
+        if let Some(p) = &mut self.precise {
+            p.clear();
+        }
         self.pos = 0;
     }
 
-    /// Everything but the FFT size can change while it plays.
+    /// Everything but the FFT size and the method can change while it plays.
     fn update(&mut self, p: &Params) -> bool {
+        if (p.index("method") == 1) != self.precise.is_some() {
+            return false;
+        }
         if FFT_SIZES[p.index("fft").min(FFT_SIZES.len() - 1)] != self.n {
             return false;
         }
@@ -444,6 +686,75 @@ mod tests {
         assert!(l < -40.0, "{l}");
         let (l, _) = run(&[("extract", 3.0), ("center", LEVEL_FLOOR)], 1.0, 1.0);
         assert!(l > -1.0, "{l}");
+    }
+
+    /// The same, both methods.
+    #[test]
+    fn both_methods_keep_the_simple_promises() {
+        let p = ("method", PRECISE);
+        let (l, r) = run(&[p], 1.0, 0.6);
+        assert!(l.abs() < 0.05 && (r - 20.0 * 0.6f32.log10()).abs() < 0.05, "{l} {r}");
+        let (l, _) = run(&[p, ("center", LEVEL_FLOOR)], 1.0, 1.0);
+        assert!(l < -40.0, "center left in: {l}");
+        let (l, r) = run(&[p, ("center", LEVEL_FLOOR)], 1.0, 0.0);
+        assert!(l > -0.5 && r < -40.0, "hard left: {l} {r}");
+        let (l, _) = run(&[p, ("side", LEVEL_FLOOR)], 1.0, 1.0);
+        assert!(l.abs() < 0.3, "{l}");
+        let (l, _) = run(&[p, ("side", LEVEL_FLOOR)], 1.0, 0.1);
+        assert!(l < -40.0, "{l}");
+        for (x, gl, gr) in [(1.0, 1.0, 0.0), (2.0, 0.0, 1.0), (3.0, 1.0, -1.0)] {
+            let (l, r) = run(&[p, ("extract", x), ("center", LEVEL_FLOOR)], gl, gr);
+            assert!(l.max(r) < -40.0, "{x}: {l} {r}");
+            let (l, r) = run(&[p, ("extract", x), ("side", LEVEL_FLOOR)], gl, gr);
+            assert!(l.max(r).abs() < 0.3, "{x}: {l} {r}");
+        }
+        let (l, _) = run(&[p, ("range", 1.0), ("center", LEVEL_FLOOR)], 1.0, 1.0);
+        assert!(l > -0.5, "a 1 kHz tone is not bass: {l}");
+    }
+
+    /// Two sounds over each other at every frequency: one in the middle,
+    /// one off to a side. Precise tells them apart better, and at equal
+    /// levels gives exactly what came in.
+    #[test]
+    fn precise_parts_what_overlaps() {
+        let rate = 48_000u32;
+        let frames = rate as usize * 2;
+        let mut seed = 7u32;
+        let mut noise = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5
+        };
+        // (Each comes and goes, out of step.)
+        let (mut mid, mut side) = (Vec::new(), Vec::new());
+        for i in 0..frames {
+            let t = i as f32 / rate as f32;
+            mid.push(noise() * (0.55 + 0.45 * (TAU * 2.3 * t).sin()));
+            side.push(noise() * (0.55 + 0.45 * (TAU * 1.7 * t).cos()));
+        }
+        let mix: Vec<f32> = (0..frames).flat_map(|i| [mid[i] + side[i], mid[i] + side[i] * 0.2]).collect();
+        let off = |method: f64, list: &[(&str, f64)], want: &dyn Fn(usize) -> [f32; 2]| {
+            let mut all = vec![("method", method)];
+            all.extend_from_slice(list);
+            let mut fx = CenterExtractor::new(&params(&all), rate);
+            let lat = fx.latency();
+            let mut buf = mix.clone();
+            buf.resize((frames + lat) * 2, 0.0);
+            fx.process(&mut buf);
+            let (mut err, mut sum) = (1e-20f32, 0.0f32);
+            for i in 12_000..frames - 12_000 {
+                let w = want(i);
+                for c in 0..2 {
+                    err += (buf[(i + lat) * 2 + c] - w[c]).powi(2);
+                    sum += w[c].powi(2);
+                }
+            }
+            10.0 * (sum / err).log10()
+        };
+        let alone = |i: usize| [mid[i], mid[i]];
+        let (old, new) = (off(0.0, &[("side", LEVEL_FLOOR)], &alone), off(PRECISE, &[("side", LEVEL_FLOOR)], &alone));
+        assert!(new > old + 1.0, "classic {old} dB, precise {new} dB");
+        let same = off(PRECISE, &[], &|i| [mix[i * 2], mix[i * 2 + 1]]);
+        assert!(same > 90.0, "{same}");
     }
 
     #[test]
