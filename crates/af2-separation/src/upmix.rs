@@ -44,6 +44,10 @@ const SURROUND_HIGH_HZ: f64 = 9_000.0;
 /// The LFE's top, and its level before the player's 10 dB.
 const LFE_HZ: f64 = 90.0;
 const LFE: f32 = 0.16;
+/// The level of an LFE a model gives. A model finds what a mixer would put
+/// in that channel, which is already meant for the player's 10 dB; half of
+/// it, as the front speakers keep all of their bass here.
+const MODEL_LFE: f32 = 0.5;
 
 const Q: f64 = std::f64::consts::FRAC_1_SQRT_2;
 
@@ -87,7 +91,7 @@ pub fn from_speakers(mix: &[Vec<f32>; 2], stems: &[[Vec<f32>; 2]], rate: u32) ->
     let [ls, rs] = [0, 1].map(|k| back[k].iter().map(|x| x / FOLD).collect::<Vec<f32>>());
     let front = |k: usize, s: &[f32]| -> Vec<f32> { mix[k].iter().zip(&c).zip(s).map(|((m, c), s)| m - FOLD * (c + s)).collect() };
     let (l, r) = (front(0, &ls), front(1, &rs));
-    let lfe = mono(lfe, LFE);
+    let lfe = mono(lfe, MODEL_LFE);
     AudioBuffer { rate, channels: af2_core::chans(vec![l, r, c, lfe, ls, rs]) }
 }
 
