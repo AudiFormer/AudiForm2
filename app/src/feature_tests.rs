@@ -629,9 +629,13 @@ mod wave {
                 }
                 assert_eq!(st.fx_pick.as_deref(), Some(id.as_str()));
                 let (vals, _) = &st.fx_values[&id];
-                // (Tube Master's meter number, a hidden value, is taken as it is drawn.)
+                // (Tube Master's meter number, a hidden value, is taken as it is
+                // drawn. The noise reducer learns the noise meanwhile, and is
+                // told when it has, in whichever frame that falls.)
                 let set = |v: &[f32]| -> Vec<f32> {
-                    crate::fx::controls(&id).iter().zip(v).filter(|(c, _)| !c.hidden).map(|(_, v)| *v).collect()
+                    let keys = af2_fx::info(&id).unwrap().params.iter().map(|p| p.key == "profile");
+                    let shown = crate::fx::controls(&id).iter().zip(keys).map(|(c, learned)| !c.hidden && !learned).collect::<Vec<_>>();
+                    shown.iter().zip(v).filter(|(s, _)| **s).map(|(_, v)| *v).collect()
                 };
                 assert_eq!(set(vals), set(&crate::rack::new_slot(&id).values), "{id}: drawing it changes nothing");
                 assert_eq!(st.file_chain.len(), 1, "{id}: the file's rack is untouched");
