@@ -432,7 +432,7 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
     if spec_area.is_some() {
         crate::spectral_select::divider(ui, st, body, (wave_area.bottom() + 2.0).round());
     }
-    // The Gain Envelope's line, while its window is open.
+    // The Volume Curve's line, while its window is open.
     crate::gain_envelope_ui::input(ui, st, wave_area);
     // The channel names switch channels on and off (on top of the rest).
     let switches = channel_switches(ui, st, wave_area, spec_area);
@@ -732,7 +732,7 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
         Some((a, b)) => (time_to_x(&v, wave_area, a), time_to_x(&v, wave_area, b)),
         None => (f32::NEG_INFINITY, f32::INFINITY),
     };
-    // And the Gain Envelope's line, as it is being shaped.
+    // And the Volume Curve's line, as it is being shaped.
     let line = crate::gain_envelope_ui::active(st);
     let hud_fn = |x: f32| {
         let hud = match hud_gain {

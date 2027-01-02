@@ -633,7 +633,7 @@ mod wave {
                 let set = |v: &[f32]| -> Vec<f32> {
                     crate::fx::controls(&id).iter().zip(v).filter(|(c, _)| !c.hidden).map(|(_, v)| *v).collect()
                 };
-                assert_eq!(set(vals), set(&crate::fx::defaults(&id)), "{id}: drawing it changes nothing");
+                assert_eq!(set(vals), set(&crate::rack::new_slot(&id).values), "{id}: drawing it changes nothing");
                 assert_eq!(st.file_chain.len(), 1, "{id}: the file's rack is untouched");
                 seen += 1;
             }

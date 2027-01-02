@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) The Audiform2 contributors.
 
-//! The Gain Envelope. Its line is drawn and edited on the waveform itself,
+//! The Volume Curve. Its line is drawn and edited on the waveform itself,
 //! over the selection (or the whole file): click the line to add a point,
 //! drag points to shape it, double-click or right-click a point to remove
 //! it. The waveform is drawn as it will be, and a playing file is heard
@@ -38,7 +38,7 @@ fn db_of(level: f32) -> f32 {
     Envelope::MIN_DB + level.clamp(0.0, 1.0) * (Envelope::MAX_DB - Envelope::MIN_DB)
 }
 
-/// The line being edited, when the Gain Envelope's window is open on the
+/// The line being edited, when the Volume Curve's window is open on the
 /// file in the Waveform editor, and the stretch of the file (seconds) it
 /// runs across.
 pub fn active(st: &State) -> Option<(Envelope, (f64, f64))> {

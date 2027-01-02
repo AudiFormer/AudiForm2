@@ -3695,7 +3695,7 @@ mod view_tests {
 /// master are left at unity (fader 0 dB, centred), so with the rack
 /// bypassed this plays the file as it is.
 /// (With `first`, heard before the rack: it sits on the clip, which is
-/// returned to change it by. `line` is the Gain Envelope being shaped.)
+/// returned to change it by. `line` is the Volume Curve being shaped.)
 fn file_mix_program(
     buf: Arc<AudioBuffer>,
     first: &[af2_core::EffectSlot],

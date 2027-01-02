@@ -477,7 +477,7 @@ fn profile_row(ui: &mut egui::Ui, fx: &mut Fx, w: f32) {
                 ui,
                 "profile",
                 &[
-                    "Follows the noise as it plays, over the learn time. Best for speech and sounds with pauses.",
+                    "Follows the noise as it plays. Best for speech and sounds with pauses.",
                     "Uses the noise it learned from this recording. Best for music.",
                 ],
             );
@@ -1109,6 +1109,7 @@ mod tests {
             rate: 48_000,
             tempo: None,
             key: egui::Id::new("e"),
+            heard: None,
         };
         let mut fx = noise_fx();
         let ctx = egui::Context::default();

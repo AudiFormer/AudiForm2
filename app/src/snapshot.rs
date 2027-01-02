@@ -1942,7 +1942,7 @@ fn transport_buttons() {
     }
 }
 
-/// The Gain Envelope on the waveform with its window, the Center Channel
+/// The Volume Curve on the waveform with its window, the Center Channel
 /// Extractor with sound on its stage, a repair's window, the rack's bins
 /// and the file-in-use window, to look at by hand: `-- --ignored
 /// editor_window_shots`, in `<target>/snapshots/windows/`.

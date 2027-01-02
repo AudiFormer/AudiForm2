@@ -106,7 +106,7 @@ pub fn noise_info() -> EffectInfo {
             num("curve7_hz", "Curve 7 Frequency", "Hz", 20.0, 20_000.0, 9000.0, 1.0).log(),
             num("curve8_hz", "Curve 8 Frequency", "Hz", 20.0, 20_000.0, 15_000.0, 1.0).log(),
             choice("tracking", "Tracking", &["Slow", "Fast"], 0),
-            choice("quality", "Quality", &["Standard", "High"], 0),
+            choice("quality", "Quality", &["Standard", "Higher"], 0),
         ],
     }
 }

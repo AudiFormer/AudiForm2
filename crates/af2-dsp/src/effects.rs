@@ -134,7 +134,7 @@ impl Effect {
             Effect::MatchLoudness => "Match Loudness",
             Effect::FadeIn => "Fade In",
             Effect::FadeOut => "Fade Out",
-            Effect::GainEnvelope => "Gain Envelope",
+            Effect::GainEnvelope => "Volume Curve",
             Effect::Invert => "Invert",
             Effect::Reverse => "Reverse",
             Effect::Silence => "Silence",
@@ -431,7 +431,7 @@ fn gain_all(b: &mut AudioBuffer, g: f32) {
 
 /// Fade shape: 0 is linear; negative bends towards a fast start
 /// (logarithmic feel), positive towards a slow start (exponential).
-/// The Gain Envelope's curve: points of (place 0..1 across the selection,
+/// The Volume Curve's curve: points of (place 0..1 across the selection,
 /// gain in dB), joined by straight lines or, with `smooth`, by a curve
 /// through them that never overshoots (monotone cubic).
 ///

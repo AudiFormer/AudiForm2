@@ -191,11 +191,11 @@ pub const SECTIONS: &[Section] = &[
                 ],
             },
             Topic {
-                title: mark("Gain Envelope"),
+                title: mark("Volume Curve"),
                 scene: Scene::Envelope,
                 intro: mark("Draw how loud a recording is from moment to moment, right on its waveform."),
                 steps: &[
-                    mark("Choose Effects > Amplitude and Compression > Gain Envelope. A line appears across the waveform, or across the selection."),
+                    mark("Choose Effects > Amplitude and Compression > Volume Curve. A line appears across the waveform, or across the selection."),
                     mark("Click the line to add a point, and drag points up or down. The waveform changes as you drag, and you hear it as the recording plays."),
                     mark("Double-click or right-click a point to remove it. Smooth curves rounds the corners."),
                     mark("Press Apply to change the recording. Ctrl+Z takes it back."),
