@@ -20,7 +20,7 @@
 //!   frequency, overlap-add back.
 
 use super::{choice, num, toggle, EffectInfo, Params, Processor};
-use af2_dsp::denoise::{Denoiser, Profile, Settings, CURVE};
+use af2_dsp::denoise::{Denoiser, Profile, Settings, CURVE, CURVE_HZ};
 use af2_dsp::repair::{self, Scratch, Span};
 use realfft::num_complex::Complex32;
 use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
@@ -87,14 +87,26 @@ pub fn noise_info() -> EffectInfo {
             num("whitening", "Whitening", "%", 0.0, 100.0, 0.0, 1.0),
             choice("fft", "FFT Size", &["2048", "4096", "8192"], 1),
             toggle("stereo_link", "Stereo Link", true),
-            num("curve1", "Curve 60 Hz", "dB", -20.0, 20.0, 0.0, 0.1),
-            num("curve2", "Curve 150 Hz", "dB", -20.0, 20.0, 0.0, 0.1),
-            num("curve3", "Curve 400 Hz", "dB", -20.0, 20.0, 0.0, 0.1),
-            num("curve4", "Curve 1 kHz", "dB", -20.0, 20.0, 0.0, 0.1),
-            num("curve5", "Curve 2.5 kHz", "dB", -20.0, 20.0, 0.0, 0.1),
-            num("curve6", "Curve 5 kHz", "dB", -20.0, 20.0, 0.0, 0.1),
-            num("curve7", "Curve 9 kHz", "dB", -20.0, 20.0, 0.0, 0.1),
-            num("curve8", "Curve 15 kHz", "dB", -20.0, 20.0, 0.0, 0.1),
+            num("curve1", "Curve 1", "dB", -20.0, 20.0, 0.0, 0.1),
+            num("curve2", "Curve 2", "dB", -20.0, 20.0, 0.0, 0.1),
+            num("curve3", "Curve 3", "dB", -20.0, 20.0, 0.0, 0.1),
+            num("curve4", "Curve 4", "dB", -20.0, 20.0, 0.0, 0.1),
+            num("curve5", "Curve 5", "dB", -20.0, 20.0, 0.0, 0.1),
+            num("curve6", "Curve 6", "dB", -20.0, 20.0, 0.0, 0.1),
+            num("curve7", "Curve 7", "dB", -20.0, 20.0, 0.0, 0.1),
+            num("curve8", "Curve 8", "dB", -20.0, 20.0, 0.0, 0.1),
+            // (Added later: at the end, and each starts out as it was before
+            // there was a control for it.)
+            num("curve1_hz", "Curve 1 Frequency", "Hz", 20.0, 20_000.0, 60.0, 1.0).log(),
+            num("curve2_hz", "Curve 2 Frequency", "Hz", 20.0, 20_000.0, 150.0, 1.0).log(),
+            num("curve3_hz", "Curve 3 Frequency", "Hz", 20.0, 20_000.0, 400.0, 1.0).log(),
+            num("curve4_hz", "Curve 4 Frequency", "Hz", 20.0, 20_000.0, 1000.0, 1.0).log(),
+            num("curve5_hz", "Curve 5 Frequency", "Hz", 20.0, 20_000.0, 2500.0, 1.0).log(),
+            num("curve6_hz", "Curve 6 Frequency", "Hz", 20.0, 20_000.0, 5000.0, 1.0).log(),
+            num("curve7_hz", "Curve 7 Frequency", "Hz", 20.0, 20_000.0, 9000.0, 1.0).log(),
+            num("curve8_hz", "Curve 8 Frequency", "Hz", 20.0, 20_000.0, 15_000.0, 1.0).log(),
+            choice("tracking", "Tracking", &["Slow", "Fast"], 0),
+            choice("quality", "Quality", &["Standard", "High"], 0),
         ],
     }
 }
@@ -102,6 +114,21 @@ pub fn noise_info() -> EffectInfo {
 /// The reduction curve's controls, in the order of `CURVE_HZ`.
 pub const CURVE_KEYS: [&str; CURVE] =
     ["curve1", "curve2", "curve3", "curve4", "curve5", "curve6", "curve7", "curve8"];
+/// And where each of its points sits.
+pub const CURVE_HZ_KEYS: [&str; CURVE] = [
+    "curve1_hz", "curve2_hz", "curve3_hz", "curve4_hz", "curve5_hz", "curve6_hz", "curve7_hz", "curve8_hz",
+];
+
+/// The points (Hz, dB) from the lowest to the highest: a control moved by
+/// automation or typed in may have passed its neighbour.
+pub fn curve_points(get: impl Fn(&str) -> Option<f64>) -> ([f32; CURVE], [f32; CURVE]) {
+    let mut p: [(f32, f32); CURVE] = std::array::from_fn(|k| {
+        let hz = get(CURVE_HZ_KEYS[k]).map_or(CURVE_HZ[k], |v| v as f32);
+        (hz, get(CURVE_KEYS[k]).unwrap_or(0.0) as f32)
+    });
+    p.sort_by(|a, b| a.0.total_cmp(&b.0));
+    (p.map(|v| v.0), p.map(|v| v.1))
+}
 
 /// How many times the usual frame the `fft` control asks for.
 pub fn fft_times(v: f64) -> f64 {
@@ -632,6 +659,7 @@ impl Reducer {
         let apart = find("tonal_link").is_some_and(|v| v < 0.5);
         let tonal = |k: &str, same: f64| find(k).filter(|_| apart).unwrap_or(same);
         let low = find("freq").or(find("low")).unwrap_or(0.0);
+        let (curve_hz, curve) = curve_points(find);
         Settings {
             reduction_db: reduction as f32,
             threshold_db: over(strength),
@@ -644,8 +672,11 @@ impl Reducer {
             release_ms: find("release").unwrap_or(0.0) as f32,
             knee: share("knee", 0.5),
             whitening: share("whitening", 0.0),
-            curve: CURVE_KEYS.map(|k| find(k).unwrap_or(0.0) as f32),
+            curve,
+            curve_hz,
             learn_s: p.get("learn") as f32,
+            track: find("tracking").is_some_and(|v| v >= 0.5),
+            fine: find("quality").is_some_and(|v| v >= 0.5),
             removed: p.get("removed") >= 0.5,
         }
     }
@@ -698,8 +729,10 @@ impl Processor for Reducer {
             return false;
         }
         self.link = Self::find(p, "stereo_link").is_some_and(|v| v >= 0.5);
-        let set = Self::settings(p);
-        let using = p.get("profile") >= 0.5 && !self.learned.is_empty();
+        let mut set = Self::settings(p);
+        set.track &= p.get("profile") < 0.5 || self.learned.is_empty();
+        // (Following quickly starts from what was learned, if anything was.)
+        let using = (p.get("profile") >= 0.5 || set.track) && !self.learned.is_empty();
         for (c, d) in self.ch.iter_mut().enumerate() {
             d.set(set);
             if using != self.using {
@@ -856,9 +889,37 @@ mod tests {
         near(change(&range, 5000.0), -20.0, "in it");
         near(change(&range, 12_000.0), 0.0, "over it");
         near(change(&[("reduction", 12.0), ("curve4", 10.0)], 1000.0), -22.0, "the curve");
+        // Its point moved up to 6 kHz takes the change along.
+        let moved = [("reduction", 12.0), ("curve6", 10.0), ("curve6_hz", 6500.0), ("curve7", 10.0)];
+        near(change(&moved, 7500.0), -22.0, "a moved point");
+        near(change(&moved, 2500.0), -12.0, "and what it left");
+        near(change(&[("reduction", 20.0), ("quality", 1.0)], 1000.0), -20.0, "the higher quality");
         for fft in [0.0, 2.0] {
             near(change(&[("reduction", 20.0), ("fft", fft)], 1000.0), -20.0, "another frame size");
         }
+    }
+
+    /// A session from before the curve's points could be moved holds fewer
+    /// values, and gets the curve, tracking and quality it had.
+    #[test]
+    fn what_came_later_begins_as_it_was() {
+        let i = noise_info();
+        let old = i.params.iter().position(|p| p.key == "curve8").unwrap();
+        for (k, p) in i.params.iter().enumerate() {
+            let later = CURVE_HZ_KEYS.contains(&p.key) || ["tracking", "quality"].contains(&p.key);
+            assert_eq!(later, k > old, "{}", p.key);
+        }
+        let set = Reducer::settings(&params_from(NOISE, &[]).unwrap());
+        assert_eq!(set, Settings { curve_hz: CURVE_HZ, ..Default::default() });
+        assert!(!set.track && !set.fine);
+        // Points that passed each other still make a curve.
+        let (hz, db) = curve_points(|k| match k {
+            "curve1_hz" => Some(500.0),
+            "curve1" => Some(3.0),
+            _ => None,
+        });
+        assert!(hz.is_sorted());
+        assert_eq!((hz[2], db[2]), (500.0, 3.0));
     }
 
     #[test]

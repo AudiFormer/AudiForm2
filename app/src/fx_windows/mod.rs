@@ -600,7 +600,11 @@ impl PresetItem {
 fn load_preset(fx: &mut Fx, item: &PresetItem, tempo: Option<f64>) -> bool {
     let tempo = tempo.unwrap_or_else(|| fx.get("tempo"));
     // Where a noise reducer takes its noise from is this recording's.
-    let profile = fx.k("profile").map(|_| fx.get("profile"));
+    let own: Vec<(&str, f64)> = ["profile", "tracking"]
+        .into_iter()
+        .filter(|k| fx.ctls.iter().any(|c| c.key == *k))
+        .map(|k| (k, fx.get(k)))
+        .collect();
     let defaults = |fx: &mut Fx| {
         for k in 0..fx.ctls.len() {
             let key = fx.ctls[k].key.clone();
@@ -624,13 +628,15 @@ fn load_preset(fx: &mut Fx, item: &PresetItem, tempo: Option<f64>) -> bool {
             else {
                 return false;
             };
+            // (A control newer than the preset goes to its default.)
+            defaults(fx);
             for (k, v) in p.values {
                 fx.set(&k, f64::from(v));
             }
         }
     }
-    if let Some(v) = profile {
-        fx.set("profile", v);
+    for (k, v) in own {
+        fx.set(k, v);
     }
     if fx.on("sync") && fx.k("tempo").is_some() {
         fx.set("tempo", tempo);
@@ -642,7 +648,7 @@ fn load_preset(fx: &mut Fx, item: &PresetItem, tempo: Option<f64>) -> bool {
 /// setting. The Channel Mixer's hidden ones are settings: its routes past
 /// left and right.
 fn own_state(fx: &Fx, c: &Ctl) -> bool {
-    (c.hidden && fx.id != af2_fx::effects::mixer::ID) || c.key == "profile"
+    (c.hidden && fx.id != af2_fx::effects::mixer::ID) || ["profile", "tracking"].contains(&c.key.as_str())
 }
 
 /// Whether every control sits at its default (hidden ones, which the
