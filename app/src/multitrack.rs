@@ -3296,7 +3296,7 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
         // The header's bottom edge: drag it up or down to make this track
         // shorter or taller; double-click it for the usual height. One
         // drag is one undo step.
-        {
+        let grip_r = {
             let grip = Rect::from_min_max(
                 pos2(tab.right(), head.bottom() - 5.0),
                 pos2(head.right(), head.bottom() + 1.0),
@@ -3331,10 +3331,12 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
             if g.drag_stopped() || g.double_clicked() {
                 st.settle_track_heights(true);
             }
-        }
+            g
+        };
         ui.set_clip_rect(clip);
-        head_r.context_menu(|ui| crate::lane_menu::header_menu(ui, st, ti));
-        tab_r.context_menu(|ui| crate::lane_menu::header_menu(ui, st, ti));
+        for r in [&head_r, &tab_r, &grip_r] {
+            crate::lane_menu::header_menu(r, st, ti, head);
+        }
         crate::track_views::colour_menu(ui, st, ti);
         // A click anywhere on the header (its controls included) selects
         // the track.

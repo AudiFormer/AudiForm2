@@ -172,10 +172,23 @@ pub fn show(ui: &mut egui::Ui, st: &mut State, at: MenuAt) {
 
 /// The menu a right-click on track `ti`'s header opens: the track's own
 /// commands (Swap Stereo and Split Stereo to Center Mono for audio, Pre-
-/// render, routing, automation and the rest).
-pub fn header_menu(ui: &mut egui::Ui, st: &mut State, ti: usize) {
-    ui.set_min_width(220.0);
-    track_items(ui, st, ti, true);
+/// render, routing, automation and the rest). `r` is the part of the header
+/// clicked and `head` the whole header: a click in its upper half puts new
+/// tracks above the track, in its lower half below it.
+pub fn header_menu(r: &egui::Response, st: &mut State, ti: usize, head: egui::Rect) {
+    // The click picks the side; the open menu keeps it as the pointer moves.
+    let side = r.id.with("new-track-below");
+    if r.secondary_clicked() {
+        if let Some(p) = r.interact_pointer_pos() {
+            r.ctx
+                .data_mut(|d| d.insert_temp(side, p.y > head.center().y));
+        }
+    }
+    r.context_menu(|ui| {
+        let below = ui.data(|d| d.get_temp(side)).unwrap_or(true);
+        ui.set_min_width(220.0);
+        track_items(ui, st, ti, below);
+    });
 }
 
 fn fade_menu(ui: &mut egui::Ui, st: &mut State, clip: ClipId, fade_in: bool) {

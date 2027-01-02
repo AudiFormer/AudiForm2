@@ -1569,7 +1569,7 @@ pub fn header(ui: &mut egui::Ui, st: &mut State, ti: usize, rect: Rect) {
         // A right-click on the name: the track's menu, as on the rest of
         // the header.
         if let Some(r) = name_r.take() {
-            r.context_menu(|ui| crate::lane_menu::header_menu(ui, st, ti));
+            crate::lane_menu::header_menu(&r, st, ti, rect);
         }
         // Nothing draws past the header's own rows (a point more on the
         // right, for the outline of the last key).
