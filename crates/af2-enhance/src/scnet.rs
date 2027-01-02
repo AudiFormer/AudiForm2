@@ -629,9 +629,12 @@ impl ScNet {
     fn split(&self, l: &[f32], r: &[f32], progress: &dyn Fn(f32) -> bool) -> R<Vec<[Vec<f32>; 2]>> {
         if let Some(g) = &self.gpu {
             // Sixteen chunks a batch: the LSTM steps cost the card about
-            // the same for sixteen as for one. A card that runs out of
-            // room hands the whole job to the processor.
-            let batch = std::env::var("AF2_SCNET_BATCH").ok().and_then(|v| v.parse().ok()).unwrap_or(16usize).max(1);
+            // the same for sixteen as for one. Long chunks go fewer at a
+            // time: sixteen of 11 s overfill a 12 GB card, which then runs
+            // five times slower, and four are as fast as eight. A card that
+            // runs out of room hands the whole job to the processor.
+            let fits = (4 * 485_100 / self.chunk.max(1)).clamp(1, 16);
+            let batch = std::env::var("AF2_SCNET_BATCH").ok().and_then(|v| v.parse().ok()).unwrap_or(fits).max(1);
             let quiet = std::panic::take_hook();
             std::panic::set_hook(Box::new(|_| {}));
             let tried = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

@@ -6,7 +6,7 @@
 //! itself (it is downloaded the first time an Enhance model runs).
 //!
 //! It talks over its standard input and output, one line at a time:
-//! - it starts by printing `ready <version> protocol 3`;
+//! - it starts by printing `ready <version> protocol 4`;
 //! - each job is one line of JSON: `arch`, `weights` (path), `gpu`,
 //!   `cutoff_hz`, `steps` (both optional), `spec` (the model list's
 //!   settings for the model, optional), `input` and `output` (paths of
@@ -30,7 +30,7 @@ use std::path::PathBuf;
 
 use serde::Deserialize;
 
-pub const PROTOCOL: u32 = 3;
+pub const PROTOCOL: u32 = 4;
 
 #[derive(Deserialize)]
 struct Job {

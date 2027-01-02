@@ -19,8 +19,10 @@ use serde_json::json;
 
 use crate::{download, hide_window, parse_sha256, set, Dirs, Shared};
 
-/// What this AudiForm 2 speaks to the engine.
-pub const PROTOCOL: u32 = 3;
+/// What this AudiForm 2 speaks to the engine. Raised too when the engine
+/// learns a new kind of model, or an update would go on with the engine
+/// downloaded before it.
+pub const PROTOCOL: u32 = 4;
 
 /// The engine's file name on this system.
 pub const EXE: &str = if cfg!(windows) { "audiform2-enhance.exe" } else { "audiform2-enhance" };
