@@ -79,6 +79,10 @@ pub struct Plugin {
     /// the preset folder).
     pub cid_hex: String,
     pub vendor: String,
+    /// The component handler the controller was given, kept for as long as
+    /// the plug-in runs: some plug-ins hold it without a reference of
+    /// their own, and would call into a freed one.
+    _handler: Option<ComPtr<vst3::Steinberg::Vst::IComponentHandler>>,
     _host: ComPtr<vst3::Steinberg::Vst::IHostApplication>,
     _module: Arc<Module>,
 }
@@ -267,9 +271,11 @@ impl Plugin {
             }
         }
         let edits: Edits = Arc::new(Mutex::new(Vec::new()));
+        let mut handler = None;
         if let Some(c) = &controller {
             if let Some(h) = com::handler(&edits) {
                 c.setComponentHandler(h.as_ptr());
+                handler = Some(h);
             }
         }
         stage("setting up its audio");
@@ -454,6 +460,7 @@ impl Plugin {
             name,
             cid_hex: crate::protocol::cid_hex(cid),
             vendor,
+            _handler: handler,
             _host: host,
             _module: module.clone(),
         };

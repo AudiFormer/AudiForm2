@@ -13,7 +13,7 @@
 //!   raw little-endian 32-bit floats, one channel after another),
 //!   `channels` and `frames`;
 //! - a stem splitter (`arch` "mdx23c", "bs-roformer", "mel-roformer" or
-//!   "scnet-masked") takes one stereo pair (`channels` 2) and writes each
+//!   "scnet", "scnet-masked") takes one stereo pair (`channels` 2) and writes each
 //!   stem's left and right, stem after stem. A RoFormer whose `spec` has
 //!   `keep` (stem numbers) works out and writes only those, in that order;
 //! - a transcriber (`arch` "transkun") hears all the channels together and
