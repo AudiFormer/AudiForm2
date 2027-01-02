@@ -32,6 +32,7 @@ use af2_core::session::LinkedSession;
 use af2_core::{AudioBuffer, MediaId, Session, TrackId, TrackKind};
 
 use crate::i18n::tr;
+use crate::sessions::NewTrack;
 use crate::state::State;
 
 const FOLDER: &str = "Linked Sessions";
@@ -44,7 +45,12 @@ pub fn stamp(path: &Path) -> Option<String> {
 }
 
 enum Then {
-    Place { track: Option<TrackId>, at: f64 },
+    Place {
+        track: Option<TrackId>,
+        at: f64,
+        /// Its new track's place among those of the drop it came in.
+        order: Option<NewTrack>,
+    },
     Update(MediaId),
 }
 
@@ -230,6 +236,16 @@ fn spawn(
 /// Multitrack > Insert Session as Clip, or a session dropped on a track:
 /// `path`'s mix goes on `track` (a new track when None) at `at`.
 pub fn insert(st: &mut State, path: &Path, track: Option<TrackId>, at: f64) {
+    insert_at(st, path, track, at, None);
+}
+
+fn insert_at(
+    st: &mut State,
+    path: &Path,
+    track: Option<TrackId>,
+    at: f64,
+    order: Option<NewTrack>,
+) {
     if !path.is_file() {
         st.error(format!("{} could not be found.", path.display()));
         return;
@@ -244,7 +260,7 @@ pub fn insert(st: &mut State, path: &Path, track: Option<TrackId>, at: f64) {
             .iter()
             .any(|x| x.id == *t && x.kind == TrackKind::Audio)
     });
-    spawn(st, path.to_path_buf(), Then::Place { track, at }, None);
+    spawn(st, path.to_path_buf(), Then::Place { track, at, order }, None);
 }
 
 /// A session set aside in the Files panel (`parked[i]`), dragged onto a
@@ -272,7 +288,12 @@ pub fn insert_parked(st: &mut State, i: usize, track: Option<TrackId>, at: f64) 
             .iter()
             .any(|x| x.id == *t && x.kind == TrackKind::Audio)
     });
-    spawn(st, path, Then::Place { track, at }, Some((s, bufs)));
+    let place = Then::Place {
+        track,
+        at,
+        order: None,
+    };
+    spawn(st, path, place, Some((s, bufs)));
 }
 
 /// Multitrack > Insert Session as Clip...
@@ -412,7 +433,7 @@ fn finish(st: &mut State, job: Job, r: Rendered) {
         stamp: r.stamp.clone(),
     };
     match job.then {
-        Then::Place { track, at } => {
+        Then::Place { track, at, order } => {
             let before = st.session.clone();
             let doc = st.add_doc(r.name.clone(), Some(r.file.clone()), r.buf);
             let track = match track {
@@ -421,6 +442,9 @@ fn finish(st: &mut State, job: Job, r: Rendered) {
                     let t = st.session.add_track_of(TrackKind::Audio);
                     if let Some(tr) = st.session.track_mut(t) {
                         tr.name = r.name.clone();
+                    }
+                    if let Some(o) = order {
+                        st.settle_new_track(o, t);
                     }
                     t
                 }
@@ -488,13 +512,14 @@ pub fn follow(s: &mut Session, m: MediaId, old: f64, new: f64) {
 /// Session files among dropped paths go in as session clips from `(track,
 /// at)`, one per track as [`crate::sessions::split_drop`] lays them out.
 /// What's left is returned, with the track the rest should land from
-/// (None: new tracks), so the whole drop lands where its preview showed.
+/// (None: new tracks) and where its new tracks come among the drop's, so
+/// the whole drop lands where its preview showed.
 pub fn take_dropped(
     st: &mut State,
     paths: Vec<PathBuf>,
     track: Option<TrackId>,
     at: f64,
-) -> (Vec<PathBuf>, Option<TrackId>) {
+) -> (Vec<PathBuf>, Option<TrackId>, NewTrack) {
     let (sessions, rest): (Vec<PathBuf>, Vec<PathBuf>) = paths
         .into_iter()
         .partition(|p| p.is_file() && is_session_file(p));
@@ -507,14 +532,19 @@ pub fn take_dropped(
     let target = track.and_then(|id| st.session.track_index(id));
     let (lanes, next) = crate::sessions::split_drop(sessions.len(), &audio, target);
     let ids: Vec<TrackId> = st.session.tracks.iter().map(|t| t.id).collect();
+    let first = st.new_drop();
+    let mut made = 0;
     for (p, lane) in sessions.iter().zip(lanes) {
-        let on = match lane {
-            crate::sessions::Lane::Track(i) => Some(ids[i]),
-            crate::sessions::Lane::New(_) => None,
+        let (on, order) = match lane {
+            crate::sessions::Lane::Track(i) => (Some(ids[i]), None),
+            crate::sessions::Lane::New(k) => {
+                made = k + 1;
+                (None, Some(first.plus(k)))
+            }
         };
-        insert(st, p, on, at);
+        insert_at(st, p, on, at, order);
     }
-    (rest, next.map(|i| ids[i]))
+    (rest, next.map(|i| ids[i]), first.plus(made))
 }
 
 #[cfg(test)]

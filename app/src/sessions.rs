@@ -429,6 +429,29 @@ pub fn split_drop(
     (lanes, next)
 }
 
+/// A new track's place among those of one drop. The drop's files come in
+/// as they are read (a session once its mix is rendered), so the tracks
+/// are not made in the order the boxes showed; [`State::settle_new_track`]
+/// puts them in it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NewTrack {
+    /// The session dropped on ([`Sessions::key`]).
+    session: u64,
+    drop: u64,
+    /// Counted from the first box below the last track.
+    pub n: usize,
+}
+
+impl NewTrack {
+    /// The place `k` further down.
+    pub fn plus(self, k: usize) -> NewTrack {
+        NewTrack {
+            n: self.n + k,
+            ..self
+        }
+    }
+}
+
 /// Insert Files as Tracks: each on its own new track at the start.
 pub fn layout_as_tracks(n: usize) -> Vec<Placement> {
     (0..n)
@@ -1312,6 +1335,9 @@ pub struct ImportBatch {
     pub id: u64,
     pub layout: Layout,
     pub slots: Vec<Slot>,
+    /// Where its new tracks come among its drop's, when the drop brings
+    /// more than this batch.
+    pub order: Option<NewTrack>,
 }
 
 /// A recovery copy left by a run that did not end cleanly.
@@ -1350,6 +1376,8 @@ pub struct Sessions {
     pub recent: Vec<PathBuf>,
     pub batches: Vec<ImportBatch>,
     pub next_batch: u64,
+    /// New tracks made by the latest drops, to keep each drop's in order.
+    pub dropped_tracks: Vec<(NewTrack, TrackId)>,
     pub os_drop: Option<OsDrop>,
     /// Where the Multitrack was drawn last frame (for files dropped on it
     /// outside its lanes).
@@ -1381,6 +1409,7 @@ impl Default for Sessions {
             recent: Vec::new(),
             batches: Vec::new(),
             next_batch: 1,
+            dropped_tracks: Vec::new(),
             os_drop: None,
             mt_area: None,
             props: None,
@@ -2112,6 +2141,47 @@ impl State {
     /// Brings files (and folders) into the session, laid out by `layout`
     /// once they have all loaded. Sessions among them are opened.
     pub fn import_paths(&mut self, paths: Vec<PathBuf>, layout: Layout) {
+        self.import_paths_from(paths, layout, None);
+    }
+
+    /// The first new track's place in a drop starting now.
+    pub fn new_drop(&mut self) -> NewTrack {
+        let drop = self.sessions.next_batch;
+        self.sessions.next_batch += 1;
+        NewTrack {
+            session: self.sessions.key,
+            drop,
+            n: 0,
+        }
+    }
+
+    /// Moves `id`, a track just added at the end for a drop, above the
+    /// drop's tracks that come after it and are there already.
+    pub fn settle_new_track(&mut self, place: NewTrack, id: TrackId) {
+        if place.session != self.sessions.key {
+            return;
+        }
+        let made = &mut self.sessions.dropped_tracks;
+        made.retain(|(p, _)| p.drop + 16 > place.drop);
+        let next = made
+            .iter()
+            .filter(|(p, _)| (p.session, p.drop) == (place.session, place.drop) && p.n > place.n)
+            .filter_map(|(_, t)| self.session.track_index(*t))
+            .min();
+        made.push((place, id));
+        if let Some(i) = next {
+            self.session.move_track(id, i);
+        }
+    }
+
+    /// [`State::import_paths`] for the rest of a drop whose new tracks
+    /// start at `order`.
+    pub fn import_paths_from(
+        &mut self,
+        paths: Vec<PathBuf>,
+        layout: Layout,
+        order: Option<NewTrack>,
+    ) {
         let (audio, sessions) = expand_paths(&paths);
         self.say_unreadable(&paths);
         for s in sessions {
@@ -2141,7 +2211,7 @@ impl State {
         }
         self.sessions
             .batches
-            .push(ImportBatch { id, layout, slots });
+            .push(ImportBatch { id, layout, slots, order });
         self.finish_batches();
     }
 
@@ -2175,7 +2245,7 @@ impl State {
         if docs.is_empty() {
             return;
         }
-        self.place_batch(&docs, layout);
+        self.place_batch(&docs, layout, None);
     }
 
     /// A finished load for a batch slot.
@@ -2211,13 +2281,13 @@ impl State {
                 ));
             }
             if !docs.is_empty() {
-                self.place_batch(&docs, b.layout);
+                self.place_batch(&docs, b.layout, b.order);
             }
         }
     }
 
     /// Lays `docs` out in the session as one undoable step.
-    fn place_batch(&mut self, docs: &[DocId], layout: Layout) {
+    fn place_batch(&mut self, docs: &[DocId], layout: Layout, order: Option<NewTrack>) {
         let before = self.session.clone();
         let was_empty = self
             .session
@@ -2280,6 +2350,11 @@ impl State {
         }
         if last.is_none() && new_tracks.is_empty() {
             return;
+        }
+        if let Some(first) = order {
+            for (k, &id) in new_tracks.iter().enumerate() {
+                self.settle_new_track(first.plus(k), id);
+            }
         }
         self.selected_clip = last;
         let label = if docs.len() == 1 {

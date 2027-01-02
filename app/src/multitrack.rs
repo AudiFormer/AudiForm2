@@ -3875,17 +3875,18 @@ fn file_drop(
         if let Some(d) = st.sessions.os_drop.take() {
             let (track, at) = land(st, d.pos.unwrap_or_default());
             // Session files first, then the audio from the lane after them.
-            let (paths, track) = crate::linked::take_dropped(st, d.paths, track, at);
+            let (paths, track, order) = crate::linked::take_dropped(st, d.paths, track, at);
             if paths.is_empty() {
                 return;
             }
-            st.import_paths(
+            st.import_paths_from(
                 paths,
                 Layout::Drop {
                     track,
                     at,
                     alt: d.alt,
                 },
+                Some(order),
             );
         }
         return;
