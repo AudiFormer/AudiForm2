@@ -1475,11 +1475,39 @@ fn the_drive_example_draws_its_own_panel() {
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
+/// Notes over hiss through a noise reducer, for its graph to show.
+fn show_noise(slot: &mut af2_core::EffectSlot) {
+    use af2_fx::effects::restore;
+    let mut s = 9u32;
+    let mut hiss = move || {
+        s ^= s << 13;
+        s ^= s >> 17;
+        s ^= s << 5;
+        (s as f32 / u32::MAX as f32 - 0.5) * 0.01
+    };
+    let quiet: Vec<f32> = (0..48_000).map(|_| hiss()).collect();
+    slot.data = Some(restore::profile_json(&[af2_dsp::denoise::Profile::learn(&quiet, 48_000)]));
+    let Some(info) = af2_fx::info(&slot.effect) else { return };
+    let set: Vec<(String, f64)> = info.params.iter().zip(&slot.values).map(|(p, v)| (p.key.to_string(), f64::from(*v))).collect();
+    let p = af2_fx::Params::from_pairs(&info, &set);
+    let Some(mut fx) = af2_fx::build_with(&slot.effect, 48_000, &p, slot.data.as_deref(), None) else { return };
+    let mut x: Vec<f32> = (0..96_000)
+        .flat_map(|i| {
+            let t = i as f32 / 48_000.0;
+            let v: f32 = (1..24).map(|h| (t * 147.0 * h as f32 * std::f32::consts::TAU).sin() * 0.08 / h as f32).sum();
+            [v + hiss(), v + hiss()]
+        })
+        .collect();
+    x.chunks_mut(1024).for_each(|b| fx.process(b));
+}
+
 /// Every built-in effect's window as a picture, for looking at by hand:
 /// `cargo test -p audiform2 fx_gallery -- --ignored`, pictures in
 /// `<target>/snapshots/fx-gallery/`. `AF2_GALLERY=af.notch,af.gain` shoots
 /// only those ids; `AF2_GALLERY_THEMES=1` shoots each in every built-in
 /// theme (`<name>-<theme>.png`) instead of Analog only.
+/// `AF2_GALLERY_SET=reduction=20,curve4=-12` sets controls, and
+/// `AF2_GALLERY_SOUND=1` gives the noise reducers something to show.
 #[test]
 #[ignore]
 fn fx_gallery() {
@@ -1522,6 +1550,20 @@ fn fx_gallery() {
             st.mode = Mode::Multitrack;
             st.add_track_kind(af2_core::TrackKind::Audio);
             st.session.tracks[0].chain.push(crate::rack::new_slot(&id));
+            {
+                let slot = &mut st.session.tracks[0].chain[0];
+                let info = af2_fx::info(&id);
+                let at = |k: &str| info.as_ref().and_then(|i| i.params.iter().position(|p| p.key == k));
+                for (k, v) in std::env::var("AF2_GALLERY_SET").unwrap_or_default().split(',').filter_map(|s| s.split_once('=')) {
+                    if let (Some(k), Ok(v)) = (at(k), v.parse()) {
+                        slot.values[k] = v;
+                    }
+                }
+                if let Some(k) = at("meter").filter(|_| std::env::var_os("AF2_GALLERY_SOUND").is_some()) {
+                    slot.values[k] = 1.0;
+                    show_noise(slot);
+                }
+            }
             st.fx_windows.push((0, 0));
             // `AF2_GALLERY_BED=1`: on a 7.1.4 bed's master instead.
             if std::env::var_os("AF2_GALLERY_BED").is_some() {

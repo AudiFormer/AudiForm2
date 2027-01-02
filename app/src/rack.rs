@@ -962,9 +962,18 @@ pub fn new_slot(id: &str) -> EffectSlot {
     if af2_core::plugin::is_plugin(id) {
         return crate::plugins::new_slot(id);
     }
+    let mut values = crate::fx::defaults(id);
+    if id == af2_fx::effects::restore::NOISE {
+        // (Slow is the default only for what was saved before there was a
+        // choice: a new one keeps up with the noise.)
+        let at = af2_fx::info(id).and_then(|i| i.params.iter().position(|p| p.key == "tracking"));
+        if let Some(v) = at.and_then(|k| values.get_mut(k)) {
+            *v = 1.0;
+        }
+    }
     EffectSlot {
         position: None,
-        values: crate::fx::defaults(id),
+        values,
         effect: id.to_string(),
         bypass: false,
         sidechain: None,

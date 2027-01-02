@@ -17,6 +17,7 @@
 //!    it is that something more than noise is there. The clearest wins.
 //! 3. Where something is, its level over the noise is estimated in two
 //!    looks (the second guided by the first) and the Wiener gain follows.
+//!    (At the higher quality, in three.)
 //! 4. Where nothing is, the gain is one even floor, so what noise stays
 //!    keeps its natural sound. In between the two are mixed in decibels.
 //!
@@ -254,17 +255,18 @@ impl Frames {
     }
 }
 
-/// The frequencies the reduction curve is set at.
+/// The points of the reduction curve, and the frequencies they begin at.
 pub const CURVE: usize = 8;
 pub const CURVE_HZ: [f32; CURVE] = [60.0, 150.0, 400.0, 1000.0, 2500.0, 5000.0, 9000.0, 15_000.0];
 
-/// A reduction curve at `hz` (straight between its points in pitch).
-pub fn curve_at(curve: &[f32; CURVE], hz: f32) -> f32 {
-    let k = CURVE_HZ.iter().position(|f| hz < *f).unwrap_or(CURVE);
+/// A reduction curve with its points at `at` (rising), at `hz`: straight
+/// between its points in pitch.
+pub fn curve_at(at: &[f32; CURVE], curve: &[f32; CURVE], hz: f32) -> f32 {
+    let k = at.iter().position(|f| hz < *f).unwrap_or(CURVE);
     if k == 0 || k == CURVE {
         return curve[k.min(CURVE - 1)];
     }
-    let t = (hz / CURVE_HZ[k - 1]).ln() / (CURVE_HZ[k] / CURVE_HZ[k - 1]).ln();
+    let t = (hz / at[k - 1]).ln() / (at[k] / at[k - 1]).ln();
     curve[k - 1] + (curve[k] - curve[k - 1]) * t
 }
 
@@ -292,11 +294,18 @@ pub struct Settings {
     pub knee: f32,
     /// 0 to 1: how far the noise left behind is evened out to white.
     pub whitening: f32,
-    /// More or less reduction (dB) at each of [`CURVE_HZ`].
+    /// More or less reduction (dB) at each of `curve_hz` (rising).
     pub curve: [f32; CURVE],
+    pub curve_hz: [f32; CURVE],
     /// How many seconds back the noise is looked for, while no profile
     /// is set.
     pub learn_s: f32,
+    /// Follows the noise quickly, band by band, from the profile set (or
+    /// from nothing), instead of over `learn_s`.
+    pub track: bool,
+    /// A third look at every level: steadier noise left behind and more of
+    /// it gone, for a little more work.
+    pub fine: bool,
     /// Puts out what is taken away instead of what is left.
     pub removed: bool,
 }
@@ -315,7 +324,10 @@ impl Default for Settings {
             knee: 0.5,
             whitening: 0.0,
             curve: [0.0; CURVE],
+            curve_hz: CURVE_HZ,
             learn_s: 10.0,
+            track: false,
+            fine: false,
             removed: false,
         }
     }
@@ -332,8 +344,10 @@ struct Row {
     sure: Vec<f32>,
     sure5: Vec<f32>,
     firm3: Vec<f32>,
-    /// The first look's own power.
+    /// The first look's own power, and over 3 bins; the second's.
+    look: Vec<f32>,
     look3: Vec<f32>,
+    again: Vec<f32>,
 }
 
 pub struct Denoiser {
@@ -367,6 +381,8 @@ pub struct Denoiser {
     sub: usize,
     sub_frames: usize,
     seen: usize,
+    /// Following it quickly, when asked to.
+    drift: Drift,
     /// What the settings and the noise come to per bin: what the noise is
     /// multiplied by to be compared, and the gain (ln) of pure noise.
     scale: Vec<f32>,
@@ -375,6 +391,8 @@ pub struct Denoiser {
     stale: bool,
     /// The gain (ln) of the last frame.
     last: Vec<f32>,
+    /// How many frames the third look has been at work.
+    fine: usize,
     /// How alike the two channels' noise is, when they run as a pair.
     alike: f32,
     /// The last frame put out: power per bin, before and after.
@@ -418,7 +436,9 @@ impl Denoiser {
                     sure: zero(),
                     sure5: zero(),
                     firm3: zero(),
+                    look: zero(),
                     look3: zero(),
+                    again: zero(),
                 })
                 .collect(),
             tmp: zero(),
@@ -433,10 +453,12 @@ impl Denoiser {
             sub: 0,
             sub_frames: 0,
             seen: 0,
+            drift: Drift::new(rate, size),
             scale: zero(),
             floor: zero(),
             stale: true,
             last: zero(),
+            fine: 0,
             alike: 1.0,
             before: zero(),
             after: zero(),
@@ -445,6 +467,13 @@ impl Denoiser {
 
     pub fn set(&mut self, set: Settings) {
         self.stale |= self.set != set;
+        if self.set.track != set.track {
+            // From where it was learned, either way.
+            self.drift.again();
+            if self.learned {
+                self.noise.copy_from_slice(&self.drift.base);
+            }
+        }
         self.set = set;
     }
 
@@ -455,6 +484,7 @@ impl Denoiser {
         if let Some(p) = p.filter(|_| self.learned) {
             p.bins(self.size, self.rate, &mut self.noise);
         }
+        self.drift.start(if self.learned { Some(&self.noise) } else { None });
         self.stale = true;
     }
 
@@ -468,7 +498,7 @@ impl Denoiser {
         self.acc.fill(0.0);
         for r in &mut self.rows {
             r.spec.fill(Complex32::default());
-            for v in [&mut r.over, &mut r.over3, &mut r.over9, &mut r.sure, &mut r.sure5, &mut r.firm3, &mut r.look3] {
+            for v in [&mut r.over, &mut r.over3, &mut r.over9, &mut r.sure, &mut r.sure5, &mut r.firm3, &mut r.look, &mut r.look3, &mut r.again] {
                 v.fill(0.0);
             }
         }
@@ -477,6 +507,7 @@ impl Denoiser {
     }
 
     /// The power per bin of the sound last put out, before and after, and
+    /// (after: what is left, even while `removed` puts out the rest), and
     /// of the noise; and what a full-scale sine measures in them.
     pub fn spectra(&self) -> (&[f32], &[f32], &[f32], f32) {
         let full = self.size as f32 / std::f32::consts::PI;
@@ -579,7 +610,7 @@ impl Denoiser {
             let over = self.tmp[b] / base.max(1e-20);
             let tone = ((over - 3.0) / 3.0).clamp(0.0, 1.0);
             let mix = |plain: f32, tonal: f32| plain + (tonal - plain) * tone;
-            let mut cut = mix(s.reduction_db.abs(), s.tonal_reduction_db.abs()) + curve_at(&s.curve, hz(b));
+            let mut cut = mix(s.reduction_db.abs(), s.tonal_reduction_db.abs()) + curve_at(&s.curve_hz, &s.curve, hz(b));
             if s.whitening > 0.0 {
                 cut += (s.whitening * (level(self.tmp[b]) - mean)).clamp(-24.0, 24.0);
             }
@@ -659,7 +690,13 @@ impl Denoiser {
         let _ = self
             .fwd
             .process_with_scratch(&mut self.frame, &mut self.rows[t % RING].spec, &mut self.scratch);
-        if !self.learned {
+        if self.set.track {
+            let silent = self.inp.iter().filter(|v| **v == 0.0).count() > self.size / 16;
+            if !silent {
+                self.drift.follow(&self.inp, &mut self.noise);
+            }
+            self.stale |= t.is_multiple_of(8);
+        } else if !self.learned {
             self.follow();
             self.stale = true;
         }
@@ -714,6 +751,7 @@ impl Denoiser {
             let r = &mut self.rows[r2];
             r.sure.copy_from_slice(sure);
             spread(sure, 2, &mut r.sure5);
+            r.look.copy_from_slice(look);
             spread(look, 1, &mut r.look3);
         }
         // A cell alone in being sure is a speck of noise.
@@ -742,6 +780,18 @@ impl Denoiser {
             f32::MAX
         };
         let d = at(AHEAD);
+        // The third look needs the second's around it.
+        self.fine = if self.set.fine { (self.fine + 1).min(3) } else { 0 };
+        let fine = self.fine == 3;
+        if self.set.fine {
+            let k = &self.rows;
+            for b in 0..bins {
+                let xi = [6, 5, 4, 3, 2].iter().map(|j| k[at(*j)].look[b]).sum::<f32>() / 5.0;
+                let g = xi / (1.0 + xi);
+                self.tmp[b] = g * g * k[at(4)].over[b];
+            }
+            self.rows[at(4)].again.copy_from_slice(&self.tmp);
+        }
         for b in 0..bins {
             let k = &self.rows;
             let s = k[d].spec[b];
@@ -749,7 +799,13 @@ impl Denoiser {
                 1.0
             } else {
                 let p = (k[at(6)].firm3[b] + k[d].firm3[b] + k[at(4)].firm3[b]) / 3.0;
-                let xi = [7, 6, 5, 4, 3].iter().map(|j| k[at(*j)].look3[b]).sum::<f32>() / 5.0;
+                let xi = if fine {
+                    let (lo, hi) = (b.saturating_sub(1), (b + 1).min(bins - 1));
+                    let near = &k[d].again;
+                    (k[at(6)].again[b] + near[b] + k[at(4)].again[b] + (near[lo] + near[hi]) * 0.5) / 4.0
+                } else {
+                    [7, 6, 5, 4, 3].iter().map(|j| k[at(*j)].look3[b]).sum::<f32>() / 5.0
+                };
                 let floor = self.floor[b];
                 let g = (xi / (1.0 + xi)).max(1e-9).ln().max(floor);
                 let g = (g * p + floor * (1.0 - p)).max(self.last[b] - fall);
@@ -758,7 +814,8 @@ impl Denoiser {
             };
             let y = s * if self.set.removed { 1.0 - g } else { g };
             self.before[b] = s.norm_sqr();
-            self.after[b] = y.norm_sqr();
+            // (What is left, also while only what is taken is heard.)
+            self.after[b] = (s * g).norm_sqr();
             self.out[b] = y;
         }
         self.out[0].im = 0.0;
@@ -774,6 +831,204 @@ impl Denoiser {
         self.inp.copy_within(self.hop.., 0);
     }
 }
+
+/// Follows a noise that changes: for each band, how far it has moved (dB)
+/// from where it started. Each bin's power against the starting noise goes
+/// into the band's histogram, which forgets within about a second. However
+/// much sound there is, the cells between its notes and words hold only
+/// noise, and they lie lowest: the level a small share of the histogram
+/// lies under says where the noise is now. (The lowest level over time
+/// alone has to wait for a pause, and lags a rising noise by all the time
+/// it looks back.)
+struct Drift {
+    frames: Frames,
+    bands: Vec<Band>,
+    /// Where the noise started (power per bin).
+    base: Vec<f32>,
+    known: bool,
+    /// The power, averaged over neighbours, then over a moment.
+    wide: Vec<f32>,
+    even: Vec<f32>,
+    seen: usize,
+    per_s: f32,
+}
+
+struct Band {
+    from: usize,
+    to: usize,
+    mid: f32,
+    /// A dB a step; how much it holds, and the sum of what went in.
+    hist: [f32; STEPS],
+    full: f32,
+    sum: f32,
+    /// Where the noise seems to be (dB from the start), how much that is
+    /// worth, and where it is taken to be.
+    aim: f32,
+    trust: f32,
+    moved: f32,
+}
+
+/// The histogram's length (dB), and the step that stands for no change.
+const STEPS: usize = 256;
+const ZERO: f32 = 128.0;
+/// How long the histogram remembers (s).
+const MEMORY: f32 = 0.4;
+/// The share of it that is surely noise, and how far under the noise's
+/// average that lies (measured on plain noise, dB).
+const SHARE: f32 = 0.05;
+const UNDER: f32 = 3.5;
+/// How much steeper than where it started the noise may become (dB an
+/// octave).
+const STEEP: f32 = 3.0;
+/// How fast the noise followed may rise and fall (dB a second).
+const CLIMB: f32 = 8.0;
+const DROP: f32 = 30.0;
+
+impl Drift {
+    fn new(rate: u32, size: usize) -> Drift {
+        let bins = size / 2 + 1;
+        let hz = rate as f32 / size as f32;
+        let (mut bands, mut at) = (Vec::new(), 1);
+        while at < bins {
+            // A third of an octave, or as many bins as tell it apart.
+            let to = ((at as f32 * 1.26) as usize).max(at + (150.0 / hz) as usize).max(at + 8);
+            let to = if to + 8 >= bins { bins } else { to };
+            bands.push(Band {
+                from: at,
+                to,
+                mid: (at + to) as f32 * 0.5,
+                hist: [0.0; STEPS],
+                full: 0.0,
+                sum: 0.0,
+                aim: 0.0,
+                trust: 0.0,
+                moved: 0.0,
+            });
+            at = to;
+        }
+        let mut frames = Frames::new(size);
+        // (A whole Hann window, not its root: loud notes spill less into
+        // the gaps between them.)
+        let gain = (4.0f32 / 3.0).sqrt();
+        frames.win.iter_mut().for_each(|w| *w *= *w * gain);
+        let mut d = Drift {
+            frames,
+            bands,
+            base: vec![0.0; bins],
+            known: false,
+            wide: vec![0.0; bins],
+            even: vec![0.0; bins],
+            seen: 0,
+            per_s: rate as f32 / (size / 4) as f32,
+        };
+        d.start(None);
+        d
+    }
+
+    /// Begins at `noise`, or not knowing anything.
+    fn start(&mut self, noise: Option<&[f32]>) {
+        self.known = noise.is_some();
+        // (Nothing known: as if it were white, and very quiet.)
+        let quiet = self.base.len() as f32 * 1e-9;
+        match noise {
+            Some(n) => self.base.copy_from_slice(n),
+            None => self.base.fill(quiet),
+        }
+        self.again();
+    }
+
+    fn again(&mut self) {
+        for b in &mut self.bands {
+            b.hist.fill(0.0);
+            (b.full, b.sum, b.aim, b.trust, b.moved) = (0.0, 0.0, 0.0, 0.0, 0.0);
+        }
+        self.seen = 0;
+    }
+
+    /// Hears a frame, and writes the noise as it is now.
+    fn follow(&mut self, inp: &[f32], noise: &mut [f32]) {
+        let f = &mut self.frames;
+        f.buf.iter_mut().zip(inp).zip(&f.win).for_each(|((b, x), w)| *b = x * w);
+        let _ = f.fwd.process_with_scratch(&mut f.buf, &mut f.spec, &mut f.scratch);
+        // (`noise` holds the power for a moment.)
+        noise.iter_mut().zip(&f.spec).for_each(|(p, s)| *p = s.norm_sqr());
+        spread(noise, 1, &mut self.wide);
+        // Digital silence teaches nothing about the noise.
+        if noise.iter().sum::<f32>() / noise.len() as f32 > 1e-12 {
+            self.take();
+        }
+        let n = self.bands.len();
+        let mut k = 0;
+        for (b, o) in noise.iter_mut().enumerate() {
+            while k + 2 < n && b as f32 > self.bands[k + 1].mid {
+                k += 1;
+            }
+            let (x, y) = (&self.bands[k], &self.bands[(k + 1).min(n - 1)]);
+            let t = ((b as f32 - x.mid) / (y.mid - x.mid).max(1.0)).clamp(0.0, 1.0);
+            let moved = x.moved + (y.moved - x.moved) * t;
+            *o = self.base[b] * (moved * (std::f32::consts::LN_10 / 10.0)).exp();
+        }
+    }
+
+    fn take(&mut self) {
+        let hold = if self.seen == 0 { 0.0 } else { 0.6 };
+        let keep = (-1.0 / (MEMORY * self.per_s)).exp();
+        for (e, v) in self.even.iter_mut().zip(&self.wide) {
+            *e = v + (*e - v) * hold;
+        }
+        for b in &mut self.bands {
+            b.hist.iter_mut().for_each(|v| *v = if *v > 1e-6 { *v * keep } else { 0.0 });
+            b.full *= keep;
+            b.sum *= keep;
+            for (e, n) in self.even[b.from..b.to].iter().zip(&self.base[b.from..b.to]) {
+                if *n > 1e-16 {
+                    let over = (e / n).max(1e-12);
+                    let at = 10.0 * over.log10() + ZERO;
+                    b.hist[at.clamp(0.0, STEPS as f32 - 1.0) as usize] += 1.0;
+                    b.full += 1.0;
+                    b.sum += over;
+                }
+            }
+            if b.full <= 1e-3 {
+                b.trust = 0.0;
+                continue;
+            }
+            let want = b.full * SHARE;
+            let (mut under, mut at) = (0.0, ZERO);
+            for (i, v) in b.hist.iter().enumerate() {
+                if under + v >= want && *v > 0.0 {
+                    at = i as f32 + (want - under) / v;
+                    break;
+                }
+                under += v;
+            }
+            b.aim = at - ZERO + UNDER;
+            // A band with loud sound in it may not show its noise at all.
+            let loud = 10.0 * (b.sum / b.full).log10() - b.aim;
+            b.trust = (-((loud - 2.0).max(0.0) / 8.0).powi(2)).exp().max(1e-4);
+        }
+        // So each goes by those beside it too, by their worth, and never
+        // stands much over any: sound can only make the noise seem louder.
+        let (up, down) = (CLIMB / self.per_s, DROP / self.per_s);
+        for k in 0..self.bands.len() {
+            let own = &self.bands[k];
+            let (mut sum, mut all, mut most) = (0.03 * own.moved, 0.03, f32::MAX);
+            for (j, b) in self.bands.iter().enumerate().filter(|(_, b)| b.trust > 0.0) {
+                let w = b.trust * NEAR[j.abs_diff(k).min(NEAR.len() - 1)];
+                sum += w * b.aim;
+                all += w;
+                most = most.min(b.aim + 1.0 + STEEP * (b.mid / own.mid).log2().abs());
+            }
+            let to = (sum / all).min(most);
+            let b = &mut self.bands[k];
+            b.moved = if !self.known && self.seen < 10 { to } else { to.clamp(b.moved - down, b.moved + up) };
+        }
+        self.seen += 1;
+    }
+}
+
+/// What a band counts for so many bands away.
+const NEAR: [f32; 8] = [1.0, 0.35, 0.1225, 0.043, 0.015, 0.005, 0.002, 0.0005];
 
 /// How fast the lowest level sinks under the average with the look back.
 const LIFT: f32 = 0.2;
@@ -946,6 +1201,95 @@ mod tests {
         let (quick, slow) = (after(0.0), after(600.0));
         assert!(quick < -25.0, "{quick}");
         assert!((-16.0..-5.0).contains(&slow), "{slow}");
+    }
+
+    /// The Output line of the picture is what is left, also while only
+    /// what is taken is heard, and also where the curve takes nothing.
+    #[test]
+    fn the_picture_shows_what_is_left() {
+        let rate = 44_100;
+        let noise = rush(rate * 2, 9, 0.01);
+        let p = Profile::learn(&noise, rate as u32);
+        let x: Vec<f32> = noise
+            .iter()
+            .enumerate()
+            .map(|(i, v)| v + (i as f32 * 1000.0 / rate as f32 * std::f32::consts::TAU).sin() * 0.1)
+            .collect();
+        let mut curve = [0.0; CURVE];
+        curve[3] = -13.0;
+        let seen = |removed| {
+            let mut d = Denoiser::new(rate as u32, Settings { curve, removed, ..Default::default() });
+            d.set_profile(Some(&p));
+            run(&mut d, &mut x.clone(), |_| true);
+            let mut d2 = Denoiser::new(rate as u32, Settings { curve, removed, ..Default::default() });
+            d2.set_profile(Some(&p));
+            x.iter().for_each(|v| {
+                d2.tick(&mut v.clone());
+            });
+            d2.spectra().1.to_vec()
+        };
+        let (kept, taken) = (seen(false), seen(true));
+        assert_eq!(kept, taken);
+        // (1 kHz, where the curve leaves everything.)
+        let bin = 1000 * 4096 / rate;
+        let most = taken[bin - 2..bin + 3].iter().fold(0.0f32, |m, v| m.max(*v));
+        let full = (4096.0 / std::f32::consts::PI).powi(2);
+        assert!((db((most / full).sqrt()) + 20.0).abs() < 2.0, "{}", db((most / full).sqrt()));
+    }
+
+    /// Following quickly, the noise is found again soon after it rises or
+    /// falls, from a profile or from nothing, and a chord held over it
+    /// stays.
+    #[test]
+    fn a_noise_that_changes_is_followed() {
+        let rate = 44_100usize;
+        let step = |i: usize| if i < 5 * rate { 1.0 } else if i < 10 * rate { 3.0 } else { 0.5 };
+        let noise: Vec<f32> = rush(rate * 15, 9, 0.002).iter().enumerate().map(|(i, v)| v * step(i)).collect();
+        let p = Profile::learn(&rush(rate, 77, 0.002), rate as u32);
+        let chord = |i: usize| {
+            let t = i as f32 / rate as f32;
+            [220.0, 277.2, 329.6, 440.0].iter().map(|f| (t * f * std::f32::consts::TAU).sin() * 0.05).sum::<f32>()
+        };
+        for known in [true, false] {
+            for sound in [false, true] {
+                let clean: Vec<f32> = (0..noise.len()).map(|i| if sound { chord(i) } else { 0.0 }).collect();
+                let mut y: Vec<f32> = clean.iter().zip(&noise).map(|(a, b)| a + b).collect();
+                let mut d = Denoiser::new(rate as u32, Settings { reduction_db: 20.0, track: true, ..Default::default() });
+                d.set_profile(Some(&p).filter(|_| known));
+                run(&mut d, &mut y, |_| true);
+                for (a, b) in [(2, 5), (8, 10), (12, 15)] {
+                    let at = a * rate..b * rate - rate / 2;
+                    let err: Vec<f32> = at.clone().map(|i| y[i] - clean[i]).collect();
+                    let down = db(rms(&err)) - db(rms(&noise[at]));
+                    assert!(down < if sound { -12.0 } else { -17.0 }, "known {known}, sound {sound}, {a} s: {down}");
+                }
+            }
+        }
+    }
+
+    /// The third look leaves the noise steadier and a tone as close.
+    #[test]
+    fn the_higher_quality_is_higher() {
+        let rate = 44_100usize;
+        let noise = rush(rate * 6, 9, 0.01);
+        let p = Profile::learn(&rush(rate, 77, 0.01), rate as u32);
+        // Short notes: where the two differ.
+        let clean: Vec<f32> = (0..noise.len())
+            .map(|i| {
+                let t = (i % (rate / 3)) as f32 / rate as f32;
+                (1..9).map(|h| (t * 330.0 * h as f32 * std::f32::consts::TAU).sin() * 0.05 / h as f32).sum::<f32>() * (-t * 12.0).exp()
+            })
+            .collect();
+        let err = |fine| {
+            let mut y: Vec<f32> = clean.iter().zip(&noise).map(|(a, b)| a + b).collect();
+            let mut d = Denoiser::new(rate as u32, Settings { reduction_db: 20.0, fine, ..Default::default() });
+            d.set_profile(Some(&p));
+            run(&mut d, &mut y, |_| true);
+            let e: Vec<f32> = (rate..5 * rate).map(|i| y[i] - clean[i]).collect();
+            db(rms(&e))
+        };
+        let (usual, fine) = (err(false), err(true));
+        assert!(fine < usual - 0.03, "{fine} for {usual}");
     }
 
     /// A chord held far longer than the learn time is not noise.
