@@ -286,6 +286,17 @@ pub const SECTIONS: &[Section] = &[
                 ],
             },
             Topic {
+                title: mark("5.1 tracks and 3D Buses"),
+                scene: Scene::SpacePlace,
+                intro: mark("A 5.1 file is already a mix for the speakers around you. In 3D Space each of its channels plays from its own speaker."),
+                steps: &[
+                    mark("Choose Multitrack > Tracks > Add 5.1 Track (or right-click a track), then drag a 5.1 file onto it. Its speakers light up in the 3D Space panel."),
+                    mark("If channels play from the wrong speakers, right-click the clip, choose Clip Properties... and pick the file's channel order, or a speaker for each channel."),
+                    mark("Add 3D Bus makes a bus with a channel for every speaker. Tracks sent to it keep their places, and its effects work on all speakers at once."),
+                    mark("Multitrack > Mixdown Session to New File > Entire Session > 5.1 mixes the session to a 5.1 file in the Waveform editor. Drag it onto a track and it plays from the same speakers again."),
+                ],
+            },
+            Topic {
                 title: mark("Listening and exporting"),
                 scene: Scene::SpaceListen,
                 intro: mark("You don't need a room full of speakers to work in 3D Space."),

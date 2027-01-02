@@ -21,6 +21,8 @@ pub enum BedTarget {
     Layout(SpaceLayout),
     /// Two channels, as heard on headphones.
     Binaural,
+    /// Two channels, every speaker folded left and right.
+    Stereo,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -31,12 +33,18 @@ pub struct BedOptions {
 }
 
 impl BedOptions {
-    /// The layout written, or None for binaural.
+    /// What a mixdown and stems write until another is picked.
+    pub const STEREO: BedOptions = BedOptions {
+        target: BedTarget::Stereo,
+        film_order: false,
+    };
+
+    /// The layout written, or None for binaural and stereo.
     pub fn layout(&self, session: Option<SpaceLayout>) -> Option<SpaceLayout> {
         match self.target {
             BedTarget::Session => Some(session.unwrap_or(SpaceLayout::Surround51)),
             BedTarget::Layout(l) => Some(l),
-            BedTarget::Binaural => None,
+            BedTarget::Binaural | BedTarget::Stereo => None,
         }
     }
 
@@ -57,6 +65,10 @@ impl BedOptions {
     pub fn prepare(&self, s: &mut Session) -> (bool, Option<u32>, Option<Vec<usize>>) {
         let layout = self.layout(s.space);
         match layout {
+            None if self.target == BedTarget::Stereo => {
+                s.monitor = Monitor::StereoFold;
+                (false, None, None)
+            }
             None => {
                 s.space = s.space.or(Some(SpaceLayout::Surround714));
                 s.monitor = Monitor::Binaural;
@@ -95,7 +107,8 @@ impl BedOptions {
     }
 
     /// The dialog rows (in its two-column grid).
-    pub fn ui(&mut self, ui: &mut egui::Ui, session: Option<SpaceLayout>) {
+    /// With `stereo`, a plain stereo mix is offered too.
+    pub fn ui(&mut self, ui: &mut egui::Ui, session: Option<SpaceLayout>, stereo: bool) {
         let label = |t: BedTarget| match t {
             BedTarget::Session => format!(
                 "Session layout ({})",
@@ -103,12 +116,17 @@ impl BedOptions {
             ),
             BedTarget::Layout(l) => l.label().to_string(),
             BedTarget::Binaural => "Headphones (binaural stereo)".to_string(),
+            BedTarget::Stereo => tr("Stereo").to_string(),
         };
         ui.label(tr("Speakers"));
         egui::ComboBox::from_id_salt("export-bed-target")
             .selected_text(label(self.target))
             .width(220.0)
             .show_ui(ui, |ui| {
+                if stereo {
+                    let t = BedTarget::Stereo;
+                    ui.selectable_value(&mut self.target, t, label(t));
+                }
                 ui.selectable_value(
                     &mut self.target,
                     BedTarget::Session,

@@ -485,7 +485,7 @@ fn clip_items(ui: &mut egui::Ui, st: &mut State, clip: ClipId) {
 
 /// Where an added track goes.
 #[derive(Clone, Copy)]
-enum Place {
+pub(crate) enum Place {
     /// Above or below the track the menu was opened on (by which half
     /// was clicked).
     Track(usize, bool),
@@ -495,40 +495,54 @@ enum Place {
 }
 
 /// Adds a track of `kind` where `at` says.
-fn add_at(st: &mut State, kind: TrackKind, at: Place) {
+fn add_at(st: &mut State, kind: TrackKind, at: Place) -> TrackId {
     match at {
         Place::Track(ti, below) => {
             let id = st.add_track_kind(kind);
             // One undo step: the add's snapshot is from before the add.
             st.session.move_track(id, ti + below as usize);
             st.session_version += 1;
+            id
         }
-        Place::Here => {
-            st.add_track_here(kind);
-        }
-        Place::End => {
-            st.add_track_kind(kind);
-        }
+        Place::Here => st.add_track_here(kind),
+        Place::End => st.add_track_kind(kind),
     }
 }
 
-fn add_track_items(ui: &mut egui::Ui, st: &mut State, at: Place) {
+pub(crate) fn add_track_items(ui: &mut egui::Ui, st: &mut State, at: Place) {
     let place = match at {
         Place::Track(_, true) => " Below",
         Place::Track(_, false) => " Above",
         Place::Here | Place::End => "",
     };
-    for (label, kind) in [
-        (crate::i18n::mark("Add Mono Audio Track"), TrackKind::Audio),
+    let surround = crate::surround::add_track_label(st);
+    for (label, tip, kind, in_3d) in [
+        (tr("Add Mono Audio Track"), "", TrackKind::Audio, false),
+        (tr("Add Stereo Audio Track"), "", TrackKind::Audio, false),
         (
-            crate::i18n::mark("Add Stereo Audio Track"),
+            surround.as_str(),
+            tr("An audio track whose multichannel clips play each channel from its own speaker. Turns 3D Space on if it is off"),
             TrackKind::Audio,
+            true,
         ),
-        (crate::i18n::mark("Add MIDI Track"), TrackKind::Midi),
-        (crate::i18n::mark("Add Bus Track"), TrackKind::Bus),
+        (tr("Add MIDI Track"), "", TrackKind::Midi, false),
+        (tr("Add Bus Track"), "", TrackKind::Bus, false),
+        (
+            tr("Add 3D Bus"),
+            tr("A bus with a channel for every speaker: what feeds it keeps its places and speakers, and its effects run on all of them. Turns 3D Space on if it is off"),
+            TrackKind::Bus,
+            true,
+        ),
     ] {
-        if ui.button(format!("{}{place}", tr(label))).clicked() {
-            add_at(st, kind, at);
+        let mut r = ui.button(format!("{label}{place}"));
+        if !tip.is_empty() {
+            r = r.on_hover_text(tip);
+        }
+        if r.clicked() {
+            let id = add_at(st, kind, at);
+            if in_3d {
+                crate::surround::set_up(st, id);
+            }
             ui.close_menu();
         }
     }
@@ -574,17 +588,21 @@ fn track_items(ui: &mut egui::Ui, st: &mut State, ti: usize, below: bool) {
     }
     // The header's Mono, for one too small to show it.
     let mut fold = t.mono;
-    if ui.checkbox(&mut fold, tr("Fold to Mono after Effects")).clicked() {
+    let no_mono = crate::surround::no_mono(&st.session, &t);
+    let r = ui
+        .add_enabled(no_mono.is_none(), egui::Checkbox::new(&mut fold, tr("Fold to Mono after Effects")))
+        .on_disabled_hover_text(no_mono.unwrap_or_default());
+    if r.clicked() {
         edit(st, "Fold to Mono", |s| {
             s.tracks[ti].mono = fold;
             true
         });
         ui.close_menu();
     }
-    if t.kind != TrackKind::Bus && ui.button(tr("Bounce Track to New Track")).clicked() {
-        st.selected_track = Some(me);
-        crate::export::bounce_track(st);
-        ui.close_menu();
+    if t.kind != TrackKind::Bus {
+        bounce_items(ui, st, me, tr("Bounce Track to New Track"), true);
+    } else if crate::surround::is_3d_bus(&st.session, &t) {
+        bounce_items(ui, st, me, tr("Bounce Bus to New Track"), true);
     }
     if ui
         .button(if t.kind == TrackKind::Bus {
@@ -605,7 +623,7 @@ fn track_items(ui: &mut egui::Ui, st: &mut State, ti: usize, below: bool) {
         .tracks
         .iter()
         .filter(|b| b.kind == TrackKind::Bus && b.id != me)
-        .map(|b| (b.id, b.name.clone(), st.session.can_route(me, b.id)))
+        .map(|b| (b.id, crate::surround::bus_label(&st.session, b), st.session.can_route(me, b.id)))
         .collect();
     ui.menu_button(tr("Output To"), |ui| {
         if ui.radio(t.output.is_none(), tr("Master")).clicked() {
@@ -697,6 +715,10 @@ fn track_items(ui: &mut egui::Ui, st: &mut State, ti: usize, below: bool) {
             tip
         };
         if label == "Gather Routed Tracks" && t.kind != TrackKind::Bus {
+            continue;
+        }
+        // (It is greyed out with the reason above.)
+        if label == "Fold to Mono after Effects" && no_mono.is_some() {
             continue;
         }
         if ui
@@ -973,19 +995,7 @@ fn empty_items(ui: &mut egui::Ui, st: &mut State, at: MenuAt) {
         }
     });
     ui.separator();
-    ui.menu_button(tr("Mixdown Session to New File"), |ui| {
-        if ui.button(tr("Entire Session")).clicked() {
-            mixdown_new(st, None);
-            ui.close_menu();
-        }
-        if ui
-            .add_enabled(sel.is_some(), egui::Button::new(tr("Time Selection")))
-            .clicked()
-        {
-            mixdown_new(st, sel);
-            ui.close_menu();
-        }
-    });
+    ui.menu_button(tr("Mixdown Session to New File"), |ui| mixdown_items(ui, st));
     ui.menu_button(tr("Export Mixdown"), |ui| {
         if ui.button(tr("Entire Session...")).clicked() {
             crate::export::open_mixdown(st);
@@ -993,12 +1003,9 @@ fn empty_items(ui: &mut egui::Ui, st: &mut State, at: MenuAt) {
         }
     });
     ui.menu_button(tr("Bounce to New Track"), |ui| {
-        if ui
-            .add_enabled(sel_track.is_some(), egui::Button::new(tr("Selected Track")))
-            .clicked()
-        {
-            crate::export::bounce_track(st);
-            ui.close_menu();
+        match sel_track {
+            Some(t) => bounce_items(ui, st, t, tr("Selected Track"), true),
+            None => bounce_items(ui, st, 0, tr("Selected Track"), false),
         }
     });
     ui.separator();
@@ -1011,10 +1018,95 @@ fn empty_items(ui: &mut egui::Ui, st: &mut State, at: MenuAt) {
     }
 }
 
+/// What a render in the app gives in this session: in 3D Space the
+/// speaker bed in the session's layout or stereo, by a submenu named
+/// `label`; else stereo, by a plain item. Calls `go` with whether it is
+/// the bed.
+fn render_items(
+    ui: &mut egui::Ui,
+    st: &mut State,
+    label: &str,
+    enabled: bool,
+    why_not: &str,
+    go: impl FnOnce(&mut State, bool),
+) {
+    let Some(layout) = st.session.space else {
+        let mut r = ui.add_enabled(enabled, egui::Button::new(label));
+        if !why_not.is_empty() {
+            r = r.on_disabled_hover_text(why_not);
+        }
+        if r.clicked() {
+            go(st, false);
+            ui.close_menu();
+        }
+        return;
+    };
+    ui.add_enabled_ui(enabled, |ui| {
+        ui.menu_button(label, |ui| {
+            let mut pick = None;
+            if ui
+                .button(layout.label())
+                .on_hover_text(tr("A channel for every speaker, as Export Speaker Bed writes it"))
+                .clicked()
+            {
+                pick = Some(true);
+            }
+            if af2_space::speakers(layout).len() > 2
+                && ui
+                    .button(tr("Stereo"))
+                    .on_hover_text(tr("Every speaker folded to left and right, as Export Mixdown writes it"))
+                    .clicked()
+            {
+                pick = Some(false);
+            }
+            if let Some(bed) = pick {
+                go(st, bed);
+                ui.close_menu();
+            }
+        });
+    });
+}
+
+/// Mixdown Session to New File: the whole session, the time selection or
+/// the selected clip.
+pub(crate) fn mixdown_items(ui: &mut egui::Ui, st: &mut State) {
+    use crate::export::MixRange;
+    let (sel, clip) = (st.session_sel.is_some(), st.selected_clip.is_some());
+    for (label, range, on, why) in [
+        (tr("Entire Session"), MixRange::Session, true, ""),
+        (
+            tr("Time Selection"),
+            MixRange::Selection,
+            sel,
+            tr("Drag across the ruler or lanes to select a time range first"),
+        ),
+        (tr("Selected Clips"), MixRange::SelectedClips, clip, tr("Select a clip first")),
+    ] {
+        render_items(ui, st, label, on, why, |st, bed| mixdown_new(st, range, bed));
+    }
+}
+
+fn bounce_items(ui: &mut egui::Ui, st: &mut State, track: TrackId, label: &str, on: bool) {
+    let why = tr("Click a track's header to select it first");
+    render_items(ui, st, label, on, why, |st, bed| {
+        st.selected_track = Some(track);
+        crate::export::bounce(st, bed);
+    });
+}
+
 /// Mixes the session (or a part of it) into a new file in the Waveform
-/// editor, which shows it (not whichever file it had open, or none).
-pub(crate) fn mixdown_new(st: &mut State, range: Option<(f64, f64)>) {
-    let (a, b) = range.unwrap_or((0.0, st.session.duration()));
+/// editor, which shows it (not whichever file it had open, or none). In
+/// 3D Space: the speaker bed (`bed`), or its stereo fold.
+pub(crate) fn mixdown_new(st: &mut State, range: crate::export::MixRange, bed: bool) {
+    let bed = bed && st.session.space.is_some();
+    // The bed is what Export Speaker Bed writes, from the session itself;
+    // stereo may use the tracks' pre-renders.
+    let (mut s, a, b) = if bed || range == crate::export::MixRange::SelectedClips {
+        crate::export::mix_source(st, range)
+    } else {
+        let (_, a, b) = crate::export::mix_source(st, range);
+        (st.heard_session().into_owned(), a, b)
+    };
     if b <= a {
         st.toast(tr("Nothing to mix down yet"));
         return;
@@ -1026,12 +1118,23 @@ pub(crate) fn mixdown_new(st: &mut State, range: Option<(f64, f64)>) {
     // The entire session rings on past its end until effect tails have
     // died away (as Export Mixdown does); a time selection is exact. It
     // renders in the background, with progress and Cancel.
-    let tail = range.is_none().then_some(af2_engine::Tail::MIXDOWN);
-    let heard = st.heard_session();
+    let tail = crate::export::rings_on(st, range).then_some(af2_engine::Tail::MIXDOWN);
     let rate = st.session.rate;
-    let program = af2_engine::mix_program(&heard, &|m| st.heard_media(m), rate);
-    let name = format!("{} Mixdown", st.session.name);
-    crate::export::spawn_mix_to_new(st, program, rate, a, b, tail, name);
+    let mut mask = None;
+    if s.space.is_some() {
+        let o = if bed {
+            crate::space_export::BedOptions::default()
+        } else {
+            crate::space_export::BedOptions::STEREO
+        };
+        (_, mask, _) = o.prepare(&mut s);
+    }
+    let program = af2_engine::mix_program(&s, &|m| st.heard_media(m), rate);
+    let name = match s.space.filter(|_| bed) {
+        Some(l) => format!("{} Mixdown {}", st.session.name, l.label()),
+        None => format!("{} Mixdown", st.session.name),
+    };
+    crate::export::spawn_mix_to_new(st, program, rate, a, b, tail, name, bed, mask);
 }
 
 /// The menu bar's Multitrack menu, top part, laid out as Audiform 1 and
@@ -1039,7 +1142,6 @@ pub(crate) fn mixdown_new(st: &mut State, range: Option<(f64, f64)>) {
 /// Clip Keyframe Editing, Track Visibility. The rest (playback, Spoken
 /// Word, export, clip edits) follows it in ui.rs.
 pub fn multitrack_menu_top(ui: &mut egui::Ui, st: &mut State) {
-    let sel = st.session_sel;
     let sel_track = st.selected_track;
     let has_session = !st.no_session() || !st.session.tracks.is_empty();
     ui.menu_button(tr("Tracks"), |ui| {
@@ -1102,30 +1204,11 @@ pub fn multitrack_menu_top(ui: &mut egui::Ui, st: &mut State) {
         }
     }
     ui.separator();
-    ui.menu_button(tr("Mixdown Session to New File"), |ui| {
-        if ui.button(tr("Entire Session")).clicked() {
-            mixdown_new(st, None);
-            ui.close_menu();
-        }
-        if ui
-            .add_enabled(sel.is_some(), egui::Button::new(tr("Time Selection")))
-            .on_disabled_hover_text(tr(
-                "Drag across the ruler or lanes to select a time range first",
-            ))
-            .clicked()
-        {
-            mixdown_new(st, sel);
-            ui.close_menu();
-        }
-    });
+    ui.menu_button(tr("Mixdown Session to New File"), |ui| mixdown_items(ui, st));
     ui.menu_button(tr("Bounce to New Track"), |ui| {
-        if ui
-            .add_enabled(sel_track.is_some(), egui::Button::new(tr("Selected Track")))
-            .on_disabled_hover_text(tr("Click a track's header to select it first"))
-            .clicked()
-        {
-            crate::export::bounce_track(st);
-            ui.close_menu();
+        match sel_track {
+            Some(t) => bounce_items(ui, st, t, tr("Selected Track"), true),
+            None => bounce_items(ui, st, 0, tr("Selected Track"), false),
         }
         soon(ui, "Time Selection");
         soon(ui, "Selected Clips Only");

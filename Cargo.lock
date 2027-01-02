@@ -276,6 +276,7 @@ dependencies = [
  "af2-core",
  "af2-dsp",
  "af2-fx",
+ "af2-space",
  "hound",
  "midly",
  "roxmltree",

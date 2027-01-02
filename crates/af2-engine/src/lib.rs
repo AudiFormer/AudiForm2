@@ -697,17 +697,26 @@ impl Voice {
                 n,
                 vals,
             } => {
-                if let Some(fx) = mix.and_then(|m| m.clip_fx(clip)) {
+                let Some(m) = mix else { return };
+                if let Some(fx) = m.clip_fx(clip) {
+                    fx.set(slot as usize, &vals[..n as usize]);
+                } else if let Some(fx) = m.wide_clip_fx(clip) {
                     fx.set(slot as usize, &vals[..n as usize]);
                 }
             }
             Cmd::ClipBypass { clip, slot, on } => {
-                if let Some(fx) = mix.and_then(|m| m.clip_fx(clip)) {
+                let Some(m) = mix else { return };
+                if let Some(fx) = m.clip_fx(clip) {
+                    fx.chain.set_bypass(slot as usize, on);
+                } else if let Some(fx) = m.wide_clip_fx(clip) {
                     fx.chain.set_bypass(slot as usize, on);
                 }
             }
             Cmd::ClipRack { clip, rack } => {
-                if let Some(fx) = mix.and_then(|m| m.clip_fx(clip)) {
+                let Some(m) = mix else { return };
+                if let Some(fx) = m.clip_fx(clip) {
+                    fx.chain.set_rack(&rack);
+                } else if let Some(fx) = m.wide_clip_fx(clip) {
                     fx.chain.set_rack(&rack);
                 }
             }

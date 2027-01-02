@@ -103,6 +103,9 @@ pub struct MixClip {
     /// Source Channels: per file channel, its (left, right) amounts.
     /// Empty plays the file as usual; channels past the end are silent.
     pub map: Vec<[f32; 2]>,
+    /// Per file channel, the side its speaker is on (-1, 0, 1), for the pan
+    /// lane of a clip that plays from its speakers.
+    pub sides: Vec<i8>,
     /// The clip's own effects, when it has any.
     pub fx: Option<Box<ClipFx>>,
 }
@@ -180,30 +183,7 @@ impl ClipFx {
         let mut chain = build_chain_for(slots, &c.props.lanes, rate);
         chain.set_rack(&c.props.rack);
         let plug = clip_plug_lanes(c);
-        let lanes = c
-            .props
-            .lanes
-            .iter()
-            .filter(|l| l.plays())
-            .filter_map(|lane| {
-                let LaneTarget::Effect { slot, param, .. } = &lane.target else {
-                    return None;
-                };
-                let si = slots
-                    .iter()
-                    .position(|s| s.ext_id.as_deref() == Some(slot.as_str()))?;
-                if af2_core::plugin::is_plugin(&slots[si].effect) {
-                    return None;
-                }
-                (*param < slots[si].values.len()).then(|| FxLane {
-                    slot: si,
-                    param: *param,
-                    points: lane.points.clone(),
-                    vals: slots[si].values.clone(),
-                    live: false,
-                })
-            })
-            .collect();
+        let lanes = clip_fx_lanes(c);
         Some(Box::new(ClipFx {
             lat: chain.latency(),
             chain,
@@ -227,6 +207,34 @@ impl ClipFx {
         self.chain.set(slot, vals);
         fx_lanes_take(&mut self.lanes, slot, vals);
     }
+}
+
+/// A clip's playing lanes on its rack's built-in effects.
+fn clip_fx_lanes(c: &af2_core::Clip) -> Vec<FxLane> {
+    let slots = &c.props.chain;
+    c.props
+        .lanes
+        .iter()
+        .filter(|l| l.plays())
+        .filter_map(|lane| {
+            let LaneTarget::Effect { slot, param, .. } = &lane.target else {
+                return None;
+            };
+            let si = slots
+                .iter()
+                .position(|s| s.ext_id.as_deref() == Some(slot.as_str()))?;
+            if af2_core::plugin::is_plugin(&slots[si].effect) {
+                return None;
+            }
+            (*param < slots[si].values.len()).then(|| FxLane {
+                slot: si,
+                param: *param,
+                points: lane.points.clone(),
+                vals: slots[si].values.clone(),
+                live: false,
+            })
+        })
+        .collect()
 }
 
 /// A clip's playing lanes on its rack's VST3 plug-in controls (`param`
@@ -277,7 +285,17 @@ impl MixClip {
                 .channel_map
                 .as_ref()
                 .map(|m| m.iter().map(|s| [s.left, s.right]).collect())
+                // What each channel is says how it folds.
+                .or_else(|| {
+                    let own = p.speakers.as_deref()?;
+                    let chans = af2_space::channels::routed(buf.num_channels(), Some(own));
+                    (chans.len() > 2).then(|| af2_space::channels::stereo_map(&chans))
+                })
                 .unwrap_or_default(),
+            sides: af2_space::channels::routed(buf.num_channels(), p.speakers.as_deref())
+                .iter()
+                .map(|s| space::side_of(&s.to))
+                .collect(),
             fx: None,
             buf,
             start: c.start,
@@ -496,18 +514,35 @@ impl RackLanes {
     /// Sets `chain`'s rack controls to the lanes' values at `t`. No
     /// allocation.
     fn apply(&self, chain: &mut Chain, t: f64) {
+        self.set(
+            t,
+            [&mut chain.input, &mut chain.output, &mut chain.mix],
+            &mut chain.bypass,
+        );
+    }
+
+    /// [`RackLanes::apply`] for a chain on speakers.
+    fn apply_wide(&self, chain: &mut WideChain, t: f64) {
+        self.set(
+            t,
+            [&mut chain.input, &mut chain.output, &mut chain.mix],
+            &mut chain.bypass,
+        );
+    }
+
+    fn set(&self, t: f64, [input, output, mix]: [&mut f32; 3], bypass: &mut bool) {
         use af2_core::automation::value_at;
         if let Some(db) = value_at(&self.input, t) {
-            chain.input = db_to_gain(db as f32);
+            *input = db_to_gain(db as f32);
         }
         if let Some(db) = value_at(&self.output, t) {
-            chain.output = db_to_gain(db as f32);
+            *output = db_to_gain(db as f32);
         }
         if let Some(m) = value_at(&self.mix, t) {
-            chain.mix = m.clamp(0.0, 1.0) as f32;
+            *mix = m.clamp(0.0, 1.0) as f32;
         }
         if let Some(on) = value_at(&self.power, t) {
-            chain.bypass = on < 0.5;
+            *bypass = on < 0.5;
         }
     }
 }
@@ -517,6 +552,11 @@ impl RackLanes {
 /// goes into the others on that slot too, so two automated controls of
 /// one effect (Dry and Wet) do not put each other back. No allocation.
 fn apply_fx_lanes(lanes: &mut [FxLane], chain: &mut Chain, at: f64) {
+    apply_fx_lanes_to(lanes, at, |slot, vals| chain.set(slot, vals));
+}
+
+/// [`apply_fx_lanes`], each slot's settings handed to `set`.
+fn apply_fx_lanes_to(lanes: &mut [FxLane], at: f64, mut set: impl FnMut(usize, &[f32])) {
     for i in 0..lanes.len() {
         if lanes[i].live {
             continue;
@@ -530,7 +570,7 @@ fn apply_fx_lanes(lanes: &mut [FxLane], chain: &mut Chain, at: f64) {
                 *x = v;
             }
         }
-        chain.set(slot, &lanes[i].vals);
+        set(slot, &lanes[i].vals);
     }
 }
 
@@ -688,10 +728,12 @@ impl KeyTap {
         }
     }
 
-    /// Takes this block of the source's sound (`sl`, `sr`) and delays it.
-    fn fill(&mut self, sl: &[f32], sr: &[f32], n: usize) {
-        self.l[..n].copy_from_slice(&sl[..n]);
-        self.r[..n].copy_from_slice(&sr[..n]);
+    /// Takes this block of the source strip's sound (with what plays from
+    /// speakers folded in) and delays it.
+    fn fill(&mut self, s: &MixTrack, n: usize) {
+        self.l[..n].copy_from_slice(&s.l[..n]);
+        self.r[..n].copy_from_slice(&s.r[..n]);
+        space::add_fold(s, n, &mut self.l, &mut self.r);
         self.delay.run(&mut self.l[..n], &mut self.r[..n]);
     }
 }
@@ -759,6 +801,8 @@ pub struct MixTrack {
     pub sends: Vec<MixSend>,
     /// 3D sessions: its place in the room, 3D Bus bed, multichannel clips.
     pub sp: Option<Box<space::TrackSpaceMix>>,
+    /// 3D sessions: per speaker, its stereo fold.
+    fold: Vec<[f32; 2]>,
     /// Per chain slot: the track whose sound keys it (a sidechain), once
     /// the effect takes a key and the source can run first; None hears
     /// its own input.
@@ -849,6 +893,13 @@ pub struct SpaceMix {
     /// The master chain, on the speakers.
     pub chain: WideChain,
     bed: Vec<f32>,
+    /// The low end that is not to be filtered (files' own LFE channels).
+    pass: Vec<f32>,
+    /// Scratch for one route of speakers.
+    wide: Vec<f32>,
+    /// Per speaker: its stereo fold, and its side (-1, 0, 1).
+    fold: Vec<[f32; 2]>,
+    sides: Vec<i8>,
     lfe_filter: af2_space::lfe::LfeFilter,
     /// Each speaker's peak since last read (after the master fader).
     peaks: [f32; MAX_SPEAKERS],
@@ -1129,7 +1180,7 @@ fn run_chain(t: &mut MixTrack, tracks: TrackPtr, n: usize, tin: f64, dt: f64) {
     for tap in taps.iter_mut().flatten() {
         // A different strip (keys to itself are dropped), only read here.
         let s = unsafe { &*tracks.get(tap.src) };
-        tap.fill(&s.l, &s.r, n);
+        tap.fill(s, n);
     }
     let fx = auto.as_deref_mut().filter(|a| a.plays_fx());
     let step = if fx.is_some() { FX_STEP } else { n.max(1) };
@@ -1759,7 +1810,7 @@ pub fn build(
         .map(|(ti, (t, &audible))| {
             let mut clips: Vec<MixClip> = Vec::new();
             // 3D: clips of more than two channels play from their speakers.
-            let mut wide: Vec<MixClip> = Vec::new();
+            let mut wide: Vec<(MixClip, &af2_core::Clip)> = Vec::new();
             // The clips heard, in stacking order, and what covers each.
             let heard_clips: Vec<(&af2_core::Clip, Arc<AudioBuffer>)> = t
                 .clips
@@ -1773,7 +1824,7 @@ pub fn build(
                 let mut mc = MixClip::new(c, buf);
                 mc.covers = cov;
                 if space.is_some() && plays_to_speakers(c, mc.buf.num_channels()) {
-                    wide.push(mc);
+                    wide.push((mc, c));
                 } else {
                     mc.fx = ClipFx::new(c, rate);
                     clips.push(mc);
@@ -1827,6 +1878,7 @@ pub fn build(
                     })
                     .collect(),
                 sp,
+                fold: space.map(af2_space::fold_bed).unwrap_or_default(),
                 keys: Vec::new(),
                 in_t: 0,
                 out_t: 0,
@@ -1900,6 +1952,7 @@ pub fn build(
 
     // Delay compensation, in run order.
     let order: Vec<usize> = plan.levels.iter().flatten().copied().collect();
+    space::plan_lfe(&mut tracks, &plan.kept);
     let (lead, master_in, master_taps) =
         align(&mut tracks, &plan.kept, &order, &master_keys, &master_chain);
 
@@ -1917,6 +1970,10 @@ pub fn build(
                 c
             },
             bed: vec![0.0; BLOCK * channels],
+            pass: vec![0.0; BLOCK],
+            wide: vec![0.0; BLOCK * channels],
+            fold: af2_space::fold_bed(layout),
+            sides: speakers.iter().map(|s| space::side_of(s.name)).collect(),
             lfe_filter: af2_space::lfe::LfeFilter::new(rate),
             peaks: [0.0; MAX_SPEAKERS],
             speakers: session.monitor == af2_core::space::Monitor::Speakers,
@@ -2060,6 +2117,13 @@ fn align(
                 })
             })
             .collect();
+        if let Some(ch) = Some(tracks[i].fold.len()).filter(|n| *n > 0) {
+            let to: Vec<bool> = std::iter::once(tracks[i].output)
+                .chain(tracks[i].sends.iter().map(|s| Some(s.bus)))
+                .map(|b| b.is_none_or(|b| space::is_room(tracks, b)))
+                .collect();
+            space::align_wide(&mut tracks[i], ch, main, &sends, &to);
+        }
         let t = &mut tracks[i];
         t.out_delay = Delay::new(main);
         for (s, d) in t.sends.iter_mut().zip(sends) {
@@ -2109,7 +2173,11 @@ impl Mix {
         let todo: Vec<&Arc<crate::stretch::Prepared>> = self
             .tracks
             .iter()
-            .flat_map(|t| &t.clips)
+            .flat_map(|t| {
+                let wide = t.sp.iter().filter_map(|s| s.feed.as_ref());
+                let wide = wide.flat_map(|f| f.clips.iter().map(|c| &c.clip));
+                t.clips.iter().chain(wide)
+            })
             .filter_map(|c| c.prepared.as_ref())
             .filter(|p| p.ready().is_none())
             .collect();
@@ -2192,6 +2260,7 @@ impl Mix {
             }
         });
         self.master_chain.set_offline(true);
+        self.space_offline();
         let (lead, master_in, taps) = align(
             &mut self.tracks,
             &self.kept,
@@ -2327,6 +2396,13 @@ impl Mix {
             .iter()
             .flat_map(|t| &t.clips)
             .filter_map(|c| Some((c.id, c.fx.as_ref()?.meter.clone())))
+            .chain(
+                self.tracks
+                    .iter()
+                    .filter_map(|t| t.sp.as_deref()?.feed.as_ref())
+                    .flat_map(|f| &f.clips)
+                    .filter_map(|c| Some((c.clip.id, c.fx.as_ref()?.meter.clone()))),
+            )
             .collect()
     }
 
@@ -2512,6 +2588,12 @@ impl Mix {
             let t = &mut self.tracks[ti];
             t.sends[k].cur = target;
             t.sends[k].delay.run(&mut self.sl[..n], &mut self.sr[..n]);
+            let route = space::Route {
+                cur,
+                target,
+                lane: !pre && has_v,
+            };
+            space::route_wide(self.space.as_mut(), &mut self.tracks, &self.av, ti, Some(k), n, route);
             if bus != ti && space && space::is_room(&self.tracks, bus) {
                 // A 3D Bus: placed by the sender's spot.
                 if let Some(sp) = self.space.as_ref() {
@@ -2548,9 +2630,16 @@ impl Mix {
             t.main_cur = target;
             t.out_delay.run(&mut self.sl[..n], &mut self.sr[..n]);
         }
-        // 3D: onto the bed by the spot (or a 3D Bus's bed, or its own
-        // multichannel bed); a stereo bus takes it as in a stereo session.
-        if space && self.route_space(ti, n, target[0]) {
+        // 3D: what plays from speakers, its own way.
+        let route = space::Route {
+            cur,
+            target,
+            lane: has_v,
+        };
+        space::route_wide(self.space.as_mut(), &mut self.tracks, &self.av, ti, None, n, route);
+        // 3D: onto the bed by the spot (or a 3D Bus's bed); a stereo bus
+        // takes it as in a stereo session.
+        if space && self.route_space(ti, n) {
             return;
         }
         match out {
@@ -2633,7 +2722,9 @@ impl Mix {
         self.mr[..n].fill(0.0);
         if let Some(sp) = &mut self.space {
             sp.bed[..n * sp.channels].fill(0.0);
+            sp.pass[..n].fill(0.0);
         }
+        let lfe = self.space.as_ref().and_then(|s| s.lfe_channel);
         self.space_begin(t0 + dt * n as f64 * 0.5, n);
         let transport = self.transport(ts, sources);
         for t in &mut self.tracks {
@@ -2668,7 +2759,7 @@ impl Mix {
                         let tin = ts - dt * t.in_t as f64;
                         run_chain(t, tracks, n, tin, dt);
                     }
-                    space::render_track(t, ts, dt, n);
+                    space::render_track(t, tracks, ts, dt, n, lfe, sources);
                 };
                 if self.parallel && level.len() >= 2 {
                     let pool = if self.offline {
@@ -2708,8 +2799,7 @@ impl Mix {
         {
             let tracks = &self.tracks;
             for tap in self.master_taps.iter_mut().flatten() {
-                let s = &tracks[tap.src];
-                tap.fill(&s.l, &s.r, n);
+                tap.fill(&tracks[tap.src], n);
             }
             let taps = &self.master_taps;
             let (l, r) = (&mut self.ml[..n], &mut self.mr[..n]);

@@ -8,6 +8,7 @@ authors.workspace = true
 
 [dependencies]
 af2-core.workspace = true
+af2-space.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }
 roxmltree = "0.20"
 af2-dsp = { path = "../af2-dsp" }

@@ -3424,6 +3424,19 @@ fn caption_title(st: &State, tab: Tab) -> String {
     format!("{name} - {}", tab.title())
 }
 
+/// Where a click on a message's button waits for [`toast_clicked`].
+fn toast_click_id() -> egui::Id {
+    egui::Id::new("af2-toast-action")
+}
+
+/// Does what the clicked message's button says.
+fn toast_clicked(ctx: &egui::Context, st: &mut State) {
+    if ctx.data_mut(|d| d.remove_temp::<bool>(toast_click_id())).is_some() {
+        st.toasts.retain(|t| t.action.is_none());
+        crate::surround::turn_on(st);
+    }
+}
+
 fn status(ui: &mut egui::Ui, st: &State) {
     ui.horizontal(|ui| {
         let th = &st.theme;
@@ -3449,6 +3462,14 @@ fn status(ui: &mut egui::Ui, st: &State) {
                     .clicked()
                 {
                     crate::sessions::reveal(p);
+                }
+            }
+            if let Some(crate::state::ToastAction::TurnOn3d) = t.action {
+                let b = ui.small_button(tr("Turn On 3D Space")).on_hover_text(tr(
+                    "Each channel of the clip plays from its own speaker instead",
+                ));
+                if b.clicked() {
+                    ui.data_mut(|d| d.insert_temp(toast_click_id(), true));
                 }
             }
         } else if let Some(p) = crate::spectral_select::progress(st) {
@@ -4110,6 +4131,7 @@ impl App {
                 }
                 status(ui, &self.st)
             });
+        toast_clicked(ctx, &mut self.st);
         if th.bars_full_width {
             crate::skin::columns(ctx, &th);
         }

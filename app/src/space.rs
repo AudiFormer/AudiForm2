@@ -36,7 +36,11 @@ pub fn is_placed(s: &Session, t: &Track) -> bool {
     if t.kind == TrackKind::Bus && t.spatial.room {
         return false;
     }
-    if t.kind != TrackKind::Bus && t.clips.is_empty() && t.midi.is_empty() {
+    // Clips that play from their speakers have no spot.
+    if t.kind != TrackKind::Bus
+        && t.midi.is_empty()
+        && t.clips.iter().all(|c| crate::surround::from_speakers(s, c))
+    {
         return false;
     }
     let room = |id: af2_core::TrackId| {
@@ -185,6 +189,17 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State, dragging: &mut Option<usize>) {
                 st.commit_session("3D Space", before.get(st));
             }
         });
+        let wide = crate::surround::wide_clips(&st.session);
+        if wide > 0 {
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(tr!(
+                    "Multichannel clips in this session: {0}. They fold to stereo while 3D Space is off.",
+                    wide
+                ))
+                .color(c(th.text_dim)),
+            );
+        }
         return;
     };
     meters(ui, st, layout);
@@ -193,10 +208,18 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State, dragging: &mut Option<usize>) {
     let placed: Vec<usize> = (0..st.session.tracks.len())
         .filter(|&i| is_placed(&st.session, &st.session.tracks[i]))
         .collect();
-    let picked = st
+    // Listed beside the room: those, the tracks that play from their
+    // speakers, and the 3D Buses.
+    let listed: Vec<usize> = (0..st.session.tracks.len())
+        .filter(|i| {
+            let t = &st.session.tracks[*i];
+            placed.contains(i) || crate::surround::badge(&st.session, t).is_some()
+        })
+        .collect();
+    let chosen = st
         .selected_track
         .and_then(|id| st.session.tracks.iter().position(|t| t.id == id))
-        .filter(|i| placed.contains(i));
+        .filter(|i| listed.contains(i));
 
     let avail = ui.available_rect_before_wrap();
     let side_w = if avail.width() > 420.0 { 190.0 } else { 0.0 };
@@ -206,7 +229,7 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State, dragging: &mut Option<usize>) {
     ui.horizontal_top(|ui| {
         let (rect, resp) = ui.allocate_exact_size(vec2(side, side), Sense::click_and_drag());
         room_view(
-            ui, st, layout, rect, &resp, &placed, picked, dragging, snap, &before,
+            ui, st, layout, rect, &resp, &placed, chosen, dragging, snap, &before,
         );
         if side_w > 0.0 {
             ui.vertical(|ui| {
@@ -215,8 +238,8 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State, dragging: &mut Option<usize>) {
                     .id_salt("space_side")
                     .max_height(side)
                     .show(ui, |ui| {
-                        source_buttons(ui, st, &placed, picked);
-                        if let Some(ti) = picked {
+                        source_buttons(ui, st, &listed, chosen);
+                        if let Some(ti) = chosen {
                             ui.separator();
                             spot_controls(ui, st, ti);
                         }
@@ -224,6 +247,10 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State, dragging: &mut Option<usize>) {
             });
         }
     });
+    // (Nothing to drag: nothing said about it.)
+    if placed.is_empty() {
+        return;
+    }
     ui.label(
         RichText::new(tr("Drag a dot to move it; drag L or R to set the width (Alt also turns the pair). Wheel: height; Shift+wheel: turn."))
             .size(10.0)
@@ -231,18 +258,24 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State, dragging: &mut Option<usize>) {
     );
 }
 
-/// One button per placed source; a click picks it.
+/// One button per source (with "5.1" or "3D Bus" on those); a click picks
+/// it.
 fn source_buttons(ui: &mut egui::Ui, st: &mut State, placed: &[usize], picked: Option<usize>) {
     if placed.is_empty() {
         ui.label(RichText::new(tr("No tracks with clips reach the master yet.")).size(10.0));
         return;
     }
+    let text_ink = c(st.theme.text);
     for &i in placed {
         let t = &st.session.tracks[i];
-        let text = RichText::new(&t.name).color(if picked == Some(i) {
+        let name = match crate::surround::badge(&st.session, t) {
+            Some(b) => format!("{}  \u{00B7}  {b}", t.name),
+            None => t.name.clone(),
+        };
+        let text = RichText::new(name).color(if picked == Some(i) {
             Color32::BLACK
         } else {
-            c(t.color)
+            text_ink
         });
         let b = egui::Button::new(text)
             .fill(if picked == Some(i) {
@@ -363,15 +396,31 @@ fn room_view(
     rect: Rect,
     resp: &egui::Response,
     placed: &[usize],
-    picked: Option<usize>,
+    chosen: Option<usize>,
     dragging: &mut Option<usize>,
     snap: bool,
     before: &crate::state::Before,
 ) {
     let th = st.theme.clone();
+    let picked = chosen.filter(|i| placed.contains(i));
+    // The speakers the picked track's own channels play from.
+    let (lit, lit_rgb) = match chosen.map(|i| &st.session.tracks[i]) {
+        Some(t) => (crate::surround::lit(&st.session, t), t.color),
+        None => (Vec::new(), th.accent),
+    };
+    let on = |k: usize| lit.get(k).is_some_and(|v| *v > 0.001);
     let room = rect.shrink(rect.width() * 0.1);
     let p = ui.painter_at(rect);
     p.rect_filled(room, Rounding::same(th.rounding), c(th.wave_background));
+    // What is written in the room reads on it (a light theme's room can be
+    // black).
+    let reads = |ink| crate::system_look::contrast(ink, th.wave_background) >= 3.0;
+    let (ink, ink_dim) = match (reads(th.text), reads(th.text_dim)) {
+        (true, true) => (th.text, th.text_dim),
+        (true, false) => (th.text, th.text),
+        _ if reads([235; 3]) => ([235; 3], [170; 3]),
+        _ => ([20; 3], [70; 3]),
+    };
     p.rect_stroke(
         room,
         Rounding::same(th.rounding),
@@ -417,28 +466,51 @@ fn room_view(
         Align2::CENTER_TOP,
         "FRONT",
         FontId::proportional(9.0),
-        c(th.text_dim),
+        c(ink_dim),
     );
     // The listener, facing front.
     let head = room.center();
-    p.circle_stroke(head, 7.0, Stroke::new(1.5_f32, c(th.text_dim)));
+    p.circle_stroke(head, 7.0, Stroke::new(1.5_f32, c(ink_dim)));
     p.line_segment(
         [head + vec2(-3.0, -6.0), head + vec2(0.0, -11.0)],
-        Stroke::new(1.5_f32, c(th.text_dim)),
+        Stroke::new(1.5_f32, c(ink_dim)),
     );
     p.line_segment(
         [head + vec2(3.0, -6.0), head + vec2(0.0, -11.0)],
-        Stroke::new(1.5_f32, c(th.text_dim)),
+        Stroke::new(1.5_f32, c(ink_dim)),
     );
     // Speakers: ear level as rounded squares, raised as diamonds set in
     // from their corners, named outside the room.
-    for s in af2_space::speakers(layout) {
-        let Some([x, y, z]) = s.at else { continue };
+    for (k, s) in af2_space::speakers(layout).iter().enumerate() {
+        let Some([x, y, z]) = s.at else {
+            // The LFE has no place: named in the corner while it plays
+            // from the picked track.
+            if on(k) {
+                let q = pos2(room.left() + 14.0, room.bottom() - 18.0);
+                let r = Rect::from_center_size(q, vec2(10.0, 10.0));
+                p.rect_filled(r, Rounding::same(3.0), c(lit_rgb));
+                p.rect_stroke(r.expand(3.0), Rounding::same(5.0), Stroke::new(2.0_f32, c(lit_rgb)));
+                p.text(
+                    q + vec2(12.0, 0.0),
+                    Align2::LEFT_CENTER,
+                    s.name,
+                    FontId::proportional(9.0),
+                    c(ink),
+                );
+            }
+            continue;
+        };
+        let name_ink = if on(k) { th.text } else { th.text_dim };
         let q = to_px(x as f64, y as f64);
         let out = vec2(x, -y).normalized() * 12.0;
         if z > 0.5 {
             let q = q - vec2(x, -y) * unit * 0.18;
-            let r = 5.0;
+            let r = if on(k) { 7.0 } else { 5.0 };
+            let (fill, edge) = if on(k) {
+                (c(lit_rgb), lit_rgb)
+            } else {
+                (Color32::TRANSPARENT, th.accent_alt)
+            };
             p.add(egui::Shape::convex_polygon(
                 vec![
                     q + vec2(0.0, -r),
@@ -446,28 +518,32 @@ fn room_view(
                     q + vec2(0.0, r),
                     q + vec2(-r, 0.0),
                 ],
-                Color32::TRANSPARENT,
-                Stroke::new(1.5_f32, c(th.accent_alt)),
+                fill,
+                Stroke::new(1.5_f32, c(edge)),
             ));
             p.text(
                 q + vec2(0.0, 7.0),
                 Align2::CENTER_TOP,
                 s.name,
                 FontId::proportional(8.5),
-                c(th.text_dim),
+                c(if on(k) { ink } else { ink_dim }),
             );
         } else {
+            let r = Rect::from_center_size(q, vec2(10.0, 10.0));
             p.rect_filled(
-                Rect::from_center_size(q, vec2(10.0, 10.0)),
+                r,
                 Rounding::same(3.0),
-                c(th.accent_alt),
+                c(if on(k) { lit_rgb } else { th.accent_alt }),
             );
+            if on(k) {
+                p.rect_stroke(r.expand(3.0), Rounding::same(5.0), Stroke::new(2.0_f32, c(lit_rgb)));
+            }
             p.text(
                 q + out,
                 Align2::CENTER_CENTER,
                 s.name,
                 FontId::proportional(9.0),
-                c(th.text_dim),
+                c(name_ink),
             );
         }
     }
@@ -568,7 +644,7 @@ fn room_view(
             Align2::CENTER_TOP,
             tag,
             FontId::proportional(9.5),
-            c(th.text),
+            c(ink),
         );
         if let Some(h) = hover {
             for (gq, gr, g) in grabs {
@@ -694,6 +770,22 @@ pub fn spot_controls(ui: &mut egui::Ui, st: &mut State, ti: usize) {
             );
             return;
         }
+    }
+    // A multichannel file's channels have their speakers: no spot moves
+    // them. The spot is for the track's other clips.
+    crate::surround::track_controls(ui, st, ti);
+    let t = &st.session.tracks[ti];
+    let spot = match crate::surround::plays(&st.session, t) {
+        crate::surround::Plays::Speakers => false,
+        crate::surround::Plays::Both => {
+            ui.separator();
+            ui.label(RichText::new(tr("Stereo and mono clips")).strong());
+            true
+        }
+        crate::surround::Plays::Spot => !(t.spatial.surround && t.clips.is_empty()),
+    };
+    if !spot {
+        return;
     }
     let stereo = is_stereo(st, &st.session.tracks[ti]);
     let automated = !st.session.tracks[ti].spatial.lanes.is_empty();

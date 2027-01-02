@@ -273,7 +273,7 @@ enum Then {
     Captured,
     /// A mixdown into a new file in the Waveform editor (Mixdown Session to
     /// New File): `reload` is its audio, named `name`.
-    NewDoc(String),
+    NewDoc(String, Option<u32>),
 }
 
 struct Done {
@@ -308,6 +308,18 @@ pub struct ExportUi {
     pub job: Option<Job>,
     /// 3D Space: what the speaker bed export writes.
     pub bed: crate::space_export::BedOptions,
+    /// 3D Space: what the mixdown and the stems write (None: stereo).
+    pub mix: Option<crate::space_export::BedOptions>,
+}
+
+impl ExportUi {
+    /// The speakers `purpose` writes in a session in 3D Space.
+    fn speakers(&self, purpose: Purpose) -> crate::space_export::BedOptions {
+        match purpose {
+            Purpose::Bed => self.bed,
+            _ => self.mix.unwrap_or(crate::space_export::BedOptions::STEREO),
+        }
+    }
 }
 
 fn home() -> PathBuf {
@@ -624,6 +636,58 @@ pub fn only_track(s: &Session, ti: usize) -> Session {
     s
 }
 
+/// The session with only what plays through bus `id`: the tracks feeding
+/// it (and the sends into it of others), and the buses it goes on to.
+pub fn only_bus(s: &Session, id: af2_core::TrackId) -> Session {
+    use af2_core::TrackId;
+    let mut group = crate::prerender::feeders(s, id);
+    group.push(id);
+    let mut after = vec![id];
+    let mut k = 0;
+    while k < after.len() {
+        if let Some(t) = s.tracks.iter().find(|t| t.id == after[k]) {
+            for b in t.output.into_iter().chain(t.sends.iter().map(|x| x.bus)) {
+                if !after.contains(&b) {
+                    after.push(b);
+                }
+            }
+        }
+        k += 1;
+    }
+    let senders: Vec<TrackId> = s
+        .tracks
+        .iter()
+        .filter(|t| !group.contains(&t.id) && t.sends.iter().any(|x| group.contains(&x.bus)))
+        .map(|t| t.id)
+        .collect();
+    let mut out = s.clone();
+    // What keys an effect here must stay to be heard by it, silent itself.
+    let keys: Vec<TrackId> = s
+        .tracks
+        .iter()
+        .filter(|t| group.contains(&t.id) || after.contains(&t.id))
+        .flat_map(|t| t.chain.iter().filter_map(|c| c.sidechain))
+        .collect();
+    let used = |t: TrackId| group.contains(&t) || after.contains(&t) || senders.contains(&t);
+    out.tracks.retain(|t| used(t.id) || keys.contains(&t.id));
+    let sink = out.add_track_of(TrackKind::Bus);
+    out.track_mut(sink).expect("just made").mute = true;
+    for t in &mut out.tracks {
+        t.solo = false;
+        if t.id == id {
+            t.mute = false;
+        } else if t.id == sink || after.contains(&t.id) {
+            // As it is.
+        } else {
+            if !group.contains(&t.id) {
+                t.output = Some(sink);
+            }
+            t.sends.retain(|x| group.contains(&x.bus));
+        }
+    }
+    out
+}
+
 /// The session with only the selected clip(s) left, and their span.
 fn only_clips(s: &Session, keep: &[af2_core::ClipId]) -> (Session, f64, f64) {
     let mut s = s.clone();
@@ -668,7 +732,7 @@ fn tags(title: &str) -> Vec<(Tag, String)> {
 }
 
 /// The mix range a mixdown covers, and the session to render.
-fn mix_source(st: &State, range: MixRange) -> (Session, f64, f64) {
+pub fn mix_source(st: &State, range: MixRange) -> (Session, f64, f64) {
     match range {
         MixRange::Selection => {
             if let Some((a, b)) = st.session_sel {
@@ -688,7 +752,7 @@ fn mix_source(st: &State, range: MixRange) -> (Session, f64, f64) {
 /// Whether a mixdown of `range` rings on past its end: the whole session
 /// (or the selected clips) lets reverb, echo and instrument tails finish,
 /// as professional editors do; a time selection is exported exactly.
-fn rings_on(st: &State, range: MixRange) -> bool {
+pub fn rings_on(st: &State, range: MixRange) -> bool {
     match range {
         MixRange::Selection => st.session_sel.is_none(),
         MixRange::SelectedClips | MixRange::Session => true,
@@ -881,6 +945,7 @@ fn spawn(
 /// into a new file in the Waveform editor named `name`, as the export job:
 /// in the background, with the progress window and Cancel. Cancelled, no
 /// file is added and nothing else changes.
+#[allow(clippy::too_many_arguments)]
 pub fn spawn_mix_to_new(
     st: &mut State,
     program: af2_engine::Program,
@@ -889,19 +954,22 @@ pub fn spawn_mix_to_new(
     to: f64,
     tail: Option<af2_engine::Tail>,
     name: String,
+    bed: bool,
+    mask: Option<u32>,
 ) {
     let total = ((to - from).max(0.0) * rate as f64) as u64;
     spawn(
         st,
         format!("Mixing down {name}"),
         total,
-        Then::NewDoc(name),
+        Then::NewDoc(name, mask),
         true,
         move |done, cancel| {
             let mut inter = Vec::new();
-            af2_engine::render_each_tail(program, rate, from, to, false, tail, |b| {
+            let wide = program_width(&program, bed);
+            let ch = af2_engine::render_each_tail(program, rate, from, to, bed, tail, |b| {
                 inter.extend_from_slice(b);
-                done.fetch_add((b.len() / 2) as u64, Ordering::Relaxed);
+                done.fetch_add((b.len() / wide) as u64, Ordering::Relaxed);
                 !cancel.load(Ordering::Relaxed)
             });
             if cancel.load(Ordering::Relaxed) {
@@ -910,11 +978,19 @@ pub fn spawn_mix_to_new(
             Ok(Done {
                 note: None,
                 reports: Vec::new(),
-                reload: Some(AudioBuffer::from_interleaved(rate, 2, &inter)),
+                reload: Some(AudioBuffer::from_interleaved(rate, ch, &inter)),
             })
         },
         Vec::new(),
     );
+}
+
+/// How many channels `program` renders.
+fn program_width(program: &af2_engine::Program, bed: bool) -> usize {
+    match program {
+        af2_engine::Program::Mix(m) if bed => m.channels_out(),
+        _ => 2,
+    }
 }
 
 /// Runs an archive build as the export job (one at a time, with the same
@@ -1116,6 +1192,13 @@ fn start_save_part(st: &mut State, id: DocId, r: Range, path: PathBuf, mut opts:
 /// alone (its effects, fader and pan, the master) over the time
 /// selection or the whole session, onto a new track.
 pub fn bounce_track(st: &mut State) {
+    bounce(st, true);
+}
+
+/// The selected track (or bus, with all that feeds it) alone, onto a new
+/// track. In 3D Space: on every speaker (`bed`), so it plays from the same
+/// speakers there, or folded to stereo.
+pub fn bounce(st: &mut State, bed: bool) {
     if st.export.job.is_some() {
         st.error(tr("An export is still running."));
         return;
@@ -1127,7 +1210,8 @@ pub fn bounce_track(st: &mut State) {
         st.error(tr("Select a track to bounce."));
         return;
     };
-    if !has_clips(&st.session.tracks[ti]) {
+    let bus = st.session.tracks[ti].kind == TrackKind::Bus;
+    if !bus && !has_clips(&st.session.tracks[ti]) {
         st.error(tr("The selected track has no clips."));
         return;
     }
@@ -1139,7 +1223,20 @@ pub fn bounce_track(st: &mut State) {
         return;
     }
     let tail = tail_if(st.session_sel.is_none());
-    let s = only_track(&st.session, ti);
+    let mut s = if bus {
+        only_bus(&st.session, st.session.tracks[ti].id)
+    } else {
+        only_track(&st.session, ti)
+    };
+    let (mut bed, mut mask) = (bed && s.space.is_some(), None);
+    if s.space.is_some() {
+        let o = if bed {
+            crate::space_export::BedOptions::default()
+        } else {
+            crate::space_export::BedOptions::STEREO
+        };
+        (bed, mask, _) = o.prepare(&mut s);
+    }
     let rate = st.session.rate;
     let program = af2_engine::mix_program(&s, &|m| st.media_buffer(m), rate);
     let name = format!("{} Bounce", st.session.tracks[ti].name);
@@ -1161,6 +1258,7 @@ pub fn bounce_track(st: &mut State) {
         move |done, cancel| {
             let opts = Options {
                 format: SampleFormat::F32,
+                channel_mask: mask,
                 ..Options::default()
             };
             let rep = render_to_file(
@@ -1168,7 +1266,7 @@ pub fn bounce_track(st: &mut State) {
                 rate,
                 from,
                 to,
-                false,
+                bed,
                 tail,
                 &p2,
                 &opts,
@@ -1333,20 +1431,18 @@ fn start(st: &mut State, paths: Vec<PathBuf>) {
             // 3D Space: the bed in the layout chosen for this export (or a
             // binaural file); a stereo mixdown is the plain fold, whatever
             // the session is listened to on.
-            let (bed, order) = if bed {
-                if let Some(why) = st.export.bed.refuse(s.space, opts.container) {
+            let (bed, order) = if bed || s.space.is_some() {
+                let speakers = st.export.speakers(purpose);
+                if let Some(why) = speakers.refuse(s.space, opts.container) {
                     st.error(why);
                     return;
                 }
-                let (bed, mask, order) = st.export.bed.prepare(&mut s);
+                let (bed, mask, order) = speakers.prepare(&mut s);
                 if bed && opts.channels == ChannelChoice::Keep {
                     opts.channel_mask = mask;
                 }
                 (bed, order)
             } else {
-                if s.space.is_some() {
-                    s.monitor = af2_core::space::Monitor::StereoFold;
-                }
                 (false, None)
             };
             let mut program = af2_engine::mix_program(&s, &|m| st.media_buffer(m), rate);
@@ -1392,9 +1488,28 @@ fn start(st: &mut State, paths: Vec<PathBuf>) {
             let tracks = stem_tracks(&st.session);
             let to = st.session.duration();
             let mut jobs = Vec::new();
+            // 3D Space: each stem on the speakers picked, as a mixdown.
+            let speakers = st.session.space.map(|_| st.export.speakers(purpose));
+            if let Some(why) = speakers.and_then(|o| o.refuse(st.session.space, opts.container)) {
+                st.error(why);
+                return;
+            }
+            let mut opts = opts;
+            let mut bed = false;
             for (ti, path) in tracks.iter().zip(&paths) {
-                let s = only_track(&st.session, *ti);
-                let program = af2_engine::mix_program(&s, &|m| st.media_buffer(m), rate);
+                let mut s = only_track(&st.session, *ti);
+                let mut order = None;
+                if let Some(o) = speakers {
+                    let mask;
+                    (bed, mask, order) = o.prepare(&mut s);
+                    if bed && opts.channels == ChannelChoice::Keep {
+                        opts.channel_mask = mask;
+                    }
+                }
+                let mut program = af2_engine::mix_program(&s, &|m| st.media_buffer(m), rate);
+                if let af2_engine::Program::Mix(m) = &mut program {
+                    m.set_bed_order(order);
+                }
                 let meta = session_meta(&s, 0.0, to, &st.session.tracks[*ti].name);
                 jobs.push((program, path.clone(), meta));
             }
@@ -1415,7 +1530,7 @@ fn start(st: &mut State, paths: Vec<PathBuf>) {
                         let mut reports = Vec::new();
                         for ((program, path, meta), tmp) in jobs.into_iter().zip(tmp) {
                             let mut r = render_to_file(
-                                program, rate, 0.0, to, false, tail, tmp, &opts, &meta, done,
+                                program, rate, 0.0, to, bed, tail, tmp, &opts, &meta, done,
                                 cancel,
                             )?;
                             r.path = path;
@@ -1438,6 +1553,16 @@ fn prefs_name(p: &Path) -> String {
     p.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default()
+}
+
+/// Export Speaker Bed to `path`, in 32-bit, as its dialog starts it.
+#[cfg(test)]
+pub fn bed_to(st: &mut State, path: PathBuf) {
+    st.export.purpose = Some(Purpose::Bed);
+    let mut p = ExportPrefs { container: Container::Wav, ..Default::default() };
+    p.wav.format = SampleFormat::F32;
+    st.export.prefs = Some(p);
+    start(st, vec![path]);
 }
 
 /// Export Mixdown to `path` with the usual settings, as its dialog starts it.
@@ -1550,12 +1675,14 @@ pub fn poll(st: &mut State, ctx: &egui::Context) {
             }
             st.mode = Mode::Waveform;
         }
-        Then::NewDoc(name) => {
+        Then::NewDoc(name, mask) => {
             if let Some(buf) = done.reload {
                 let id = st.add_doc(name, None, buf);
                 // Not saved anywhere yet: closing it asks first.
                 if let Some(d) = st.docs.iter_mut().find(|d| d.id == id) {
                     d.dirty = true;
+                    // A speaker bed: which speaker each channel is.
+                    d.channel_mask = mask.or(d.channel_mask);
                 }
                 st.current = Some(id);
                 st.mode = Mode::Waveform;
@@ -1629,6 +1756,13 @@ fn targets(st: &State, purpose: Purpose, c: Container) -> Vec<PathBuf> {
     }
 }
 
+/// How many channels a mixdown or a stem has.
+fn mix_channels(st: &State, purpose: Purpose) -> usize {
+    st.session.space.map_or(2, |l| {
+        st.export.speakers(purpose).channels(Some(l))
+    })
+}
+
 /// Source length (seconds), channels and rate, for the summary.
 fn source_shape(st: &State, purpose: Purpose, range: MixRange) -> (f64, usize, u32, usize) {
     match purpose {
@@ -1646,7 +1780,7 @@ fn source_shape(st: &State, purpose: Purpose, range: MixRange) -> (f64, usize, u
         }),
         Purpose::Mixdown => {
             let (_, a, b) = mix_source(st, range);
-            (b - a, 2, st.session.rate, 1)
+            (b - a, mix_channels(st, purpose), st.session.rate, 1)
         }
         Purpose::Bed => {
             let ch = st.export.bed.channels(st.session.space);
@@ -1655,7 +1789,7 @@ fn source_shape(st: &State, purpose: Purpose, range: MixRange) -> (f64, usize, u
         }
         Purpose::Stems => (
             st.session.duration(),
-            2,
+            mix_channels(st, purpose),
             st.session.rate,
             stem_tracks(&st.session).len(),
         ),
@@ -2003,7 +2137,12 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
                 .spacing([12.0, 6.0])
                 .show(ui, |ui| {
                     if purpose == Purpose::Bed {
-                        ex_ui.bed.ui(ui, session_layout);
+                        ex_ui.bed.ui(ui, session_layout, false);
+                    }
+                    if session_layout.is_some() && matches!(purpose, Purpose::Mixdown | Purpose::Stems) {
+                        let mut o = ex_ui.speakers(purpose);
+                        o.ui(ui, session_layout, true);
+                        ex_ui.mix = Some(o);
                     }
 
                     if purpose == Purpose::Mixdown {
@@ -2097,8 +2236,10 @@ pub fn show(ctx: &egui::Context, st: &mut State) {
                 },
                 ex::human_bytes(bytes)
             ));
-            if purpose == Purpose::Bed {
-                if let Some(why) = ex_ui.bed.refuse(session_layout, opts.container) {
+            if purpose == Purpose::Bed
+                || (session_layout.is_some() && matches!(purpose, Purpose::Mixdown | Purpose::Stems))
+            {
+                if let Some(why) = ex_ui.speakers(purpose).refuse(session_layout, opts.container) {
                     ui.colored_label(egui::Color32::from_rgb(230, 120, 90), why);
                 }
             }
@@ -3190,7 +3331,7 @@ mod mixdown_focus_tests {
         st.current = None;
         // Cancelled: nothing is added and nothing else changes.
         let docs_before = st.docs.len();
-        crate::lane_menu::mixdown_new(&mut st, None);
+        crate::lane_menu::mixdown_new(&mut st, MixRange::Session, false);
         assert!(st.export.job.is_some(), "it mixes in the background");
         st.export.job.as_ref().unwrap().cancel.store(true, Ordering::Relaxed);
         let ctx0 = egui::Context::default();
@@ -3205,7 +3346,7 @@ mod mixdown_focus_tests {
         assert_eq!(st.docs.len(), docs_before, "a cancelled mixdown adds no file");
         assert_eq!(st.mode, Mode::Multitrack);
         // Run to the end: the new file is in front.
-        crate::lane_menu::mixdown_new(&mut st, None);
+        crate::lane_menu::mixdown_new(&mut st, MixRange::Session, false);
         for _ in 0..4000 {
             poll(&mut st, &ctx0);
             if st.export.job.is_none() {

@@ -492,9 +492,17 @@ pub fn panel(ui: &mut egui::Ui, st: &mut State) {
 
             // ---- Source channel routing
             let channels = media.as_ref().map_or(0, |m| m.channels as usize);
-            let routed = if c2.props.channel_map.is_some() { "Custom" } else { "" };
+            let routed = if c2.props.channel_map.is_some() || c2.props.speakers.is_some() { "Custom" } else { "" };
+            let space = st.session.space;
+            let file = crate::surround::file_layout(st, &c2);
             fold(ui, &th, "clip-props-routing", "Source Channel Routing", routed, false, |ui| {
-                source_channels(ui, &th, &mut c2, channels, &mut live_drag, &mut done);
+                let grid = channels <= 2
+                    || crate::surround::clip_controls(
+                        ui, &th, &mut c2.props, channels, space, file.as_deref(), &mut live_drag, &mut done,
+                    );
+                if grid {
+                    source_channels(ui, &th, &mut c2, channels, space.is_some(), &mut live_drag, &mut done);
+                }
             });
         });
 
@@ -538,6 +546,7 @@ fn source_channels(
     th: &Theme,
     c2: &mut af2_core::Clip,
     channels: usize,
+    in_3d: bool,
     live_drag: &mut bool,
     done: &mut bool,
 ) {
@@ -546,12 +555,22 @@ fn source_channels(
         (Some(m), _) if !m.is_empty() => m.len(),
         _ => 2,
     };
+    // A multichannel file folds by what each channel is.
+    let chans = af2_space::channels::routed(n, c2.props.speakers.as_deref());
+    let usual: Vec<ChannelSend> = if n > 2 {
+        af2_space::channels::stereo_map(&chans)
+            .into_iter()
+            .map(|[left, right]| ChannelSend { left, right })
+            .collect()
+    } else {
+        usual_channel_map(n)
+    };
     // What plays now: the clip's own map, or the file's usual routing.
     let mut rows = c2
         .props
         .channel_map
         .clone()
-        .unwrap_or_else(|| usual_channel_map(n));
+        .unwrap_or_else(|| usual.clone());
     rows.resize(
         n,
         ChannelSend {
@@ -563,7 +582,10 @@ fn source_channels(
         (1, _) => "1: Mono".to_string(),
         (2, 0) => "1: Left".to_string(),
         (2, 1) => "2: Right".to_string(),
-        _ => format!("{}: Channel {}", k + 1, k + 1),
+        _ => match chans.get(k).map(|c| c.to.as_str()) {
+            Some(s) if !s.is_empty() => format!("{}: {s}", k + 1),
+            _ => format!("{}: Channel {}", k + 1, k + 1),
+        },
     };
     ui.label(RichText::new(tr("File to Clip Routing:")).color(c(th.text_dim)));
     let mut edited = false;
@@ -659,10 +681,9 @@ fn source_channels(
         });
     if edited {
         // Back to the usual routing: no map of its own.
-        let usual = usual_channel_map(n);
         if rows == usual {
             c2.props.channel_map = None;
-            c2.props.fold_channels = false;
+            c2.props.fold_channels &= in_3d && n > 2;
         } else {
             c2.props.channel_map = Some(rows);
             c2.props.fold_channels = true;
@@ -670,7 +691,8 @@ fn source_channels(
     }
     if c2.props.channel_map.is_some() && ui.small_button(tr("Usual routing")).clicked() {
         c2.props.channel_map = None;
-        c2.props.fold_channels = false;
+        // (In 3D Space folding is a choice of its own, just above.)
+        c2.props.fold_channels &= in_3d && n > 2;
         *done = true;
     }
 }

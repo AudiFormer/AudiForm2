@@ -370,6 +370,10 @@ pub struct TrackSpace {
     /// Whether it is placed as a stereo pair (true) or one point, as the
     /// file says (its `channels` and Mono button). None: by its clips.
     pub stereo: Option<bool>,
+    /// Added as a surround track ("Add 5.1 Track"): shown as one before it
+    /// has clips. What plays from the speakers is each clip's own matter.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub surround: bool,
 }
 
 impl TrackSpace {

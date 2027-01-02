@@ -77,10 +77,13 @@ pub fn track_settings(ui: &mut egui::Ui, st: &mut State, ti: usize) {
     let before = crate::state::Before::take(ui, st);
     let kind = st.session.tracks[ti].kind;
     let tid = st.session.tracks[ti].id;
+    let three_d = crate::surround::is_3d_bus(&st.session, &st.session.tracks[ti]);
+    let no_mono = crate::surround::no_mono(&st.session, &st.session.tracks[ti]);
     ui.horizontal(|ui| {
         let t = &mut st.session.tracks[ti];
         let badge = match kind {
             TrackKind::Audio => tr("AUDIO"),
+            TrackKind::Bus if three_d => tr("3D BUS"),
             TrackKind::Bus => tr("BUS"),
             TrackKind::Midi => "MIDI",
         };
@@ -111,6 +114,13 @@ pub fn track_settings(ui: &mut egui::Ui, st: &mut State, ti: usize) {
                 t.pan = pan / 100.0;
                 changed = true;
             }
+        } else {
+            let mut pan = t.pan * 100.0;
+            ui.add_enabled_ui(false, |ui| {
+                ui.add(crate::widgets::Slider::new(&mut pan, -100.0..=100.0).text(tr("Pan")))
+            })
+            .inner
+            .on_disabled_hover_text(crate::surround::pan_tip());
         }
     }
     if changed {
@@ -125,14 +135,15 @@ pub fn track_settings(ui: &mut egui::Ui, st: &mut State, ti: usize) {
         .tracks
         .iter()
         .filter(|t| t.kind == TrackKind::Bus && t.id != tid && st.session.can_route(tid, t.id))
-        .map(|t| (t.id, t.name.clone()))
+        .map(|t| (t.id, crate::surround::bus_label(&st.session, t)))
         .collect();
     let mut structural = false;
     ui.horizontal_wrapped(|ui| {
         let t = &mut st.session.tracks[ti];
         structural |= ui
-            .checkbox(&mut t.mono, tr("Mono"))
+            .add_enabled(no_mono.is_none(), egui::Checkbox::new(&mut t.mono, tr("Mono")))
             .on_hover_text(tr("Fold left and right together after the effects"))
+            .on_disabled_hover_text(no_mono.unwrap_or_default())
             .changed();
         if t.kind != TrackKind::Bus {
             structural |= ui

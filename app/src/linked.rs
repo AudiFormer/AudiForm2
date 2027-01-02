@@ -458,6 +458,7 @@ fn finish(st: &mut State, job: Job, r: Rendered) {
                     st.session.tracks[ti].clips[ci].name = r.name.clone();
                 }
                 st.selected_clip = Some(c);
+                crate::surround::settle(st, &[c]);
             }
             st.commit_session("Insert Session as Clip", before);
             st.mode = crate::state::Mode::Multitrack;
