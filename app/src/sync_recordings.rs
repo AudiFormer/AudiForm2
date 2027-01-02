@@ -279,10 +279,13 @@ fn make(
     let (first, last) = (sync.map.back(0.0), sync.map.back(b.duration_secs()));
     // Samples of a copy that is cut later fall on samples of the reference.
     let grid = align::grid(a.rate, b.rate);
+    // One song out of an album, to be cut: the rest need not be played.
+    let song = wish.both && sync.found.is_some_and(|f| !f.in_reference);
     let (from, to) = match shift {
         // Samples of the copy fall on whole samples of the timeline, so it
         // plays untouched there.
         Some(s) => (((first + s) * rate).floor() / rate - s, last),
+        None if song => ((first.max(0.0) * grid).floor() / grid, last.min(a.duration_secs())),
         None if wish.whole => ((first * grid).floor() / grid, last),
         None => (0.0, a.duration_secs()),
     };
@@ -349,11 +352,9 @@ pub fn poll(st: &mut State) {
         Some(Err(SyncError::TooShort)) => {
             Err(tr("Both recordings must be at least 10 seconds long. No changes were made.").to_string())
         }
-        Some(Err(SyncError::NoMatch)) => Err(tr!(
-            "{0} and {1} don't appear to be the same performance, so they can't be aligned. No changes were made.",
-            job.keep,
-            job.moved
-        )),
+        Some(Err(SyncError::Silent)) => {
+            Err(tr("One of the recordings is silent, so there is nothing to align. No changes were made.").to_string())
+        }
         None => Err(tr("Sync stopped unexpectedly. No changes were made.").to_string()),
     };
     let toast = match &said {
@@ -372,6 +373,13 @@ pub fn poll(st: &mut State) {
 fn land(st: &mut State, job: &Job, made: Made) -> Result<Vec<String>, String> {
     let Made { sync, buf, peaks, from, phase, over, common, path, unsaved } = made;
     let mut lines = vec![tr!("{0} is now synced to {1}.", job.moved, job.keep)];
+    if sync.weak {
+        lines.insert(0, tr("Weak match: these may not be the same recording. Check the result.").to_string());
+    }
+    if let Some(f) = sync.found.as_ref().filter(|_| !sync.weak) {
+        let (long, song) = if f.in_reference { (&job.keep, &job.moved) } else { (&job.moved, &job.keep) };
+        lines.push(tr!("{0} was found in {1} from {2} to {3}.", song, long, format_time(f.from), format_time(f.to)));
+    }
     lines.extend(report(&sync));
     if let Some(p) = &phase {
         lines.extend(report_phase(p.as_ref()));
@@ -642,10 +650,13 @@ fn report(s: &Sync) -> Vec<String> {
     let mut v = Vec::new();
     let gap = format!("{:.3}", s.offset.abs());
     v.push(match s.offset {
+        // Said already: where in the long file the other is.
+        _ if s.found.is_some() && !s.weak => String::new(),
         o if o.abs() < 5e-4 => tr("Start offset: none.").to_string(),
         o if o < 0.0 => tr!("Start offset: {0} s before the reference.", gap),
         _ => tr!("Start offset: {0} s after the reference.", gap),
     });
+    v.retain(|l| !l.is_empty());
     let speed = format!("{:.3}", s.speed.abs() * 100.0);
     v.push(match s.speed {
         x if x.abs() < 5e-6 => tr("Speed: no difference.").to_string(),
@@ -669,6 +680,10 @@ fn report(s: &Sync) -> Vec<String> {
             })
             .collect(),
     ));
+    if s.weak {
+        // What is left can't be told from chance.
+        return v;
+    }
     v.push(tr!(
         "Remaining timing error: about {0}, under {1} almost everywhere.",
         span(s.stray),
@@ -880,6 +895,8 @@ pub fn demo(st: &mut State, done: bool) -> std::sync::mpsc::Sender<impl Sized> {
             inverted: true,
             shared: (0.0, 180.0),
             splices: vec![af2_dsp::sync::Splice { time: 84.2, extra: 0.0111 }],
+            weak: false,
+            found: None,
         };
         let mut lines = vec![tr!("{0} is now synced to {1}.", "Tape B.wav", "Tape A.wav")];
         lines.extend(report(&sync));
@@ -1131,7 +1148,7 @@ mod tests {
     }
 
     #[test]
-    fn what_cannot_be_synced_is_said_and_changes_nothing() {
+    fn a_poor_match_is_tried_and_said_and_silence_changes_nothing() {
         let (mut st, a, _) = two();
         // Another performance.
         let other = music(44_100, 15.0, |t| 60.0 - 1.7 * t);
@@ -1142,9 +1159,17 @@ mod tests {
         assert_eq!(st.sync_rec.keep, Some(Item::File(a)));
         start(&mut st);
         settle(&mut st);
+        let said = st.sync_rec.said.clone().unwrap().unwrap();
+        assert!(said[0].contains("Weak match"), "{said:?}");
+        assert_eq!(st.docs.len(), 4);
+        let silent = st.add_doc("Silent.wav".into(), None, AudioBuffer::new(44_100, 1, 44_100 * 15));
+        st.current = Some(silent);
+        open(&mut st);
+        start(&mut st);
+        settle(&mut st);
         let said = st.sync_rec.said.clone().unwrap();
         assert!(said.is_err(), "{said:?}");
-        assert_eq!(st.docs.len(), 3);
+        assert_eq!(st.docs.len(), 5);
         // The same file twice; a reversed clip.
         assert!(trouble(&st, Some(Item::File(a)), Some(Item::File(a))).is_some());
         let t = st.session.add_track();
@@ -1156,6 +1181,42 @@ mod tests {
         let (ti, ci) = st.session.find_clip(ids[1]).unwrap();
         st.session.tracks[ti].clips[ci].props.reversed = true;
         assert!(trouble(&st, x, y).is_some());
+    }
+
+    /// The file to follow is one song, the other a long side it is on: cut
+    /// to what they share, the copy is that song.
+    #[test]
+    fn a_long_side_is_cut_to_the_song_on_it() {
+        let mut st = State::new();
+        // (A minute of music, with nothing but hiss before and after.)
+        let tune = music(22_050, 60.0, |t| t);
+        let mut side = vec![0.0f32; 22_050 * 240];
+        let mut x = 1u32;
+        for (i, v) in side.iter_mut().enumerate() {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let hiss = (x as f32 / u32::MAX as f32 - 0.5) * 1e-4;
+            let at = i as i64 - 22_050 * 130;
+            *v = hiss + if at >= 0 { tune.channels[0].get(at as usize).copied().unwrap_or(0.0) } else { 0.0 };
+        }
+        let song = st.add_doc("Song.wav".into(), None, tune.slice(Range::new(22_050 * 10, 22_050 * 50)));
+        let side = AudioBuffer { rate: 22_050, channels: vec![side.into()] };
+        let side = st.add_doc("Side.wav".into(), None, side);
+        st.mode = Mode::Waveform;
+        st.current = Some(side);
+        open(&mut st);
+        assert_eq!(st.sync_rec.keep, Some(Item::File(song)));
+        (st.sync_rec.both, st.sync_rec.phase) = (true, false);
+        start(&mut st);
+        settle(&mut st);
+        let said = st.sync_rec.said.clone().unwrap().unwrap();
+        assert!(said.iter().any(|l| l.contains("was found in")), "{said:?}");
+        let (new, first) = (st.doc().unwrap(), st.doc_by_id(song).unwrap());
+        assert_eq!(new.buf.frames(), first.buf.frames(), "{said:?}");
+        assert!((39.0..=40.0).contains(&new.duration()), "{} {said:?}", new.duration());
+        let r = 22_050 * 2..22_050 * 38;
+        let db = left(&first.buf.channels[0][r.clone()], &new.buf.channels[0][r]);
+        assert!(db < -30.0, "{db}");
+        assert_eq!(st.doc_by_id(side).unwrap().buf.frames(), 22_050 * 240, "the long file changed");
     }
 
     #[test]

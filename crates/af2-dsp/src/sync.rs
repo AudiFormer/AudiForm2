@@ -30,7 +30,7 @@ use std::f64::consts::PI;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
-use af2_core::AudioBuffer;
+use af2_core::{AudioBuffer, Range};
 use rustfft::num_complex::Complex;
 use rustfft::{Fft, FftPlanner};
 
@@ -41,10 +41,13 @@ type C32 = Complex<f32>;
 type C64 = Complex<f64>;
 
 /// The steps [`analyse`] tells its [`Watch`] about, in all.
-pub const ANALYSE_STEPS: usize = 1040;
+pub const ANALYSE_STEPS: usize = 1320;
 
-/// The furthest apart two speeds may be: a little over a semitone.
-const MAX_SPEED: f64 = 0.064;
+/// The furthest apart two speeds may be, either way in steps of
+/// [`SPEED_STEP`]: about a semitone and a half, what a turntable's pitch
+/// slider covers.
+const SPEEDS: i32 = 11;
+const SPEED_STEP: f64 = 0.008;
 
 /// The shortest recording there is enough to go on in, in seconds.
 pub const SHORTEST: f64 = 10.0;
@@ -53,8 +56,8 @@ pub const SHORTEST: f64 = 10.0;
 pub enum SyncError {
     Stopped,
     TooShort,
-    /// The two don't sound like the same recording.
-    NoMatch,
+    /// One of the two has no sound at all.
+    Silent,
 }
 
 /// Where in the source each moment of the reference is, in seconds, so it
@@ -148,6 +151,19 @@ impl TimeMap {
         }
     }
 
+    /// The map for the same two files when the reference has `r` seconds more
+    /// at its start, and the source `s`.
+    fn moved(mut self, r: f64, s: f64) -> TimeMap {
+        for p in &mut self.parts {
+            // (The outer ends are the ends of time and stay there.)
+            p.from = if p.from == f64::MIN { p.from } else { p.from + r };
+            p.to = if p.to == f64::MAX { p.to } else { p.to + r };
+            p.curve.start += r;
+            p.curve.y.iter_mut().for_each(|y| *y += s);
+        }
+        self
+    }
+
     /// Takes out parts that end before they begin. A stretch the source
     /// seems to lack can be longer than the part that comes after it; then
     /// nothing is left of that part.
@@ -187,6 +203,8 @@ impl TimeMap {
 /// A smooth curve through evenly spaced knots, straight beyond both ends.
 #[derive(Debug, Clone)]
 struct Curve {
+    /// Where the first knot is.
+    start: f64,
     step: f64,
     y: Vec<f64>,
     /// Second derivatives at the knots (a natural cubic spline).
@@ -212,13 +230,14 @@ impl Curve {
         for i in (1..n - 1).rev() {
             m[i] -= c[i] * m[i + 1];
         }
-        Curve { step, y, m }
+        Curve { start: 0.0, step, y, m }
     }
 
     /// The source time, in seconds, that belongs at `t` in the reference.
     fn at(&self, t: f64) -> f64 {
         let n = self.y.len();
         let h = self.step;
+        let t = t - self.start;
         let x = t / h;
         if x <= 0.0 {
             return self.y[0] + t * self.end_slope(true);
@@ -245,7 +264,7 @@ impl Curve {
     /// The reference time at which the source time `s` belongs.
     fn back(&self, s: f64) -> f64 {
         // The speed is always near 1, so this settles in a few steps.
-        let mut t = s - self.y[0];
+        let mut t = self.start + s - self.y[0];
         for _ in 0..60 {
             let e = self.at(t) - s;
             t -= e;
@@ -293,6 +312,21 @@ pub struct Sync {
     pub shared: (f64, f64),
     /// Where the two were cut differently.
     pub splices: Vec<Splice>,
+    /// The two may not be the same recording at all: this is the best there
+    /// was, but little in them agrees.
+    pub weak: bool,
+    /// One file is far longer than the other, and this is the stretch of it,
+    /// in its own seconds, where the other was found.
+    pub found: Option<Found>,
+}
+
+/// Where the shorter file is in the longer one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Found {
+    /// The longer one is the reference.
+    pub in_reference: bool,
+    pub from: f64,
+    pub to: f64,
 }
 
 /// Runs `f` for 0..n on every processor; the results in order. Stops early
@@ -435,11 +469,29 @@ pub fn render(source: &AudioBuffer, map: &TimeMap, from: f64, to: f64, watch: &W
         .flat_map(|p| p.curve.y.windows(2).map(|y| (y[1] - y[0]) / p.curve.step))
         .fold(1.0, f64::max);
     let kernel = Kernel::new(128, 1.0 / fastest, 11.0);
+    // The frames of the source that are heard, when they are few of many.
+    let within = {
+        let edge = |t: f64| map.parts.iter().map(move |p| p.curve.at(t.clamp(p.from, p.to)) * rate);
+        let (a, b) = edge(from).chain(edge(to)).fold((f64::MAX, 0.0f64), |(a, b), v| (a.min(v), b.max(v)));
+        let a = (a - rate).clamp(0.0, source.frames() as f64) as usize;
+        let n = ((b + rate).max(0.0) as usize).min(source.frames()).saturating_sub(a);
+        (n < source.frames() / 2).then_some((a, n))
+    };
     let channels = source
         .channels
         .iter()
         .map(|c| {
-            let c: &[f32] = c;
+            // A song out of an album: only what is played is unpacked.
+            let part;
+            let (c, skip): (&[f32], f64) = match within {
+                Some((a, n)) => {
+                    let mut v = vec![0.0; n];
+                    c.read(a, &mut v);
+                    part = v;
+                    (&part, a as f64)
+                }
+                None => (c, 0.0),
+            };
             let mut out = vec![0.0f32; frames];
             let pieces = Mutex::new(out.chunks_mut(PIECE).enumerate());
             let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
@@ -451,7 +503,7 @@ pub fn render(source: &AudioBuffer, map: &TimeMap, from: f64, to: f64, watch: &W
                         };
                         for (i, o) in part.iter_mut().enumerate() {
                             let t = from + (k * PIECE + i) as f64 / rate;
-                            *o = heard(map, t, |s| kernel.read(c, s * rate));
+                            *o = heard(map, t, |s| kernel.read(c, s * rate - skip));
                         }
                         if !watch.add(part.len()) {
                             return;
@@ -707,21 +759,48 @@ const FPS: f64 = 100.0;
 fn rhythm(ch: &[Vec<f32>], rate: f64) -> Vec<[f32; BANDS]> {
     let size = ((0.046 * rate) as usize).next_power_of_two();
     let len = ch.iter().map(Vec::len).max().unwrap_or(0);
+    rhythm_of(ch.len(), len, size, rate, &Watch::default(), |c, at, out| {
+        let x = ch[c].get(at..).unwrap_or(&[]);
+        let n = x.len().min(out.len());
+        out[..n].copy_from_slice(&x[..n]);
+    })
+    .unwrap_or_default()
+}
+
+/// [`rhythm`] of `len` frames of `chans` channels, heard through windows of
+/// `size`. `read` fills a buffer of zeros with the frames from a place on.
+fn rhythm_of(
+    chans: usize,
+    len: usize,
+    size: usize,
+    rate: f64,
+    watch: &Watch,
+    read: impl Fn(usize, usize, &mut [f32]) + std::marker::Sync,
+) -> Option<Vec<[f32; BANDS]>> {
     let frames = (len as f64 / rate * FPS) as usize;
     let win = crate::fft::hann(size);
     let plan = FftPlanner::<f32>::new().plan_fft_forward(size);
     let edge = |b: usize| 100.0 * (50.0f64).powf(b as f64 / BANDS as f64) * size as f64 / rate;
-    let power = each(frames.div_ceil(512), &Watch::default(), 0, |c| {
+    let power = each(frames.div_ceil(512), watch, 0, |c| {
         let mut z = vec![C32::default(); size];
         let mut out = Vec::new();
+        // All the sound these frames need, from half a window early on.
+        let base = (c as f64 * 512.0 / FPS * rate) as i64 - size as i64 / 2;
+        let lead = (-base).max(0) as usize;
+        let n = (512.0 / FPS * rate) as usize + size + 2;
+        let ch: Vec<Vec<f32>> = (0..chans)
+            .map(|c| {
+                let mut v = vec![0.0f32; n];
+                read(c, (base + lead as i64) as usize, &mut v[lead..]);
+                v
+            })
+            .collect();
         for f in c * 512..((c + 1) * 512).min(frames) {
             let mut e = [0.0f32; BANDS];
-            let at = (f as f64 / FPS * rate) as i64 - size as i64 / 2;
-            for x in ch {
+            let at = ((f as f64 / FPS * rate) as i64 - size as i64 / 2 - base) as usize;
+            for x in &ch {
                 for (k, v) in z.iter_mut().enumerate() {
-                    let i = at + k as i64;
-                    let s = if i >= 0 { x.get(i as usize).copied().unwrap_or(0.0) } else { 0.0 };
-                    *v = C32::new(s * win[k] as f32, 0.0);
+                    *v = C32::new(x[at + k] * win[k] as f32, 0.0);
                 }
                 plan.process(&mut z);
                 for (b, e) in e.iter_mut().enumerate() {
@@ -733,8 +812,7 @@ fn rhythm(ch: &[Vec<f32>], rate: f64) -> Vec<[f32; BANDS]> {
             out.push(e);
         }
         out
-    })
-    .unwrap_or_default()
+    })?
     .concat();
     let mut out = vec![[0.0f32; BANDS]; frames];
     for b in 0..BANDS {
@@ -750,7 +828,7 @@ fn rhythm(ch: &[Vec<f32>], rate: f64) -> Vec<[f32; BANDS]> {
             o[b] = (v / rms) as f32;
         }
     }
-    out
+    Some(out)
 }
 
 /// The mean over `width` (odd) values round each, fewer at the ends.
@@ -792,96 +870,136 @@ struct Line {
     score: f32,
 }
 
-fn find_line(rf: &[[f32; BANDS]], sf: &[[f32; BANDS]], watch: &Watch) -> Option<Line> {
+/// The line through as many of `most` pieces of the source as can be.
+fn find_line(rf: &[[f32; BANDS]], sf: &[[f32; BANDS]], most: usize, watch: &Watch) -> Option<Line> {
     let (nr, ns) = (rf.len(), sf.len());
     let len = (ns / 4).clamp(100, 800);
-    let count = (ns / (len / 2)).clamp(6, 48);
+    let count = (ns / (len / 2)).clamp(6, most);
     let size = (nr + 2 * len).next_power_of_two();
     let mut plans = FftPlanner::<f32>::new();
     let (fwd, inv) = (plans.plan_fft_forward(size), plans.plan_fft_inverse(size));
-    let bands: Vec<Vec<C32>> = (0..BANDS)
+    // Two bands at a time, as the real and the imaginary part: the real part
+    // of what comes out is the sum of both.
+    let bands: Vec<Vec<C32>> = (0..BANDS / 2)
         .map(|b| {
             let mut z = vec![C32::default(); size];
             for (z, r) in z[len..].iter_mut().zip(rf) {
-                z.re = r[b];
+                *z = C32::new(r[2 * b], r[2 * b + 1]);
             }
             fwd.process(&mut z);
             z
         })
         .collect();
-    let speeds: Vec<f64> = (-8..=8).map(|k| 1.0 + k as f64 * MAX_SPEED / 8.0).collect();
+    let speeds: Vec<f64> = (-SPEEDS..=SPEEDS).map(|k| 1.0 + k as f64 * SPEED_STEP).collect();
+    let all_speeds = speeds.len();
     // How well each piece of the source fits everywhere, at each speed.
-    let fits = each(speeds.len() * count, watch, 200, |job| {
-        let speed = speeds[job / count];
-        let from = (job % count) as f64 * (ns as f64 - len as f64 * speed).max(0.0) / (count - 1) as f64;
-        let p = piece(sf, from, len, speed);
-        let mut sum = vec![C32::default(); size];
-        let mut z = vec![C32::default(); size];
-        for b in 0..BANDS {
-            z.fill(C32::default());
-            for (z, p) in z.iter_mut().zip(&p) {
-                z.re = p[b];
-            }
-            fwd.process(&mut z);
-            for ((s, z), r) in sum.iter_mut().zip(&z).zip(&bands[b]) {
-                *s += r * z.conj();
-            }
-        }
-        inv.process(&mut sum);
-        // sum[k]: the piece starting at reference frame k - len.
-        let fit: Vec<f32> = sum[..nr + len].iter().map(|v| v.re).collect();
-        let rms = (fit.iter().map(|v| (v * v) as f64).sum::<f64>() / fit.len() as f64).sqrt() as f32 + 1e-9;
-        // A piece may land a few frames off a straight line.
-        const SLACK: usize = 5;
-        let mut wide = vec![0.0f32; fit.len()];
-        for (i, w) in wide.iter_mut().enumerate() {
-            let near = &fit[i.saturating_sub(SLACK)..(i + SLACK + 1).min(fit.len())];
-            *w = (near.iter().copied().fold(f32::MIN, f32::max) / rms).min(12.0);
-        }
-        let mut order: Vec<usize> = (1..fit.len() - 1)
-            .filter(|&i| fit[i] > fit[i - 1] && fit[i] >= fit[i + 1] && fit[i] > 2.0 * rms)
-            .collect();
-        order.sort_by(|&a, &b| fit[b].total_cmp(&fit[a]));
-        order.truncate(16);
-        (from, wide, order)
-    })?;
-    let lines = each(speeds.len(), watch, 20, |k| {
-        let set = &fits[k * count..(k + 1) * count];
-        let mut best = Line { a: 0.0, r: 1.0, score: f32::MIN };
-        for (i, a) in set.iter().enumerate() {
-            for b in &set[i + 1..] {
-                let run = b.0 - a.0;
-                if run < ns as f64 * 0.15 {
-                    continue;
+    // A few speeds at a time: against a whole album each takes its megabytes.
+    const AT_ONCE: usize = 4;
+    let mut best: Option<Line> = None;
+    for (done, speeds) in speeds.chunks(AT_ONCE).enumerate() {
+        let share = |k: usize| k * 220 / all_speeds;
+        let part = share((done * AT_ONCE + speeds.len()).min(all_speeds)) - share(done * AT_ONCE);
+        let fits = each(speeds.len() * count, watch, part, |job| {
+            let speed = speeds[job / count];
+            let from = (job % count) as f64 * (ns as f64 - len as f64 * speed).max(0.0) / (count - 1) as f64;
+            let p = piece(sf, from, len, speed);
+            let mut sum = vec![C32::default(); size];
+            let mut z = vec![C32::default(); size];
+            for b in 0..BANDS / 2 {
+                z.fill(C32::default());
+                for (z, p) in z.iter_mut().zip(&p) {
+                    *z = C32::new(p[2 * b], p[2 * b + 1]);
                 }
-                for &x in &a.2 {
-                    for &y in &b.2 {
-                        let r = (y as f64 - x as f64) / run;
-                        if (r * speeds[k] - 1.0).abs() > 0.6 * MAX_SPEED / 8.0 {
-                            continue;
-                        }
-                        let at0 = x as f64 - r * a.0;
-                        let score = set
-                            .iter()
-                            .map(|p| {
-                                let i = (at0 + r * p.0).round();
-                                if i < 0.0 { 0.0 } else { p.1.get(i as usize).copied().unwrap_or(0.0) }
-                            })
-                            .sum::<f32>()
-                            / count as f32;
-                        if score > best.score {
-                            best = Line { a: at0 - len as f64, r, score };
+                fwd.process(&mut z);
+                for ((s, z), r) in sum.iter_mut().zip(&z).zip(&bands[b]) {
+                    *s += r * z.conj();
+                }
+            }
+            inv.process(&mut sum);
+            // sum[k]: the piece starting at reference frame k - len.
+            let fit: Vec<f32> = sum[..nr + len].iter().map(|v| v.re).collect();
+            let rms = (fit.iter().map(|v| (v * v) as f64).sum::<f64>() / fit.len() as f64).sqrt() as f32 + 1e-9;
+            // A piece may land a few frames off a straight line.
+            const SLACK: usize = 5;
+            let mut wide = vec![0.0f32; fit.len()];
+            for (i, w) in wide.iter_mut().enumerate() {
+                let near = &fit[i.saturating_sub(SLACK)..(i + SLACK + 1).min(fit.len())];
+                *w = (near.iter().copied().fold(f32::MIN, f32::max) / rms).min(12.0);
+            }
+            let mut order: Vec<usize> = (1..fit.len() - 1)
+                .filter(|&i| fit[i] > fit[i - 1] && fit[i] >= fit[i + 1] && fit[i] > 2.0 * rms)
+                .collect();
+            order.sort_by(|&a, &b| fit[b].total_cmp(&fit[a]));
+            order.truncate(16);
+            (from, wide, order)
+        })?;
+        let lines = each(speeds.len(), watch, 0, |k| {
+            let set = &fits[k * count..(k + 1) * count];
+            let mut best = Line { a: 0.0, r: 1.0, score: f32::MIN };
+            for (i, a) in set.iter().enumerate() {
+                for b in &set[i + 1..] {
+                    let run = b.0 - a.0;
+                    if run < ns as f64 * 0.15 {
+                        continue;
+                    }
+                    for &x in &a.2 {
+                        for &y in &b.2 {
+                            let r = (y as f64 - x as f64) / run;
+                            if (r * speeds[k] - 1.0).abs() > 0.6 * SPEED_STEP {
+                                continue;
+                            }
+                            let at0 = x as f64 - r * a.0;
+                            let score = set
+                                .iter()
+                                .map(|p| {
+                                    let i = (at0 + r * p.0).round();
+                                    if i < 0.0 { 0.0 } else { p.1.get(i as usize).copied().unwrap_or(0.0) }
+                                })
+                                .sum::<f32>()
+                                / count as f32;
+                            if score > best.score {
+                                best = Line { a: at0 - len as f64, r, score };
+                            }
                         }
                     }
                 }
             }
+            best
+        })?;
+        for l in lines.into_iter().filter(|l| l.score > f32::MIN) {
+            if best.is_none_or(|b| l.score >= b.score) {
+                best = Some(l);
+            }
         }
-        best
-    })?;
-    lines
-        .into_iter()
-        .max_by(|a, b| a.score.total_cmp(&b.score))
-        .filter(|l| l.score > f32::MIN)
+    }
+    best
+}
+
+/// How much of the longer file is kept on either side of where the shorter
+/// one was found, in seconds: more than [`follow_line`] looks.
+const AROUND_IT: f64 = 40.0;
+
+/// Where the shorter of two files is in the other, when that is so much
+/// longer (a side of an LP against one song of it) that the rest only gets
+/// in the way: the frames of the longer one to look at.
+fn locate(short: &AudioBuffer, long: &AudioBuffer, watch: &Watch) -> Option<Range> {
+    let hear = |b: &AudioBuffer| {
+        let rate = b.rate as f64;
+        let size = 1usize << (0.046 * rate).log2().round().max(4.0) as usize;
+        rhythm_of(b.num_channels().min(2), b.frames(), size, rate, watch, |c, at, out| {
+            let c = &b.channels[c];
+            let n = c.len().saturating_sub(at).min(out.len());
+            if n > 0 {
+                c.read(at, &mut out[..n]);
+            }
+        })
+    };
+    let (sf, lf) = (hear(short)?, hear(long)?);
+    let line = find_line(&lf, &sf, 16, watch)?;
+    let rate = long.rate as f64;
+    let at = |t: f64| ((t * rate).max(0.0) as usize).min(long.frames());
+    let (from, to) = (line.a / FPS, (line.a + line.r * sf.len() as f64) / FPS);
+    Some(Range::new(at(from - AROUND_IT), at(to + AROUND_IT)))
 }
 
 /// The path round the line, for every second of the reference: where the
@@ -931,7 +1049,10 @@ fn follow_line(rf: &[[f32; BANDS]], sf: &[[f32; BANDS]], line: Line, watch: &Wat
     // A stretch that fits nowhere (silence after the end, a passage only one
     // of the two has) lands just anywhere: it is no evidence of a cut.
     let fit = |r: std::ops::Range<usize>| median(r.map(|i| rows[i][steps[i]] as f64).collect());
-    let usual = fit(0..count);
+    // (Where the line says there is no source, nothing could fit.)
+    let first = ((line.a / hop as f64).ceil().max(0.0) as usize).min(count);
+    let last = (((line.a + line.r * sf.len() as f64) / hop as f64).max(0.0) as usize).min(count);
+    let usual = if last > first + 2 { fit(first..last) } else { fit(0..count) };
     let ends: Vec<usize> = [0].into_iter().chain(leaps).chain([count]).collect();
     let mut leaps = Vec::new();
     let mut before = None;
@@ -1014,7 +1135,7 @@ fn spans(map: &TimeMap, dt: f64, count: usize) -> Vec<std::ops::Range<usize>> {
 }
 
 /// The map after taking `d` into account; `sigma` as in [`stiffness`].
-fn bend(map: &TimeMap, d: &Delays, sigma: f64, scale: f64, step: f64, secs: f64) -> TimeMap {
+fn bend(map: &TimeMap, d: &Delays, sigma: f64, turn: f64, scale: f64, step: f64, secs: f64) -> TimeMap {
     let parts = map
         .parts
         .iter()
@@ -1023,7 +1144,7 @@ fn bend(map: &TimeMap, d: &Delays, sigma: f64, scale: f64, step: f64, secs: f64)
             if span.len() < 3 {
                 return p.clone();
             }
-            let (line, x) = settle_part(p, d, span.clone(), sigma, scale);
+            let (line, x) = settle_part(p, d, span.clone(), sigma, turn, scale);
             let curve = Curve::through(d.dt, x);
             let first = d.t0 + span.start as f64 * d.dt;
             let n = (secs / step).ceil() as usize + 2;
@@ -1046,6 +1167,7 @@ fn settle_part(
     d: &Delays,
     span: std::ops::Range<usize>,
     sigma: f64,
+    turn: f64,
     scale: f64,
 ) -> ((f64, f64), Vec<f64>) {
     let time = |i: usize| d.t0 + i as f64 * d.dt;
@@ -1059,11 +1181,164 @@ fn settle_part(
     let w: Vec<f64> = span
         .map(|i| d.info[i] * scale * if clear(time(i)) { 1.0 } else { 1e-3 })
         .collect();
-    ((a, r), smooth_robust(&y, &w, stiffness(sigma, d.dt)))
+    if turn <= 0.0 {
+        return ((a, r), smooth_robust(&y, &w, stiffness(sigma, d.dt)));
+    }
+    // The record's turning and the rest in turns. The rest first as stiff as
+    // it gets, or it would take the turning for its own.
+    let mut round = vec![0.0; y.len()];
+    let mut x = Vec::new();
+    for k in 0..4 {
+        let less: Vec<f64> = y.iter().zip(&round).map(|(y, r)| y - r).collect();
+        let sigma = if k == 0 { sigma.min(5e-5) } else { sigma };
+        x = smooth_robust(&less, &w, stiffness(sigma, d.dt));
+        if k < 3 {
+            let left: Vec<f64> = y.iter().zip(&x).map(|(y, x)| y - x).collect();
+            round = turning(&left, &w, t0, d.dt, turn);
+        }
+    }
+    x.iter_mut().zip(&round).for_each(|(x, r)| *x += r);
+    ((a, r), x)
+}
+
+/// The part of `y` (trusted by `w`; `dt` seconds apart from `t0`) that comes
+/// round `turn` times a second, as a record does whose hole is off centre or
+/// that is warped: up to three harmonics, whose size and phase may change
+/// over some ten seconds.
+fn turning(y: &[f64], w: &[f64], t0: f64, dt: f64, turn: f64) -> Vec<f64> {
+    /// Seconds between two fits, and how far each reaches.
+    const EVERY: f64 = 4.0;
+    const REACH: f64 = 10.0;
+    const MOST: usize = 7;
+    type Sums = [[f64; MOST + 1]; MOST];
+    let harmonics = (1..=3).filter(|h| *h as f64 * turn * dt < 0.35).count();
+    let n = 1 + 2 * harmonics;
+    let shape = |i: usize| -> [f64; MOST] {
+        let mut v = [0.0; MOST];
+        v[0] = 1.0;
+        for h in 0..harmonics {
+            let (sin, cos) = (2.0 * PI * turn * (h + 1) as f64 * (t0 + i as f64 * dt)).sin_cos();
+            (v[1 + 2 * h], v[2 + 2 * h]) = (sin, cos);
+        }
+        v
+    };
+    // Single readings far off count for less.
+    let scale = 2.0 * 1.48 * median((0..y.len()).filter(|&i| w[i] > 0.0).map(|i| y[i].abs() * w[i].sqrt()).collect());
+    let secs = y.len() as f64 * dt;
+    let count = (secs / EVERY).ceil() as usize + 1;
+    let near: Vec<Sums> = (0..count)
+        .map(|k| {
+            let mid = k as f64 * EVERY;
+            let mut sums = [[0.0; MOST + 1]; MOST];
+            let from = ((mid - REACH) / dt).ceil().max(0.0) as usize;
+            let to = (((mid + REACH) / dt) as usize + 1).min(y.len());
+            for i in from..to {
+                let u = (i as f64 * dt - mid) / REACH;
+                let off = y[i].abs() * w[i].sqrt() / (scale + 1e-30);
+                let g = w[i] / off.max(1.0) * (0.5 + 0.5 * (PI * u).cos());
+                let v = shape(i);
+                for p in 0..n {
+                    for q in 0..n {
+                        sums[p][q] += g * v[p] * v[q];
+                    }
+                    sums[p][MOST] += g * v[p] * y[i];
+                }
+            }
+            sums
+        })
+        .collect();
+    let fits: Vec<[f64; MOST]> = (0..count)
+        .map(|k| {
+            // Where there is little to go on, as it is round about.
+            let mut m = near[k];
+            for (j, o) in near.iter().enumerate().take(k + 11).skip(k.saturating_sub(10)) {
+                let g = 0.03 * (1.0 - k.abs_diff(j) as f64 / 11.0);
+                m.iter_mut().flatten().zip(o.iter().flatten()).for_each(|(m, o)| *m += g * o);
+            }
+            solve(&mut m, n)
+        })
+        .collect();
+    (0..y.len())
+        .map(|i| {
+            let x = i as f64 * dt / EVERY;
+            let k = (x as usize).min(count - 2);
+            let f = x - k as f64;
+            let v = shape(i);
+            (1..n).map(|p| v[p] * (fits[k][p] * (1.0 - f) + fits[k + 1][p] * f)).sum()
+        })
+        .collect()
+}
+
+/// Solves the first `n` equations of `m`, whose last column is the right
+/// side; the matrix is symmetric and has no negative side to it.
+fn solve<const N: usize, const M: usize>(m: &mut [[f64; M]; N], n: usize) -> [f64; N] {
+    let least = (0..n).map(|i| m[i][i]).sum::<f64>() * 1e-6 + 1e-300;
+    (0..n).for_each(|i| m[i][i] += least);
+    for i in 0..n {
+        let row = m[i];
+        for below in m.iter_mut().take(n).skip(i + 1) {
+            let f = below[i] / row[i];
+            (i..n).chain([M - 1]).for_each(|c| below[c] -= f * row[c]);
+        }
+    }
+    let mut x = [0.0; N];
+    for i in (0..n).rev() {
+        let known: f64 = (i + 1..n).map(|c| m[i][c] * x[c]).sum();
+        x[i] = (m[i][M - 1] - known) / m[i][i];
+    }
+    x
+}
+
+/// The slowest and fastest a record is taken to turn, in turns a second:
+/// 33, 45 and 78 rpm, each with room for a speed that is off.
+const TURNS: (f64, f64) = (0.45, 1.5);
+
+/// Whether what is left of the readings once all slow changes are out comes
+/// round at a steady rate, and how many times a second. Only what both
+/// halves of the spectrum have counts.
+fn find_turn(map: &TimeMap, d: &[Delays; 2], scale: f64) -> Option<f64> {
+    const BLOCK: f64 = 24.0;
+    let left = [0, 1].map(|h| {
+        let slow = settle(map, &d[h], 5e-5, 0.0, scale);
+        let at = |i: usize| map.at(d[h].t0 + i as f64 * d[h].dt - d[h].late[i]);
+        let off: Vec<f64> = slow.iter().enumerate().map(|(i, s)| at(i) - s).collect();
+        let most = 4.0 * 1.48 * median(off.iter().map(|v| v.abs()).collect());
+        off.into_iter().zip(&d[h].info).map(|(v, w)| if *w > 0.0 { v.clamp(-most, most) } else { 0.0 }).collect()
+    });
+    let left: [Vec<f64>; 2] = left;
+    let dt = d[0].dt;
+    let per = ((BLOCK / dt) as usize).min(left[0].len()).max(1);
+    let rates: Vec<f64> = (0..).map(|k| TURNS.0 - 0.15 + k as f64 * 0.01).take_while(|f| *f < TURNS.1 + 0.15).collect();
+    let power: Vec<f64> = rates
+        .iter()
+        .map(|f| {
+            let blocks = left[0].chunks(per).zip(left[1].chunks(per));
+            blocks
+                .map(|(a, b)| {
+                    let sum = |x: &[f64]| -> C64 {
+                        let n = x.len() as f64;
+                        x.iter()
+                            .enumerate()
+                            .map(|(i, v)| {
+                                let shape = 0.5 - 0.5 * (2.0 * PI * (i as f64 + 0.5) / n).cos();
+                                C64::from_polar(v * shape, -2.0 * PI * f * i as f64 * dt)
+                            })
+                            .sum()
+                    };
+                    (sum(a) * sum(b).conj()).re
+                })
+                .sum::<f64>()
+        })
+        .collect();
+    let best = (0..rates.len())
+        .filter(|&k| (TURNS.0..=TURNS.1).contains(&rates[k]))
+        .max_by(|&a, &b| power[a].total_cmp(&power[b]))?;
+    let round = (0..rates.len()).filter(|&k| k.abs_diff(best) > 8).map(|k| power[k].max(0.0)).collect();
+    (power[best] > 8.0 * median(round)).then_some(rates[best])
 }
 
 /// The smoothed source times at all of `d`'s readings.
-fn settle(map: &TimeMap, d: &Delays, sigma: f64, scale: f64) -> Vec<f64> {
+fn settle(map: &TimeMap, d: &Delays, sigma: f64, turn: f64, scale: f64) -> Vec<f64> {
     let mut out = Vec::with_capacity(d.late.len());
     for (p, span) in map.parts.iter().zip(spans(map, d.dt, d.late.len())) {
         let time = |i: usize| d.t0 + i as f64 * d.dt;
@@ -1071,7 +1346,7 @@ fn settle(map: &TimeMap, d: &Delays, sigma: f64, scale: f64) -> Vec<f64> {
             out.extend(span.map(|i| p.curve.at(time(i))));
             continue;
         }
-        let (line, x) = settle_part(p, d, span.clone(), sigma, scale);
+        let (line, x) = settle_part(p, d, span.clone(), sigma, turn, scale);
         out.extend(span.zip(x).map(|(i, x)| line.0 + line.1 * time(i) + x));
     }
     out
@@ -1263,24 +1538,20 @@ fn cut(x: &[f32], at: i64, n: usize) -> Vec<f32> {
         .collect()
 }
 
-/// Step 2: whitened cross-correlation in windows `win` seconds long, up to
-/// `reach` seconds either way, over every pairing of channels.
+/// Whitened cross-correlation in windows `n` samples long, `hop` apart, up
+/// to `r` samples either way, over every pairing of channels: one row for
+/// each, which stands out from about 1 where the two fit.
 #[allow(clippy::too_many_arguments)]
-fn correlate(
+fn fits(
     a: &[Vec<f32>],
     b: &[Vec<f32>],
     rate: f64,
     map: &TimeMap,
-    win: f64,
-    reach: f64,
+    (n, hop, r): (usize, usize, usize),
     high: f64,
     watch: &Watch,
     share: usize,
-    jump: f32,
-) -> Option<(Delays, Vec<usize>)> {
-    let n = (win * rate) as usize;
-    let hop = n / 4;
-    let r = (reach * rate) as usize;
+) -> Option<Vec<Vec<f32>>> {
     let size = (n + r + 1).next_power_of_two();
     let len = a.iter().map(Vec::len).max().unwrap_or(0);
     let count = len / hop + 1;
@@ -1300,7 +1571,7 @@ fn correlate(
         (60.0 / rate * size as f64) as usize,
         ((high / rate * size as f64) as usize).min(size / 2),
     );
-    let rows = each(count, watch, share, |i| {
+    each(count, watch, share, |i| {
         let at = (i * hop) as i64 - n as i64 / 2;
         let xa: Vec<Vec<C32>> =
             views(a.iter().map(|x| cut(x, at, n)).collect()).iter().map(&spectrum).collect();
@@ -1335,7 +1606,29 @@ fn correlate(
             row.iter_mut().for_each(|v| *v = (*v / mean).sqrt());
         }
         row
-    })?;
+    })
+}
+
+/// Step 2: whitened cross-correlation in windows `win` seconds long, up to
+/// `reach` seconds either way, over every pairing of channels.
+#[allow(clippy::too_many_arguments)]
+fn correlate(
+    a: &[Vec<f32>],
+    b: &[Vec<f32>],
+    rate: f64,
+    map: &TimeMap,
+    win: f64,
+    reach: f64,
+    high: f64,
+    watch: &Watch,
+    share: usize,
+    jump: f32,
+) -> Option<(Delays, Vec<usize>)> {
+    let n = (win * rate) as usize;
+    let hop = n / 4;
+    let r = (reach * rate) as usize;
+    let rows = fits(a, b, rate, map, (n, hop, r), high, watch, share)?;
+    let count = rows.len();
     // The speed is already close: a few tenths of a percent at most.
     let near = ((0.004 * hop as f64) as usize).max(3);
     let dt = hop as f64 / rate;
@@ -1377,6 +1670,125 @@ fn correlate(
         }
     }
     Some((d, cuts))
+}
+
+/// A record with its hole off centre, or a warped one, runs fast and slow
+/// once every turn, by up to some milliseconds: too quickly for the steady
+/// lines looked for in [`correlate`]. Each half-dozen turns are therefore
+/// tried against every size and phase of such a swing. Gives how many times
+/// a second it comes round, and `map` with the swing in it; None when there
+/// is none to speak of. `map` may hold slow changes only.
+fn find_swing(
+    a: &[Vec<f32>],
+    b: &[Vec<f32>],
+    rate: f64,
+    map: &TimeMap,
+    secs: f64,
+    watch: &Watch,
+    share: usize,
+) -> Option<(f64, TimeMap)> {
+    let hop = (rate / 16.0) as usize;
+    let dt = hop as f64 / rate;
+    // The widest swing looked for, how far its middle may be off, and how
+    // far that may move over half a block.
+    let (wide, off, lean) = ((0.003 * rate) as usize, (0.003 * rate) as usize, (0.003 * rate) as usize);
+    let r = wide + off + lean + 1;
+    let rows = fits(a, b, rate, map, (4 * hop, hop, r), 4000.0, watch, share)?;
+    let rows: Vec<Vec<f32>> = rows
+        .iter()
+        .map(|row| row.iter().map(|v| (v / 1.6).max(1.0).ln().min(1.0)).collect())
+        .collect();
+    let per = ((12.0 / dt) as usize).min(rows.len());
+    // Blocks half over each other, the last one right at the end.
+    let half = (per / 2).max(1);
+    let count = (rows.len() - per).div_ceil(half) + 1;
+    let start = |k: usize| (k * half).min(rows.len() - per);
+    let angles = 24;
+    // How well block `k` fits a swing of each size and angle, at `f` a second.
+    let block = |k: usize, f: f64, lean_to: f64, sizes: &[f64]| -> Vec<f32> {
+        let from = start(k);
+        let waves: Vec<(f64, f64)> =
+            (from..from + per).map(|i| (2.0 * PI * f * i as f64 * dt).sin_cos()).collect();
+        let mut out = Vec::with_capacity(sizes.len() * angles);
+        for size in sizes {
+            for angle in 0..angles {
+                let (sin, cos) = (2.0 * PI * angle as f64 / angles as f64).sin_cos();
+                let mut sum = vec![0.0f32; 2 * off + 1];
+                for (i, (row, w)) in rows[from..].iter().zip(&waves).enumerate() {
+                    let lean_to = lean_to * (2.0 * i as f64 / per as f64 - 1.0);
+                    let at = (size * (w.0 * cos + w.1 * sin) + lean_to).round() as i64;
+                    let row = &row[((1 + wide + lean) as i64 + at) as usize..];
+                    sum.iter_mut().zip(row).for_each(|(s, v)| *s += v);
+                }
+                out.push(sum.iter().copied().fold(0.0, f32::max));
+                // One of no size has no angle.
+                if *size == 0.0 {
+                    out.resize(out.len() + angles - 1, out[out.len() - 1]);
+                    break;
+                }
+            }
+        }
+        out
+    };
+    let top = |v: &[f32]| v.iter().copied().fold(0.0, f32::max);
+    let quiet = Watch::default();
+    // How fast it turns: what is gained over no swing, in blocks spread over
+    // the recording, against what other rates gain by chance.
+    let few = count.min(24);
+    let sizes: Vec<f64> = (0..).map(|k| 1.5 * 1.5f64.powi(k)).take_while(|s| *s <= wide as f64).collect();
+    let sizes: Vec<f64> = [0.0].into_iter().chain(sizes).collect();
+    let rates: Vec<f64> = (0..).map(|k| TURNS.0 + 0.02 * k as f64).take_while(|f| *f <= TURNS.1).collect();
+    let gains = each(rates.len() * few, &quiet, 0, |job| {
+        let v = block(job % few * count / few, rates[job / few], 0.0, &sizes);
+        top(&v) - v[0]
+    })?;
+    let gains: Vec<f64> = gains.chunks(few).map(|g| g.iter().sum::<f32>() as f64).collect();
+    let best = (0..rates.len()).max_by(|&a, &b| gains[a].total_cmp(&gains[b]))?;
+    let chance = median((0..rates.len()).filter(|k| k.abs_diff(best) > 4).map(|k| gains[k]).collect());
+    if gains[best] < 2.0 * chance || gains[best] < 0.03 * (few * per) as f64 {
+        return None;
+    }
+    let mut turn = rates[best];
+    // Then its size and angle all along, each block with its neighbours.
+    let sizes: Vec<f64> = (0..=wide).map(|k| k as f64).collect();
+    let leans: Vec<f64> = (-3..=3).map(|k| k as f64 * lean as f64 / 3.0).collect();
+    let mut swing: Vec<C64> = Vec::new();
+    for pass in 0..2 {
+        let all = each(count, &quiet, 0, |k| {
+            let mut best = vec![0.0f32; sizes.len() * angles];
+            for l in &leans {
+                best.iter_mut().zip(block(k, turn, *l, &sizes)).for_each(|(b, v)| *b = b.max(v));
+            }
+            best
+        })?;
+        swing = (0..count)
+            .map(|k| {
+                let (p, q) = (&all[k.saturating_sub(1)], &all[(k + 1).min(count - 1)]);
+                let v = |i: usize| all[k][i] + 0.5 * (p[i] + q[i]);
+                let i = (0..all[k].len()).max_by(|&a, &b| v(a).total_cmp(&v(b))).unwrap_or(0);
+                C64::from_polar(sizes[i / angles] / rate, 2.0 * PI * (i % angles) as f64 / angles as f64)
+            })
+            .collect();
+        // An angle that moves on from block to block: the rate is a little
+        // off.
+        if pass == 0 && count > 2 {
+            let on: C64 = swing[..count - 1].windows(2).map(|w| w[1] * w[0].conj()).sum();
+            turn += on.arg() / (2.0 * PI * half as f64 * dt);
+        }
+    }
+    let late = |t: f64| {
+        let mid = |k: usize| (start(k) + half) as f64 * dt;
+        let k = (1..count).rfind(|&k| mid(k) <= t).unwrap_or(0);
+        let next = (k + 1).min(count - 1);
+        let f = ((t - mid(k)) / (mid(next) - mid(k)).max(dt)).clamp(0.0, 1.0);
+        ((swing[k] * (1.0 - f) + swing[next] * f) * C64::from_polar(1.0, 2.0 * PI * turn * t)).im
+    };
+    let step = 0.1;
+    let parts = map.parts.iter().map(|p| {
+        let y = (0..(secs / step).ceil() as usize + 2).map(|i| i as f64 * step);
+        Part { curve: Curve::through(step, y.map(|t| p.curve.at(t - late(t))).collect()), ..p.clone() }
+    });
+    Some((turn, TimeMap { parts: parts.collect() }))
 }
 
 /// Whether the path's leap at `k` is a splice. At one, everything moves at
@@ -1925,13 +2337,14 @@ fn calibrate(d: &[Delays; 2]) -> f64 {
     1.0 / (spread * spread).max(1e-12)
 }
 
-/// The wander that lets each half of the spectrum foretell the other best.
-fn learn_wander(map: &TimeMap, d: &[Delays; 2], scale: f64) -> f64 {
+/// The wander that lets each half of the spectrum foretell the other best,
+/// and how well it does (less is better).
+fn learn_wander(map: &TimeMap, d: &[Delays; 2], turn: f64, scale: f64) -> (f64, f64) {
     let try_at = |sigma: f64| -> f64 {
         [0usize, 1]
             .iter()
             .map(|&h| {
-                let mine = settle(map, &d[h], sigma, scale);
+                let mine = settle(map, &d[h], sigma, turn, scale);
                 let other = &d[1 - h];
                 (0..mine.len())
                     .map(|i| {
@@ -1944,26 +2357,75 @@ fn learn_wander(map: &TimeMap, d: &[Delays; 2], scale: f64) -> f64 {
             .sum()
     };
     let mut best = (f64::MAX, 1e-4);
-    // From a steady machine to one that visibly strains; looser than that
-    // only follows chance.
-    for k in 0..8 {
+    // From a steady machine to one that flutters; looser than that only
+    // follows chance.
+    for k in 0..11 {
         let sigma = 1e-5 * 10f64.powf(k as f64 / 4.0);
         let v = try_at(sigma);
         if v < best.0 {
             best = (v, sigma);
         }
     }
-    best.1
+    (best.1, best.0)
 }
 
 /// Finds where every moment of `reference` is in `source`. The watch is
-/// told about [`ANALYSE_STEPS`] steps in all, and can stop it.
+/// told about [`ANALYSE_STEPS`] steps in all, and can stop it. Two files
+/// that have little in common give the best there is, marked as weak.
 pub fn analyse(reference: &AudioBuffer, source: &AudioBuffer, watch: &Watch) -> Result<Sync, SyncError> {
     let secs = |b: &AudioBuffer| b.frames() as f64 / b.rate as f64;
     let (long_r, long_s) = (secs(reference), secs(source));
     if long_r < SHORTEST || long_s < SHORTEST {
         return Err(SyncError::TooShort);
     }
+    // (Nothing louder than the last bit of 24.)
+    if reference.peak().min(source.peak()) < 1e-7 {
+        return Err(SyncError::Silent);
+    }
+    let much = |long: f64, short: f64| long > 1.5 * short && long > short + 3.0 * AROUND_IT;
+    let whole = |b: &AudioBuffer| Range::new(0, b.frames());
+    let (mut r, mut s) = (whole(reference), whole(source));
+    if much(long_r, long_s) {
+        r = locate(source, reference, watch).unwrap_or(r);
+    } else if much(long_s, long_r) {
+        s = locate(reference, source, watch).unwrap_or(s);
+    } else {
+        watch.add(220);
+    }
+    if watch.stopped() {
+        return Err(SyncError::Stopped);
+    }
+    if r == whole(reference) && s == whole(source) {
+        return analyse_all(reference, source, false, watch);
+    }
+    let in_reference = s == whole(source);
+    let mut sync = if in_reference {
+        analyse_all(&reference.slice(r), source, true, watch)?
+    } else {
+        analyse_all(reference, &source.slice(s), true, watch)?
+    };
+    let (r, s) = (r.start as f64 / reference.rate as f64, s.start as f64 / source.rate as f64);
+    sync.map = sync.map.moved(r, s);
+    sync.points.iter_mut().for_each(|p| p.time += r);
+    sync.splices.iter_mut().for_each(|p| p.time += r);
+    sync.shared = (sync.map.back(0.0).max(0.0), sync.map.back(long_s).min(long_r));
+    sync.offset = sync.map.back(0.0);
+    let (from, to) =
+        if in_reference { sync.shared } else { (sync.map.at(0.0).max(0.0), sync.map.at(long_r).min(long_s)) };
+    sync.found = Some(Found { in_reference, from, to });
+    Ok(sync)
+}
+
+/// [`analyse`], for two files of about the same extent. `within`: one of
+/// them was cut out of a longer one, and has something else at its ends.
+fn analyse_all(
+    reference: &AudioBuffer,
+    source: &AudioBuffer,
+    within: bool,
+    watch: &Watch,
+) -> Result<Sync, SyncError> {
+    let secs = |b: &AudioBuffer| b.frames() as f64 / b.rate as f64;
+    let (long_r, long_s) = (secs(reference), secs(source));
     let stop = || SyncError::Stopped;
     let rate = reference.rate.min(source.rate).min(48_000) as f64;
     let (a, b) = (listen(reference, rate), listen(source, rate));
@@ -1976,11 +2438,12 @@ pub fn analyse(reference: &AudioBuffer, source: &AudioBuffer, watch: &Watch) -> 
     if !watch.add(20) {
         return Err(stop());
     }
-    let line = find_line(&rf, &sf, watch);
+    let line = find_line(&rf, &sf, 48, watch);
     if watch.stopped() {
         return Err(stop());
     }
-    let line = line.ok_or(SyncError::NoMatch)?;
+    // Nothing in common: start against start is as good as anything.
+    let line = line.unwrap_or(Line { a: 0.0, r: 1.0, score: 0.0 });
     let walk = follow_line(&rf, &sf, line, watch).ok_or_else(stop)?;
     let step = 0.25;
     let knots = (long_r / step).ceil() as usize + 2;
@@ -1994,6 +2457,7 @@ pub fn analyse(reference: &AudioBuffer, source: &AudioBuffer, watch: &Watch) -> 
         }
     }
     let dt = walk.hop as f64 / FPS;
+    let trust = walk.trust.clone();
     let d = Delays {
         t0: 0.0,
         dt,
@@ -2006,7 +2470,31 @@ pub fn analyse(reference: &AudioBuffer, source: &AudioBuffer, watch: &Watch) -> 
         info: walk.trust,
     };
     // Good to about 10 ms where the rhythm fits well.
-    map = bend(&map, &d, 2e-4, 1e4, step, long_r);
+    map = bend(&map, &d, 2e-4, 0.0, 1e4, step, long_r);
+    // What goes before or after a song on a record is another song, and may
+    // well keep the beat of some part of this one. Only what fits about as
+    // well as the longest stretch that fits is taken for a part of the song.
+    if within && map.parts.len() > 1 {
+        let fit = |p: &Part| {
+            let there = |i: &usize| {
+                let t = *i as f64 * dt;
+                (p.from..=p.to).contains(&t) && (0.0..=long_s).contains(&p.curve.at(t))
+            };
+            let v: Vec<f64> = (0..trust.len()).filter(there).map(|i| trust[i]).collect();
+            (v.iter().sum::<f64>(), v.len().max(1) as f64)
+        };
+        let fits: Vec<(f64, f64)> = map.parts.iter().map(fit).collect();
+        let main = fits.iter().copied().max_by(|a, b| a.0.total_cmp(&b.0)).map_or(0.0, |f| f.0 / f.1);
+        let mut keep = fits.iter().map(|f| f.0 / f.1 >= 0.75 * main);
+        map.parts.retain(|_| keep.next() == Some(true));
+        // Its neighbours go on where one was taken out.
+        let last = map.parts.len() - 1;
+        map.parts[0].from = f64::MIN;
+        map.parts[last].to = f64::MAX;
+        for k in 1..map.parts.len() {
+            map.parts[k - 1].to = map.parts[k].from;
+        }
+    }
     for k in 1..map.parts.len() {
         let t = map.parts[k].from;
         let jump = map.parts[k].curve.at(t) - map.parts[k - 1].curve.at(t);
@@ -2034,13 +2522,28 @@ pub fn analyse(reference: &AudioBuffer, source: &AudioBuffer, watch: &Watch) -> 
         a.iter().map(|x| resample_long(x, low / rate, &Watch::default())).collect(),
         b.iter().map(|x| resample_long(x, low / rate, &Watch::default())).collect(),
     );
+    let mut turn = 0.0;
+    let mut step = step;
     for (reach, high, noise, jump) in
         [(0.060, 3000.0, 1e-3, 16.0), (0.005, 5000.0, 3e-4, f32::MAX), (0.002, 5000.0, 2e-4, f32::MAX)]
     {
         let (d, cuts) =
             correlate(&la, &lb, low, &map, 0.5, reach, high, watch, 60, jump).ok_or_else(stop)?;
         map = recut(&map, &cuts, d.dt);
-        map = bend(&map, &d, 2e-3, 1.0 / (noise * noise) / 100.0, step, long_r);
+        let trust = 1.0 / (noise * noise) / 100.0;
+        if jump < f32::MAX {
+            let slow = bend(&map, &d, 2e-4, 0.0, trust, step, long_r);
+            if let Some(found) = find_swing(&la, &lb, low, &slow, long_r, watch, 40) {
+                (turn, map) = found;
+                step = 0.1;
+                place_cuts(&mut map, &la, &lb, low, 1.0);
+                continue;
+            }
+            if watch.stopped() {
+                return Err(stop());
+            }
+        }
+        map = bend(&map, &d, 2e-3, turn, trust, step, long_r);
         place_cuts(&mut map, &la, &lb, low, 1.0);
     }
 
@@ -2063,11 +2566,13 @@ pub fn analyse(reference: &AudioBuffer, source: &AudioBuffer, watch: &Watch) -> 
     for (k, &(high, over, reach)) in [
         (3000.0, 9, 0.001),
         (6000.0, 9, 0.001),
-        (12000.0, 9, 0.0005),
-        (12000.0, 9, 0.0005),
-        (12000.0, 9, 0.0005),
-        (12000.0, 9, 0.0005),
-        (12000.0, 9, 0.0005),
+        // Short looks from here on: machines flutter several times a second,
+        // and a record does on top of its slow swing.
+        (12000.0, 3, 0.0005),
+        (12000.0, 3, 0.0005),
+        (12000.0, 3, 0.0005),
+        (12000.0, 3, 0.0005),
+        (12000.0, 3, 0.0005),
     ]
     .iter()
     .enumerate()
@@ -2083,14 +2588,25 @@ pub fn analyse(reference: &AudioBuffer, source: &AudioBuffer, watch: &Watch) -> 
             let sums = if k == 0 { Sums::steadiest(&sums, 5) } else { Sums::all(&sums) };
             mix = Some(m.mix(&sums, k >= 5));
         }
-        let (_, Reading { near: d, alone }) = m.pass(&map, mix.as_ref().as_slice(), high, over, reach, watch, 40).ok_or_else(stop)?;
+        let (_, Reading { near: d, .. }) = m.pass(&map, mix.as_ref().as_slice(), high, over, reach, watch, 40).ok_or_else(stop)?;
         let scale = calibrate(&d);
         // Neighbouring readings share most of their frames.
         let scale = scale / 3.0;
-        let sigma = learn_wander(&map, &d, scale);
+        let (mut sigma, plain) = learn_wander(&map, &d, 0.0, scale);
+        // A turning that is real lets each half foretell the other better.
+        let mut round = 0.0;
+        for f in [turn, find_turn(&map, &d, scale).unwrap_or(0.0)] {
+            if f > 0.0 && round == 0.0 {
+                let (s, v) = learn_wander(&map, &d, f, scale);
+                if v < plain {
+                    (sigma, round) = (s, f);
+                }
+            }
+        }
+        turn = round;
         let both = together(&d);
-        map = bend(&map, &both, sigma, scale, knot, long_r);
-        last = Some((d, alone, sigma, scale));
+        map = bend(&map, &both, sigma, turn, scale, knot, long_r);
+        last = Some((d, sigma, turn, scale));
     }
     // A mix can be learned between any two recordings, the better the less
     // there is of them. So every other stretch is read again with what the
@@ -2105,27 +2621,53 @@ pub fn analyse(reference: &AudioBuffer, source: &AudioBuffer, watch: &Watch) -> 
     let even = even.ok_or(SyncError::TooShort)?;
     let (_, Reading { alone: crossed, .. }) =
         m.pass(&map, &[&odd, &even], 12000.0, 9, 0.0005, watch, 20).ok_or_else(stop)?;
+    // How sure each moment is, from longer looks: there chance has less say.
+    let (_, seen) = m.pass(&map, mix.as_ref().as_slice(), 12000.0, 9, 0.0005, watch, 20).ok_or_else(stop)?;
     map.mend();
     place_cuts(&mut map, &la, &lb, low, 0.3);
-    let (d, alone, sigma, scale) = last.ok_or(SyncError::NoMatch)?;
-    let mix = mix.ok_or(SyncError::NoMatch)?;
-    report(map, &d, &alone, &crossed, sigma, scale, &mix, long_r, long_s)
+    let (d, sigma, turn, scale) = last.ok_or(SyncError::TooShort)?;
+    let mix = mix.ok_or(SyncError::TooShort)?;
+    let mut sync = report(map, &d, &seen, &crossed, sigma, turn, scale, &mix, long_r, long_s);
+    // Two that don't match can seem cut to pieces, or to touch at one end
+    // only. One straight line through them is the more useful attempt.
+    let long = sync.shared.1 - sync.shared.0;
+    if sync.weak && (long < SHORTEST / 2.0 || sync.splices.len() as f64 > 1.0 + long / 30.0) {
+        let along = |line: Line| {
+            let y = [0.0, 1.0].map(|t| (t * FPS - line.a) / line.r / FPS);
+            let map = TimeMap::whole(Curve::through(1.0, y.to_vec()));
+            let shared = (map.back(0.0).max(0.0), map.back(long_s).min(long_r));
+            (map, shared, 1.0 / line.r - 1.0)
+        };
+        let mut best = along(line);
+        if best.1 .1 - best.1 .0 < SHORTEST / 2.0 {
+            best = along(Line { a: 0.0, r: 1.0, score: 0.0 });
+        }
+        (sync.map, sync.shared, sync.speed) = best;
+        (sync.offset, sync.wander) = (sync.map.back(0.0), 0.0);
+        sync.splices.clear();
+        sync.points.clear();
+    }
+    Ok(sync)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn report(
     map: TimeMap,
     d: &[Delays; 2],
-    alone: &[Delays; 2],
+    seen: &Reading,
     crossed: &[Delays; 2],
     sigma: f64,
+    turn: f64,
     scale: f64,
     mix: &Mix,
     long_r: f64,
     long_s: f64,
-) -> Result<Sync, SyncError> {
+) -> Sync {
     let shared = (map.back(0.0).max(0.0), map.back(long_s).min(long_r));
-    let inside: Vec<usize> = (0..d[0].late.len())
-        .filter(|&i| (shared.0..=shared.1).contains(&(d[0].t0 + i as f64 * d[0].dt)))
+    let (near, alone) = (&seen.near, &seen.alone);
+    let time = |i: usize| near[0].t0 + i as f64 * near[0].dt;
+    let inside: Vec<usize> = (0..crossed[0].late.len())
+        .filter(|&i| (shared.0..=shared.1).contains(&time(i)))
         .collect();
     // The two halves of the spectrum were read on their own. In the same
     // recording they agree most of the time (three quarters and up in real
@@ -2135,25 +2677,27 @@ fn report(
     };
     let agree = |i: usize| same(alone, i);
     let share = inside.iter().filter(|&&i| same(crossed, i)).count() as f64 / inside.len().max(1) as f64;
-    if inside.is_empty() || share < 0.3 {
-        return Err(SyncError::NoMatch);
-    }
-    let halves = [0, 1].map(|h| settle(&map, &d[h], sigma, scale));
-    let info: Vec<f64> = (0..d[0].late.len()).map(|i| d[0].info[i] + d[1].info[i]).collect();
+    let weak = share < 0.3;
+    let halves = [0, 1].map(|h| settle(&map, &d[h], sigma, turn, scale));
+    let info: Vec<f64> = (0..near[0].late.len()).map(|i| near[0].info[i] + near[1].info[i]).collect();
     let usual = median(inside.iter().map(|&i| info[i]).collect()) + 1e-30;
-    let near = (0.5 / d[0].dt).ceil() as usize;
+    let about = |i: usize, dt: f64, n: usize| {
+        let (i, near) = ((time(i) / dt).round() as usize, (0.5 / dt).ceil() as usize);
+        i.saturating_sub(near).min(n - 1)..(i + near + 1).min(n)
+    };
     let points: Vec<Point> = inside
         .iter()
         .map(|&i| {
-            let w = i.saturating_sub(near)..(i + near + 1).min(info.len());
+            let w = about(i, near[0].dt, info.len());
             let sum: f64 = w.clone().map(|k| info[k]).sum::<f64>() / w.len() as f64;
             let close = w.clone().filter(|&k| agree(k)).count() as f64 / w.len() as f64;
             let confidence = (close * (sum / usual).min(1.0).powf(0.25)) as f32;
+            let w = about(i, d[0].dt, halves[0].len());
             let off = (w.clone().map(|k| (halves[0][k] - halves[1][k]).powi(2)).sum::<f64>()
                 / w.len() as f64)
                 .sqrt();
             Point {
-                time: d[0].t0 + i as f64 * d[0].dt,
+                time: time(i),
                 confidence,
                 stray: (confidence > 0.1).then_some(off),
             }
@@ -2167,7 +2711,7 @@ fn report(
         .max_by_key(|&k| points.iter().filter(|p| part(p.time) == k).count())
         .unwrap_or(0);
     let ts: Vec<f64> = points.iter().map(|p| p.time).filter(|&t| part(t) == main).collect();
-    let n = ts.len() as f64;
+    let n = ts.len().max(1) as f64;
     let (mt, my) =
         (ts.iter().sum::<f64>() / n, ts.iter().map(|&t| map.at(t)).sum::<f64>() / n);
     let (mut xy, mut xx) = (0.0, 1e-30);
@@ -2177,9 +2721,9 @@ fn report(
     }
     let r = xy / xx;
     let wander = ts.iter().map(|&t| (map.at(t) - my - r * (t - mt)).abs()).fold(0.0, f64::max);
-    Ok(Sync {
+    Sync {
         offset: map.back(0.0),
-        speed: r - 1.0,
+        speed: if ts.len() > 1 { r - 1.0 } else { 0.0 },
         wander,
         stray: median(strays.clone()),
         stray_most: percentile(strays, 0.95),
@@ -2188,7 +2732,9 @@ fn report(
         splices: map.splices(),
         points,
         map,
-    })
+        weak,
+        found: None,
+    }
 }
 
 #[cfg(test)]

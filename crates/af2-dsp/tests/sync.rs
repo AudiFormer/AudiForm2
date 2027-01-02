@@ -2,7 +2,7 @@
 // Copyright (c) The Audiform2 contributors.
 
 //! Syncing two transfers of one recording, on made-up music whose true time
-//! map is known: how near the found map comes, and what is refused.
+//! map is known: how near the found map comes, and what is called weak.
 
 use std::f64::consts::PI;
 
@@ -312,15 +312,117 @@ fn a_repeat_after_the_end_is_no_cut() {
     assert!(errors(&s, |t| t, 1.0, 44.0).0 < 1e-4);
 }
 
+/// Other music altogether still gives a copy, and says that it is a guess.
+/// Only what has nothing in it is refused.
 #[test]
-fn different_music_is_refused() {
+fn different_music_is_a_weak_match() {
     let a = play(&band(41, 30.0), 44_100, 44_100 * 25, |t| t);
     let b = play(&band(59, 30.0), 44_100, 44_100 * 25, |t| t);
-    assert_eq!(run(&a, &b).err(), Some(SyncError::NoMatch));
+    let s = run(&a, &b).unwrap();
+    assert!(s.weak);
+    assert!(s.speed.abs() < 0.1 && s.shared.1 - s.shared.0 > 5.0, "{} {:?}", s.speed, s.shared);
+    let from = s.map.back(0.0);
+    assert!(common(&a, &copy_of(&b, &s, from), from, &s).is_some());
+    assert!(!run(&a, &a).unwrap().weak);
+    // Something in only one of the two places, however little.
+    let b = hiss(&AudioBuffer::new(44_100, 2, 44_100 * 20), 0.01, 3);
+    assert!(run(&a, &b).unwrap().weak);
     let silent = AudioBuffer::new(44_100, 2, 44_100 * 20);
-    assert_eq!(run(&a, &silent).err(), Some(SyncError::NoMatch));
+    assert_eq!(run(&a, &silent).err(), Some(SyncError::Silent));
     let short = AudioBuffer::new(44_100, 2, 44_100);
     assert_eq!(run(&a, &short).err(), Some(SyncError::TooShort));
+}
+
+/// A record: clicks and surface noise on top, bass up and top down.
+fn surface(b: &AudioBuffer, seed: u64) -> AudioBuffer {
+    let mut d = Dice(seed);
+    let (mut low, mut dull, mut click) = ([0.0f64; 2], [0.0f64; 2], 0.0f64);
+    let b = each_sample(b, |c, _, v| {
+        low[c] += 0.02 * (v as f64 - low[c]);
+        dull[c] += 0.6 * (v as f64 - dull[c]);
+        if d.next() < 2.0 / 44_100.0 {
+            click = d.next() - 0.5;
+        }
+        click *= -0.75;
+        (0.8 * dull[c] + 0.5 * low[c] + click) as f32
+    });
+    hiss(&b, 0.004, seed + 1)
+}
+
+/// What is played at `s` seconds into a record that is too fast, has its
+/// hole off centre (`wow`, the most its speed is off by) and drifts.
+fn record(s: f64, speed: f64, wow: f64) -> f64 {
+    let w = 2.0 * PI * 100.0 / 180.0;
+    speed * s + 0.02 * (0.11 * s).sin() + wow / w * (w * s + 1.0).sin() + 0.1 * wow / w * (2.0 * w * s).sin()
+}
+
+/// The second for which [`record`] gives `t`.
+fn record_back(t: f64, speed: f64, wow: f64) -> f64 {
+    let mut s = t / speed;
+    for _ in 0..60 {
+        s -= (record(s, speed, wow) - t) / speed;
+    }
+    s
+}
+
+#[test]
+fn a_record_off_centre_is_followed_round_every_turn() {
+    let hits = band(139, 110.0);
+    let reference = play(&hits, 44_100, 44_100 * 90, |t| t);
+    for (speed, wow) in [(1.03, 0.005), (0.965, 0.002), (1.075, 0.0005)] {
+        let source = play(&hits, 44_100, 44_100 * 95, |s| record(s, speed, wow));
+        // In mono, as many are.
+        let source = surface(&source, 17);
+        let source = each_sample(&source, |_, i, _| 0.5 * (source.channels[0][i] + source.channels[1][i]));
+        let s = run(&reference, &source).unwrap();
+        // The tone control has a delay of its own, the same all along.
+        let truth = |t: f64| record_back(t, speed, wow);
+        let late = s.map.at(40.0) - truth(40.0);
+        let (most, usual) = errors(&s, |t| truth(t) + late, 2.0, 84.0);
+        println!("{speed} {wow}: off by {:.4} ms at most, {:.4} ms typically", most * 1e3, usual * 1e3);
+        assert!(!s.weak && s.splices.is_empty(), "{:?}", s.splices);
+        assert!(most < 1.5e-4 && usual < 3e-5, "{most} {usual}");
+    }
+}
+
+/// One song against a whole side it is on, either way round: it is found,
+/// and the side can be cut to it.
+#[test]
+fn one_song_is_found_in_a_whole_side() {
+    let (at, long) = (230.0, 50.0);
+    let hits = band(151, long);
+    // Other songs on both sides of it, and silence between, as on a record.
+    let others = [(band(163, 100.0), 0.0), (band(167, 126.0), 102.0), (band(173, 130.0), at + long + 2.0)];
+    let heard = |s: f64| record(s, 1.02, 0.001);
+    let n = 22_050 * 400;
+    let mut side = play(&hits, 22_050, n, |s| heard(s) - at);
+    for (hits, from) in &others {
+        let more = play(hits, 22_050, n, |s| heard(s) - from);
+        side = each_sample(&side, |c, i, v| v + more.channels[c][i]);
+    }
+    let side = hiss(&side, 0.0002, 8);
+    let song = play(&hits, 44_100, 44_100 * long as usize, |t| t);
+    let (first, last) = (record_back(at, 1.02, 0.001), record_back(at + long, 1.02, 0.001));
+
+    let s = run(&song, &side).unwrap();
+    let most = errors(&s, |t| record_back(at + t, 1.02, 0.001), 1.0, long - 1.0).0;
+    println!("the side to the song: off by {:.4} ms at most, {:?}", most * 1e3, s.found);
+    assert!(most < 1.5e-4 && !s.weak, "{most}");
+    let found = s.found.unwrap();
+    assert!(!found.in_reference && (found.from - first).abs() < 0.01 && (found.to - last).abs() < 0.01, "{found:?}");
+    // Played a stretch at a time, only that stretch of the side is read.
+    let out = render(&side, &s.map, 0.0, long, &Watch::default());
+    assert_eq!(out.frames(), 22_050 * long as usize);
+    let c = common(&song, &out, 0.0, &s).unwrap();
+    assert!(c.from < 1.0 && c.to > long - 1.0, "{c:?}");
+
+    let s = run(&side, &song).unwrap();
+    let most = errors(&s, |t| record(t, 1.02, 0.001) - at, first + 1.0, last - 1.0).0;
+    println!("the song to the side: off by {:.4} ms at most, {:?}", most * 1e3, s.found);
+    assert!(most < 1.5e-4 && !s.weak, "{most}");
+    let from = s.map.back(0.0);
+    let c = common(&side, &copy_of(&song, &s, from), from, &s).unwrap();
+    assert!((c.from - first).abs() < 1.0 && (c.to - last).abs() < 1.0, "{c:?} {first} {last}");
 }
 
 #[test]

@@ -587,7 +587,12 @@ pub fn common(reference: &AudioBuffer, copy: &AudioBuffer, from: f64, sync: &Syn
     let ticks = (hi / TICK).max(0.0) as usize;
     let first = (lo / TICK).ceil() as usize;
     let good: Vec<f64> = sync.points.iter().filter(|p| p.confidence >= 0.5).map(|p| p.time).collect();
-    let (sure_a, sure_b) = (*good.first()?, *good.last()?);
+    // (In a weak match nothing is sure: all the map has the two share.)
+    let (sure_a, sure_b) = match (good.first(), good.last()) {
+        (Some(a), Some(b)) if !sync.weak => (*a, *b),
+        _ if sync.weak => (lo, hi),
+        _ => return None,
+    };
     let (a, b) = (sounding(reference, 0.0, ticks), sounding(copy, from, ticks));
     let both: Vec<bool> = a.iter().zip(&b).map(|(a, b)| *a && *b).collect();
     let tick = |t: f64| ((t / TICK) as usize).clamp(first, ticks.saturating_sub(1).max(first));
