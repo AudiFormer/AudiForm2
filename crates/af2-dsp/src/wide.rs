@@ -68,6 +68,18 @@ pub const ALL_CHANNELS: [&str; 2] = ["amplify", "invert"];
 pub trait Wide: Send {
     /// Processes interleaved frames in place.
     fn process(&mut self, buf: &mut [f32]);
+    /// Processes with a sidechain: another track's sound (one value per
+    /// frame and side) drives the effect's level detector. Effects with no
+    /// detector ignore it.
+    fn process_sidechain(&mut self, buf: &mut [f32], _kl: &[f32], _kr: &[f32]) {
+        self.process(buf);
+    }
+    /// A plug-in control moved by automation, where the session is, and
+    /// whether this is an offline render: as in [`Live`]. Only plug-ins
+    /// use them.
+    fn set_plugin_param(&mut self, _id: u32, _v: f64) {}
+    fn set_transport(&mut self, _t: &crate::live::Transport) {}
+    fn set_offline(&mut self, _offline: bool) {}
     /// New settings. Must not allocate.
     fn set(&mut self, vals: &[f32]);
     /// Clears tails and envelopes (on seek or stop).
@@ -256,10 +268,10 @@ struct Pairs {
 }
 
 impl Pairs {
-    fn run(&mut self, buf: &mut [f32]) {
+    fn run(&mut self, buf: &mut [f32], side: Option<(&[f32], &[f32])>) {
         let ch = self.ch;
         let frames = buf.len() / ch;
-        if self.linked {
+        if self.linked && side.is_none() {
             for (k, f) in self.key[..frames].iter_mut().zip(buf.chunks_exact(ch)) {
                 *k = f.iter().fold(0.0f32, |m, v| m.max(v.abs()));
             }
@@ -270,7 +282,9 @@ impl Pairs {
                 l[i] = f[u.a];
                 r[i] = f[u.b.unwrap_or(u.a)];
             }
-            if self.linked {
+            if let Some((kl, kr)) = side {
+                u.proc.process_sidechain(l, r, kl, kr);
+            } else if self.linked {
                 u.proc.process_keyed(l, r, &self.key[..frames]);
             } else {
                 u.proc.process(l, r);
@@ -306,7 +320,33 @@ impl Wide for Pairs {
     fn process(&mut self, buf: &mut [f32]) {
         let step = self.block * self.ch;
         for part in buf.chunks_mut(step) {
-            self.run(part);
+            self.run(part, None);
+        }
+    }
+
+    fn process_sidechain(&mut self, buf: &mut [f32], kl: &[f32], kr: &[f32]) {
+        let step = self.block * self.ch;
+        for (k, part) in buf.chunks_mut(step).enumerate() {
+            let (a, n) = (k * self.block, part.len() / self.ch);
+            self.run(part, Some((&kl[a..a + n], &kr[a..a + n])));
+        }
+    }
+
+    fn set_plugin_param(&mut self, id: u32, v: f64) {
+        for u in &mut self.units {
+            u.proc.set_plugin_param(id, v);
+        }
+    }
+
+    fn set_transport(&mut self, t: &crate::live::Transport) {
+        for u in &mut self.units {
+            u.proc.set_transport(t);
+        }
+    }
+
+    fn set_offline(&mut self, offline: bool) {
+        for u in &mut self.units {
+            u.proc.set_offline(offline);
         }
     }
 
@@ -402,6 +442,43 @@ pub fn build_wide(
     }))
 }
 
+/// Holds interleaved frames back by a fixed time.
+#[derive(Default)]
+pub struct WideDelay {
+    ring: Vec<f32>,
+    at: usize,
+}
+
+impl WideDelay {
+    /// `frames` of delay for frames `channels` wide. Allocates.
+    pub fn new(frames: usize, channels: usize) -> WideDelay {
+        WideDelay {
+            ring: vec![0.0; frames * channels],
+            at: 0,
+        }
+    }
+
+    /// Delays `buf` in place. No allocation.
+    pub fn run(&mut self, buf: &mut [f32]) {
+        let n = self.ring.len();
+        if n == 0 {
+            return;
+        }
+        for v in buf {
+            std::mem::swap(v, &mut self.ring[self.at]);
+            self.at += 1;
+            if self.at == n {
+                self.at = 0;
+            }
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.ring.fill(0.0);
+        self.at = 0;
+    }
+}
+
 /// A chain of effects over interleaved frames of a fixed number of
 /// channels (a speaker bed), with its own mix, like [`crate::live::Chain`].
 pub struct WideChain {
@@ -414,9 +491,56 @@ pub struct WideChain {
     pub input: f32,
     pub output: f32,
     pub bypass: bool,
+    /// [`WideChain::steady`]: per slot, the delay a bypassed effect
+    /// leaves in place, and the dry sound's. Empty otherwise.
+    pads: Vec<WideDelay>,
+    dry_pad: WideDelay,
+    /// Where the session is, for plug-ins.
+    pub transport: crate::live::Transport,
 }
 
 impl WideChain {
+    /// Keeps the chain equally late whatever is bypassed and however much
+    /// of it is mixed in, as [`crate::live::Chain`] does, so a track's
+    /// speakers stay in step with the rest of the mix. Allocates.
+    pub fn steady(mut self) -> WideChain {
+        self.settle();
+        self
+    }
+
+    fn settle(&mut self) {
+        let ch = self.channels;
+        self.pads = self
+            .slots
+            .iter()
+            .map(|(p, _)| WideDelay::new(p.latency(), ch))
+            .collect();
+        self.dry_pad = WideDelay::new(self.latency(), ch);
+    }
+
+    /// Marks every effect as running in an offline render (see
+    /// [`Live::set_offline`]). Allocates.
+    pub fn set_offline(&mut self, offline: bool) {
+        for (p, _) in &mut self.slots {
+            p.set_offline(offline);
+        }
+        if !self.pads.is_empty() {
+            self.settle();
+        }
+    }
+
+    /// A plug-in control in `slot` moved by automation. No allocation.
+    pub fn set_plugin_param(&mut self, slot: usize, id: u32, v: f64) {
+        if let Some((p, _)) = self.slots.get_mut(slot) {
+            p.set_plugin_param(id, v);
+        }
+    }
+
+    /// How many frames late the chain is with every effect on.
+    pub fn latency(&self) -> usize {
+        self.slots.iter().map(|(p, _)| p.latency()).sum()
+    }
+
     pub fn channels(&self) -> usize {
         self.channels
     }
@@ -435,22 +559,51 @@ impl WideChain {
 
     /// Processes interleaved frames (at most the block it was built for).
     pub fn process(&mut self, buf: &mut [f32]) {
-        if self.bypass {
-            return;
-        }
+        self.process_keyed(buf, |_| None);
+    }
+
+    /// [`WideChain::process`] with sidechain keys: `key(slot)` is the key
+    /// that slot hears, or None for its own input.
+    pub fn process_keyed<'k>(
+        &mut self,
+        buf: &mut [f32],
+        key: impl Fn(usize) -> crate::live::Key<'k>,
+    ) {
         let n = buf.len().min(self.dry.len());
         let n = n - n % self.channels;
+        if self.bypass {
+            for p in &mut self.pads {
+                p.run(&mut buf[..n]);
+            }
+            return;
+        }
         if self.input != 1.0 {
             buf[..n].iter_mut().for_each(|s| *s *= self.input);
         }
-        if !self.is_empty() {
+        if self.is_empty() {
+            for p in &mut self.pads {
+                p.run(&mut buf[..n]);
+            }
+        } else {
             let wet_only = self.mix >= 0.999;
             if !wet_only {
                 self.dry[..n].copy_from_slice(&buf[..n]);
+                self.dry_pad.run(&mut self.dry[..n]);
             }
-            for (p, bypass) in &mut self.slots {
-                if !*bypass {
-                    p.process(&mut buf[..n]);
+            let frames = n / self.channels;
+            for (i, (p, bypass)) in self.slots.iter_mut().enumerate() {
+                if *bypass {
+                    if let Some(pad) = self.pads.get_mut(i) {
+                        pad.run(&mut buf[..n]);
+                    }
+                    continue;
+                }
+                p.set_transport(&self.transport);
+                match key(i) {
+                    Some((kl, kr)) if kl.len() >= frames && kr.len() >= frames => {
+                        p.process_sidechain(&mut buf[..n], &kl[..frames], &kr[..frames])
+                    }
+                    _ => p.process(&mut buf[..n]),
                 }
             }
             if !wet_only {
@@ -481,6 +634,10 @@ impl WideChain {
         for (p, _) in &mut self.slots {
             p.reset();
         }
+        for p in &mut self.pads {
+            p.clear();
+        }
+        self.dry_pad.clear();
     }
 }
 
@@ -509,6 +666,9 @@ pub fn build_wide_chain(
         input: 1.0,
         output: 1.0,
         bypass: false,
+        pads: Vec::new(),
+        dry_pad: WideDelay::default(),
+        transport: Default::default(),
     }
 }
 

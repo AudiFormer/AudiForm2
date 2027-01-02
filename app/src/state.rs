@@ -364,6 +364,14 @@ pub struct Toast {
     pub error: bool,
     /// A finished file: the message offers to show it.
     pub reveal: Option<PathBuf>,
+    /// Something the message offers to do, as a button beside it.
+    pub action: Option<ToastAction>,
+}
+
+/// What a message's button does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToastAction {
+    TurnOn3d,
 }
 
 /// How often the playing mix is rebuilt while notes are dragged.
@@ -1125,6 +1133,18 @@ impl State {
             at: Instant::now(),
             error: false,
             reveal: None,
+            action: None,
+        });
+    }
+
+    /// A message with a button (left up longer, so there is time to click).
+    pub fn toast_action(&mut self, text: impl Into<String>, action: ToastAction) {
+        self.toasts.push(Toast {
+            text: text.into(),
+            at: Instant::now(),
+            error: false,
+            reveal: None,
+            action: Some(action),
         });
     }
 
@@ -1136,6 +1156,7 @@ impl State {
             at: Instant::now(),
             error: false,
             reveal: Some(path),
+            action: None,
         });
     }
 
@@ -1145,6 +1166,7 @@ impl State {
             at: Instant::now(),
             error: true,
             reveal: None,
+            action: None,
         });
     }
 
@@ -1465,6 +1487,16 @@ impl State {
     }
 
     pub fn place_doc(&mut self, doc: DocId, track: af2_core::TrackId, at: f64) {
+        let old = self.selected_clip;
+        self.place_take(doc, track, at);
+        if let Some(c) = self.selected_clip.filter(|c| Some(*c) != old) {
+            crate::surround::offer(self, &[c]);
+        }
+    }
+
+    /// [`State::place_doc`] for a recording (its channels are inputs, not
+    /// speakers: 3D Space is not offered for it).
+    pub fn place_take(&mut self, doc: DocId, track: af2_core::TrackId, at: f64) {
         let before = self.session.clone();
         if let Some(m) = self.media_for_doc(doc) {
             // A video's picture goes on the video track, its sound here.
@@ -1473,6 +1505,7 @@ impl State {
             }
             if let Some(c) = self.session.add_clip(track, m, at) {
                 self.selected_clip = Some(c);
+                crate::surround::settle(self, &[c]);
                 self.commit_session("Add clip", before);
             }
         }
@@ -2528,6 +2561,7 @@ impl State {
                     at,
                     error: true,
                     reveal: None,
+                    action: None,
                 });
             }
             // Everything played (or taken in) since the last frame, not
@@ -2623,7 +2657,7 @@ impl State {
             t.at.elapsed().as_secs_f32()
                 < if t.error {
                     8.0
-                } else if t.reveal.is_some() {
+                } else if t.reveal.is_some() || t.action.is_some() {
                     12.0
                 } else {
                     4.0

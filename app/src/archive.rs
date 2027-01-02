@@ -614,6 +614,16 @@ struct Render {
     session: Session,
     from: f64,
     to: f64,
+    /// It plays from the speakers of this layout: rendered on them.
+    bed: Option<af2_core::space::SpaceLayout>,
+}
+
+/// [`isolate`], on the speakers it plays from in 3D Space if it does.
+fn isolate_for(s: &Session, id: TrackId) -> (Session, Option<af2_core::space::SpaceLayout>) {
+    let bed = crate::surround::bed_layout(s, id, true);
+    let mut out = isolate(s, id);
+    out.space = bed;
+    (out, bed)
 }
 
 /// Everything the background work needs, gathered on the UI thread.
@@ -679,18 +689,22 @@ fn plan_with(
                 continue;
             };
             let Some((a, b)) = extent(t) else { continue };
+            let (alone, bed) = isolate_for(&session, id);
             renders.push(Render {
+                bed,
                 task: Task::Commit(id),
-                session: isolate(&session, id),
+                session: alone,
                 from: a,
                 to: b + TAIL,
             });
         }
         if opts.bounce_buses {
             for id in bounce_targets(&session) {
+                let (alone, bed) = isolate_for(&session, id);
                 renders.push(Render {
+                    bed,
                     task: Task::Bounce(id),
-                    session: isolate(&session, id),
+                    session: alone,
                     from: 0.0,
                     to: session.duration() + TAIL,
                 });
@@ -722,7 +736,7 @@ fn render(
     let program = af2_engine::mix_program(&r.session, &|m| media.get(&m).cloned(), rate);
     let mut inter: Vec<f32> =
         Vec::with_capacity(((r.to - r.from).max(0.0) * rate as f64) as usize * 2);
-    let ch = af2_engine::render_each(program, rate, r.from, r.to, false, |b| {
+    let ch = af2_engine::render_each(program, rate, r.from, r.to, r.bed.is_some(), |b| {
         inter.extend_from_slice(b);
         !cancel.load(Ordering::Relaxed)
     });
@@ -758,6 +772,7 @@ pub fn render_alone(
         .filter_map(|m| get(*m).map(|b| (*m, b)))
         .collect();
     let r = Render {
+        bed: None,
         task: Task::Commit(id),
         session,
         from: a,
@@ -797,6 +812,13 @@ fn new_media(s: &mut Session, name: String, buf: &AudioBuffer) -> MediaId {
         ext_id: None,
     });
     id
+}
+
+/// A rendered bed's clip plays each channel from its speaker.
+fn on_speakers(s: &mut Session, clip: af2_core::ClipId, bed: Option<af2_core::space::SpaceLayout>) {
+    if let (Some(l), Some((ti, ci))) = (bed, s.find_clip(clip)) {
+        s.tracks[ti].clips[ci].props = crate::surround::bed_props(l);
+    }
 }
 
 fn build(p: Plan, done: &AtomicU64, cancel: &AtomicBool) -> Result<Summary, String> {
@@ -878,7 +900,9 @@ fn build(p: Plan, done: &AtomicU64, cancel: &AtomicBool) -> Result<Summary, Stri
                     t.kind = TrackKind::Audio;
                 }
                 if let Some((m, at)) = clip_media {
-                    session.add_clip(id, m, at);
+                    if let Some(c) = session.add_clip(id, m, at) {
+                        on_speakers(&mut session, c, r.bed);
+                    }
                 }
                 if opts.keep_originals {
                     let mut copy = old;
@@ -905,7 +929,9 @@ fn build(p: Plan, done: &AtomicU64, cancel: &AtomicBool) -> Result<Summary, Stri
                 let m = new_media(&mut session, name.clone(), &b);
                 media.insert(m, Arc::new(b));
                 let t = session.add_track_of(TrackKind::Audio);
-                session.add_clip(t, m, from + lead as f64 / rate as f64);
+                if let Some(c) = session.add_clip(t, m, from + lead as f64 / rate as f64) {
+                    on_speakers(&mut session, c, r.bed);
+                }
                 let mut tr = session.tracks.pop().expect("new track");
                 tr.name = name;
                 tr.mute = true;
@@ -1570,12 +1596,16 @@ pub fn plan_audio(
                 };
                 // A placeholder extension: the real one follows the audio.
                 let name = file_name(&format!("{:02} {}.x", k + 1, t.name), &mut used, "x");
+                let bed = crate::surround::bed_layout(session, *id, true);
+                let mut alone = stem_session(session, *id, wet);
+                alone.space = bed;
                 stems.push(Stem {
                     file: folder.join(sub).join(name),
                     wet,
                     render: Render {
+                        bed,
                         task: Task::Commit(*id),
-                        session: stem_session(session, *id, wet),
+                        session: alone,
                         from: 0.0,
                         // Effects ring out past the end.
                         to: len + if wet { TAIL } else { 0.0 },
@@ -1632,7 +1662,10 @@ pub fn build_audio(
     let workers = {
         let rs: Vec<&Render> = p.stems.iter().map(|s| &s.render).collect();
         let longest = rs.iter().map(|r| r.to - r.from).fold(0.0, f64::max);
-        let bytes = longest * p.rate as f64 * 2.0 * 4.0 * 2.0;
+        let wide = (rs.iter().filter_map(|r| r.bed))
+            .map(|l| af2_space::speakers(l).len())
+            .fold(2, usize::max);
+        let bytes = longest * p.rate as f64 * wide as f64 * 4.0 * 2.0;
         let by_memory = if bytes > 0.0 {
             (2.0e9 / bytes).floor() as usize
         } else {
@@ -1650,7 +1683,7 @@ pub fn build_audio(
         }
         let s = &p.stems[i];
         let buf = render(&s.render, &p.media, p.rate, cancel).ok_or("Cancelled.")?;
-        let ext = if p.float_wav {
+        let ext = if p.float_wav || s.render.bed.is_some() {
             "wav"
         } else {
             crate::new_dialogs::lossless_ext(&buf)
@@ -1660,8 +1693,19 @@ pub fn build_audio(
             std::fs::create_dir_all(d)
                 .map_err(|e| format!("Could not make {}: {e}", d.display()))?;
         }
-        crate::new_dialogs::write_lossless(&to, &buf, 24)
-            .map_err(|e| format!("Could not write {}: {e}", to.display()))?;
+        match s.render.bed {
+            // A WAV says which speaker each channel is for.
+            Some(l) => {
+                let opts = af2_io::export::Options {
+                    format: af2_io::export::SampleFormat::F32,
+                    channel_mask: Some(af2_space::pan::channel_mask(l)),
+                    ..Default::default()
+                };
+                af2_io::export::export_buffer(&to, &buf, &opts, &Default::default()).map(|_| ())
+            }
+            None => crate::new_dialogs::write_lossless(&to, &buf, 24),
+        }
+        .map_err(|e| format!("Could not write {}: {e}", to.display()))?;
         done.fetch_add(100, Ordering::Relaxed);
         Ok(s.wet)
     });

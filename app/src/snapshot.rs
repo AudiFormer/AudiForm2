@@ -2252,6 +2252,119 @@ fn restoration_pictures() {
     }
 }
 
+/// A 3D session with a 5.1 track, a mixed one and a 3D Bus: the 3D Space
+/// panel, the headers, the Mixer and the clip's channels, into
+/// `snapshots/surround` (by hand: `-- --ignored surround_shots`).
+#[test]
+#[ignore]
+fn surround_shots() {
+    use af2_core::space::SpaceLayout;
+    let dir = out_dir().join("surround");
+    let _ = std::fs::create_dir_all(&dir);
+    for th in Theme::builtins() {
+        let name: String = th.name.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+        let mut st = State::new();
+        st.engine = None;
+        st.theme = th.clone();
+        st.mode = Mode::Multitrack;
+        st.prefs.header_w = 300.0;
+        st.session = af2_core::Session::new("s", 48_000, 0);
+        let wide = |n| {
+            let a = test_audio();
+            af2_core::AudioBuffer {
+                rate: a.rate,
+                channels: (0..n).map(|k| a.channels[k % a.channels.len()].clone()).collect(),
+            }
+        };
+        let film = st.add_doc("film mix.wav".into(), None, wide(6));
+        let two = st.add_doc("two.wav".into(), None, wide(2));
+        let track = |st: &mut State, n: &str, kind| {
+            let id = st.add_track_kind(kind);
+            let t = st.session.track_mut(id).unwrap();
+            t.name = n.into();
+            t.height = 96.0;
+            id
+        };
+        let a = track(&mut st, "Film mix", af2_core::TrackKind::Audio);
+        let b = track(&mut st, "Atmosphere", af2_core::TrackKind::Audio);
+        let d = track(&mut st, "Guitar", af2_core::TrackKind::Audio);
+        let bus = track(&mut st, "Room reverb", af2_core::TrackKind::Bus);
+        st.place_doc(film, a, 0.0);
+        // 3D off: the offer and the panel's line about the clip.
+        shoot(&th, vec2(620.0, 260.0), &dir.join(format!("off-{name}.png")), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| crate::space::panel(ui, &mut st, &mut None));
+        });
+        st.session.space = Some(SpaceLayout::Surround51);
+        st.place_doc(film, b, 0.0);
+        st.place_doc(two, b, 2.0);
+        st.place_doc(two, d, 0.0);
+        st.session.track_mut(d).unwrap().pos.x = -0.5;
+        st.session.track_mut(bus).unwrap().spatial.room = true;
+        st.session.track_mut(a).unwrap().output = Some(bus);
+        for (k, id) in [("speakers", a), ("both", b), ("bus", bus)] {
+            st.selected_track = Some(id);
+            shoot(&th, vec2(620.0, 520.0), &dir.join(format!("panel-{k}-{name}.png")), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| crate::space::panel(ui, &mut st, &mut None));
+            });
+        }
+        let mut caches = crate::ui::Caches::default();
+        shoot(&th, vec2(900.0, 560.0), &dir.join(format!("tracks-{name}.png")), |ctx| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::none())
+                .show(ctx, |ui| crate::multitrack::editor(ui, &mut st, &mut caches));
+        });
+        shoot(&th, vec2(560.0, 320.0), &dir.join(format!("mixer-{name}.png")), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| crate::multitrack::mixer(ui, &mut st));
+        });
+        shoot(&th, vec2(300.0, 560.0), &dir.join(format!("menus-{name}.png")), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                crate::lane_menu::add_track_items(ui, &mut st, crate::lane_menu::Place::End);
+                ui.separator();
+                crate::lane_menu::mixdown_items(ui, &mut st);
+            });
+        });
+        crate::export::open_mixdown(&mut st);
+        st.export.mix = Some(Default::default());
+        shoot(&th, vec2(760.0, 620.0), &dir.join(format!("export-{name}.png")), |ctx| {
+            crate::export::show(ctx, &mut st);
+        });
+        st.export = Default::default();
+        st.selected_clip = Some(st.session.tracks[0].clips[0].id);
+        shoot(&th, vec2(420.0, 420.0), &dir.join(format!("channels-{name}.png")), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let (mut drag, mut done) = (false, false);
+                let p = &mut st.session.tracks[0].clips[0].props;
+                let space = Some(SpaceLayout::Surround51);
+                crate::surround::clip_controls(ui, &th, p, 6, space, None, &mut drag, &mut done);
+            });
+        });
+    }
+}
+
+/// A 5.1 file put in a session with 3D Space off: the offer in the status
+/// bar, into `snapshots/surround`.
+#[test]
+#[ignore]
+fn surround_offer_shots() {
+    let dir = out_dir().join("surround");
+    let _ = std::fs::create_dir_all(&dir);
+    for theme in Theme::builtins() {
+        let name: String = theme.name.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+        let mut s = Shooter::new(Scene::Multitrack, &Look { key: "", theme, phase: "day" });
+        let a = test_audio();
+        let six = af2_core::AudioBuffer {
+            rate: a.rate,
+            channels: (0..6).map(|_| a.channels[0].clone()).collect(),
+        };
+        let d = s.app.st.add_doc("film mix.wav".into(), None, six);
+        s.app.st.mode = Mode::Multitrack;
+        let t = s.app.st.add_track_kind(af2_core::TrackKind::Audio);
+        s.app.st.place_doc(d, t, 0.0);
+        let p = s.shoot();
+        save_png(&p.image, &dir.join(format!("offer-{name}.png")));
+    }
+}
+
 /// Draws a few frames of `add` and saves the last as a picture.
 fn shoot(th: &Theme, size: egui::Vec2, to: &std::path::Path, mut add: impl FnMut(&egui::Context)) {
     let ctx = egui::Context::default();

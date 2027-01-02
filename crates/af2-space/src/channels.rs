@@ -6,6 +6,7 @@
 //! channels it has), and where each channel plays in a layout.
 
 use crate::pan::{point_gains_into, speakers, Gains, MAX_SPEAKERS};
+use af2_core::session::SpeakerSend;
 use af2_core::space::SpaceLayout;
 
 /// Names for a file's channels by channel count (the usual orders).
@@ -78,6 +79,87 @@ pub fn names(n: usize, mask: Option<u32>) -> Vec<String> {
     }
 }
 
+/// What each of a file's `n` channels is and how much of it plays: the
+/// clip's own routing, else (and past its end) by the channel count.
+pub fn routed(n: usize, own: Option<&[SpeakerSend]>) -> Vec<SpeakerSend> {
+    names_by_count(n)
+        .into_iter()
+        .enumerate()
+        .map(|(k, to)| {
+            own.and_then(|o| o.get(k))
+                .cloned()
+                .unwrap_or(SpeakerSend { to, level: 1.0 })
+        })
+        .collect()
+}
+
+/// The channel orders files of `n` channels come in: a name and each
+/// channel's speaker. The WAV order is first.
+pub fn orders(n: usize) -> Vec<(&'static str, Vec<String>)> {
+    const WAV: &str = "WAV (SMPTE)";
+    const FILM: &str = "Film";
+    const DTS: &str = "DTS";
+    let more: &[(&'static str, &[&str])] = match n {
+        5 => &[
+            (FILM, &["L", "C", "R", "Ls", "Rs"]),
+            (DTS, &["C", "L", "R", "Ls", "Rs"]),
+        ],
+        6 => &[
+            (FILM, &["L", "C", "R", "Ls", "Rs", "LFE"]),
+            (DTS, &["C", "L", "R", "Ls", "Rs", "LFE"]),
+        ],
+        8 => &[
+            ("Sides before rears", &["L", "R", "C", "LFE", "Lss", "Rss", "Lrs", "Rrs"]),
+            (FILM, &["L", "C", "R", "Lss", "Rss", "Lrs", "Rrs", "LFE"]),
+            ("5.1.2", &["L", "R", "C", "LFE", "Ls", "Rs", "Ltm", "Rtm"]),
+        ],
+        10 => &[(
+            "7.1.2",
+            &["L", "R", "C", "LFE", "Lrs", "Rrs", "Lss", "Rss", "Ltm", "Rtm"],
+        )],
+        12 => &[(
+            "Sides before rears",
+            &[
+                "L", "R", "C", "LFE", "Lss", "Rss", "Lrs", "Rrs", "Ltf", "Rtf", "Ltr", "Rtr",
+            ],
+        )],
+        _ => &[],
+    };
+    std::iter::once((WAV, names_by_count(n)))
+        .chain(
+            more.iter()
+                .map(|(l, v)| (*l, v.iter().map(|s| s.to_string()).collect())),
+        )
+        .collect()
+}
+
+/// A clip's stereo fold when its channels have a routing of their own:
+/// per file channel, its (left, right) amounts. As the plain fold of the
+/// WAV order (`af2_engine::mix::stereo_frame`): the front pair as it is,
+/// the centre on both sides and every other speaker on its own side 3 dB
+/// down, the LFE left out, scaled so a full-scale bed does not clip.
+pub fn stereo_map(chans: &[SpeakerSend]) -> Vec<[f32; 2]> {
+    const H: f32 = std::f32::consts::FRAC_1_SQRT_2;
+    let base: Vec<[f32; 2]> = chans
+        .iter()
+        .map(|c| match c.to.as_str() {
+            "L" => [1.0, 0.0],
+            "R" => [0.0, 1.0],
+            "" | "LFE" => [0.0, 0.0],
+            "M" | "C" | "Cs" | "Tc" | "Tfc" | "Tbc" => [H, H],
+            s if s.starts_with('L') => [H, 0.0],
+            s if s.starts_with('R') => [0.0, H],
+            _ => [0.0, 0.0],
+        })
+        .collect();
+    let sum = |side: usize| base.iter().map(|b| b[side]).sum::<f32>();
+    let norm = 1.0 / sum(0).max(sum(1)).max(1.0);
+    base.iter()
+        .zip(chans)
+        .map(|(b, c)| [b[0] * norm * c.level, b[1] * norm * c.level])
+        .collect()
+}
+
 /// Where one channel of a file plays.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Target {
@@ -120,7 +202,7 @@ pub fn targets(layout: SpaceLayout, names: &[String]) -> Vec<Target> {
             if let Some(i) = sp.iter().position(|s| s.name == name) {
                 return Target::Speaker(i);
             }
-            if name == "LFE" {
+            if name == "LFE" || name.is_empty() {
                 return Target::Drop;
             }
             let elsewhere = [
@@ -163,6 +245,69 @@ mod tests {
         assert_eq!(names(6, Some(0x3)), names_by_count(6));
         // 5.1 with side bits.
         assert_eq!(names(6, Some(0x60F))[4], "Lss");
+    }
+
+    #[test]
+    fn every_layouts_mask_comes_back_on_its_own_speakers() {
+        for l in SpaceLayout::ALL {
+            let n = speakers(l).len();
+            let t = targets(l, &names(n, Some(crate::pan::channel_mask(l))));
+            for (k, t) in t.iter().enumerate() {
+                let g = t.gains();
+                for (s, v) in g.iter().enumerate() {
+                    let want = if s == k { 1.0 } else { 0.0 };
+                    assert_eq!(*v, want, "{l:?} channel {k} speaker {s}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn orders_hold_the_same_speakers() {
+        for n in 1..=12 {
+            let all = orders(n);
+            assert_eq!(all[0].1, names_by_count(n));
+            for (label, names) in &all {
+                assert_eq!(names.len(), n, "{label}");
+                let mut d = names.clone();
+                d.sort();
+                d.dedup();
+                assert_eq!(d.len(), n, "{label}");
+            }
+        }
+        assert_eq!(orders(6)[1].1, ["L", "C", "R", "Ls", "Rs", "LFE"]);
+    }
+
+    #[test]
+    fn a_film_order_file_folds_like_the_same_file_in_wav_order() {
+        let send = |names: &[String]| -> Vec<SpeakerSend> {
+            names
+                .iter()
+                .map(|n| SpeakerSend {
+                    to: n.clone(),
+                    level: 1.0,
+                })
+                .collect()
+        };
+        let o = orders(6);
+        let wav = stereo_map(&send(&o[0].1));
+        let film = stereo_map(&send(&o[1].1));
+        for (k, name) in o[1].1.iter().enumerate() {
+            let w = o[0].1.iter().position(|x| x == name).unwrap();
+            assert_eq!(film[k], wav[w], "{name}");
+        }
+        // 1 + H + H on the louder side.
+        let n = 1.0 / (1.0 + 2.0 * std::f32::consts::FRAC_1_SQRT_2);
+        assert!((wav[0][0] - n).abs() < 1e-6 && wav[3] == [0.0, 0.0]);
+        // A routing of its own, past its end by count; off and turned over.
+        let own = [
+            SpeakerSend { to: "C".into(), level: -0.5 },
+            SpeakerSend { to: String::new(), level: 1.0 },
+        ];
+        let r = routed(3, Some(&own));
+        assert_eq!((r[0].to.as_str(), r[2].to.as_str()), ("C", "C"));
+        let names: Vec<String> = r.iter().map(|c| c.to.clone()).collect();
+        assert_eq!(targets(SpaceLayout::Surround51, &names)[1], Target::Drop);
     }
 
     #[test]

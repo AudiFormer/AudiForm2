@@ -4797,6 +4797,9 @@ pub fn mixer(ui: &mut egui::Ui, st: &mut State) {
             for ti in 0..n {
                 let (rect, _) = ui.allocate_exact_size(vec2(W, h - 4.0), Sense::hover());
                 strip_card(ui, rect, &th, false);
+                let badge = crate::surround::badge(&st.session, &st.session.tracks[ti]);
+                let no_mono = crate::surround::no_mono(&st.session, &st.session.tracks[ti]);
+                let in_3d = st.session.space.is_some();
                 let tr = &mut st.session.tracks[ti];
                 let id = egui::Id::new(("mixer-strip", tr.id));
                 let mut cui = ui.new_child(
@@ -4808,6 +4811,14 @@ pub fn mixer(ui: &mut egui::Ui, st: &mut State) {
                 cui.painter()
                     .rect_filled(cap, Rounding::same(2.0), c(tr.color));
                 cui.add(egui::Label::new(RichText::new(&tr.name).strong().size(11.0)).truncate());
+                if in_3d {
+                    // A line of its own on every strip, so they line up.
+                    let text = badge.unwrap_or_default();
+                    let r = cui.add(egui::Label::new(RichText::new(&text).size(10.0).color(c(th.accent))));
+                    if !text.is_empty() {
+                        r.on_hover_text(crate::surround::badge_tip(tr));
+                    }
+                }
                 cui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 3.0;
                     ui.add_space(((W - 12.0) - 3.0 * 22.0 - 6.0) / 2.0);
@@ -4848,7 +4859,12 @@ pub fn mixer(ui: &mut egui::Ui, st: &mut State) {
                 cui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 3.0;
                     ui.add_space(((W - 12.0) - 36.0 - 22.0 - 3.0) / 2.0);
-                    if key(
+                    if let Some(why) = no_mono {
+                        // Greyed out: it would do nothing here.
+                        ui.add_enabled_ui(false, |ui| key(ui, &mut false, "Mono", th.accent, "", &th))
+                            .response
+                            .on_hover_text(why);
+                    } else if key(
                         ui,
                         &mut tr.mono,
                         "Mono",
@@ -4862,7 +4878,12 @@ pub fn mixer(ui: &mut egui::Ui, st: &mut State) {
                         reshaped = true;
                     }
                 });
-                if pan_knob(&mut cui, &mut tr.pan, &th) {
+                if in_3d {
+                    let mut pan = tr.pan;
+                    cui.add_enabled_ui(false, |ui| pan_knob(ui, &mut pan, &th))
+                        .response
+                        .on_hover_text(crate::surround::pan_tip());
+                } else if pan_knob(&mut cui, &mut tr.pan, &th) {
                     changed = true;
                     moved.push((ti, af2_core::automation::LaneTarget::Pan, tr.pan as f64));
                 }

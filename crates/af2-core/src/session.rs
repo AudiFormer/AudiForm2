@@ -156,6 +156,15 @@ impl ChannelSend {
     }
 }
 
+/// Which speaker one channel of a multichannel file plays from in a 3D
+/// Space session (`to`: a speaker's name, "Ls"; empty: nowhere), and how
+/// much of it, -1..1: a negative amount flips its polarity.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SpeakerSend {
+    pub to: String,
+    pub level: f32,
+}
+
 /// The usual Source Channels of a file with `channels` channels: mono on
 /// both sides, stereo left to left and right to right; wider files fold
 /// (see the engine) and have no table of their own here, so they list
@@ -207,6 +216,17 @@ pub struct ClipProps {
     /// from its speaker.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub fold_channels: bool,
+    /// 3D Space: per channel of the clip's file, its speaker. None names
+    /// them by how many there are (L R C LFE Ls Rs...). Also says what
+    /// each channel is when the clip folds to stereo.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speakers: Option<Vec<SpeakerSend>>,
+    /// 3D Space: the file's own low-frequency channel plays as it is, not
+    /// through the 120 Hz band filter the LFE sends go through. Set on
+    /// every clip added since there is a choice; a clip without it (an
+    /// older session's) keeps the filter it was mixed with.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub lfe_direct: bool,
     /// Clip automation: volume (dB, on top of the clip gain), pan
     /// (-1..1) and the clip's own effect values. Point times count from
     /// the clip's left edge, so the lanes move with the clip.
@@ -1029,7 +1049,10 @@ impl Session {
         let id = self.alloc_id();
         let t = self.track_mut(track)?;
         t.clips.push(Clip {
-            props: Default::default(),
+            props: ClipProps {
+                lfe_direct: m.channels > 2,
+                ..Default::default()
+            },
             id,
             media,
             name: m.name.clone(),

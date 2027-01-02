@@ -802,6 +802,8 @@ fn write_clip(
         } else {
             report.clips_simplified += 1;
         }
+    } else if c.props.speakers.is_some() {
+        report.clips_simplified += 1;
     }
     if st.is_on() {
         let kind = match st.kind {

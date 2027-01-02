@@ -80,6 +80,8 @@ pub const SECTIONS: &[Section] = &[
                     mark("Open a recording with File > Open (Ctrl+O), or drag it into the window."),
                     mark("Drag across the picture to select part of the sound."),
                     mark("Cut, Copy, Paste and Delete work on the selection, as they do on text."),
+                    mark("Edit > Mix Paste blends what you copied, or a file, with what is there: on top of it, in place of it or in between, at the levels you set."),
+                    mark("In a stereo or surround file, click a channel's letter (L, R, C...) at the right of its waveform to switch it off. Double-click it to solo it."),
                     mark("Pick an effect from the Effects menu, set it and press Apply to change the selection (or the whole recording when nothing is selected)."),
                 ],
             },
@@ -286,6 +288,17 @@ pub const SECTIONS: &[Section] = &[
                 ],
             },
             Topic {
+                title: mark("5.1 tracks and 3D Buses"),
+                scene: Scene::SpacePlace,
+                intro: mark("A 5.1 file is already a mix for the speakers around you. In 3D Space each of its channels plays from its own speaker."),
+                steps: &[
+                    mark("Choose Multitrack > Tracks > Add 5.1 Track (or right-click a track), then drag a 5.1 file onto it. Its speakers light up in the 3D Space panel."),
+                    mark("If channels play from the wrong speakers, right-click the clip, choose Clip Properties... and pick the file's channel order, or a speaker for each channel."),
+                    mark("Add 3D Bus makes a bus with a channel for every speaker. Tracks sent to it keep their places, and its effects work on all speakers at once."),
+                    mark("Multitrack > Mixdown Session to New File > Entire Session > 5.1 mixes the session to a 5.1 file in the Waveform editor. Drag it onto a track and it plays from the same speakers again."),
+                ],
+            },
+            Topic {
                 title: mark("Listening and exporting"),
                 scene: Scene::SpaceListen,
                 intro: mark("You don't need a room full of speakers to work in 3D Space."),
@@ -339,7 +352,7 @@ pub const SECTIONS: &[Section] = &[
                 intro: mark("There are models for dozens of instruments, and for repairing sound."),
                 steps: &[
                     mark("Type an instrument in the search box above the sections. When no model is made for it, the closest ones are listed."),
-                    mark("The Stereo section has models that find the center of a stereo recording, and can make a 5.1 file from it."),
+                    mark("The Stereo section has models that find the center of a stereo recording or its speakers, and can make a 5.1 file from it. CenterWide can also use Jazzpear's surrounds."),
                     mark("To add a model of your own, put its .ckpt and .yaml files in the models folder (the Import Model box opens it). Move To on its card lists it in another section."),
                 ],
             },

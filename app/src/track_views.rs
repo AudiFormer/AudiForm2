@@ -1437,7 +1437,22 @@ pub fn header(ui: &mut egui::Ui, st: &mut State, ti: usize, rect: Rect) {
             // The name takes what the buttons (and, in a one-row header,
             // the small dials) leave, cut short with "…" rather than
             // running under them.
-            let name_w = (ui.available_width() - fit.top_right_w - 4.0).max(12.0);
+            let mut name_w = (ui.available_width() - fit.top_right_w - 4.0).max(12.0);
+            // 3D Space: "5.1" on a track that plays from its speakers,
+            // "3D Bus" on one, where the name keeps some room.
+            let t = &st.session.tracks[ti];
+            if let Some(b) = crate::surround::badge(&st.session, t) {
+                let font = FontId::proportional(10.0);
+                let g = ui.painter().layout_no_wrap(b, font, c(th.accent));
+                let w = g.size().x + 8.0;
+                if name_w - w - 4.0 >= 30.0 {
+                    let (r, resp) = ui.allocate_exact_size(vec2(w, 14.0), Sense::hover());
+                    ui.painter().rect_stroke(r, 3.0, Stroke::new(1.0_f32, ca(th.accent, 150)));
+                    ui.painter().galley(r.center() - g.size() / 2.0, g, c(th.accent));
+                    resp.on_hover_text(crate::surround::badge_tip(t));
+                    name_w -= w + 4.0;
+                }
+            }
             let r = track_name(ui, st, ti, name_w);
             structural |= r.lost_focus()
                 && before.session().is_some_and(|b| b.tracks[ti].name != st.session.tracks[ti].name);
@@ -1907,6 +1922,12 @@ fn mono_button(ui: &mut egui::Ui, st: &mut State, ti: usize, th: &Theme) {
         input == Some(true)
     };
     let on = fold || input_on;
+    if let Some(why) = crate::surround::no_mono(&st.session, t) {
+        ui.add_enabled_ui(false, |ui| letter_resp(ui, false, "Mono", th.accent, "", th))
+            .inner
+            .on_disabled_hover_text(why);
+        return;
+    }
     let tip = match (fold, input_on) {
         (true, true) => mark("Mono: input summed and folded after the effects. Click: off. Right-click: options"),
         (true, false) => mark("Mono: folded after the effects. Click: off. Right-click: options"),
@@ -2295,7 +2316,7 @@ fn output_row(ui: &mut egui::Ui, st: &mut State, ti: usize, th: &Theme) -> bool 
         .tracks
         .iter()
         .filter(|t| t.kind == TrackKind::Bus && t.id != me)
-        .map(|t| (t.id, t.name.clone(), st.session.can_route(me, t.id)))
+        .map(|t| (t.id, crate::surround::bus_label(&st.session, t), st.session.can_route(me, t.id)))
         .collect();
     let shown = cur
         .and_then(|o| buses.iter().find(|b| b.0 == o))
@@ -2341,7 +2362,7 @@ fn sends_rows(ui: &mut egui::Ui, st: &mut State, ti: usize, th: &Theme, room: us
         .tracks
         .iter()
         .filter(|t| t.kind == TrackKind::Bus)
-        .map(|t| (t.id, t.name.clone()))
+        .map(|t| (t.id, crate::surround::bus_label(&st.session, t)))
         .collect();
     let n = st.session.tracks[ti].sends.len();
     for (k, s) in st.session.tracks[ti].sends.iter_mut().enumerate() {
@@ -2361,8 +2382,9 @@ fn sends_rows(ui: &mut egui::Ui, st: &mut State, ti: usize, th: &Theme, room: us
             ui.label(RichText::new(tr("Send")).size(9.5).color(c(th.text_dim)));
             ui.add_sized(
                 vec2(34.0, 18.0),
-                egui::Label::new(RichText::new(name).size(10.5)).truncate(),
-            );
+                egui::Label::new(RichText::new(&name).size(10.5)).truncate(),
+            )
+            .on_hover_text(&name);
             if letter(
                 ui,
                 s.enabled,

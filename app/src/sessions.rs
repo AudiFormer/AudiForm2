@@ -1462,6 +1462,8 @@ pub struct Sessions {
     pub parked: Vec<Parked>,
     /// The front session's recovery-copy key.
     pub key: u64,
+    /// Sessions (by key) 3D Space was offered in: once each.
+    pub offered_3d: std::collections::HashSet<u64>,
     pub source: Option<PathBuf>,
     pub recent: Vec<PathBuf>,
     pub batches: Vec<ImportBatch>,
@@ -1498,6 +1500,7 @@ impl Default for Sessions {
         Sessions {
             parked: Vec::new(),
             key: new_key(),
+            offered_3d: Default::default(),
             source: None,
             recent: Vec::new(),
             batches: Vec::new(),
@@ -2507,6 +2510,7 @@ impl State {
         let tracks: Vec<TrackId> = self.session.tracks.iter().map(|t| t.id).collect();
         let mut new_tracks: Vec<TrackId> = Vec::new();
         let mut last = None;
+        let mut added = Vec::new();
         for (&doc, pl) in docs.iter().zip(placements) {
             let track = match pl.lane {
                 Lane::Track(i) => tracks[i],
@@ -2538,9 +2542,12 @@ impl State {
                 if let Some(p) = self.doc_by_id(doc).and_then(|d| d.path.clone()) {
                     crate::video::take_from_placed(self, &p, pl.start);
                 }
-                last = self.session.add_clip(track, m, pl.start).or(last);
+                let clip = self.session.add_clip(track, m, pl.start);
+                added.extend(clip);
+                last = clip.or(last);
             }
         }
+        crate::surround::settle(self, &added);
         let had = self.session.tracks.len();
         let notes = self.place_midi(midi, layout, file_tempo);
         if last.is_none() && new_tracks.is_empty() && notes.is_empty() {
@@ -2570,6 +2577,7 @@ impl State {
             tr!("Add {0} Clips", docs.len())
         };
         self.commit_session(&label, before);
+        crate::surround::offer(self, &added);
         if file_tempo {
             self.live_metronome();
         }

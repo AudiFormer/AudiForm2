@@ -281,6 +281,10 @@ fn channel_map_from(c: &Value) -> Option<Vec<ChannelSend>> {
     {
         return None;
     }
+    // The file's usual fold, written out for Audiform.
+    if m.get("af27_usual").and_then(Value::as_bool).unwrap_or(false) {
+        return None;
+    }
     let sends = m.get("sends")?.as_array()?;
     Some(
         sends
@@ -348,6 +352,11 @@ fn clip_fx_from(c: &Value, rate: f64, p: &mut ClipProps) {
     p.notes = c
         .get("af27_pitch_notes")
         .and_then(|v| serde_json::from_value(v.clone()).ok());
+    // So are a multichannel file's speakers in 3D Space.
+    p.speakers = c
+        .get("af27_speakers")
+        .and_then(|v| serde_json::from_value(v.clone()).ok());
+    p.lfe_direct = c["af27_lfe_direct"].as_bool().unwrap_or(false);
 }
 
 /// Writes a clip's effects, rack, automation and Source Channels into
@@ -357,9 +366,10 @@ fn write_clip_fx(
     c: &mut Clip,
     rate: f64,
     uuid_of: &HashMap<u64, String>,
+    channels: usize,
 ) {
     let own = split_own(&mut c.props.lanes);
-    write_clip_fx_inner(co, c, rate, uuid_of);
+    write_clip_fx_inner(co, c, rate, uuid_of, channels);
     write_own(co, &own);
     c.props.lanes.extend(own);
 }
@@ -369,6 +379,7 @@ fn write_clip_fx_inner(
     c: &mut Clip,
     rate: f64,
     uuid_of: &HashMap<u64, String>,
+    channels: usize,
 ) {
     let base_fx = co.get("effects").filter(|v| v.is_object()).cloned();
     let same_fx = base_fx
@@ -406,9 +417,42 @@ fn write_clip_fx_inner(
             co.shift_remove("af27_pitch_notes");
         }
     }
-    let had = channel_map_from(&Value::Object(co.clone()));
-    if had != c.props.channel_map {
+    match &c.props.speakers {
+        Some(s) => {
+            let list: Vec<Value> = s
+                .iter()
+                .map(|s| json!({"to": s.to, "level": short(s.level)}))
+                .collect();
+            co.insert("af27_speakers".into(), Value::Array(list));
+        }
+        None => {
+            co.shift_remove("af27_speakers");
+        }
+    }
+    if c.props.lfe_direct {
+        co.insert("af27_lfe_direct".into(), json!(true));
+    } else {
+        co.shift_remove("af27_lfe_direct");
+    }
+    let orig = Value::Object(co.clone());
+    let had = channel_map_from(&orig);
+    let had_fold = props_from(&orig).fold_channels;
+    if had != c.props.channel_map || had_fold != c.props.fold_channels {
         match &c.props.channel_map {
+            None if c.props.fold_channels && channels > 2 => {
+                // Folded the usual way: what that is, for Audiform.
+                let n = c.props.speakers.as_ref().map_or(channels, |s| s.len());
+                let chans = af2_space::channels::routed(n, c.props.speakers.as_deref());
+                let list: Vec<Value> = af2_space::channels::stereo_map(&chans)
+                    .iter()
+                    .map(|g| json!({"left": short(g[0]), "right": short(g[1])}))
+                    .collect();
+                let mut m = Map::new();
+                m.insert("sends".into(), Value::Array(list));
+                m.insert("to_speakers".into(), json!(false));
+                m.insert("af27_usual".into(), json!(true));
+                co.insert("channel_mix".into(), Value::Object(m));
+            }
             None => {
                 if co.contains_key("channel_mix") {
                     co.insert("channel_mix".into(), Value::Null);
@@ -422,6 +466,7 @@ fn write_clip_fx_inner(
                     .collect();
                 m.insert("sends".into(), Value::Array(list));
                 m.insert("to_speakers".into(), json!(false));
+                m.shift_remove("af27_usual");
                 co.insert("channel_mix".into(), Value::Object(m));
             }
         }
@@ -1420,6 +1465,7 @@ fn import_value(v: Value, base_dir: &Path) -> Result<Imported, String> {
                 tr.spatial.had_spot = true;
             }
             tr.spatial.room = t["room"].as_bool().unwrap_or(false);
+            tr.spatial.surround = t["af27_surround"].as_bool().unwrap_or(false);
             tr.spatial.lanes = lanes_from(t, rate);
             tr.spatial.stereo = Some(
                 t["channels"].as_str() != Some("mono") && !t["mono"].as_bool().unwrap_or(false),
@@ -1854,6 +1900,11 @@ pub fn export(session: &mut Session, base: Option<&Value>) -> Value {
         })
         .collect();
     doc.insert("media".into(), Value::Array(media));
+    let media_channels: HashMap<u64, usize> = session
+        .media
+        .iter()
+        .map(|m| (m.id, m.channels as usize))
+        .collect();
     let media_rate: HashMap<u64, (String, f64, f64)> = session
         .media
         .iter()
@@ -2031,6 +2082,11 @@ pub fn export(session: &mut Session, base: Option<&Value>) -> Value {
                 o.shift_remove("room");
             }
         }
+        if t.spatial.surround {
+            o.insert("af27_surround".into(), json!(true));
+        } else {
+            o.shift_remove("af27_surround");
+        }
         if is_bus {
             buses.push(Value::Object(o));
             continue;
@@ -2101,7 +2157,8 @@ pub fn export(session: &mut Session, base: Option<&Value>) -> Value {
                     co.insert(key.into(), Value::Object(f));
                 }
                 write_props(&mut co, &c.props);
-                write_clip_fx(&mut co, c, rate_f, &uuid_of);
+                let channels = media_channels.get(&c.media).copied().unwrap_or(0);
+                write_clip_fx(&mut co, c, rate_f, &uuid_of, channels);
                 co.entry("envelopes").or_insert_with(|| json!([]));
                 co.entry("effects").or_insert_with(empty_chain);
                 Value::Object(co)
@@ -2757,6 +2814,7 @@ mod tests {
 
         // Taken off again: Audiform's "no mix" (null).
         s.tracks[0].clips[0].props.channel_map = None;
+        s.tracks[0].clips[0].props.fold_channels = false;
         let out = saved(&mut s, &base);
         assert_eq!(out["tracks"][0]["clips"][0]["channel_mix"], Value::Null);
 
@@ -2896,6 +2954,53 @@ mod tests {
         assert_eq!(again.tracks[0].pos, s.tracks[0].pos);
         assert_eq!(again.monitor, Monitor::Speakers);
         assert!(!again.tracks[1].spatial.room);
+    }
+
+    #[test]
+    fn a_5_1_clips_speakers_save_and_read_back() {
+        use af2_core::session::SpeakerSend;
+        let mut v: Value = serde_json::from_str(SAMPLE).unwrap();
+        v["space"] = json!({"layout": "5.1"});
+        let (mut s, base) = reload(&v);
+        s.media[0].channels = 6;
+        let c = &mut s.tracks[0].clips[0];
+        // An older clip has neither, and keeps the filter on its LFE.
+        assert!(c.props.speakers.is_none() && !c.props.lfe_direct && !c.props.fold_channels);
+        c.props.lfe_direct = true;
+        c.props.speakers = Some(
+            ["L", "C", "R", "Ls", "", "LFE"]
+                .iter()
+                .map(|n| SpeakerSend {
+                    to: n.to_string(),
+                    level: if *n == "C" { -0.5 } else { 1.0 },
+                })
+                .collect(),
+        );
+        s.tracks[0].spatial.surround = true;
+        let out = saved(&mut s, &base);
+        let (mut again, _) = reload(&out);
+        assert_eq!(again.tracks[0].clips[0].props, s.tracks[0].clips[0].props);
+        assert!(again.tracks[0].spatial.surround);
+        // Folded the usual way: said so, with the mix for Audiform.
+        again.tracks[0].clips[0].props.fold_channels = true;
+        again.tracks[0].clips[0].props.speakers = None;
+        again.media[0].channels = 6;
+        let out = saved(&mut again, &out);
+        let m = &out["tracks"][0]["clips"][0]["channel_mix"];
+        assert_eq!(m["sends"].as_array().unwrap().len(), 6);
+        assert_eq!(m["to_speakers"], json!(false));
+        let (mut back, _) = reload(&out);
+        let p = &back.tracks[0].clips[0].props;
+        assert!(p.fold_channels && p.channel_map.is_none() && p.speakers.is_none());
+        // And back to its speakers.
+        back.tracks[0].clips[0].props.fold_channels = false;
+        back.tracks[0].clips[0].props.lfe_direct = false;
+        back.tracks[0].spatial.surround = false;
+        let out = saved(&mut back, &out);
+        assert!(!out.to_string().contains("af27_speakers"));
+        assert!(!out.to_string().contains("af27_lfe_direct"));
+        assert!(!out.to_string().contains("af27_surround"));
+        assert!(!reload(&out).0.tracks[0].clips[0].props.fold_channels);
     }
 
     #[test]

@@ -234,14 +234,19 @@ fn alone(s: &Session, id: TrackId) -> Session {
     out.master_chain.clear();
     out.master_rack = Default::default();
     out.master_lanes.clear();
-    // Rendered as plain stereo; the room spot is applied live after it.
-    out.space = None;
+    // Rendered as plain stereo; the room spot is applied live after it. A
+    // track that plays from its speakers renders on them.
+    out.space = crate::surround::bed_layout(s, id, false);
+    for t in &mut out.tracks {
+        t.pos = Default::default();
+        t.spatial = Default::default();
+    }
     out
 }
 
 /// The tracks whose sound reaches bus `id` through their outputs, directly
 /// or through other buses (not the bus itself).
-fn feeders(s: &Session, id: TrackId) -> Vec<TrackId> {
+pub(crate) fn feeders(s: &Session, id: TrackId) -> Vec<TrackId> {
     let mut inside = vec![id];
     loop {
         let n = inside.len();
@@ -435,6 +440,12 @@ fn fingerprint(
     if t.chain.iter().any(|c| c.sidechain.is_some()) {
         return None;
     }
+    // Some clips placed, some on their speakers: one file holds the one or
+    // the other, so it plays live. So do speakers in a 2.0 room.
+    let bed = crate::surround::bed_layout(s, id, false);
+    if bed.is_none() && crate::surround::plays(s, t) != crate::surround::Plays::Spot {
+        return None;
+    }
     let mut used: Vec<(&MediaItem, (u64, usize))> = Vec::new();
     for m in s
         .media
@@ -463,6 +474,10 @@ fn fingerprint(
     .ok()?;
     let mut h = DefaultHasher::new();
     text.hash(&mut h);
+    // (A stereo render's name stays as it was.)
+    if let Some(l) = bed {
+        l.label().hash(&mut h);
+    }
     Some(h.finish())
 }
 
@@ -511,13 +526,14 @@ impl State {
                 continue;
             };
             let name = format!("{} (pre-rendered)", t.name);
+            let bed = crate::surround::bed_layout(s, id, false).filter(|_| t.kind != TrackKind::Bus);
             out.media.push(MediaItem {
                 id: media,
                 name: name.clone(),
                 path: None,
                 duration: len,
                 rate: s.rate,
-                channels: 2,
+                channels: bed.map_or(2, |l| af2_space::speakers(l).len() as u16),
                 ext_id: None,
             });
             let clip = Clip {
@@ -531,7 +547,7 @@ impl State {
                 fade_in: 0.0,
                 fade_out: 0.0,
                 muted: false,
-                props: Default::default(),
+                props: bed.map(crate::surround::bed_props).unwrap_or_default(),
                 ext_id: None,
             };
             if t.kind == TrackKind::Bus {
@@ -759,7 +775,8 @@ impl State {
     }
 }
 
-/// Renders one track alone (stereo at the session rate from the start),
+/// Renders one track alone (stereo, or on the speakers it plays from, at
+/// the session rate from the start),
 /// saves it to the cache folder and opens it to stream from there.
 fn render(
     job: &Session,
@@ -771,18 +788,20 @@ fn render(
     let program = af2_engine::mix_program(job, &|m| media.get(&m).cloned(), rate);
     let end = job.duration();
     let total = (((end + TAIL) * rate as f64).round() as usize).max(1);
-    let mut inter = Vec::with_capacity(total * 2);
+    let bed = job.space.is_some();
+    let ch = job.space.map_or(2, |l| af2_space::speakers(l).len());
+    let mut inter = Vec::with_capacity(total * ch);
     // Effect tails ring on until they fall under about -90 dBFS (at most
     // 30 s), as in a mixdown: a long reverb is never cut short.
     let tail = Some(af2_engine::Tail::MIXDOWN);
-    af2_engine::render_each_tail(program, rate, 0.0, end, false, tail, |b| {
+    af2_engine::render_each_tail(program, rate, 0.0, end, bed, tail, |b| {
         inter.extend_from_slice(b);
-        let done = (inter.len() / 2) as u64 * 1000 / total as u64;
+        let done = (inter.len() / ch) as u64 * 1000 / total as u64;
         progress.store(done.min(999) as u32, Ordering::Relaxed);
         true
     });
     // Stored straight from the render (no second copy in memory).
-    af2_io::chunked::write_interleaved(path, rate, 2, &inter, CHUNK)?;
+    af2_io::chunked::write_interleaved(path, rate, ch, &inter, CHUNK)?;
     drop(inter);
     open_render(path)
 }

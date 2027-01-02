@@ -824,7 +824,7 @@ pub fn finish(st: &mut State, takes: Vec<Take>, target: Option<RecordTarget>) {
             let parts = punches.iter().filter(|p| p.take == i).map(|p| (p.track, p.from, p.to));
             for (t, from, to) in whole.chain(parts).collect::<Vec<_>>() {
                 let before = st.selected_clip;
-                st.place_doc(id, t, at + from);
+                st.place_take(id, t, at + from);
                 let Some((ti, ci)) = st.selected_clip.filter(|c| Some(*c) != before).and_then(|c| st.session.find_clip(c)) else {
                     continue;
                 };
@@ -836,8 +836,10 @@ pub fn finish(st: &mut State, takes: Vec<Take>, target: Option<RecordTarget>) {
                     c.length = (end - c.offset).max(0.0);
                 }
                 // A take of several plain inputs isn't surround: every
-                // input is heard, spread left to right.
+                // input is heard, spread left to right (in 3D Space too).
                 if chans > 2 {
+                    c.props.fold_channels = true;
+                    c.props.speakers = None;
                     c.props.channel_map = Some(inputs_map(chans));
                 }
             }
