@@ -123,6 +123,10 @@ pub struct Model {
     /// [`upmix`]). Not part of the catalog.
     #[serde(skip)]
     pub surround: bool,
+    /// With [`Model::surround`], for a center and wide model: another model
+    /// whose surrounds and LFE go in the file. Not part of the catalog.
+    #[serde(skip)]
+    pub surrounds_by: Option<Box<Model>>,
     pub spec: Value,
 }
 
@@ -301,6 +305,15 @@ impl Model {
             // The file needs every speaker, picked or not.
             (m.keep, m.everything_else) = (None, false);
         }
+        m
+    }
+
+    /// This model's 5.1 file with the surrounds and the LFE `by` finds
+    /// (center and wide models making one only; others are left as they
+    /// are).
+    pub fn with_surrounds_by(&self, by: Option<Model>) -> Model {
+        let mut m = self.clone();
+        m.surrounds_by = by.filter(|b| self.surround && !self.gives_speakers() && b.gives_speakers()).map(Box::new);
         m
     }
 
@@ -671,6 +684,9 @@ pub const EVERYTHING_ELSE: &str = "Everything else";
 /// The name of the 5.1 file made of a center and wide (see [`upmix`]).
 pub const SURROUND: &str = "5.1";
 
+/// The built-in model whose surrounds can go with another's center.
+pub const SURROUND_MODEL: &str = "scnet-surround-jazzpear";
+
 /// The built-in drum kit splitter (see [`Model::with_drum_split`]).
 pub const DRUM_SPLITTER: &str = "drumsep-mdx23c-5";
 
@@ -1022,6 +1038,12 @@ fn run_native_split(
     };
     let work = std::env::temp_dir().join("audiform2-enhance");
     let total = groups.len();
+    // The model the surrounds come from, when it is another one.
+    let second = m.surrounds_by.as_deref().filter(|_| upmix);
+    let second = match second {
+        Some(d) => Some((d, dirs.model(d).ok_or_else(|| format!("{} is not downloaded yet.", d.name))?)),
+        None => None,
+    };
     let rate = m.sample_rate();
     let grouped = multichannel::separate_grouped(source, &groups, names.len(), |k, input| {
         set(p, |g| {
@@ -1029,30 +1051,9 @@ fn run_native_split(
             g.indeterminate = false;
             g.notes = if total > 1 { vec![format!("Pass {} of {total}: {}", k + 1, groups[k].label)] } else { Vec::new() };
         });
-        let model_in = af2_dsp::resample::resample(input, rate);
-        let pair: Vec<Vec<f32>> = match model_in.num_channels() {
-            0 => return Err("Nothing to separate.".into()),
-            1 => vec![af2_core::Chan::into_vec(model_in.channels[0].clone()), af2_core::Chan::into_vec(model_in.channels[0].clone())],
-            _ => model_in.channels[..2].iter().map(|c| c.to_vec()).collect(),
-        };
-        drop(model_in);
-        let span = (k as f32 / total as f32, (k + 1) as f32 / total as f32);
-        let done = enhance_engine::run(&engine, &job, &pair, &work, cancel, &|f| {
-            set(p, |g| g.fraction = (span.0 + (span.1 - span.0) * f) * 0.95)
-        });
-        if cancel.load(Ordering::Relaxed) {
-            return Err("Separation cancelled.".into());
-        }
-        let outs = done?;
-        let mut stems = Vec::with_capacity(names.len());
-        for lr in outs.chunks(2) {
-            let b = AudioBuffer { rate, channels: af2_core::chans(lr.to_vec() )};
-            let mut back = af2_dsp::resample::resample(&b, input.rate);
-            for c in &mut back.channels {
-                c.resize(input.frames(), 0.0);
-            }
-            stems.push(back);
-        }
+        let whole = if second.is_some() { 0.55 } else { 0.95 };
+        let span = (k as f32 / total as f32 * whole, (k + 1) as f32 / total as f32 * whole);
+        let mut stems = split_pair(&engine, &job, input, rate, &work, cancel, p, span)?;
         if m.keep.is_some() && m.everything_else {
             stems.push(what_is_left(input, &stems));
         }
@@ -1070,7 +1071,30 @@ fn run_native_split(
         };
         let mix = pair(source);
         let stems: Vec<_> = grouped.stems.iter().map(pair).collect();
-        let file = if m.gives_speakers() {
+        let file = if let Some((d, weights)) = second {
+            set(p, |g| g.status = "Finding the surrounds".into());
+            let mut spec = d.spec.clone();
+            if let Some(o) = overlap {
+                spec["num_overlap"] = json!(o.clamp(1, 8));
+            }
+            let job = enhance_engine::Job {
+                arch: d.spec["arch"].as_str().unwrap_or_default(),
+                weights: &weights,
+                gpu,
+                cutoff_hz: None,
+                steps: None,
+                stems: Some(d.stems.len()),
+                keep: None,
+                spec: Some(&spec),
+            };
+            // (It hears the whole song: without the center there is no LFE
+            // to be found.)
+            let song = AudioBuffer { rate: source.rate, channels: af2_core::chans(mix.to_vec()) };
+            let parts = split_pair(&engine, &job, &song, d.sample_rate(), &work, cancel, p, (0.55, 0.95))?;
+            let parts: Vec<[Vec<f32>; 2]> = parts.iter().map(|b| [0, 1].map(|k| b.channels[k].to_vec())).collect();
+            set(p, |g| g.status = "Making the 5.1 file".into());
+            upmix::from_both(&mix, &stems[0], &parts, source.rate)
+        } else if m.gives_speakers() {
             upmix::from_speakers(&mix, &stems, source.rate)
         } else {
             upmix::to_surround([&mix[0], &mix[1]], [&stems[0][0], &stems[0][1]], source.rate)
@@ -1084,6 +1108,46 @@ fn run_native_split(
         return write_stems(&[SURROUND.into()], &file, name, out_dir, &Channels::default(), depth, p, notes);
     }
     write_stems(&names, &grouped, name, out_dir, channels, source_depth(source), p, notes)
+}
+
+/// A stereo (or single-channel) `input` through a stem splitter in the
+/// engine, each stem back at the input's rate and length. The bar goes
+/// over `span` of its length meanwhile.
+#[allow(clippy::too_many_arguments)]
+fn split_pair(
+    engine: &Path,
+    job: &enhance_engine::Job,
+    input: &AudioBuffer,
+    rate: u32,
+    work: &Path,
+    cancel: &AtomicBool,
+    p: &Shared,
+    span: (f32, f32),
+) -> Result<Vec<AudioBuffer>, String> {
+    let model_in = af2_dsp::resample::resample(input, rate);
+    let pair: Vec<Vec<f32>> = match model_in.num_channels() {
+        0 => return Err("Nothing to separate.".into()),
+        1 => vec![af2_core::Chan::into_vec(model_in.channels[0].clone()), af2_core::Chan::into_vec(model_in.channels[0].clone())],
+        _ => model_in.channels[..2].iter().map(|c| c.to_vec()).collect(),
+    };
+    drop(model_in);
+    let done = enhance_engine::run(engine, job, &pair, work, cancel, &|f| {
+        set(p, |g| g.fraction = span.0 + (span.1 - span.0) * f)
+    });
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Separation cancelled.".into());
+    }
+    let outs = done?;
+    let mut stems = Vec::with_capacity(outs.len() / 2);
+    for lr in outs.chunks(2) {
+        let b = AudioBuffer { rate, channels: af2_core::chans(lr.to_vec() )};
+        let mut back = af2_dsp::resample::resample(&b, input.rate);
+        for c in &mut back.channels {
+            c.resize(input.frames(), 0.0);
+        }
+        stems.push(back);
+    }
+    Ok(stems)
 }
 
 /// `input` less every one of `stems` (stereo; a single-channel input counts
@@ -2494,6 +2558,8 @@ mod tests {
         b.channels = b.channels.iter().map(|c| af2_core::Chan::from(c[from..to].to_vec())).collect();
         let dirs = Dirs::detect();
         let m = catalog(&dirs).into_iter().find(|m| m.id == std::env::var("AF2_UPMIX_MODEL").as_deref().unwrap_or("centerwide-bs-v3")).unwrap().with_surround(true);
+        let both = std::env::var_os("AF2_UPMIX_BOTH").is_some();
+        let m = m.with_surrounds_by(catalog(&dirs).into_iter().find(|m| both && m.id == SURROUND_MODEL));
         let out = std::env::var_os("AF2_UPMIX_OUT").map(PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join("af2-upmix-test"));
         let name = f.file_stem().unwrap().to_string_lossy().to_string();
         let clock = std::time::Instant::now();
@@ -2530,6 +2596,11 @@ mod tests {
         assert!(m.gives_speakers() && some.keep.is_some() && some.everything_else);
         let all = some.with_surround(true);
         assert!(all.surround && all.keep.is_none() && !all.everything_else);
+        // The two together: only on the center one, and only for the file.
+        let wide = c.iter().find(|m| m.id == "centerwide-bs-v3").unwrap();
+        let by = |x: &Model| x.with_surrounds_by(Some(m.clone())).surrounds_by.is_some();
+        assert!(by(&wide.with_surround(true)) && !by(wide) && !by(&all));
+        assert!(wide.with_surround(true).with_surrounds_by(Some(wide.clone())).surrounds_by.is_none());
         assert!(serde_json::to_value(m.with_surround(true)).unwrap().get("surround").is_none());
     }
 

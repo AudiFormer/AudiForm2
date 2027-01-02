@@ -3003,3 +3003,5 @@ Curve 8 Frequency = 曲线 8 – 频率
 Higher = 更高
 Separate files = 单独的文件
 The model chooses what goes to the center, the surrounds and the LFE. Played in stereo, it is the original mix again. = 由模型决定哪些声音进入中置、环绕和 LFE。以立体声播放时仍是原始混音。
+5.1 surround, with Jazzpear's surrounds = 5.1 环绕声，使用 Jazzpear 的环绕声道
+This model's center, with the surrounds and LFE of Stereo to 5.1 (Jazzpear). Both models run, so it takes longer. Played in stereo, it is the original mix again. = 使用此模型的中置，加上 Stereo to 5.1 (Jazzpear) 的环绕和 LFE。两个模型都会运行，因此耗时更长。以立体声播放时仍是原始混音。

@@ -3003,3 +3003,5 @@ Curve 8 Frequency = Courbe 8 – fréquence
 Higher = Supérieure
 Separate files = Fichiers séparés
 The model chooses what goes to the center, the surrounds and the LFE. Played in stereo, it is the original mix again. = Le modèle choisit ce qui va au centre, aux surrounds et au LFE. Lu en stéréo, c'est de nouveau le mix d'origine.
+5.1 surround, with Jazzpear's surrounds = Surround 5.1, avec les surrounds de Jazzpear
+This model's center, with the surrounds and LFE of Stereo to 5.1 (Jazzpear). Both models run, so it takes longer. Played in stereo, it is the original mix again. = Le centre de ce modèle, avec les surrounds et le LFE de Stereo to 5.1 (Jazzpear). Les deux modèles tournent, c'est donc plus long. Lu en stéréo, c'est de nouveau le mix d'origine.

@@ -91,6 +91,20 @@ pub fn from_speakers(mix: &[Vec<f32>; 2], stems: &[[Vec<f32>; 2]], rate: u32) ->
     AudioBuffer { rate, channels: af2_core::chans(vec![l, r, c, lfe, ls, rs]) }
 }
 
+/// The 5.1 file (L R C LFE Ls Rs) of a stereo mix from two models: the
+/// center one took out, and the surrounds and LFE of one that gives the
+/// [`SPEAKERS`].
+///
+/// The surrounds go in 3 dB lower than that model alone has them: over
+/// real 5.1 mixes folded to stereo they came out too loud beside a center
+/// taken out this cleanly. L and R are what is left of the recording, so
+/// the fold-down is the recording here too.
+pub fn from_both(mix: &[Vec<f32>; 2], center: &[Vec<f32>; 2], speakers: &[[Vec<f32>; 2]], rate: u32) -> AudioBuffer {
+    let back = [0, 1].map(|k| speakers[2][k].iter().map(|x| x * FOLD).collect::<Vec<f32>>());
+    let middle = [0, 1].map(|k| center[k].iter().map(|x| x * TO_CENTER).collect::<Vec<f32>>());
+    from_speakers(mix, &[speakers[0].clone(), speakers[1].clone(), back, middle], rate)
+}
+
 fn surround(wide: &[f32], rate: u32, spread: [f32; 3]) -> Vec<f32> {
     let frames = |ms: f32| ((ms * rate as f32 / 1000.0).round() as usize).max(1);
     let late = frames(LATE_MS).min(wide.len());
@@ -175,6 +189,20 @@ mod tests {
         }
         assert!(b.channels[2].iter().zip(&voice).all(|(a, v)| (a * FOLD - v).abs() < 1e-5));
         assert!(b.channels[5].iter().zip(&stems[2][1]).all(|(a, v)| (a * FOLD - v).abs() < 1e-5));
+    }
+
+    #[test]
+    fn two_models_together_fold_down_to_the_recording() {
+        let n = 20_000;
+        let pair = |s: u32| [noise(s, n), noise(s + 1, n)];
+        let (mix, center, speakers) = (pair(1), pair(3), [pair(5), pair(7), pair(9), pair(11)]);
+        let b = from_both(&mix, &center, &speakers, RATE);
+        for (f, m) in fold(&b).iter().zip(&mix) {
+            assert!(f.iter().zip(m).all(|(a, b)| (a - b).abs() < 1e-5));
+        }
+        // The center is the first model's, the surrounds the second's.
+        let c = |i: usize| 0.5 * (center[0][i] + center[1][i]) * TO_CENTER / FOLD;
+        assert!((0..n).all(|i| (b.channels[2][i] - c(i)).abs() < 1e-5 && (b.channels[4][i] - speakers[2][0][i]).abs() < 1e-5));
     }
 
     fn add(a: &[f32], b: &[f32]) -> Vec<f32> {

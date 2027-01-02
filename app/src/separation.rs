@@ -200,6 +200,9 @@ struct Prefs {
     /// A center and wide model makes one 5.1 file instead.
     #[serde(default)]
     surround: bool,
+    /// ...with another model's surrounds and LFE.
+    #[serde(default)]
+    surround_both: bool,
     /// Results are written to a Separated folder beside the original
     /// instead of AudiForm 2's own, which is cleared on closing.
     #[serde(default)]
@@ -226,6 +229,7 @@ impl Default for Prefs {
             stems_off: HashMap::new(),
             everything_else: false,
             surround: false,
+            surround_both: false,
             keep_beside: false,
         }
     }
@@ -262,6 +266,8 @@ pub struct SeparationUi {
     everything_else: bool,
     /// A center and wide model makes one 5.1 file instead.
     surround: bool,
+    /// ...with another model's surrounds and LFE.
+    surround_both: bool,
     /// Results go beside the original, not to AudiForm 2's own folder.
     keep_beside: bool,
     /// Separations waiting their turn, first one next.
@@ -356,6 +362,7 @@ impl SeparationUi {
             stems_off: p.stems_off,
             everything_else: p.everything_else,
             surround: p.surround,
+            surround_both: p.surround_both,
             keep_beside: p.keep_beside,
             waiting: Vec::new(),
             now: None,
@@ -396,6 +403,7 @@ impl SeparationUi {
             stems_off: self.stems_off.clone(),
             everything_else: self.everything_else,
             surround: self.surround,
+            surround_both: self.surround_both,
             keep_beside: self.keep_beside,
         };
         let _ = std::fs::create_dir_all(data_dir());
@@ -440,7 +448,9 @@ impl SeparationUi {
             return m.with_stems(&off, self.everything_else);
         }
         let off = self.stems_off.get(&m.id).map(Vec::as_slice).unwrap_or_default();
-        m.with_stems(off, self.everything_else).with_surround(self.surround)
+        let by = self.catalog.as_ref().filter(|_| self.surround_both);
+        let by = by.and_then(|c| c.iter().find(|m| m.id == sep::SURROUND_MODEL).cloned());
+        m.with_stems(off, self.everything_else).with_surround(self.surround).with_surrounds_by(by)
     }
 
     /// A queue under way (for the pictures).
@@ -1233,6 +1243,7 @@ fn missing(st: &State, m: &Model) -> Vec<Model> {
     }
     std::iter::once(m)
         .chain(m.then_drums.as_deref())
+        .chain(m.surrounds_by.as_deref())
         .filter(|m| st.sep_dirs.model(m).is_none())
         .cloned()
         .collect()
@@ -2515,18 +2526,31 @@ fn stems_setting(ui: &mut egui::Ui, st: &mut State, m: &Model) {
 /// What a stereo to 5.1 model makes: its stems as files, or a 5.1 one.
 fn surround_setting(ui: &mut egui::Ui, st: &mut State, speakers: bool) {
     let dim = c(st.theme.text_dim);
-    let mut on = st.separation.surround;
+    let was = (st.separation.surround, st.separation.surround_both && !speakers);
+    let mut to = was;
     ui.horizontal_wrapped(|ui| {
         let parts = if speakers { tr("Separate files") } else { tr("Center and wide, as two files") };
-        ui.radio_value(&mut on, false, parts);
-        ui.radio_value(&mut on, true, tr("5.1 surround, as one file"));
+        if ui.radio(!to.0, parts).clicked() {
+            to.0 = false;
+        }
+        if ui.radio(to.0 && !to.1, tr("5.1 surround, as one file")).clicked() {
+            to = (true, false);
+        }
+        if !speakers && ui.radio(to.0 && to.1, tr("5.1 surround, with Jazzpear's surrounds")).clicked() {
+            to = (true, true);
+        }
     });
-    if on != st.separation.surround {
-        st.separation.surround = on;
+    if to != was {
+        st.separation.surround = to.0;
+        if !speakers {
+            st.separation.surround_both = to.1;
+        }
         st.separation.save();
     }
-    if on {
-        let how = if speakers {
+    if to.0 {
+        let how = if to.1 {
+            tr("This model's center, with the surrounds and LFE of Stereo to 5.1 (Jazzpear). Both models run, so it takes longer. Played in stereo, it is the original mix again.")
+        } else if speakers {
             tr("The model chooses what goes to the center, the surrounds and the LFE. Played in stereo, it is the original mix again.")
         } else {
             tr("The middle goes mostly to the center speaker, the sides to the front and softly to the surrounds. Played in stereo, it is the original mix again.")

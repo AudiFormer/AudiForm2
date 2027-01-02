@@ -3003,3 +3003,5 @@ Curve 8 Frequency = カーブ 8 – 周波数
 Higher = 高品質
 Separate files = 個別のファイル
 The model chooses what goes to the center, the surrounds and the LFE. Played in stereo, it is the original mix again. = センター、サラウンド、LFE に送る音をモデルが決めます。ステレオで再生すると元のミックスに戻ります。
+5.1 surround, with Jazzpear's surrounds = 5.1 サラウンド（Jazzpear のサラウンドを使用）
+This model's center, with the surrounds and LFE of Stereo to 5.1 (Jazzpear). Both models run, so it takes longer. Played in stereo, it is the original mix again. = このモデルのセンターに、Stereo to 5.1 (Jazzpear) のサラウンドと LFE を組み合わせます。両方のモデルを使うため時間がかかります。ステレオで再生すると元のミックスに戻ります。

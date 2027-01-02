@@ -3003,3 +3003,5 @@ Curve 8 Frequency = Кривая 8 – частота
 Higher = Повышенное
 Separate files = Отдельные файлы
 The model chooses what goes to the center, the surrounds and the LFE. Played in stereo, it is the original mix again. = Модель решает, что попадёт в центр, тыловые каналы и LFE. При воспроизведении в стерео это снова исходный микс.
+5.1 surround, with Jazzpear's surrounds = Объёмный звук 5.1 с тыловыми каналами Jazzpear
+This model's center, with the surrounds and LFE of Stereo to 5.1 (Jazzpear). Both models run, so it takes longer. Played in stereo, it is the original mix again. = Центр этой модели с тыловыми каналами и LFE из Stereo to 5.1 (Jazzpear). Работают обе модели, поэтому это дольше. При воспроизведении в стерео это снова исходный микс.

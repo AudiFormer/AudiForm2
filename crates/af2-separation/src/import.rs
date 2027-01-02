@@ -214,6 +214,7 @@ pub fn entry(draft: &Draft, id: &str, name: &str, category: &str, outputs: &[Str
         keep: None,
         everything_else: false,
         surround: false,
+        surrounds_by: None,
         spec: draft.spec.clone(),
     }
     .brought_up_to_date()
