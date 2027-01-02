@@ -103,6 +103,7 @@ pub enum Cmd {
     ExportMidi,
     Exit,
     PasteToNew,
+    MixPaste,
     CaptureNoisePrint,
     ReduceNoise,
     GenerateNoise,
@@ -239,6 +240,7 @@ impl Cmd {
         Cmd::ExportMidi,
         Cmd::Exit,
         Cmd::PasteToNew,
+        Cmd::MixPaste,
         Cmd::CaptureNoisePrint,
         Cmd::ReduceNoise,
         Cmd::GenerateNoise,
@@ -375,6 +377,7 @@ impl Cmd {
             Cmd::ExportMidi => "Export MIDI File...",
             Cmd::Exit => "Exit",
             Cmd::PasteToNew => "Paste to New File",
+            Cmd::MixPaste => "Mix Paste...",
             Cmd::CaptureNoisePrint => "Capture Noise Print",
             Cmd::ReduceNoise => "Noise Reducer",
             Cmd::GenerateNoise => "Generate Noise...",
@@ -510,6 +513,7 @@ impl Cmd {
             Cmd::ExportMidi => "File",
             Cmd::Exit => "File",
             Cmd::PasteToNew => "Edit",
+            Cmd::MixPaste => "Edit",
             Cmd::CaptureNoisePrint => "Effects",
             Cmd::ReduceNoise => "Effects",
             Cmd::GenerateNoise => "Effects",
@@ -700,6 +704,7 @@ impl Cmd {
             Cmd::ImportFiles => vec![c(K::I)],
             Cmd::Exit => vec![c(K::Q)],
             Cmd::PasteToNew => vec![Binding { shift: true, ..c(K::V) }],
+            Cmd::MixPaste => vec![Binding { alt: true, ..c(K::V) }],
             Cmd::CaptureNoisePrint => vec![s(K::P)],
             Cmd::ReduceNoise => vec![Binding { shift: true, ..c(K::P) }],
             Cmd::PrevMarker => vec![Binding { alt: true, ..c(K::ArrowLeft) }],
@@ -816,6 +821,7 @@ impl Cmd {
             Cmd::Copy => vec![c(K::C)],
             Cmd::Paste => vec![c(K::V)],
             Cmd::PasteToNew => vec![ca(K::V)],
+            Cmd::MixPaste => vec![cs(K::V)],
             Cmd::Crop => vec![c(K::T)],
             Cmd::SelectAll => vec![c(K::A)],
             Cmd::ClearSelection => vec![cs(K::A), c(K::D), p(K::G)],
@@ -1486,6 +1492,7 @@ mod tests {
         assert_eq!(km.lookup(Binding::plain(Key::Num1)), Some(Cmd::ToggleEditors));
         assert_eq!(km.lookup(Binding::ctrl(Key::N)), Some(Cmd::NewSession));
         assert_eq!(km.lookup(ctrl_alt(Key::V)), Some(Cmd::PasteToNew));
+        assert_eq!(km.lookup(Binding { shift: true, ..Binding::ctrl(Key::V) }), Some(Cmd::MixPaste));
         assert_eq!(km.lookup(alt(Key::Num2)), Some(Cmd::ShowMixer));
         assert_eq!(km.lookup(Binding::plain(Key::S)), Some(Cmd::ToggleSnapping));
         // Commands Audition lacks keep AudiForm 2's key where it is free.

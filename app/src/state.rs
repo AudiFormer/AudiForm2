@@ -693,6 +693,8 @@ pub struct State {
     pub spectral_job: Option<crate::spectral_select::SpecJob>,
     /// A long edit being made in the background.
     pub edit_job: Option<crate::edit_job::EditJob>,
+    /// The Mix Paste window, when open.
+    pub mix_paste: Option<crate::mix_paste::Window>,
     /// The spectral selection's sounds alone, for playback.
     pub spec_play: Option<crate::spectral_select::SpecPlay>,
     /// The tempo window and a `.mid` import waiting for an answer.
@@ -1058,6 +1060,7 @@ impl State {
             spec_colors: None,
             spectral_job: None,
             edit_job: None,
+            mix_paste: None,
             spec_play: None,
             sessions: crate::sessions::Sessions::load(),
             files_ui: Default::default(),

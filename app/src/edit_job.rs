@@ -126,6 +126,19 @@ pub fn on_file(
     start(st, label, samples, 0, move |b, _| Ok((work(b), None)), Box::new(then))
 }
 
+/// [`on_file`] for an edit that puts audio in: `work` also gives the
+/// frames that gave way and how many took their place, when what follows
+/// moved (the markers move with it).
+pub fn on_whole(
+    st: &mut State,
+    label: &str,
+    samples: usize,
+    work: impl FnOnce(&AudioBuffer) -> (AudioBuffer, Option<(Range, usize)>) + Send + 'static,
+    then: impl FnOnce(&mut State) + Send + 'static,
+) -> bool {
+    start(st, label, samples, 0, move |b, _| Ok(work(b)), Box::new(then))
+}
+
 fn start(
     st: &mut State,
     label: &str,

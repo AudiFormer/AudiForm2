@@ -50,7 +50,8 @@ cargo build --release -p audiform2 --features asio
 ## What works today
 
 - **Waveform editor**
-  - Every channel stacked (mono through 7.1.4). Click a channel's letter (L, R, C, ...) to mute or turn it off.
+  - Every channel stacked (mono through 7.1.4). Click a channel's letter (L, R, C, ...) to turn it off, or double-click to solo it.
+  - Mix Paste: insert, overlap, overwrite or modulate with a clipboard or a file, with levels, a crossfade and looping.
   - Zoom at the pointer, markers and time selection.
   - A stacked per-channel **spectral display** with box selections that loop and play only the frequencies you picked.
   - Cut, copy, paste, crop, insert silence, and generate tone or noise.

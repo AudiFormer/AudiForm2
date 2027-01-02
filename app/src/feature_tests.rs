@@ -633,7 +633,8 @@ mod wave {
                 // drawn. The noise reducer learns the noise meanwhile, and is
                 // told when it has, in whichever frame that falls.)
                 let set = |v: &[f32]| -> Vec<f32> {
-                    let keys = af2_fx::info(&id).unwrap().params.iter().map(|p| p.key == "profile");
+                    let info = af2_fx::info(&id).unwrap();
+                    let keys = info.params.iter().map(|p| p.key == "profile");
                     let shown = crate::fx::controls(&id).iter().zip(keys).map(|(c, learned)| !c.hidden && !learned).collect::<Vec<_>>();
                     shown.iter().zip(v).filter(|(s, _)| **s).map(|(_, v)| *v).collect()
                 };

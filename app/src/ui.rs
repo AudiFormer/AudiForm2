@@ -667,6 +667,7 @@ impl App {
             Cmd::PasteToNew => {
                 st.paste_to_new();
             }
+            Cmd::MixPaste => crate::mix_paste::open(st),
             Cmd::CaptureNoisePrint => {
                 if st.doc().is_some() {
                     crate::noise_print::capture(st);
@@ -1584,6 +1585,7 @@ fn menus(app: &mut App, ui: &mut egui::Ui) {
                 Cmd::Copy,
                 Cmd::Paste,
                 Cmd::PasteToNew,
+                Cmd::MixPaste,
                 Cmd::Crop,
                 Cmd::Delete,
                 Cmd::SelectAll,
@@ -4399,6 +4401,7 @@ impl App {
         crate::diagnostics::show_window(ctx, &mut self.st);
         crate::files_panel::in_use_window(ctx, &mut self.st);
         crate::new_dialogs::show(ctx, &mut self.st);
+        crate::mix_paste::show(ctx, &mut self.st);
         crate::podcast_tools::show(ctx, &mut self.st);
         crate::crash::show(ctx, &mut self.st);
         crate::crash::test_crash(ctx);

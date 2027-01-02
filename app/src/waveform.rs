@@ -1111,7 +1111,8 @@ pub fn switch_click(
 }
 
 /// The channel names as switches: a click switches that channel off or
-/// on, Alt+click or Ctrl+click keeps it alone (or every channel again).
+/// on; a double-click, Alt+click or Ctrl+click keeps it alone (or brings
+/// every channel back).
 fn channel_switches(ui: &egui::Ui, st: &mut State, wave: Rect, spec: Option<Rect>) -> Vec<Switch> {
     let Some(d) = st.doc() else {
         return Vec::new();
@@ -1119,11 +1120,6 @@ fn channel_switches(ui: &egui::Ui, st: &mut State, wave: Rect, spec: Option<Rect
     let nch = d.buf.num_channels().max(1);
     let mask = d.speaker_mask();
     let set = d.chans;
-    let solo_key = if cfg!(target_os = "macos") {
-        "Cmd"
-    } else {
-        "Ctrl"
-    };
     let mut out = Vec::new();
     let mut new_set = None;
     let mut assign: Option<(usize, u32)> = None;
@@ -1141,19 +1137,28 @@ fn channel_switches(ui: &egui::Ui, st: &mut State, wave: Rect, spec: Option<Rect
         let r = if nch == 1 {
             r.on_hover_text(tr("Mono: the only channel, always on"))
         } else if set.is_on(ch) {
-            r.on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(format!(
-                    "{name}: click to switch this channel off (silent in playback; edits, \
-                     effects and selections pass it by). Alt+click or {solo_key}+click: this channel alone.                      Right-click: which speaker it is for."
-                ))
+            r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr!(
+                "{0}: click to switch this channel off. Double-click to solo it, and again to bring every channel back. Right-click to choose its speaker.",
+                name
+            ))
         } else {
-            r.on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(format!(
-                "{name} is off: click to switch it back on. Alt+click or {solo_key}+click: this channel alone. Right-click: which speaker it is for."
+            r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr!(
+                "{0} is off: click to switch it back on. Double-click to solo it. Right-click to choose its speaker.",
+                name
             ))
         };
         if r.clicked() && nch > 1 {
-            new_set = Some(switch_click(set, ch, ui.input(|i| i.modifiers)));
+            // A double-click's first click has switched the channel already:
+            // it solos from how things were before that one. (A third quick
+            // click does nothing more.)
+            let was = ui.id().with("af2-chan-before");
+            if r.double_clicked() {
+                let before = ui.data(|m| m.get_temp::<(usize, crate::wave_channels::ChannelSet)>(was));
+                new_set = Some(before.filter(|b| b.0 == ch).map_or(set, |b| b.1).solo(ch));
+            } else if !r.triple_clicked() {
+                ui.data_mut(|m| m.insert_temp(was, (ch, set)));
+                new_set = Some(switch_click(set, ch, ui.input(|i| i.modifiers)));
+            }
         }
         // Right-click: the speaker this channel is for, as in Audition.
         if let Some(bits) = &bits {
@@ -1932,6 +1937,64 @@ mod wheel_tests {
         st.mode = crate::state::Mode::Waveform;
         st.doc_mut().unwrap().spectral = true;
         (st, Caches::default())
+    }
+
+    #[test]
+    fn double_clicking_a_channel_name_solos_it_and_back() {
+        use crate::wave_channels::ChannelSet;
+        let (mut st, mut caches) = (State::new(), Caches::default());
+        let id = st.add_doc("s.wav".into(), None, af2_core::AudioBuffer::new(48_000, 6, 48_000));
+        st.current = Some(id);
+        st.mode = crate::state::Mode::Waveform;
+        // (A context of its own: its clock decides what a double-click is.)
+        let ctx = egui::Context::default();
+        let mut now = 0.0;
+        let mut spots = Vec::new();
+        let mut frame = |st: &mut State, wait: f64, events: Vec<Event>| {
+            now += wait;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1600.0, 900.0))),
+                time: Some(now),
+                events,
+                ..Default::default()
+            };
+            let o = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| editor(ui, st, &mut caches));
+            });
+            o.shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == "C" => Some(t.visual_bounding_rect().center()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        for _ in 0..3 {
+            spots = frame(&mut st, 0.1, vec![]);
+        }
+        let at = *spots.first().expect("the center channel's name");
+        let mut click = |st: &mut State, wait: f64| {
+            for (k, pressed) in [(0, true), (1, false)] {
+                let b = Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+                frame(st, if k == 0 { wait } else { 0.03 }, vec![Event::PointerMoved(at), b]);
+            }
+        };
+        let on = |st: &State| st.doc().unwrap().chans;
+        let all = ChannelSet::all(6);
+        click(&mut st, 1.0);
+        assert_eq!(on(&st), all.toggle(2), "one click: off");
+        click(&mut st, 1.0);
+        assert_eq!(on(&st), all, "a slow second one: on again");
+        for want in [all.solo(2), all, all.solo(2)] {
+            click(&mut st, 1.0);
+            click(&mut st, 0.1);
+            assert_eq!(on(&st), want);
+        }
+        // From some other mix of channels too.
+        st.doc_mut().unwrap().chans = all.toggle(0).toggle(2);
+        click(&mut st, 1.0);
+        click(&mut st, 0.1);
+        assert_eq!(on(&st), all.solo(2));
     }
 
     #[test]

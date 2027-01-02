@@ -65,6 +65,7 @@ mod memstat;
 mod meters;
 mod midi_in;
 mod midi_lanes;
+mod mix_paste;
 mod mixing;
 mod multitrack;
 mod native_plugins;

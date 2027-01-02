@@ -185,6 +185,8 @@ pub struct Prefs {
     /// What New Audio File and New Multitrack Session start with.
     pub new_file: crate::new_dialogs::NewFileDefaults,
     pub new_session: crate::new_dialogs::NewSessionDefaults,
+    /// Mix Paste as it was last used.
+    pub mix_paste: crate::mix_paste::Settings,
     /// The start-up offer to import from Audiform 1 was made.
     pub af1_import_asked: bool,
     /// The editor AudiForm 2 opens in.
@@ -492,6 +494,7 @@ impl Default for Prefs {
             metronome: Default::default(),
             new_file: Default::default(),
             new_session: Default::default(),
+            mix_paste: Default::default(),
             af1_import_asked: false,
             start_view: StartView::Waveform,
             favorites: Vec::new(),

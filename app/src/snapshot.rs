@@ -1736,6 +1736,40 @@ fn a_take_beside_its_full_spectrum() {
     }
 }
 
+/// The Mix Paste window in every built-in theme (by hand: `-- --ignored`).
+#[test]
+#[ignore]
+fn mix_paste_in_every_theme() {
+    let dir = out_dir().join("mix-paste");
+    let _ = std::fs::create_dir_all(&dir);
+    for th in Theme::builtins() {
+        let mut st = State::new();
+        st.engine = None;
+        st.theme = th.clone();
+        st.mode = crate::state::Mode::Waveform;
+        st.current = Some(st.add_doc("x".into(), None, af2_core::AudioBuffer::new(48_000, 2, 48_000)));
+        st.clipboards[0] = Some(af2_core::AudioBuffer::new(48_000, 2, 110_880));
+        crate::mix_paste::open(&mut st);
+        let ctx = egui::Context::default();
+        th.apply(&ctx);
+        fixed_fonts(&ctx);
+        ctx.style_mut(|s| s.animation_time = 0.0);
+        let (mut textures, mut out) = (Textures::default(), None);
+        for _ in 0..4 {
+            let o = ui_frame(&ctx, vec2(520.0, 480.0), |ctx| {
+                crate::widgets::set_theme(ctx, &th);
+                crate::mix_paste::show(ctx, &mut st);
+            });
+            textures.set(&o.textures_delta);
+            out = Some(o);
+        }
+        let o = out.unwrap();
+        let painted = paint(&ctx, o.shapes, o.pixels_per_point, &textures, [520, 480], &th);
+        let file: String = th.name.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+        save_png(&painted.image, &dir.join(format!("{file}.png")));
+    }
+}
+
 /// The AI Stems panel in every built-in theme: texts under 3:1 listed,
 /// pictures in `<target>/snapshots/stems/` (by hand: `-- --ignored`).
 #[test]
