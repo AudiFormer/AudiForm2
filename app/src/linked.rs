@@ -544,7 +544,9 @@ pub fn take_dropped(
         };
         insert_at(st, p, on, at, order);
     }
-    (rest, next.map(|i| ids[i]), first.plus(made))
+    // (Audio has no use for a MIDI track; MIDI files among the rest do.)
+    let midi = target.filter(|&i| st.session.tracks[i].kind == TrackKind::Midi);
+    (rest, next.or(midi).map(|i| ids[i]), first.plus(made))
 }
 
 #[cfg(test)]

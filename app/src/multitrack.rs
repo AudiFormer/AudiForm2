@@ -1447,21 +1447,6 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
         }
         None
     };
-    // The tool a press at `pp` works as. The razor cuts only in a clip's
-    // body: on its title bar, an edge, or a fade, gain or stretch handle
-    // it picks, trims and drags as the Move tool does.
-    let tool_at = |st: &State, pp: egui::Pos2| -> Tool {
-        if st.tool != Tool::Razor {
-            return st.tool;
-        }
-        let on_edge = matches!(hit(st, pp), Some((_, _, true, _)) | Some((_, _, _, true)));
-        if on_title(st, pp) || on_edge || handle_at(st, pp).is_some() {
-            Tool::Move
-        } else {
-            Tool::Razor
-        }
-    };
-
     // A hidden edge (a lower clip's end or start under a clip on top)
     // under a point in the lower part of a lane, below the fade handles:
     // (track index, the edge). The top clip's own edges come first.
@@ -1543,9 +1528,11 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
             .find(|c| t >= c.start && t <= c.end_beats(&tempo))
             .map(|c| (ti, c.id))
     };
+    // The Move tool's grips also work under the Razor.
+    let grips = |st: &State| matches!(st.tool, Tool::Move | Tool::Razor);
     // A MIDI clip's stretch handle under a point (Stretch Handles on).
     let midi_stretch_at = |st: &State, pp: egui::Pos2| -> Option<(usize, ClipId, bool)> {
-        if !stretch_on || st.tool != Tool::Move {
+        if !stretch_on || !grips(st) {
             return None;
         }
         let ti = track_at(st, lanes.top(), scroll, pp.y)?;
@@ -1570,13 +1557,58 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
         }
         None
     };
+    // A MIDI clip's edge under a point: within 6 px inside it, not on a
+    // stretch handle.
+    let midi_edge_at = |st: &State, pp: egui::Pos2| -> Option<(usize, ClipId, bool)> {
+        if !grips(st) || midi_stretch_at(st, pp).is_some() {
+            return None;
+        }
+        let ti = track_at(st, lanes.top(), scroll, pp.y)?;
+        let tr = &st.session.tracks[ti];
+        for c in tr.midi.iter().rev() {
+            let x0 = time_to_x(&v, lanes, tempo.secs(c.start));
+            let x1 = time_to_x(&v, lanes, c.end_secs(&tempo));
+            if pp.x < x0 - 1.0 || pp.x > x1 + 1.0 || x1 - x0 < 14.0 {
+                continue;
+            }
+            if pp.x - x0 < 6.0 {
+                return Some((ti, c.id, true));
+            }
+            if x1 - pp.x < 6.0 {
+                return Some((ti, c.id, false));
+            }
+            return None;
+        }
+        None
+    };
+
+    // The tool a press at `pp` works as. The razor cuts only in a clip's
+    // body: on its title bar, an edge, or a fade, gain or stretch handle
+    // it picks, trims and drags as the Move tool does.
+    let tool_at = |st: &State, pp: egui::Pos2| -> Tool {
+        if st.tool != Tool::Razor {
+            return st.tool;
+        }
+        let on_edge = matches!(hit(st, pp), Some((_, _, true, _)) | Some((_, _, _, true)));
+        let on_midi = midi_stretch_at(st, pp).is_some()
+            || midi_edge_at(st, pp).is_some()
+            || hit_midi(st, pp).is_some_and(|(ti, _)| pp.y < row_of(st, ti).top() + 17.0);
+        if on_title(st, pp) || on_edge || on_midi || handle_at(st, pp).is_some() {
+            Tool::Move
+        } else {
+            Tool::Razor
+        }
+    };
     if resp.double_clicked() {
         if let Some(pp) = resp.interact_pointer_pos() {
             if let Some((_, id, h @ (Handle::Fade(_) | Handle::Gain))) = handle_at(st, pp) {
                 reset_handle(st, id, h);
             } else if let Some((_, id)) = hit_midi(st, pp) {
-                st.piano_clip = Some(id);
-                st.want_piano = true;
+                // Two quick cuts with the Razor are not a double-click.
+                if tool_at(st, pp) != Tool::Razor {
+                    st.piano_clip = Some(id);
+                    st.want_piano = true;
+                }
             } else if let Some((_, id, false, false)) = (st.tool != Tool::Razor
                 && lanes.contains(pp)
                 && handle_at(st, pp).is_none()
@@ -1602,31 +1634,6 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
         }
     }
 
-    // A MIDI clip's edge under a point: within 6 px inside it, not on a
-    // stretch handle.
-    let midi_edge_at = |st: &State, pp: egui::Pos2| -> Option<(usize, ClipId, bool)> {
-        if st.tool != Tool::Move || midi_stretch_at(st, pp).is_some() {
-            return None;
-        }
-        let ti = track_at(st, lanes.top(), scroll, pp.y)?;
-        let tr = &st.session.tracks[ti];
-        for c in tr.midi.iter().rev() {
-            let x0 = time_to_x(&v, lanes, tempo.secs(c.start));
-            let x1 = time_to_x(&v, lanes, c.end_secs(&tempo));
-            if pp.x < x0 - 1.0 || pp.x > x1 + 1.0 || x1 - x0 < 14.0 {
-                continue;
-            }
-            if pp.x - x0 < 6.0 {
-                return Some((ti, c.id, true));
-            }
-            if x1 - pp.x < 6.0 {
-                return Some((ti, c.id, false));
-            }
-            return None;
-        }
-        None
-    };
-
     // Pointer. A drag only begins once the pointer has moved a few
     // pixels, so what was grabbed is found where the button went down.
     if let Some(pp_now) = resp.interact_pointer_pos() {
@@ -1637,7 +1644,7 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
         };
         if resp.drag_started_by(egui::PointerButton::Primary)
             && lanes.contains(pp)
-            && st.tool == Tool::Move
+            && tool_at(st, pp) == Tool::Move
             && on_edge.is_none()
         {
             if let Some((ti, id, left)) = midi_stretch_at(st, pp) {
@@ -1773,7 +1780,12 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                     razor_cut(st, id, t);
                     None
                 }
-                (Tool::Razor, _) => None,
+                (Tool::Razor, _) => {
+                    if let Some((_, id)) = hit_midi(st, pp) {
+                        razor_cut(st, id, t);
+                    }
+                    None
+                }
                 // The Move tool selects clips with a box; time is the
                 // Time Selection tool's.
                 (Tool::Move, None) => {
@@ -2213,6 +2225,10 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                     (Tool::Razor, Some((_, id, _, _))) => {
                         razor_cut(st, id, t);
                     }
+                    (Tool::Razor, None) if hit_midi(st, pp).is_some() => {
+                        let (_, id) = hit_midi(st, pp).unwrap();
+                        razor_cut(st, id, t);
+                    }
                     (_, Some((ti, id, _, _))) if lanes.contains(pp) && ctrl_click => {
                         // Ctrl+click adds the clip to the selection or
                         // takes it away.
@@ -2281,7 +2297,18 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
         if lanes.contains(hp) {
             ui.ctx().set_cursor_icon(icon);
             if icon == egui::CursorIcon::None {
-                draw_razor(ui, st, hp, hit(st, hp).and_then(|(ti, id, _, _)| {
+                let midi = hit_midi(st, hp).and_then(|(ti, id)| {
+                    let (_, ci) = st.session.find_midi(id)?;
+                    let c = &st.session.tracks[ti].midi[ci];
+                    let b = row_of(st, ti);
+                    Some(clip_rect(
+                        b.top(),
+                        b.height(),
+                        time_to_x(&v, lanes, tempo.secs(c.start)),
+                        time_to_x(&v, lanes, c.end_secs(&tempo)),
+                    ))
+                });
+                draw_razor(ui, st, hp, midi.or_else(|| hit(st, hp).and_then(|(ti, id, _, _)| {
                     let (_, ci) = st.session.find_clip(id)?;
                     let c = &st.session.tracks[ti].clips[ci];
                     let b = bands.row(row_of(st, ti), id);
@@ -2291,7 +2318,7 @@ pub fn editor(ui: &mut egui::Ui, st: &mut State, caches: &mut Caches) {
                         time_to_x(&v, lanes, c.start),
                         time_to_x(&v, lanes, c.end()),
                     ))
-                }));
+                })));
             }
         }
     }
@@ -3805,10 +3832,10 @@ fn released_on<P: std::any::Any + Send + Sync>(
 /// Files dragged onto the lanes, from the Files panel or the file manager.
 /// Several go one per track from the drop time (the track under the
 /// pointer, then the audio tracks below it, then new tracks); with Alt
-/// held they go one after another on one track. While they hover, a box
-/// shows where each would land, at its length and with its waveform (a
-/// file not open yet is read meanwhile: [`crate::drag_peek`]), following
-/// Alt as it goes down and up.
+/// held they go one after another on one track. MIDI files do the same on
+/// the MIDI tracks. While they hover, a box shows where each would land, at
+/// its length and with its waveform (a file not open yet is read meanwhile:
+/// [`crate::drag_peek`]), following Alt as it goes down and up.
 #[allow(clippy::too_many_arguments)]
 fn file_drop(
     ui: &egui::Ui,
@@ -3882,7 +3909,9 @@ fn file_drop(
     let ppp = ui.ctx().pixels_per_point();
     let modifiers_alt = ui.input(|i| i.modifiers.alt);
     // (name, length when known, its sound) for each file coming in, and
-    // how many of them (the first) are session files.
+    // how many of them (the first) are session files. MIDI files come
+    // apart from them.
+    let mut coming_midi: Option<std::sync::Arc<crate::drag_peek::Coming>> = None;
     type Items = Vec<(String, Option<f64>, GhostWave)>;
     let (items, n_sessions, pos, alt): (Items, usize, Option<egui::Pos2>, bool) = if let Some(d) =
         egui::DragAndDrop::payload::<crate::files_panel::DragSession>(ui.ctx())
@@ -3933,6 +3962,7 @@ fn file_drop(
                 peek.set_coming(c)
             }
         };
+        coming_midi = Some(coming.clone());
         // Session files go in as session clips: shown landing too.
         let n_sessions = coming.files.iter().filter(|f| f.session).count();
         let items = coming
@@ -3965,7 +3995,8 @@ fn file_drop(
     let Some(pos) = pos.filter(|pp| lanes.contains(*pp)) else {
         return;
     };
-    if items.is_empty() {
+    let midi = coming_midi.as_ref().map_or(&[][..], |c| &c.midi);
+    if items.is_empty() && midi.is_empty() {
         return;
     }
     let (track, at) = land(st, pos);
@@ -4019,13 +4050,68 @@ fn file_drop(
         crate::theme::readable(&[ground], &[th.accent, th.wave_centre, th.text], 3.0),
         190,
     );
-    for (((name, known, wave), len), pl) in items.iter().zip(&lengths).zip(&placements) {
-        let (y0, h) = match pl.lane {
+    let many = items.len() + midi.len() > 1;
+    // A box for each clip to come: (label, length when known, its sound,
+    // lane, from, to), in seconds.
+    let mut boxes: Vec<(String, Option<f64>, GhostWave, Lane, f64, f64)> = items
+        .into_iter()
+        .zip(&lengths)
+        .zip(&placements)
+        .map(|(((name, known, wave), len), pl)| {
+            (name, known, wave, pl.lane, pl.start, pl.start + len)
+        })
+        .collect();
+    // MIDI's new tracks come under the audio's.
+    let below = placements
+        .iter()
+        .map(|pl| match pl.lane {
+            Lane::New(k) => k + 1,
+            Lane::Track(_) => 0,
+        })
+        .max()
+        .unwrap_or(0);
+    let takes: Vec<bool> = st
+        .session
+        .tracks
+        .iter()
+        .map(|t| t.kind == af2_core::TrackKind::Midi)
+        .collect();
+    let sizes: Vec<(usize, f64)> = midi.iter().map(|m| (m.smf.tracks.len(), m.beats)).collect();
+    // An empty session takes the first tempo that differs from its own.
+    let theirs = midi
+        .iter()
+        .find(|m| st.takes_file_tempo() && m.smf.tempo_differs(&st.session.tempo))
+        .map(|m| af2_interop::smf::tempo_from_file(&m.smf.tempo, false, at));
+    let (tempo, beat) = match &theirs {
+        Some((t, beat)) => (t, *beat),
+        None => (
+            &st.session.tempo,
+            crate::sessions::midi_beat(&st.session.tempo, at),
+        ),
+    };
+    let places = crate::sessions::layout_midi(&sizes, &takes, target, beat, alt);
+    for (m, places) in midi.iter().zip(places) {
+        for (part, pl) in m.smf.tracks.iter().zip(&places) {
+            let (a, b) = (tempo.secs(pl.start), tempo.secs(pl.start + m.beats));
+            let label = if places.len() == 1 {
+                m.name.clone()
+            } else {
+                format!("{} - {}", m.name, part.name)
+            };
+            let lane = match pl.lane {
+                Lane::New(k) => Lane::New(below + k),
+                lane => lane,
+            };
+            boxes.push((label, Some(b - a), GhostWave::None, lane, a, b));
+        }
+    }
+    for (name, known, wave, lane, from, to) in &boxes {
+        let (y0, h) = match *lane {
             Lane::Track(i) => (tops[i], st.session.tracks[i].height),
             Lane::New(k) => (y + k as f32 * new_h, new_h),
         };
-        let x0 = time_to_x(v, lanes, pl.start);
-        let x1 = time_to_x(v, lanes, pl.start + len).max(x0 + 24.0);
+        let x0 = time_to_x(v, lanes, *from);
+        let x1 = time_to_x(v, lanes, *to).max(x0 + 24.0);
         let r = Rect::from_min_max(pos2(x0, y0 + 3.0), pos2(x1, y0 + h - 3.0));
         // Scrolled out, or past the bottom: nothing to draw.
         if !lanes.intersects(r) {
@@ -4049,7 +4135,7 @@ fn file_drop(
             c(th.text),
         );
     }
-    if items.len() > 1 {
+    if many {
         let hint = if alt {
             "One after another on one track (Alt)"
         } else {

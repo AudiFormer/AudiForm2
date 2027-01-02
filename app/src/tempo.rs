@@ -20,9 +20,6 @@ use af2_core::midi::{Tempo, BEAT_UNITS, BPM_MAX, BPM_MIN};
 #[derive(Default)]
 pub struct TempoUi {
     pub open: bool,
-    /// An imported `.mid` waiting for an answer: replace the session's
-    /// tempo map with the file's?
-    pub pending: Option<(PathBuf, af2_interop::smf::SmfImport)>,
     /// Add Gradual Change's start and end bars as shown (from 1); 0 until
     /// first set from the playhead.
     pub ramp_from: u32,
@@ -732,12 +729,50 @@ pub fn markers_input(
     }
 }
 
-/// Asks whether an imported file's tempo map replaces the session's.
-pub fn replace_prompt(ctx: &egui::Context, st: &mut State) {
-    if st.tempo_ui.pending.is_none() {
-        return;
+/// A tempo map in a few words: "96 BPM, 3/4, with changes".
+fn in_words(t: &Tempo) -> String {
+    let first = format!(
+        "{} BPM, {}/{}",
+        (t.bpm * 100.0).round() / 100.0,
+        t.beats_per_bar,
+        t.beat_unit
+    );
+    if t.has_changes() {
+        tr!("{0}, with changes", first)
+    } else {
+        first
     }
+}
+
+/// MIDI files coming in at another tempo than the session's: asks whose
+/// to use. Nothing is placed until it is answered, so the import and its
+/// tempo are one undo step; Cancel leaves the MIDI out (audio let go with
+/// it still comes in). Only the session they were dropped on asks: with
+/// another in front, the question waits.
+pub fn midi_tempo_prompt(ctx: &egui::Context, st: &mut State) {
+    use crate::sessions::TempoPick;
+    let Some(i) = st
+        .sessions
+        .batches
+        .iter()
+        .position(|b| b.tempo == TempoPick::Ask && b.session == st.sessions.key)
+    else {
+        return;
+    };
+    let file = st.sessions.batches[i]
+        .midi
+        .iter()
+        .find(|m| m.smf.tempo_differs(&st.session.tempo))
+        .map(|m| (m.name.clone(), in_words(&m.smf.tempo)));
+    // The session's tempo was changed to the file's meanwhile.
+    let Some((name, theirs)) = file else {
+        st.sessions.batches[i].tempo = TempoPick::Session;
+        st.finish_batches();
+        return;
+    };
+    let others = st.session.tracks.iter().any(|t| !t.midi.is_empty());
     let mut answer = None;
+    let mut cancel = false;
     crate::ui::popup(
         ctx,
         egui::Id::new(("af2-popup", "tempo.rs", 1)),
@@ -747,96 +782,50 @@ pub fn replace_prompt(ctx: &egui::Context, st: &mut State) {
     .resizable(false)
     .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
     .show(ctx, |ui| {
-        ui.label(tr(
-            "The session already has tempo or time signature changes.",
-        ));
-        ui.label(tr("Replace its tempo map with the one in the MIDI file?"));
+        ui.label(tr!("The session's tempo: {0}", in_words(&st.session.tempo)));
+        ui.label(tr!("The tempo in {0}: {1}", name, theirs));
+        if others {
+            ui.label(tr(
+                "With the file's tempo, MIDI clips already in the session follow it too.",
+            ));
+        }
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            if ui.button(tr("Replace Tempo Map")).clicked() {
-                answer = Some(true);
-            }
             if ui.button(tr("Keep Session Tempo")).clicked() {
-                answer = Some(false);
+                answer = Some(TempoPick::Session);
             }
-            if ui.button(tr("Cancel")).clicked() {
-                answer = Some(false);
-                st.tempo_ui.pending = None;
+            if ui.button(tr("Use the File's Tempo")).clicked() {
+                answer = Some(TempoPick::File);
             }
+            cancel = ui.button(tr("Cancel")).clicked();
         });
     });
-    if let Some(replace) = answer {
-        if let Some((path, imp)) = st.tempo_ui.pending.take() {
-            finish_import(st, &path, &imp, replace);
-        }
+    if cancel {
+        let b = &mut st.sessions.batches[i];
+        b.midi.clear();
+        b.tempo = TempoPick::Session;
+        st.finish_batches();
+    } else if let Some(a) = answer {
+        st.sessions.batches[i].tempo = a;
+        st.finish_batches();
     }
 }
 
-/// File > Import > MIDI File...
+/// File > Import > MIDI File...: each part on a new track, at its own
+/// place in the file.
 pub fn import_midi(st: &mut State, path: PathBuf) {
-    let imp = match std::fs::read(&path)
-        .map_err(|e| format!("Could not open {}: {e}", path.display()))
-        .and_then(|b| af2_interop::smf::read(&b).map_err(|e| smf_error(&e)))
-    {
-        Ok(i) => i,
-        Err(e) => {
-            st.error(e);
-            return;
-        }
-    };
-    if imp.tracks.is_empty() {
-        st.error(tr("The MIDI file has no notes."));
-        return;
-    }
-    let differs = imp.tempo.segments().ne(st.session.tempo.segments());
-    if imp.has_tempo && st.session.tempo.has_changes() && differs {
-        st.tempo_ui.pending = Some((path, imp));
-        return;
-    }
-    // A session without changes takes the file's map (its first tempo too).
-    finish_import(st, &path, &imp, imp.has_tempo);
-}
-
-fn finish_import(
-    st: &mut State,
-    path: &std::path::Path,
-    imp: &af2_interop::smf::SmfImport,
-    replace: bool,
-) {
-    let before = st.session.clone();
-    let ids = af2_interop::smf::add_to_session(&mut st.session, imp, replace);
-    let n = st.session.tracks.len();
-    for (k, id) in ids.iter().enumerate() {
-        let colors = &st.theme.track_colors;
-        let col = colors[(n - ids.len() + k) % colors.len().max(1)];
-        if let Some(t) = st.session.track_mut(*id) {
-            t.color = col;
-        }
-    }
-    st.commit_session("Import MIDI File", before);
-    st.live_metronome();
-    st.mode = crate::state::Mode::Multitrack;
-    st.selected_track = ids.first().copied();
-    st.toast(tr!(
-        "Imported {0} track(s) from {1}",
-        ids.len(),
-        path.file_name().unwrap_or_default().to_string_lossy()
-    ));
-    if replace && imp.moved > 0 {
-        st.toast(tr!(
-            "{0} tempo or time signature event(s) were inside a bar and moved to the nearest bar line",
-            imp.moved
-        ));
-    }
+    st.import_paths(vec![path], crate::sessions::Layout::AsTracks);
 }
 
 /// A MIDI file reader's message in the interface's language (the
 /// reader's own words name the problem after "Not a MIDI file: ").
-fn smf_error(e: &str) -> String {
+pub fn smf_error(e: &str) -> String {
     if let Some(why) = e.strip_prefix("Not a MIDI file: ") {
         tr!("Not a MIDI file: {0}", why)
     } else if e == "MIDI files timed in SMPTE frames are not supported." {
         tr("MIDI files timed in SMPTE frames are not supported.").to_string()
+    } else if e == af2_interop::smf::TYPE_2 {
+        tr("MIDI files of type 2 are not supported.").to_string()
     } else {
         e.to_string()
     }

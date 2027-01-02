@@ -1191,6 +1191,7 @@ impl State {
     // ------------------------------------------------------------ files
 
     pub fn open_paths(&mut self, paths: Vec<PathBuf>) {
+        let mut midi = Vec::new();
         for p in paths {
             let ext = p
                 .extension()
@@ -1204,9 +1205,14 @@ impl State {
                 }
             } else if crate::sessions::is_session_ext(&ext) {
                 self.open_session(&p);
+            } else if crate::sessions::is_midi_ext(&ext) {
+                midi.push(p);
             } else {
                 self.load_file(p, None);
             }
+        }
+        if !midi.is_empty() {
+            self.import_paths(midi, crate::sessions::Layout::AsTracks);
         }
     }
 
@@ -3168,9 +3174,17 @@ impl State {
                 .session
                 .tracks
                 .iter()
-                .flat_map(|tr| tr.clips.iter())
-                .filter(|c| c.start < t && c.end() > t)
-                .map(|c| c.id)
+                .flat_map(|tr| {
+                    let midi = tr.midi.iter().filter(|c| {
+                        let tempo = &self.session.tempo;
+                        tempo.secs(c.start) < t && c.end_secs(tempo) > t
+                    });
+                    tr.clips
+                        .iter()
+                        .filter(|c| c.start < t && c.end() > t)
+                        .map(|c| c.id)
+                        .chain(midi.map(|c| c.id))
+                })
                 .collect(),
         };
         let mut any = false;

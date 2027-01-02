@@ -822,7 +822,7 @@ pub fn add_note_tracks(
         c.notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
         for pedal in [SUSTAIN, 67] {
             let mut down = None;
-            for e in heard.pedals.iter().filter(|e| e.controller == pedal) {
+            for e in heard.pedals().filter(|e| e.controller == pedal) {
                 match (e.value >= 0.5, down) {
                     (true, None) => down = Some(e.at),
                     (false, Some(d)) => {
@@ -876,7 +876,7 @@ pub fn add_note_tracks(
         }
     }
     if clips.is_empty() {
-        let end = heard.notes.iter().map(|n| n.start + n.length).chain(heard.pedals.iter().map(|e| e.at));
+        let end = heard.notes.iter().map(|n| n.start + n.length).chain(heard.pedals().map(|e| e.at));
         let end = secs(end.fold(0.0, f64::max));
         let c = make(s, &heard.name, 0.0, (0.0, end + 0.01), 1.0, false);
         made.push(c.id);
@@ -3113,7 +3113,10 @@ mod tests {
                 name: "Piano notes".into(),
                 channel: 0,
                 notes: vec![note(60, 1.0, 2.0), note(64, 5.0, 6.0)],
-                pedals: vec![pedal(0.5, 1.0), pedal(5.5, 0.0)],
+                controls: vec![pedal(0.5, 1.0), pedal(5.5, 0.0)],
+                program: None,
+                later_programs: 0,
+                bend_range: None,
             }],
             tempo: Tempo::constant(120.0, 4, 4),
             has_tempo: true,

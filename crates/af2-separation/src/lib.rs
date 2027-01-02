@@ -1780,9 +1780,9 @@ mod tests {
             near(n.start, h.0);
             near(n.start + n.length, h.1);
         }
-        let pedal: Vec<bool> = t.pedals.iter().map(|e| e.value >= 0.5).collect();
+        let pedal: Vec<bool> = t.controls.iter().map(|e| e.value >= 0.5).collect();
         assert_eq!(pedal, [true, false, true, false]);
-        near(t.pedals[3].at, 301.0);
+        near(t.controls[3].at, 301.0);
     }
 
     #[test]

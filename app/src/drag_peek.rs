@@ -93,18 +93,28 @@ pub struct File {
     pub doc: Option<DocId>,
 }
 
+/// A MIDI file being dragged in.
+pub struct MidiFile {
+    pub name: String,
+    /// Its parts and tempo, without the notes.
+    pub smf: af2_interop::smf::SmfImport,
+    pub beats: f64,
+}
+
 /// The files being dragged in, sorted out once when the drag comes.
 pub struct Coming {
     /// As the system listed them.
     hovered: Vec<PathBuf>,
     /// The sessions, then the audio. Folders are searched once they land.
     pub files: Vec<File>,
+    /// Left out: one that can't be read or has no notes (the drop says why).
+    pub midi: Vec<MidiFile>,
 }
 
 impl Coming {
     pub fn of(st: &State, hovered: Vec<PathBuf>) -> Coming {
         let loose: Vec<PathBuf> = hovered.iter().filter(|p| !p.is_dir()).cloned().collect();
-        let (audio, _) = crate::sessions::expand_paths(&loose);
+        let crate::sessions::Found { audio, midi, .. } = crate::sessions::expand_paths(&loose);
         let file = |path: PathBuf, session: bool| File {
             name: path
                 .file_name()
@@ -120,7 +130,28 @@ impl Coming {
             .map(|p| file(p, true))
             .chain(audio.into_iter().map(|p| file(p, false)))
             .collect();
-        Coming { hovered, files }
+        // (A few kilobytes each, and no longer than the drop takes.)
+        let midi = midi
+            .iter()
+            .filter_map(|p| {
+                let mut smf = af2_interop::smf::read(&std::fs::read(p).ok()?).ok()?;
+                let beats = smf.beats();
+                for t in &mut smf.tracks {
+                    (t.notes, t.controls) = Default::default();
+                }
+                let name = p.file_name().unwrap_or_default().to_string_lossy();
+                (!smf.tracks.is_empty()).then(|| MidiFile {
+                    name: name.to_string(),
+                    smf,
+                    beats,
+                })
+            })
+            .collect();
+        Coming {
+            hovered,
+            files,
+            midi,
+        }
     }
 }
 

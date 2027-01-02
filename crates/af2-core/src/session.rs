@@ -1045,9 +1045,17 @@ impl Session {
         Some(id)
     }
 
-    /// Splits the clip at timeline time `t`. Returns the new right part.
+    /// Splits the clip (audio or MIDI) at timeline time `t`. Returns the
+    /// new right part.
     pub fn split_clip(&mut self, id: ClipId, t: f64) -> Option<ClipId> {
-        let (ti, ci) = self.find_clip(id)?;
+        let Some((ti, ci)) = self.find_clip(id) else {
+            let (ti, ci) = self.find_midi(id)?;
+            let new_id = self.alloc_id();
+            let at = self.tempo.beats(t);
+            let right = self.tracks[ti].midi[ci].split_off(new_id, at, &self.tempo)?;
+            self.tracks[ti].midi.insert(ci + 1, right);
+            return Some(new_id);
+        };
         let c = self.tracks[ti].clips[ci].clone();
         if t <= c.start + 1e-6 || t >= c.end() - 1e-6 {
             return None;
@@ -1222,6 +1230,51 @@ mod tests {
             ext_id: None,
         });
         (s, id)
+    }
+
+    #[test]
+    fn a_midi_clip_splits_with_the_note_across_the_cut_in_both_halves() {
+        use crate::midi::{plan_notes, ControlEvent, MidiClip, MidiNote, SUSTAIN};
+        let mut s = Session::new("t", 48_000, 0);
+        let t = s.add_track_of(TrackKind::Midi);
+        let id = s.alloc_id();
+        // At 120 BPM: beats 2..10 are 1..5 s.
+        let mut c = MidiClip::new(id, "m", 2.0, 8.0);
+        let note = |pitch, start, length| MidiNote {
+            pitch,
+            start,
+            length,
+            velocity: 90,
+            channel: 0,
+            pan: 0.0,
+            cents: 0.0,
+        };
+        c.notes = vec![note(60, 0.0, 1.0), note(62, 3.0, 2.0), note(64, 6.0, 1.0)];
+        let cc = |at, controller, value| ControlEvent { at, controller, value, channel: 0 };
+        c.controls = vec![cc(0.0, 7, 0.3), cc(1.0, 7, 0.6), cc(6.0, SUSTAIN, 1.0)];
+        s.track_mut(t).unwrap().midi.push(c);
+        assert!(s.split_clip(id, 1.0).is_none() && s.split_clip(id, 5.0).is_none());
+        let new = s.split_clip(id, 3.0).unwrap();
+        let (a, b) = (&s.tracks[0].midi[0], &s.tracks[0].midi[1]);
+        assert_eq!((a.id, a.start, a.length), (id, 2.0, 4.0));
+        assert_eq!((b.id, b.start, b.length), (new, 6.0, 4.0));
+        let of = |c: &MidiClip| -> Vec<(u8, f64, f64)> {
+            c.notes.iter().map(|n| (n.pitch, n.start, n.length)).collect()
+        };
+        assert_eq!(of(a), [(60, 0.0, 1.0), (62, 3.0, 1.0)]);
+        assert_eq!(of(b), [(62, 0.0, 1.0), (64, 2.0, 1.0)]);
+        // The level stands where it was; the pedal comes later.
+        assert_eq!(b.controls, [cc(0.0, 7, 0.6), cc(2.0, SUSTAIN, 1.0)]);
+        // Nothing stops sounding that sounded before.
+        let plan = plan_notes(&s.tracks[0].midi, &s.tempo);
+        assert_eq!(plan.iter().map(|n| n.start).collect::<Vec<_>>(), [1.0, 2.5, 3.0, 4.0]);
+        // Stretched, the cut still falls where asked.
+        let c = &mut s.tracks[0].midi[1];
+        c.stretch = 2.0;
+        let id = c.id;
+        s.split_clip(id, 5.0).unwrap();
+        let (b, d) = (&s.tracks[0].midi[1], &s.tracks[0].midi[2]);
+        assert_eq!((b.length, d.start, d.length), (2.0, 10.0, 2.0));
     }
 
     #[test]
