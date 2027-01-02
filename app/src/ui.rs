@@ -890,12 +890,12 @@ impl App {
                     tr("Follow Playhead off")
                 });
             }
-            Cmd::AddAudioTrack | Cmd::AddBusTrack => {
+            Cmd::AddAudioTrack | Cmd::AddBusTrack | Cmd::AddMidiTrack => {
                 st.mode = Mode::Multitrack;
-                st.add_track_here(if cmd == Cmd::AddBusTrack {
-                    af2_core::TrackKind::Bus
-                } else {
-                    af2_core::TrackKind::Audio
+                st.add_track_here(match cmd {
+                    Cmd::AddBusTrack => af2_core::TrackKind::Bus,
+                    Cmd::AddMidiTrack => af2_core::TrackKind::Midi,
+                    _ => af2_core::TrackKind::Audio,
                 });
             }
             Cmd::DuplicateTrack => {
