@@ -23,6 +23,7 @@ mod crash;
 mod desktop_entry;
 mod diagnostics;
 mod dir_cache;
+mod drag_peek;
 mod dropouts;
 mod drum_roll;
 mod drums_ui;

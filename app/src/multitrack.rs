@@ -3806,25 +3806,10 @@ fn released_on<P: std::any::Any + Send + Sync>(
 /// Several go one per track from the drop time (the track under the
 /// pointer, then the audio tracks below it, then new tracks); with Alt
 /// held they go one after another on one track. While they hover, a box
-/// shows where each would land, following Alt as it goes down and up.
+/// shows where each would land, at its length and with its waveform (a
+/// file not open yet is read meanwhile: [`crate::drag_peek`]), following
+/// Alt as it goes down and up.
 #[allow(clippy::too_many_arguments)]
-/// A file's length from its header, read once and kept (the drop preview
-/// asks every frame while a file from the file manager hovers).
-fn probed_length(p: &std::path::Path) -> Option<f64> {
-    thread_local! {
-        static SEEN: std::cell::RefCell<std::collections::HashMap<std::path::PathBuf, Option<f64>>> =
-            Default::default();
-    }
-    SEEN.with(|m| {
-        let mut m = m.borrow_mut();
-        if m.len() > 512 {
-            m.clear();
-        }
-        *m.entry(p.to_path_buf())
-            .or_insert_with(|| af2_io::probe_duration(p))
-    })
-}
-
 fn file_drop(
     ui: &egui::Ui,
     st: &mut State,
@@ -3896,17 +3881,16 @@ fn file_drop(
     let th = st.theme.clone();
     let ppp = ui.ctx().pixels_per_point();
     let modifiers_alt = ui.input(|i| i.modifiers.alt);
-    // (name, length when known) for each file coming in, and how many of
-    // them (the first) are session files.
-    type Items = Vec<(String, Option<f64>)>;
+    // (name, length when known, its sound) for each file coming in, and
+    // how many of them (the first) are session files.
+    type Items = Vec<(String, Option<f64>, GhostWave)>;
     let (items, n_sessions, pos, alt): (Items, usize, Option<egui::Pos2>, bool) = if let Some(d) =
         egui::DragAndDrop::payload::<crate::files_panel::DragSession>(ui.ctx())
     {
-        let item = st
-            .sessions
-            .parked
-            .get(d.0)
-            .map(|p| (p.session.name.clone(), Some(p.session.duration().max(0.1))));
+        let item = st.sessions.parked.get(d.0).map(|p| {
+            let len = Some(p.session.duration().max(0.1));
+            (p.session.name.clone(), len, GhostWave::None)
+        });
         (
             item.into_iter().collect(),
             0,
@@ -3917,7 +3901,7 @@ fn file_drop(
         let items =
             f.0.iter()
                 .filter_map(|d| st.doc_by_id(*d))
-                .map(|d| (d.name.clone(), Some(d.duration())))
+                .map(|d| (d.name.clone(), Some(d.duration()), GhostWave::Doc(d.id)))
                 .collect();
         (items, 0, ui.input(|i| i.pointer.hover_pos()), modifiers_alt)
     } else {
@@ -3931,32 +3915,41 @@ fn file_drop(
         if hovered.is_empty() {
             return;
         }
-        // Loose files only: folders are searched once they land.
-        let loose: Vec<std::path::PathBuf> = hovered.into_iter().filter(|p| !p.is_dir()).collect();
-        let (audio, _) = crate::sessions::expand_paths(&loose);
+        // Sorted out once for the drag, not each frame.
+        let coming = match st.sessions.drag_peek.coming(&hovered) {
+            Some(c) => c,
+            None => {
+                let c = crate::drag_peek::Coming::of(st, hovered);
+                // Files not open yet: their length and sound are read
+                // meanwhile.
+                let unread: Vec<std::path::PathBuf> = c
+                    .files
+                    .iter()
+                    .filter(|f| f.doc.is_none() && !f.session)
+                    .map(|f| f.path.clone())
+                    .collect();
+                let peek = &mut st.sessions.drag_peek;
+                peek.want(ui.ctx(), &unread);
+                peek.set_coming(c)
+            }
+        };
         // Session files go in as session clips: shown landing too.
-        let sessions: Vec<std::path::PathBuf> = loose
+        let n_sessions = coming.files.iter().filter(|f| f.session).count();
+        let items = coming
+            .files
             .iter()
-            .filter(|p| crate::linked::is_session_file(p))
-            .cloned()
-            .collect();
-        let n_sessions = sessions.len();
-        let items = sessions
-            .into_iter()
-            .chain(audio)
-            .collect::<Vec<_>>()
-            .iter()
-            .map(|p| {
-                let name = p
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                let len = st
-                    .doc_for_path(p)
-                    .and_then(|d| st.doc_by_id(d))
-                    .map(|d| d.duration())
-                    .or_else(|| probed_length(p));
-                (name, len)
+            .map(|f| {
+                let name = f.name.clone();
+                if let Some(d) = f.doc.and_then(|d| st.doc_by_id(d)) {
+                    return (name, Some(d.duration()), GhostWave::Doc(d.id));
+                }
+                match st.sessions.drag_peek.get(&f.path) {
+                    Some(pk) if !pk.peaks.is_empty() => {
+                        (name, pk.seconds, GhostWave::Peaks(pk.peaks))
+                    }
+                    Some(pk) => (name, pk.seconds, GhostWave::None),
+                    None => (name, None, GhostWave::None),
+                }
             })
             .collect();
         let pos = crate::hwcursor::system_pointer()
@@ -3978,7 +3971,7 @@ fn file_drop(
     let (track, at) = land(st, pos);
     // Files not read yet show at a nominal width.
     let unknown = v.len * 120.0 / lanes.width().max(1.0) as f64;
-    let lengths: Vec<f64> = items.iter().map(|(_, l)| l.unwrap_or(unknown)).collect();
+    let lengths: Vec<f64> = items.iter().map(|(_, l, _)| l.unwrap_or(unknown)).collect();
     let audio: Vec<bool> = st
         .session
         .tracks
@@ -4019,7 +4012,14 @@ fn file_drop(
     }
     let new_h = st.session.tracks.last().map_or(80.0, |t| t.height);
     let lp = p.with_clip_rect(lanes);
-    for (((name, known), len), pl) in items.iter().zip(&lengths).zip(&placements) {
+    // The sound inside: the accent where it reads on the box, softened so
+    // the name stays on top.
+    let ground = crate::theme::over(th.wave_background, ca(th.accent, 46));
+    let ink = ca(
+        crate::theme::readable(&[ground], &[th.accent, th.wave_centre, th.text], 3.0),
+        190,
+    );
+    for (((name, known, wave), len), pl) in items.iter().zip(&lengths).zip(&placements) {
         let (y0, h) = match pl.lane {
             Lane::Track(i) => (tops[i], st.session.tracks[i].height),
             Lane::New(k) => (y + k as f32 * new_h, new_h),
@@ -4027,7 +4027,15 @@ fn file_drop(
         let x0 = time_to_x(v, lanes, pl.start);
         let x1 = time_to_x(v, lanes, pl.start + len).max(x0 + 24.0);
         let r = Rect::from_min_max(pos2(x0, y0 + 3.0), pos2(x1, y0 + h - 3.0));
+        // Scrolled out, or past the bottom: nothing to draw.
+        if !lanes.intersects(r) {
+            continue;
+        }
         lp.rect_filled(r, Rounding::same(4.0), ca(th.accent, 46));
+        // Under the name when there is room for both.
+        let top = if r.height() >= 34.0 { 18.0 } else { 2.0 };
+        let body = Rect::from_min_max(r.min + vec2(2.0, top), r.max - vec2(2.0, 3.0));
+        ghost_wave(st, &lp, r, body, wave, ink);
         lp.rect_stroke(r, Rounding::same(4.0), Stroke::new(1.5_f32, c(th.accent)));
         let label = match known {
             Some(l) => format!("{name}  {}", af2_core::time::format_time(*l)),
@@ -4056,6 +4064,78 @@ fn file_drop(
         );
     }
     ui.ctx().request_repaint();
+}
+
+/// What a dragged file's box draws its sound from.
+enum GhostWave {
+    None,
+    /// An open file: its own buffer.
+    Doc(crate::state::DocId),
+    /// A file not open: what [`crate::drag_peek`] read of it so far.
+    Peaks(std::sync::Arc<Vec<f32>>),
+}
+
+/// A dragged file's sound in `body`, inside its box `r` (which spans the
+/// whole file): its channels together, a (min, max) bar per pixel column.
+fn ghost_wave(st: &State, p: &egui::Painter, r: Rect, body: Rect, wave: &GhostWave, ink: Color32) {
+    if body.height() <= 4.0 || body.width() <= 1.0 || r.width() <= 0.0 {
+        return;
+    }
+    let doc = match wave {
+        GhostWave::None => return,
+        GhostWave::Doc(d) => match st.doc_by_id(*d) {
+            Some(d) if d.buf.frames() > 0 => Some(d),
+            _ => return,
+        },
+        GhostWave::Peaks(_) => None,
+    };
+    // (min, max) over a share of the file (0 to 1); None where unread.
+    let range = |a: f64, b: f64| -> Option<(f32, f32)> {
+        let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+        match (doc, wave) {
+            (Some(d), _) => {
+                let n = d.buf.frames();
+                let s0 = ((a * n as f64) as usize).min(n - 1);
+                let s1 = ((b * n as f64) as usize).clamp(s0 + 1, n);
+                for (ch, data) in d.buf.channels.iter().enumerate() {
+                    let (l, h) = d.peaks.range(data, ch, s0, s1);
+                    lo = lo.min(l);
+                    hi = hi.max(h);
+                }
+            }
+            (None, GhostWave::Peaks(pk)) => {
+                let n = pk.len() / 2;
+                let b0 = ((a * n as f64) as usize).min(n.saturating_sub(1));
+                let b1 = ((b * n as f64) as usize).clamp(b0 + 1, n.max(b0 + 1));
+                for &[l, h] in pk[2 * b0..2 * b1.min(n)].as_chunks::<2>().0 {
+                    if !l.is_nan() {
+                        lo = lo.min(l);
+                        hi = hi.max(h);
+                    }
+                }
+            }
+            _ => {}
+        }
+        (lo <= hi).then_some((lo, hi))
+    };
+    let clip = p.clip_rect();
+    let left = body.left().max(clip.left()).floor();
+    let right = body.right().min(clip.right()).ceil();
+    let mid = body.center().y;
+    let half = body.height() / 2.0;
+    let mut mesh = egui::Mesh::default();
+    let mut x = left;
+    while x < right {
+        let a = ((x - r.left()) / r.width()) as f64;
+        let b = ((x + 1.0 - r.left()) / r.width()) as f64;
+        if let Some((lo, hi)) = range(a.max(0.0), b.min(1.0)) {
+            let y0 = mid - hi.clamp(-1.0, 1.0) * half;
+            let y1 = (mid - lo.clamp(-1.0, 1.0) * half).max(y0 + 1.0);
+            mesh.add_colored_rect(Rect::from_min_max(pos2(x, y0), pos2(x + 1.0, y1)), ink);
+        }
+        x += 1.0;
+    }
+    p.add(egui::Shape::mesh(mesh));
 }
 
 fn drag_scroll(caches: &Caches) -> f32 {

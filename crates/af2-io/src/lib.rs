@@ -21,6 +21,8 @@ use symphonia::core::probe::Hint;
 
 pub mod meta;
 pub mod mp4edit;
+pub mod peek;
+pub use peek::probe_duration;
 mod ogg_chain;
 mod opus;
 mod riff;
@@ -324,31 +326,6 @@ fn join(parts: Vec<Decoded>) -> Decoded {
         ));
     }
     first
-}
-
-/// A file's length in seconds from its headers alone (nothing decoded),
-/// when they say: for showing a file being dragged in at its true width.
-pub fn probe_duration(path: &Path) -> Option<f64> {
-    let f = std::fs::File::open(path).ok()?;
-    let mss = MediaSourceStream::new(Box::new(f), Default::default());
-    let mut hint = Hint::new();
-    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-        hint.with_extension(ext);
-    }
-    let probed = symphonia::default::get_probe()
-        .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
-        .ok()?;
-    probed
-        .format
-        .tracks()
-        .iter()
-        .filter_map(|t| {
-            let p = &t.codec_params;
-            let rate = p.sample_rate.filter(|&r| r > 0)?;
-            Some(p.n_frames? as f64 / rate as f64)
-        })
-        .fold(None, |a: Option<f64>, d| Some(a.map_or(d, |a| a.max(d))))
-        .filter(|d| *d > 0.0)
 }
 
 fn decode_symphonia(src: Source, ext: Option<&str>, path: &Path) -> Result<Decoded, String> {

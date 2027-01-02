@@ -1379,6 +1379,9 @@ pub struct Sessions {
     /// New tracks made by the latest drops, to keep each drop's in order.
     pub dropped_tracks: Vec<(NewTrack, TrackId)>,
     pub os_drop: Option<OsDrop>,
+    /// Lengths and waveforms of files being dragged in, for the boxes
+    /// showing where they will land.
+    pub drag_peek: crate::drag_peek::DragPeek,
     /// Where the Multitrack was drawn last frame (for files dropped on it
     /// outside its lanes).
     pub mt_area: Option<egui::Rect>,
@@ -1411,6 +1414,7 @@ impl Default for Sessions {
             next_batch: 1,
             dropped_tracks: Vec::new(),
             os_drop: None,
+            drag_peek: Default::default(),
             mt_area: None,
             props: None,
             recovery: Vec::new(),
